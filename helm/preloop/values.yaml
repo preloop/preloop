@@ -281,8 +281,16 @@ ingress:
       hosts:
         - preloop.example.com
 
+# Optional browser security extension. Provide the name of a separate
+# Secret with PRELOOP_BROWSER_CORRELATION_SECRET for the API only.
+browserCorrelation:
+  existingSecret: ""
+
 # API server resources
 api:
+  # Ask public password signups for a locally verified proof of work.
+  registrationAltcha:
+    enabled: false
   # When unset, falls back to top-level replicaCount.
   # Staging/prod set this to 2 independently of gateway/console.
   replicaCount: null
@@ -351,6 +359,8 @@ runnerModels:
   totalSeconds: 3600  # Also capped by the calling flow's remaining budget.
 
 gateway:
+  # Optional runtime-only login. Migration and init jobs keep database.urlFromSecret.
+  databaseUrlSecret: ""
   # Where in-cluster callers reach the model gateway (rendered as
   # PRELOOP_MODEL_GATEWAY_URL_K8S on the API, worker and agent-launching
   # pods). Agents run as Jobs inside the cluster and cannot use the public

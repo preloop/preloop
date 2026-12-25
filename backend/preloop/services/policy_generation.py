@@ -25,6 +25,7 @@ import yaml
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from preloop.services.policy.schema import policy_schema
 from preloop.models.crud.ai_model import ai_model as crud_ai_model
 from preloop.models.crud.audit_log import crud_audit_log
 from preloop.models.models.ai_model import AIModel
@@ -39,19 +40,37 @@ from preloop.services.policy import export_current_policy
 from preloop.services.policy.loader import invalid_default_settings
 from preloop.services.policy.schema import (
     PolicyDocument,
+    PolicyMetadata,
     SensitiveDataConfig,
     ToolDefinition,
+    ToolCondition,
     is_known_tool_source,
+)
+from preloop.services.tool_access_intent import (
+    Action,
+    class_action,
+    class_actions,
+    classify_tool,
+    intent_problem,
+)
+from preloop.services.rule_draft_review import (
+    apply_decisions,
+    named_decisions,
+    review_decisions,
+    tools_by_target,
 )
 from preloop.services.rule_edit import (
     SCOPED_SYSTEM_PROMPT,
     EditScope,
+    Proposal,
+    ProposedRule,
     RuleEditError,
     assemble,
     check_amount_omissions,
     describe_concerned,
     describe_edit,
     edit_scope,
+    find_scope_server,
     parse_proposal,
     render_scope_block,
     run_examples,
@@ -95,7 +114,7 @@ sensitive_data:
 
 #: The audit-log prompt's version: tools the logs never show need approval.
 UNSEEN_TOOLS_APPROVAL_EXAMPLE = """\
-approval_workflows:
+approval_routes:
   - name: unseen-tool-review
     timeout_seconds: 300
 sensitive_data:
@@ -107,7 +126,7 @@ sensitive_data:
         servers: [<mcp-server-name>]
       condition: "!(tool.name in ['<seen-tool-name>', '<other-seen-tool-name>'])"
       action: require_approval
-      approval_workflow: unseen-tool-review
+      approval_route: unseen-tool-review
 """
 
 #: Sent only with a CURRENT ACCOUNT CONFIGURATION block. Without one the
@@ -156,7 +175,7 @@ GENERIC_TOOL_EXAMPLE = """\
 tools:
   - name: <tool-name>
     source: <mcp-server-name>
-    approval_workflow: <existing-workflow-name>
+    approval_route: <existing-route-name>
     conditions:
       - expression: "args.<operation-argument> in ['<OperationA>', '<OperationB>']"
         action: require_approval
@@ -178,6 +197,7 @@ class PromptPlan:
     workflows: List[str] = field(default_factory=list)
     include_current_config: bool = True
     scope_mcp_server_name: Optional[str] = None
+    scope_tool_name: Optional[str] = None
 
 
 class PolicyGenerationService:
@@ -282,8 +302,9 @@ class PolicyGenerationService:
                 workflows=workflows,
                 include_current_config=include_current_config,
                 scope_mcp_server_name=scope_mcp_server_name,
+                scope_tool_name=scope_tool_name,
             )
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        schema_json = json.dumps(policy_schema(), indent=2)
         context_block = ""
         if include_current_config:
             context_block = self._build_context_block(
@@ -303,6 +324,7 @@ class PolicyGenerationService:
             current=current,
             include_current_config=include_current_config,
             scope_mcp_server_name=scope_mcp_server_name,
+            scope_tool_name=scope_tool_name,
         )
 
     def run_prompt(self, plan: PromptPlan) -> Dict[str, Any]:
@@ -311,6 +333,9 @@ class PolicyGenerationService:
         A scoped request comes back finished; the whole-document author's
         output still needs :meth:`finish_prompt` on the request's thread.
         """
+        grounded = self._class_edit(plan)
+        if grounded is not None:
+            return grounded
         if plan.scope is not None and plan.current is not None:
             return self._call_scoped(plan)
         return {
@@ -322,10 +347,326 @@ class PolicyGenerationService:
             )
         }
 
+    @staticmethod
+    def _class_edit(plan: PromptPlan) -> dict[str, Any] | None:
+        """Expand unconditional class instructions against the scoped inventory."""
+        if not plan.inventory.servers:
+            return None
+        base = (
+            plan.current
+            if plan.include_current_config
+            else PolicyDocument(metadata=PolicyMetadata(name="Generated Policy"))
+        )
+        if base is None:
+            return None
+        server = plan.scope.server if plan.scope else None
+        if not server and not plan.include_current_config:
+            standalone = edit_scope(
+                plan.prompt,
+                base,
+                plan.inventory,
+                scope_server=plan.scope_mcp_server_name,
+            )
+            server = standalone.server if standalone else None
+        if plan.scope_mcp_server_name and not server:
+            server = plan.inventory._server(plan.scope_mcp_server_name)
+            if not server:
+                return None
+        actions = class_actions(plan.prompt, server.name if server else "")
+        if not actions:
+            return None
+        scope = EditScope(server=server)
+        rules = []
+        current = {tool_key(t): t for t in base.tools or []}
+        entries = [server] if server else plan.inventory.servers.values()
+        for entry in entries:
+            decisions = entry.class_decisions(actions)
+            for tool in entry.tools.values():
+                key = (entry.name.lower(), tool.name)
+                if plan.scope_tool_name and tool.name != plan.scope_tool_name:
+                    continue
+                action = decisions[tool.name]
+                old = current.get(key)
+                if not action:
+                    continue
+                scope.tools.append(key)
+                # Retain argument-specific protections and existing blocks.
+                scope.concerned[key] = [
+                    i
+                    for i, c in enumerate((old.conditions or []) if old else [])
+                    if c.enabled
+                    and c.expression.strip() == "true"
+                    and c.action != "deny"
+                ]
+                rules.append(
+                    ProposedRule(
+                        tool.name,
+                        entry.name,
+                        ToolCondition(expression="true", action=action),
+                    )
+                )
+        if not rules:
+            raise PolicyGenerationError("No tools match the requested access class.")
+        try:
+            result = assemble(base, scope, Proposal(rules, {}))
+        except RuleEditError as exc:
+            raise PolicyGenerationError(str(exc)) from exc
+        if not plan.include_current_config and plan.current:
+            disabled = {tool_key(t) for t in plan.current.tools or [] if not t.enabled}
+            for target in result.document.tools or []:
+                if tool_key(target) in disabled:
+                    target.enabled = False
+        return {
+            "yaml": yaml.safe_dump(
+                result.document.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
+                sort_keys=False,
+            ),
+            "_target_servers": [entry.name for entry in entries],
+            "changes": describe_edit(result, plan.inventory),
+            "warnings": result.repairs,
+            "unchanged_elsewhere": plan.include_current_config,
+            "already": describe_concerned(base, scope, plan.inventory)
+            if result.unchanged
+            else None,
+        }
+
     def finish_prompt(self, plan: PromptPlan, result: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge and describe a whole-document answer; a scoped one is done."""
-        if plan.scope is not None:
-            return result
+        """Review the final proposal, including model answers from either author."""
+        if plan.scope is None and "changes" not in result:
+            result = self._finish_document(plan, result)
+        scoped = (
+            plan.scope.server.name
+            if plan.scope and plan.scope.server
+            else plan.scope_mcp_server_name
+        )
+        if not scoped and (not plan.include_current_config or plan.current is None):
+            server = find_scope_server(plan.prompt, plan.inventory, None)
+            scoped = server.name if server else None
+        requested = named_decisions(
+            plan.prompt, plan.inventory, scoped, plan.scope_tool_name
+        )
+        targets = list(result.pop("_target_servers", [scoped] if scoped else []))
+        targets.extend(server for server, _ in requested)
+
+        def preview(text: str) -> list[dict[str, Any]]:
+            """Use identical coverage and write warnings for either draft."""
+            matches = self.tool_matches(
+                text,
+                plan.inventory,
+                plan.current if plan.include_current_config else None,
+                plan.prompt,
+                target_servers=targets,
+            )
+            # A scoped editor can revise a generated Hold or Deny to Allow.
+            # Keep this evidence separate from warnings about the original action.
+            if plan.scope_mcp_server_name and plan.scope_tool_name:
+                server = plan.inventory.servers.get(plan.scope_mcp_server_name)
+                tool = server.tools.get(plan.scope_tool_name) if server else None
+                if server and tool:
+                    for match in matches:
+                        if (
+                            match["server"] == server.name
+                            and match["tool"] == tool.name
+                        ):
+                            match["allow_warning"] = tool.access.warning
+            return matches
+
+        result["tool_matches"] = preview(result["yaml"])
+        notices, edits = review_decisions(requested, result, plan.inventory)
+        if notices:
+            result["deviations"] = notices
+        if edits:
+            document = PolicyDocument.model_validate(yaml.safe_load(result["yaml"]))
+            apply_decisions(document, edits, plan.inventory, plan.current)
+            text = yaml.safe_dump(
+                document.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
+                sort_keys=False,
+            )
+            try:
+                matches = preview(text)
+            except PolicyGenerationError:
+                # A rejected alternative must not hide a valid original draft.
+                return result
+            changes = describe_changes(document, plan.current, plan.inventory)
+            revised = {
+                "yaml": text,
+                "tool_matches": matches,
+                "changes": changes,
+                "warnings": unlisted_argument_warnings(
+                    document, plan.current, plan.inventory
+                ),
+                "unchanged_elsewhere": self._only_described_changes(
+                    text, plan.current, changes
+                ),
+            }
+            # A separate policy (e.g. a sensitive-data rule) can still decide
+            # the call. Only offer edits that actually correct the preview.
+            remaining, unresolved = review_decisions(requested, revised, plan.inventory)
+            if not unresolved:
+                result["requested_draft"] = {**revised, "deviations": remaining}
+        return result
+
+    @staticmethod
+    def tool_matches(
+        yaml_text: str,
+        inventory: ToolInventory,
+        current: PolicyDocument | None,
+        prompt: str,
+        *,
+        target_servers: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        """Preview all tools on each target, including dormant and unchanged rules.
+
+        A disabled tool keeps its enabled flag. Its rules describe what would
+        happen on re-enabling it. Only new rules must satisfy the instruction.
+        """
+        from preloop.services.policy_evaluator import (
+            _evaluate_cel_condition_on_bindings,
+        )
+
+        document = PolicyDocument.model_validate(yaml.safe_load(yaml_text))
+
+        before = tools_by_target(inventory, current)
+        after = tools_by_target(inventory, document)
+        targets = {name.lower() for name in target_servers}
+        for key in before.keys() | after.keys():
+            if before.get(key) != after.get(key):
+                server, _ = inventory.find(*key)
+                if server:
+                    targets.add(server.name.lower())
+
+        matches: list[dict[str, Any]] = []
+        expected: dict[str, dict[str, Action | None]] = {}
+
+        def record(
+            source: str,
+            name: str,
+            action: str,
+            *,
+            new: bool = True,
+            conditional: bool = False,
+        ) -> None:
+            server, tool = inventory.find(source, name)
+            source = server.name if server else source
+            key = (source.lower(), name)
+            entry = after.get(key) or before.get(key)
+            access = tool.access if tool else classify_tool(name)
+            if new:
+                actions = class_actions(prompt, source)
+                if actions and server and tool:
+                    if source not in expected:
+                        expected[source] = server.class_decisions(actions)
+                    incompatible = action != expected[source][name]
+                elif actions:
+                    incompatible = action != class_action(actions, access.kind)
+                else:
+                    incompatible = intent_problem(prompt, action, access.kind)
+                if incompatible:
+                    raise PolicyGenerationError(
+                        f"{name} does not match the requested access class. "
+                        "Try specifying the tools or actions explicitly."
+                    )
+            matches.append(
+                dict(
+                    server=source,
+                    tool=name,
+                    enabled=entry.enabled if entry else True,
+                    shadowed=tool.shadowed if tool else False,
+                    action=action,
+                    conditional=conditional,
+                    write_warning=access.warning if action == "allow" else None,
+                )
+            )
+
+        previous = (
+            current.sensitive_data.rules if current and current.sensitive_data else []
+        )
+        for rule in document.sensitive_data.rules if document.sensitive_data else []:
+            if not rule.enabled or not rule.condition or rule in previous:
+                continue
+            bindings = re.sub(
+                r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", "", rule.condition
+            )
+            if re.search(r"\bargs\b", bindings):
+                if re.search(r"\btool\b", bindings):
+                    raise PolicyGenerationError(
+                        "Use separate tool scopes for conditions that also depend on arguments."
+                    )
+                continue
+            initial = len(matches)
+            for server in inventory.servers.values():
+                for name in server.tools:
+                    if not rule.scope.matches(
+                        tool_name=name,
+                        server_name=server.name,
+                        managed_agent_id=next(iter(rule.scope.agents), None),
+                    ):
+                        continue
+                    try:
+                        matched = _evaluate_cel_condition_on_bindings(
+                            rule.condition,
+                            {"tool": {"name": name, "server": server.name}},
+                        )
+                    except ValueError as exc:
+                        raise PolicyGenerationError(
+                            "Could not preview the generated tool condition."
+                        ) from exc
+                    if matched:
+                        targets.add(server.name.lower())
+                        record(server.name, name, rule.action_value())
+            if len(matches) == initial and inventory.servers:
+                raise PolicyGenerationError(
+                    f"Rule {rule.id} matches no current MCP tools."
+                )
+        for key, entry in after.items():
+            old = before.get(key)
+            server, _ = inventory.find(*key)
+            if server is None and (entry == old or not entry.enabled):
+                continue
+            if server and server.name.lower() not in targets:
+                continue
+            for condition in entry.conditions or []:
+                expression = condition.expression.strip().lower()
+                if not condition.enabled or expression == "false":
+                    continue
+                existing = (
+                    old
+                    and (old.enabled or not entry.enabled)
+                    and any(
+                        c.enabled and same_rule(condition, c)
+                        for c in old.conditions or []
+                    )
+                )
+                record(
+                    entry.source,
+                    entry.name,
+                    str(getattr(condition.action, "value", condition.action)),
+                    new=not existing,
+                    conditional=expression != "true",
+                )
+                if expression == "true":
+                    break
+            if entry.approval_workflow and not any(
+                c.enabled for c in entry.conditions or []
+            ):
+                record(entry.source, entry.name, "require_approval", new=entry != old)
+
+        covered = {(m["server"].lower(), m["tool"]) for m in matches}
+        for server in inventory.servers.values():
+            if server.name.lower() in targets:
+                for name in server.tools:
+                    if (server.name.lower(), name) not in covered:
+                        record(server.name, name, "unmatched", new=False)
+        return matches
+
+    def _finish_document(
+        self, plan: PromptPlan, result: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Merge and describe a whole-document answer."""
         yaml_output = result["yaml"]
         if plan.include_current_config:
             yaml_output = self._merge_preserving_unrelated(
@@ -405,6 +746,15 @@ class PolicyGenerationService:
                 )
             try:
                 proposal = parse_proposal(self._extract_yaml(raw), scope)
+                if plan.scope_tool_name:
+                    # This editor can submit one condition, never a tool default.
+                    for rule in proposal.rules:
+                        destination = rule.approval_workflow
+                        rule.approval_workflow = None
+                        if destination and rule.condition.action == "require_approval":
+                            if destination not in plan.workflows:
+                                raise RuleEditError("Unknown approval route.")
+                            rule.condition.approval_workflow = destination
                 result = assemble(current, scope, proposal, plan.workflows)
                 problems = find_reference_problems(
                     result.document, current, plan.inventory
@@ -447,7 +797,9 @@ class PolicyGenerationService:
                     f"The suggestion did not hold up, so it was not shown: {exc}"
                 ) from exc
             yaml_output = yaml.dump(
-                result.document.model_dump(mode="json", exclude_none=True),
+                result.document.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 default_flow_style=False,
                 sort_keys=False,
             )
@@ -501,7 +853,9 @@ class PolicyGenerationService:
     def inventory(self) -> ToolInventory:
         """The account's MCP tools, read once per service instance."""
         if self._inventory is None:
-            self._inventory = build_tool_inventory(self.db, self.account_id)
+            self._inventory = build_tool_inventory(
+                self.db, self.account_id, include_shadowed=True
+            )
         return self._inventory
 
     def _current_policy(self) -> Optional[PolicyDocument]:
@@ -650,7 +1004,7 @@ class PolicyGenerationService:
                 "Run some MCP tool calls first, then retry."
             )
 
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        schema_json = json.dumps(policy_schema(), indent=2)
         context_block = self._build_context_block()
 
         system_prompt = self._build_audit_system_prompt(schema_json, context_block)
@@ -822,7 +1176,9 @@ class PolicyGenerationService:
                 generated.tools, prompt, scope_mcp_server_name
             )
             return yaml.dump(
-                generated.model_dump(mode="json", exclude_none=True),
+                generated.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 default_flow_style=False,
                 sort_keys=False,
             )
@@ -907,7 +1263,9 @@ class PolicyGenerationService:
             return generated_yaml
 
         return yaml.dump(
-            generated.model_dump(mode="json", exclude_none=True),
+            generated.model_dump(
+                mode="json", exclude_none=True, context="policy_export"
+            ),
             default_flow_style=False,
             sort_keys=False,
         )
@@ -969,7 +1327,7 @@ class PolicyGenerationService:
         """Export the account's current policy config as YAML context.
 
         The output is structured so the LLM knows it should preserve
-        existing items (MCP servers, approval workflows, tools with rules)
+        existing items (MCP servers, approval routes, tools with rules)
         and only add or modify what the user's prompt requests.
 
         A starter-policy prompt for one MCP server only includes that
@@ -987,7 +1345,9 @@ class PolicyGenerationService:
                     current.tools, prompt, scope_mcp_server_name
                 )
             current_yaml = yaml.dump(
-                current.model_dump(mode="json", exclude_none=True),
+                current.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 default_flow_style=False,
                 sort_keys=False,
             )
@@ -1002,7 +1362,7 @@ class PolicyGenerationService:
                 "\n\n--- CURRENT ACCOUNT CONFIGURATION ---",
                 (
                     f"The account currently has {n_servers} MCP server(s), "
-                    f"{n_policies} approval workflow/ies, {n_tools} tool "
+                    f"{n_policies} approval routes, {n_tools} tool "
                     f"configuration(s), and {n_model_io} model I/O rule(s)."
                 ),
                 "",
@@ -1010,9 +1370,9 @@ class PolicyGenerationService:
                     "IMPORTANT: This is an edit of the current policy. You MUST "
                     "keep the items below unless the user's prompt explicitly "
                     "asks to remove them. Reference existing "
-                    "approval_workflows by name instead of creating "
+                    "approval_routes by name instead of creating "
                     "duplicates. Carry forward existing tool conditions, "
-                    "model_io rules, MCP servers, and workflows that are "
+                    "model_io rules, MCP servers, and routes that are "
                     "compatible with the user's request."
                 ),
                 "",
@@ -1039,8 +1399,8 @@ No markdown fences, no explanation.
 ### RULES
 - The YAML MUST conform to the following JSON Schema.
 - Use `version: "1.0"`.
-- Every `approval_workflow` referenced by a tool or model_io rule MUST
-  be defined in `approval_workflows`.
+- Every `approval_route` referenced by a tool or model_io rule MUST
+  be defined in `approval_routes`.
 - Prefer `condition_type: simple` unless the description clearly
   requires CEL capabilities (contains, startsWith, regex, etc.).
 - If the user mentions specific people or teams, include them in
@@ -1050,10 +1410,10 @@ No markdown fences, no explanation.
 - Fill in sensible `timeout_seconds` (default 300).
 - `defaults.unknown_tools` governs unmatched MCP calls: allow (the
   backward-compatible default), deny, or require_approval. For require_approval,
-  set `defaults.default_approval_workflow` to a defined workflow name.
+  set `defaults.default_approval_route` to a defined route name.
   Native tools retain the client decision. Do not set scoped defaults.
   `require_approval_for_new_tools: true` approves each unmatched MCP route once;
-  it also requires a defined `defaults.default_approval_workflow`.
+  it also requires a defined `defaults.default_approval_route`.
 - To deny every tool on an MCP server except a list, add a
   `sensitive_data` rule scoped to that server whose CEL `condition` is
   true for any tool not on the list, as in the example below. Replace
@@ -1082,9 +1442,9 @@ No markdown fences, no explanation.
 - A tool rule with conditions only affects calls that match a condition;
   other calls keep their current behaviour. Do not add a catch-all
   condition unless the user asks for it.
-- For approvals, reference an existing approval workflow by name (the
+- For approvals, reference an existing approval route by name (the
   default one when the user does not name one). Put it in the tool's
-  `approval_workflow`.
+  `approval_route`.
 - Give each new condition a short `description` in plain words.
 - Never invent an argument. A condition may read a key inside an object
   argument without listed properties only when the tool's description or
@@ -1102,9 +1462,9 @@ If a "CURRENT ACCOUNT CONFIGURATION" block is provided below, you MUST
 follow these rules:
 1. Preserve existing MCP servers. Include them unchanged in
    `mcp_servers` unless the user says to remove or replace one.
-2. Reuse existing approval workflows. If the account already has
-   suitable approval workflows, reference them by name instead of
-   creating new ones. Only create a new workflow when no existing one
+2. Reuse existing approval routes. If the account already has
+   suitable approval routes, reference them by name instead of
+   creating new ones. Only create a new route when no existing one
    satisfies the request.
 3. Keep existing tool rules. For tools already configured with access
    rules or conditions, carry those rules forward unless they
@@ -1155,18 +1515,18 @@ Output ONLY the raw YAML. No fences, no explanation.
 ### RULES
 - The YAML MUST conform to the following JSON Schema.
 - Use `version: "1.0"`.
-- Every `approval_workflow` referenced MUST be defined.
+- Every `approval_route` referenced MUST be defined.
 - Prefer `condition_type: simple` for straightforward conditions.
 - `defaults.unknown_tools` governs unmatched MCP calls: allow (the
   backward-compatible default), deny, or require_approval. For require_approval,
-  set `defaults.default_approval_workflow` to a defined workflow name.
+  set `defaults.default_approval_route` to a defined route name.
   Native tools retain the client decision. Do not set scoped defaults.
   `require_approval_for_new_tools: true` approves each unmatched MCP route once;
-  it also requires a defined `defaults.default_approval_workflow`.
+  it also requires a defined `defaults.default_approval_route`.
 - To require approval for tools the logs never show, add a
   `sensitive_data` rule like the example below. Its condition lists the
   tools seen in the logs, its action is `require_approval`, and its
-  `approval_workflow` is defined (reuse an existing one when it fits).
+  `approval_route` is defined (reuse an existing one when it fits).
   Add one rule per MCP server and replace `<mcp-server-name>` with a
   server name from the CURRENT ACCOUNT CONFIGURATION block.
   `preloop policy apply` rejects a scope server the account does not
@@ -1174,7 +1534,7 @@ Output ONLY the raw YAML. No fences, no explanation.
 
 ### REUSE EXISTING CONFIGURATION
 If a "CURRENT ACCOUNT CONFIGURATION" block is provided below:
-1. **Reuse existing approval workflows** by name when they fit. Only
+1. **Reuse existing approval routes** by name when they fit. Only
    create new ones when the audit patterns require different behaviour.
 2. **Keep existing MCP servers** unchanged in the output.
 3. **Merge with existing tool configs** — add or tighten rules based

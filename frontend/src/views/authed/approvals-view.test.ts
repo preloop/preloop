@@ -1,10 +1,15 @@
 import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
-import { Router } from '../../router';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import { LOCATION_CHANGED, Router } from '../../router';
 import sinon from 'sinon';
 
 import '../../components/view-header.ts';
 import './approvals-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
 import type { ApprovalsView } from './approvals-view';
 import type SlAlert from '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -85,6 +90,77 @@ describe('ApprovalsView', () => {
     };
   }
 
+  it('reviews a human rule diff separately and respects cancellation and lost authority', async () => {
+    const queue = '/api/v1/policies/proposals';
+    fetchStub = createFetchStub();
+    fetchStub.withArgs(queue + '?offset=0').callsFake(async () =>
+      Response.json([
+        {
+          id: 'change',
+          kind: 'policy_change',
+          status: 'pending',
+          summary: { added: 0, changed: 1, removed: 0, loosens: false },
+          proposer: { user_id: 'member' },
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          checks: { schema: 'passed', examples: [], warnings: [] },
+          simulation: { days: 7, compared: 1, changed: 1, sampled: 1 },
+          diff: {
+            changes: [
+              { path: '$.rules', old_value: 'allow', new_value: 'deny' },
+            ],
+          },
+        },
+      ])
+    );
+    fetchStub
+      .withArgs(queue + '/change/apply')
+      .callsFake(async () =>
+        Response.json({ detail: 'Policy management required' }, { status: 403 })
+      );
+    const el = await fixture<ApprovalsView>(
+      html`<approvals-view></approvals-view>`
+    );
+    const panel = () =>
+      el.shadowRoot!.querySelector('policy-proposals')?.shadowRoot;
+    const apply = () =>
+      panel()?.querySelector<HTMLElement>('sl-button[variant=primary]');
+    const writes = () =>
+      fetchStub
+        .getCalls()
+        .filter((c) => (c.args[1]?.method || 'GET') !== 'GET')
+        .map((c) => String(c.args[0]));
+    await waitUntil(() => !!apply());
+    panel()!.querySelector('details')!.open = true;
+    expect(panel()!.textContent).to.include('allow');
+    expect(panel()!.textContent).to.include('deny');
+    apply()!.click();
+    await answerConfirmDialog(false);
+    await nextFrame();
+    expect(writes()).to.eql([]);
+    apply()!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() =>
+      panel()?.textContent?.includes('Policy management required')
+    );
+    expect(writes()).to.eql([queue + '/change/apply']);
+  });
+
+  it('shows intent alongside a summary and opens the argument reader', async () => {
+    const element = await renderList([
+      baseRequest({
+        summary: 'Check files',
+        agent_reasoning: 'Verify the export',
+        tool_args: { code: 'const x = 1;' },
+      }),
+    ]);
+    expect(element.shadowRoot!.textContent).to.include('Verify the export');
+    element
+      .shadowRoot!.querySelector<HTMLElement>('summary.arguments')!
+      .click();
+    await waitUntil(
+      () => !!element.shadowRoot!.querySelector('approval-request-content')
+    );
+  });
   it('shows recovery guidance on the first native delivery warning', async () => {
     const element = await renderList([
       baseRequest({
@@ -178,6 +254,28 @@ describe('ApprovalsView', () => {
     );
   });
 
+  it('shows final outcomes and my earlier vote in Decided without a waiting row', async () => {
+    history.replaceState(null, '', '?status=decided');
+    const el = await renderList([
+      baseRequest({ id: 'waiting' }),
+      baseRequest({ id: 'mine', my_decision: 'declined' }),
+      ...['approved', 'declined', 'expired', 'cancelled'].map((status) =>
+        baseRequest({ id: status, status })
+      ),
+    ]);
+    const rows = [
+      ...el.shadowRoot!.querySelectorAll<HTMLElement>('.approval-item'),
+    ];
+    expect(rows.map((row) => row.dataset.requestId)).to.have.members([
+      'mine',
+      'approved',
+      'declined',
+      'expired',
+      'cancelled',
+    ]);
+    expect(el.shadowRoot!.querySelector('[data-selection-id]')).to.be.null;
+  });
+
   it('distinguishes expired chat delivery outcomes and leaves unknown history neutral', async () => {
     window.history.replaceState(null, '', '?status=expired');
     const el = await renderList([
@@ -241,6 +339,62 @@ describe('ApprovalsView', () => {
     await element.updateComplete;
     return element;
   }
+
+  it('leaves rule availability to the case in the new console', async () => {
+    setNewConsoleForTest(true);
+    try {
+      const view = await renderList([
+        baseRequest({ id: 'route', rule_context: { source: 'registry' } }),
+        baseRequest({
+          id: 'scoped',
+          rule_context: { source: 'subject_scoped_rule' },
+        }),
+        baseRequest({ id: 'ordinary' }),
+      ]);
+      const root = view.shadowRoot!;
+      expect(root.textContent).not.to.include('Create the rule in Tools');
+      expect(root.textContent).not.to.include('Edit the existing agent');
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
+      for (const id of ['route', 'scoped', 'ordinary']) {
+        const link = root.querySelector(
+          `.approval-tool a[href="/console/approvals/${id}"]`
+        );
+        expect(link?.textContent?.trim()).to.equal('View rule options');
+      }
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('starts rule drafts from the Classic list with unchecked arguments', async () => {
+    const element = await renderList([
+      baseRequest({ id: 'example-call', tool_args: { project: 'example' } }),
+    ]);
+    const link = element.shadowRoot!.querySelector(
+      'a[href*="from_approval=example-call"]'
+    );
+    expect(link?.getAttribute('href')).to.equal(
+      '/console/rule-editor?from_approval=example-call&select_arguments=none'
+    );
+  });
+
+  it('explains unavailable rule drafts in the list without prompting on questions', async () => {
+    const view = await renderList([
+      baseRequest({
+        id: 'hidden',
+        tool_args: { nested: ['value [REDACTED:email]'] },
+      }),
+      baseRequest({ id: 'question', is_question: true, tool_args: {} }),
+    ]);
+    const row = (id: string) =>
+      view.shadowRoot!.querySelector(`[data-request-id="${id}"]`)!;
+    expect(row('hidden').textContent).to.include(
+      'Call arguments were redacted'
+    );
+    expect(row('question').textContent).not.to.include('rule');
+    expect(view.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+  });
 
   it('refreshes missed requests without a socket event and stops on disconnect', async () => {
     const clock = sinon.useFakeTimers({
@@ -332,7 +486,7 @@ describe('ApprovalsView', () => {
     expect(labels).to.deep.equal([
       'Native approvals off',
       'Time-boxed bypass',
-      'Policy rule',
+      'Rule',
       'AI decision',
       'Person',
       'Decision source unknown',
@@ -611,6 +765,10 @@ describe('ApprovalsView', () => {
         .undefined;
 
       const dialog = document.querySelector('confirm-dialog') as HTMLElement;
+      // One denial can be one vote of several, and the list cannot tell.
+      expect(dialog.shadowRoot!.textContent).to.contain(
+        'unless this request needs several approvals'
+      );
       (
         dialog.shadowRoot?.querySelector(
           '[data-testid="confirm-dialog-confirm"]'
@@ -1306,7 +1464,7 @@ describe('ApprovalsView', () => {
       // The separators are their own spans, spaced by the flex gap, so the
       // text node reading is the facts joined by the middle dot.
       expect((strip.textContent || '').replace(/\s+/g, ' ').trim()).to.equal(
-        '3 requests·1 waiting·1 approved·1 denied·0 timed out·1 of 2 decisions by a person approved·avg response 2m'
+        '3 requests·1 waiting in this view·1 approved·1 denied·0 not answered·1 of 2 decisions by a person approved·avg response 2m'
       );
     });
 
@@ -1918,6 +2076,9 @@ describe('ApprovalsView', () => {
       await element.updateComplete;
 
       expect((element as any).selectedIds).to.deep.equal(['ar-1']);
+      expect(
+        element.shadowRoot!.querySelector('.results-count')?.textContent
+      ).to.contain('1 waiting in this view');
     });
 
     it('extends the selection with shift and X and clears it with Escape', async () => {
@@ -1969,6 +2130,13 @@ describe('ApprovalsView', () => {
         href: item.getAttribute('data-href'),
       }));
 
+      expect(
+        element
+          .shadowRoot!.querySelector(
+            'sl-button[href="/console/inbox/approval-routes"]'
+          )
+          ?.textContent?.trim()
+      ).to.equal('Approval routes');
       // Both tools items used to open /console/tools and land on whichever
       // tab was open last, so one of them always looked broken.
       expect(
@@ -2155,6 +2323,67 @@ describe('ApprovalsView', () => {
       await waitUntil(() => statsCalls() === before + 1, 'stats re-read');
     });
 
+    for (const filter of [
+      'all',
+      'pending',
+      'approved',
+      'declined',
+      'expired',
+      'cancelled',
+    ]) {
+      it(`keeps the classic ${filter} status and query`, async () => {
+        history.replaceState(null, '', '?status=' + filter + '&q=a%26b');
+        stubServer(1);
+        const element = await mountView();
+        expect((element as any).statusFilter).to.equal(filter);
+        expect(listCalls().at(-1)!.get('status')).to.equal(
+          filter === 'all' ? null : filter
+        );
+        expect(listCalls().at(-1)!.get('q')).to.equal('a&b');
+      });
+    }
+
+    for (const path of ['/console/approvals', '/console/inbox/approvals']) {
+      it(`opens Decided at ${path} and follows query changes and Back`, async () => {
+        const address =
+          path + '?status=%20DeCiDeD%20&tool=example_tool&q=a%26b#history';
+        history.replaceState(null, '', address);
+        stubServer(60);
+        const element = await mountView();
+        const root = element.shadowRoot!;
+        const status = () =>
+          root
+            .querySelector('sl-select[label="Status"]')
+            ?.getAttribute('value');
+        expect(status()).to.equal('decided');
+        expect(listCalls().at(-1)!.get('status')).to.equal('decided');
+        expect(listCalls().at(-1)!.get('tool_name')).to.equal('example_tool');
+        expect(listCalls().at(-1)!.get('q')).to.equal('a&b');
+        expect(root.querySelector('.approval-item.pending')).to.be.null;
+        expect(root.querySelector('.approval-item.approved')).to.exist;
+        expect(location.hash).to.equal('#history');
+        history.replaceState(null, '', path + '?status=denied');
+        window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+        await element.updateComplete;
+        expect(status()).to.equal('declined');
+        history.replaceState(null, '', address);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        await element.updateComplete;
+        expect(status()).to.equal('decided');
+      });
+    }
+
+    it('keeps Decided when switching a direct approvals bookmark to classic', async () => {
+      history.replaceState(null, '', '/console/approvals?state=decided&q=test');
+      stubServer(60);
+      const element = await mountView();
+      expect(listCalls().at(-1)!.get('status')).to.equal('decided');
+      (element as any).handleStatusFilterChange({
+        target: { value: 'pending' },
+      });
+      expect(location.search).to.equal('?q=test');
+    });
+
     it('reads ?status=denied as the Denied filter instead of failing', async () => {
       window.history.replaceState(null, '', '?status=denied');
       stubServer(60);
@@ -2163,6 +2392,21 @@ describe('ApprovalsView', () => {
       expect(listCalls().at(-1)!.get('status')).to.equal('declined');
       expect((element as any).error).to.not.be.ok;
     });
+
+    for (const query of ['status=decided', 'state=decided', 'tab=decided']) {
+      it('shows history for a Decided bookmark with ' + query, async () => {
+        window.history.replaceState(null, '', '?' + query + '&q=notes#history');
+        stubServer(60);
+        const element = await mountView();
+        expect((element as any).statusFilter).to.equal('decided');
+        expect(listCalls().at(-1)!.get('status')).to.equal('decided');
+        expect(location.hash).to.equal('#history');
+        (element as any).handleStatusFilterChange({
+          target: { value: 'pending' },
+        });
+        expect(location.search + location.hash).to.equal('?q=notes#history');
+      });
+    }
 
     it('falls back to Pending for a status it does not know', async () => {
       window.history.replaceState(null, '', '?status=bogus');

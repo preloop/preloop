@@ -833,7 +833,7 @@ export class DeliveryReportPolicySettings extends LitElement {
         receive the full report, members receive a short update, and viewers
         receive no email. Report roles follow account roles unless overridden.
       </p>
-      ${this.canManageRecipients ? nothing : html`<p class="meta">People who can manage policies can change recipients.</p>`}
+      ${this.canManageRecipients ? nothing : html`<p class="meta">People who can manage rules can change recipients.</p>`}
       ${this.recipientError ? html`<p class="error" role="alert">${this.recipientError}</p>` : nothing}
       ${
         !draft

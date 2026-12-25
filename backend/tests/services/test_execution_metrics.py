@@ -1,11 +1,15 @@
 """Tests for execution metrics service."""
 
-import pytest
-from unittest.mock import MagicMock
-from uuid import uuid4
 from datetime import datetime, timezone
+from unittest.mock import MagicMock
+from uuid import UUID, uuid4
 
+import pytest
+from sqlalchemy.orm import Session
+
+from preloop.models import models
 from preloop.models.crud import (
+    crud_ai_model,
     crud_api_usage,
     crud_flow,
     crud_flow_execution,
@@ -41,59 +45,44 @@ def mock_execution():
     return exec_model
 
 
+def _execution_for_flow(db: Session, flow: models.Flow) -> models.FlowExecution:
+    """Persist a completed execution without recorded usage."""
+    return crud_flow_execution.create(
+        db,
+        FlowExecutionCreate.model_validate({"flow_id": flow.id, "status": "SUCCEEDED"}),
+    )
+
+
 class TestGetExecutionMetrics:
     """Test get_execution_metrics."""
 
-    def test_execution_not_found_raises(self, mock_db):
-        """When execution does not exist, raise ValueError."""
-        mock_db.query.return_value.filter.return_value.first.return_value = None
+    def test_execution_not_found_raises(self, db_session: Session) -> None:
+        """A missing execution must fail before calculating any metrics."""
+        execution_id = str(uuid4())
+        with pytest.raises(ValueError, match=f"Execution {execution_id} not found"):
+            ExecutionMetricsService(db_session).get_execution_metrics(execution_id)
 
-        service = ExecutionMetricsService(mock_db)
-
-        with pytest.raises(ValueError, match="not found"):
-            service.get_execution_metrics(str(uuid4()))
-
-    def test_returns_metrics_structure(self, mock_db, mock_execution):
-        """Returns dict with expected keys."""
-        mock_execution.mcp_usage_logs = []
-        mock_execution.execution_logs = []
-        mock_execution.log_entries = []
-
-        mock_flow = MagicMock()
-        mock_flow.id = mock_execution.flow_id
-        mock_flow.account_id = uuid4()
-        mock_flow.ai_model_id = None
-
-        mock_account = MagicMock()
-        mock_account.id = mock_flow.account_id
-        mock_account.users = [MagicMock(id=uuid4())]
-
-        mock_db.query.return_value.filter.return_value.first.side_effect = [
-            mock_execution,
-            None,
-            mock_flow,
-        ]
-        mock_db.query.return_value.filter.return_value.one.return_value = MagicMock(
-            api_requests=0,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
-            estimated_cost=0.0,
-            priced_requests=0,
+    def test_returns_metrics_structure(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
+        """An existing execution with no usage keeps the empty metrics contract."""
+        flow = _metrics_flow(db_session, test_user, "Empty metrics")
+        execution = _execution_for_flow(db_session, flow)
+        result = ExecutionMetricsService(db_session).get_execution_metrics(
+            str(execution.id)
         )
 
-        service = ExecutionMetricsService(mock_db)
-        result = service.get_execution_metrics(str(mock_execution.id))
-
-        assert "tool_calls" in result
-        assert "api_requests" in result
-        assert "token_usage" in result
-        assert "estimated_cost" in result
-        assert "has_pricing" in result
         assert result["tool_calls"] == 0
         assert result["api_requests"] == 0
+        assert result["token_usage"] == {
+            "total_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+        }
         assert result["estimated_cost"] == 0.0
         assert result["has_pricing"] is False
+        assert result["unpriced_tokens"] == 0
+        assert result["unpriced_requests"] == 0
 
 
 class TestCountToolCalls:
@@ -269,10 +258,36 @@ class TestCountApiRequests:
         assert count == 42
 
 
+def _priced_execution(
+    db: Session,
+    user: models.User,
+    *,
+    meta_data: dict[str, dict[str, float]],
+    model_parameters: dict[str, dict[str, float]] | None = None,
+) -> models.FlowExecution:
+    """Bind the execution to an account model with explicit synthetic rates."""
+    model = crud_ai_model.create_with_account(
+        db,
+        account_id=str(user.account_id),
+        obj_in={
+            "name": "Example",
+            "model_identifier": "example-model",
+            "provider_name": "example",
+            "meta_data": meta_data,
+            "model_parameters": model_parameters,
+        },
+        commit=False,
+    )
+    flow = _metrics_flow(db, user, "Priced metrics", ai_model_id=model.id)
+    return _execution_for_flow(db, flow)
+
+
 class TestCalculateCost:
     """Test _calculate_cost."""
 
-    def test_zero_tokens_returns_zero(self, mock_db, mock_execution):
+    def test_zero_tokens_returns_zero(
+        self, mock_db: MagicMock, mock_execution: MagicMock
+    ) -> None:
         """Zero tokens -> (0.0, False)."""
         service = ExecutionMetricsService(mock_db)
         cost, has_pricing = service._calculate_cost(mock_execution, {"total_tokens": 0})
@@ -280,115 +295,82 @@ class TestCalculateCost:
         assert cost == 0.0
         assert has_pricing is False
 
-    def test_no_flow_returns_zero(self, mock_db, mock_execution):
-        """No flow -> (0.0, False)."""
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-
-        service = ExecutionMetricsService(mock_db)
-        cost, has_pricing = service._calculate_cost(
-            mock_execution, {"total_tokens": 1000}
-        )
+    def test_no_flow_returns_zero(self, db_session: Session) -> None:
+        """A missing flow provides no price."""
+        execution = models.FlowExecution(id=uuid4(), flow_id=uuid4())
+        service = ExecutionMetricsService(db_session)
+        cost, has_pricing = service._calculate_cost(execution, {"total_tokens": 1000})
 
         assert cost == 0.0
         assert has_pricing is False
 
-    def test_no_ai_model_returns_zero(self, mock_db, mock_execution):
-        """Flow has no ai_model_id -> (0.0, False)."""
-        mock_flow = MagicMock()
-        mock_flow.id = mock_execution.flow_id
-        mock_flow.ai_model_id = None
-
-        mock_db.query.return_value.filter.return_value.first.side_effect = [
-            mock_flow,
-        ]
-
-        service = ExecutionMetricsService(mock_db)
-        cost, has_pricing = service._calculate_cost(
-            mock_execution, {"total_tokens": 1000}
-        )
+    def test_no_ai_model_returns_zero(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
+        """The internal zero for an unpriced flow is not a public price."""
+        flow = _metrics_flow(db_session, test_user, "No model")
+        assert flow.ai_model_id is None
+        execution = _execution_for_flow(db_session, flow)
+        service = ExecutionMetricsService(db_session)
+        usage = {"total_tokens": 1000}
+        cost, has_pricing = service._calculate_cost(execution, usage)
 
         assert cost == 0.0
         assert has_pricing is False
+        assert service.estimate_token_cost(execution, usage) is None
 
-    def test_with_input_output_pricing(self, mock_db, mock_execution):
+    def test_with_input_output_pricing(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
         """Calculate cost from input/output price per 1k."""
-        mock_flow = MagicMock()
-        mock_flow.id = mock_execution.flow_id
-        mock_flow.ai_model_id = uuid4()
-
-        mock_ai_model = MagicMock()
-        mock_ai_model.meta_data = {
-            "pricing": {
-                "input_price_per_1k": 0.01,
-                "output_price_per_1k": 0.03,
-            }
-        }
-        mock_ai_model.model_parameters = None
-
-        mock_db.query.return_value.filter.return_value.first.side_effect = [
-            mock_flow,
-            mock_ai_model,
-        ]
-
-        service = ExecutionMetricsService(mock_db)
+        execution = _priced_execution(
+            db_session,
+            test_user,
+            meta_data={
+                "pricing": {
+                    "input_price_per_1k": 0.01,
+                    "output_price_per_1k": 0.03,
+                }
+            },
+        )
+        service = ExecutionMetricsService(db_session)
         token_usage = {
             "total_tokens": 2000,
             "input_tokens": 1500,
             "output_tokens": 500,
         }
-        cost, has_pricing = service._calculate_cost(mock_execution, token_usage)
+        cost, has_pricing = service._calculate_cost(execution, token_usage)
 
         assert has_pricing is True
         # 1.5 * 0.01 + 0.5 * 0.03 = 0.015 + 0.015 = 0.03
         assert abs(cost - 0.03) < 0.0001
 
-    def test_with_price_per_1k_fallback(self, mock_db, mock_execution):
+    def test_with_price_per_1k_fallback(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
         """Use price_per_1k when input/output not available."""
-        mock_flow = MagicMock()
-        mock_flow.id = mock_execution.flow_id
-        mock_flow.ai_model_id = uuid4()
-
-        mock_ai_model = MagicMock()
-        mock_ai_model.meta_data = {
-            "pricing": {
-                "price_per_1k": 0.02,
-            }
-        }
-        mock_ai_model.model_parameters = None
-
-        mock_db.query.return_value.filter.return_value.first.side_effect = [
-            mock_flow,
-            mock_ai_model,
-        ]
-
-        service = ExecutionMetricsService(mock_db)
+        execution = _priced_execution(
+            db_session, test_user, meta_data={"pricing": {"price_per_1k": 0.02}}
+        )
+        service = ExecutionMetricsService(db_session)
         token_usage = {"total_tokens": 1000, "input_tokens": 0, "output_tokens": 0}
-        cost, has_pricing = service._calculate_cost(mock_execution, token_usage)
+        cost, has_pricing = service._calculate_cost(execution, token_usage)
 
         assert has_pricing is True
         assert abs(cost - 0.02) < 0.0001
 
-    def test_pricing_from_model_parameters(self, mock_db, mock_execution):
+    def test_pricing_from_model_parameters(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
         """Pricing can come from model_parameters when meta_data has none."""
-        mock_flow = MagicMock()
-        mock_flow.id = mock_execution.flow_id
-        mock_flow.ai_model_id = uuid4()
-
-        mock_ai_model = MagicMock()
-        mock_ai_model.meta_data = {}
-        mock_ai_model.model_parameters = {
-            "pricing": {"price_per_1k": 0.01},
-        }
-
-        mock_db.query.return_value.filter.return_value.first.side_effect = [
-            mock_flow,
-            mock_ai_model,
-        ]
-
-        service = ExecutionMetricsService(mock_db)
-        cost, has_pricing = service._calculate_cost(
-            mock_execution, {"total_tokens": 1000}
+        execution = _priced_execution(
+            db_session,
+            test_user,
+            meta_data={},
+            model_parameters={"pricing": {"price_per_1k": 0.01}},
         )
+        service = ExecutionMetricsService(db_session)
+        cost, has_pricing = service._calculate_cost(execution, {"total_tokens": 1000})
 
         assert has_pricing is True
         assert abs(cost - 0.01) < 0.0001
@@ -534,11 +516,19 @@ def _runtime_tool_call(db_session, test_user, execution, *, tool_name):
     db_session.flush()
 
 
-def _metrics_flow(db_session, test_user, name):
+def _metrics_flow(
+    db_session: Session,
+    test_user: models.User,
+    name: str,
+    *,
+    ai_model_id: UUID | None = None,
+) -> models.Flow:
+    """Create an ordinary flow in the reader's account."""
     return crud_flow.create(
         db=db_session,
         flow_in=FlowCreate(
             name=name,
+            ai_model_id=ai_model_id,
             prompt_template="Test",
             trigger_event_source="github",
             trigger_event_types=["test"],

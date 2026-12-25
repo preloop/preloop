@@ -172,9 +172,16 @@ def test_list_statement_does_not_group_the_account_usage(
         for sql in statements
     ), statements
     if ready:
-        # The only usage read is a primary-key lookup of each listed agent's
+        # Beside the index-only search for costs that no total may add, the
+        # only usage read is a primary-key lookup of each listed agent's
         # newest row (is it one of Preloop's own calls?), bounded by the page.
-        usage_reads = [sql for sql in statements if "FROM api_usage" in sql]
+        untrusted = [sql for sql in statements if "untrusted_price_moments" in sql]
+        assert len(untrusted) == 1, statements
+        usage_reads = [
+            sql
+            for sql in statements
+            if "FROM api_usage" in sql and sql not in untrusted
+        ]
         assert all(
             sql.startswith("SELECT api_usage.id AS api_usage_id FROM api_usage")
             and "WHERE api_usage.id IN" in sql
@@ -252,7 +259,54 @@ def test_principal_usage_is_read_per_principal(
     assert idle["total_requests"] == 0
     assert idle["latest_model_alias"] is None
 
-    usage_reads = [sql for sql in statements if "FROM api_usage" in sql]
+    usage_reads = [
+        sql
+        for sql in statements
+        if "FROM api_usage" in sql and "untrusted_price_moments" not in sql
+    ]
     assert len(usage_reads) == 1
     assert "LATERAL" in usage_reads[0]
     assert "row_number" not in usage_reads[0]
+
+
+def test_mcp_activity_ranks_agent_without_changing_latest_model(
+    db_session: Session, test_user: Any
+) -> None:
+    """Rank by the newest request while preserving model-only metering."""
+    account_id = str(test_user.account_id)
+    agent = _agent(
+        db_session,
+        test_user,
+        0,
+        seen_minutes_ago=90,
+        requests=1,
+        request_minutes_ago=60,
+    )
+    _agent(db_session, test_user, 1, seen_minutes_ago=5)
+    since = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    for succeeded in (True, False):
+        crud_managed_agent.record_mcp_call(
+            db_session,
+            account_id=account_id,
+            agent_id=str(agent.id),
+            api_key_id=None,
+            succeeded=succeeded,
+            elapsed_ms=1,
+        )
+    db_session.flush()
+    page = crud_managed_agent.list_for_account(
+        db_session, account_id=account_id, status="all", limit=1
+    )
+    first = page["items"][0]
+    assert first["id"] == str(agent.id)
+    assert first["total_requests"] == 3
+    assert first["successful_requests"] == 2
+    assert first["failed_requests"] == 1
+    assert first["latest_model_alias"] == "model-a"
+    assert first["estimated_cost"] == pytest.approx(0.001)
+    recent = crud_managed_agent.get_usage_aggregate_for_account(
+        db_session, account_id=account_id, agent_id=str(agent.id), start_date=since
+    )
+    assert recent and recent["total_requests"] == 2
+    assert recent["successful_requests"] == recent["failed_requests"] == 1
+    assert recent["estimated_cost"] == 0

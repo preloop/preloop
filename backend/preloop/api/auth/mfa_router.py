@@ -11,6 +11,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.jwt import (
     decode_token,
     get_current_active_user,
@@ -121,12 +122,30 @@ class ConfirmedEnrollment(TokenPair, RecoveryCodes):
 def person_session(
     request: Request, user: models.User = Depends(get_current_active_user)
 ) -> models.User:
-    """Reject API keys, runner/delegation tokens and CLI-bound token upgrades."""
+    """Reject API keys, runner/delegation tokens and CLI-bound token upgrades.
+
+    The caller is authenticated: a missing, expired or invalid token has
+    already been answered with 401 by ``get_current_active_user``. A valid
+    token of the wrong kind is refused with 403 and a code, so a client can
+    say what this session cannot do instead of treating it as signed out.
+
+    Raises:
+        HTTPException: 403 ``console_session_required`` for a token that
+            carries a session id or scopes.
+    """
     request_authentication_context(request, user)
     bearer = request.headers.get("authorization", "").partition(" ")[2]
     token = decode_token(bearer)
     if token.sid is not None or token.scopes:
-        raise HTTPException(401, "Console session required")
+        raise HTTPException(
+            403,
+            {
+                "code": "console_session_required",
+                "message": (
+                    "Sign in to the console in a browser to manage your second factor."
+                ),
+            },
+        )
     return user
 
 
@@ -278,6 +297,8 @@ def verify(
         db, user=user, method=claims["amr"][0], succeeded=True, source_ip=source_ip
     )
     response.headers["Cache-Control"] = "no-store"
+    if not callback:
+        mark_auth_success(request, user.id, context)
     return {**mfa.token_pair(user, context), "cli_redirect_uri": callback}
 
 

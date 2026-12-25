@@ -11,6 +11,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event, inspect
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -18,6 +20,7 @@ from preloop.api.auth.ci import get_current_actor
 from preloop.api.endpoints import ci_identities, event_webhooks
 from preloop.api.middleware import ci_auth
 from preloop.models import crud, models
+from preloop.models.crud import settings_lists
 from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.ci_subscription import (
     _binding,
@@ -170,6 +173,101 @@ def test_human_creates_dispatch_sink_without_exposing_token(
     )
     assert len(audit) == 1 and TOKEN not in json.dumps(audit[0].details)
     assert str(endpoint.ci_principal_id) == own["identity"]["id"]
+
+
+def test_settings_reads_never_select_endpoint_credentials(
+    db_session: Session, ci_resources: tuple[Any, ...], client: TestClient
+) -> None:
+    """Check cold list, count and detail reads, including SQL during serialization."""
+    own, created = dispatch_subscription(client, ci_resources)
+    endpoint = CRUDBase(models.WebhookEndpoint).get(db_session, id=created["id"])
+    assert endpoint is not None and endpoint.dispatch_token_encrypted
+    sensitive = (
+        TOKEN,
+        own["token"],
+        created["secret"],
+        endpoint.secret_encrypted,
+        endpoint.dispatch_token_encrypted,
+    )
+    db_session.expunge(endpoint)
+    path = "/api/v1/event-webhooks/endpoints"
+    dispatch = f"{BASE}/{own['identity']['id']}/github-dispatch-subscriptions"
+    selects: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        """Observe the selected columns without capturing parameter values."""
+        sql = statement.lower()
+        if sql.lstrip().startswith("select") and "webhook_endpoint" in sql:
+            selects.append(sql)
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        for url in (
+            path,
+            f"{path}?limit=1&q=github",
+            f"{path}?count_only=true&q=github",
+            f"{path}/{created['id']}",
+            dispatch,
+        ):
+            selects.clear()
+            response = client.get(url)
+            assert response.status_code == 200
+            assert selects
+            assert all(
+                "secret_encrypted" not in sql and "dispatch_token_encrypted" not in sql
+                for sql in selects
+            ), url
+            assert all(value not in response.text for value in sensitive)
+            body = response.json()
+            if "count_only" in url:
+                assert body == {"matched": 1, "total": 1}
+                continue
+            row = body[0] if isinstance(body, list) else body
+            assert row["id"] == created["id"]
+            assert row["restricted_ci"] is True
+            assert row["dispatch_credential_configured"] is True
+            assert row["secret_hint"] == created["secret_hint"]
+            assert {
+                "secret",
+                "secret_encrypted",
+                "dispatch_token_encrypted",
+                "ci_subscription_binding",
+            }.isdisjoint(row)
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+
+
+@pytest.mark.parametrize("dispatch", [False, True])
+def test_settings_projection_forbids_lazy_credential_loads(
+    db_session: Session,
+    ci_resources: tuple[Any, ...],
+    client: TestClient,
+    dispatch: bool,
+) -> None:
+    """A future accidental credential access must fail without issuing a query."""
+    if dispatch:
+        _, created = dispatch_subscription(client, ci_resources)
+    else:
+        own = identity(client, ci_resources)
+        response = client.post(
+            f"{BASE}/{own['identity']['id']}/subscriptions",
+            json={"key_id": own["key_id"], "url": "https://hooks.example.com/ci"},
+        )
+        assert response.status_code == 201
+        created = response.json()
+    account_id = ci_resources[0].account_id
+    rows = settings_lists.webhook_endpoints(
+        db_session, account_id, search="", cursor=None, limit=1, count_only=False
+    )
+    assert isinstance(rows, list) and len(rows) == 1
+    row = rows[0]
+    assert str(row.id) == created["id"]
+    assert event_webhooks._to_read(row).dispatch_credential_configured is dispatch
+    for column in ("secret_encrypted", "dispatch_token_encrypted"):
+        assert column in inspect(row).unloaded
+        with pytest.raises(InvalidRequestError, match="raiseload"):
+            getattr(row, column)
 
 
 @pytest.mark.parametrize(

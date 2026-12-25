@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import hmac
-
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Dict, List, Optional
-
+from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -21,14 +19,15 @@ from preloop.models.crud import (
     crud_user,
     provider_seat_quota,
     provider_subscription,
+    seat_directory,
     subscription_login_merge,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.subscription_quota import (
     ProviderSeatRead,
     ProviderSubscriptionRead,
-    SubscriptionIdentity,
     SubscriptionAgent,
+    SubscriptionIdentity,
     SubscriptionListResponse,
     SubscriptionLoginIdentity,
     SubscriptionMergePlan,
@@ -194,11 +193,66 @@ def list_subscriptions(
     Returns:
         The stored logins, their subscription and seat membership, and provider coverage.
     """
-    entries = provider_subscription.list_for_account(db, account.id)
+    return _project(account, db)
+
+
+@router.get("/seats/count")
+@require_permission("view_cost")
+def count_seats(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    q: str = Query("", max_length=200),
+) -> dict[str, int]:
+    """Count seats, including enrolled devices without a gateway login."""
+    return seat_directory.count(db, account.id, q, _PROVIDER_LABELS)
+
+
+@router.get("/seats")
+@require_permission("view_cost")
+def page_seats(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    q: str = Query("", max_length=200),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=50),
+    cursor: UUID | None = None,
+) -> SubscriptionListResponse:
+    """Load quota and login details for only the requested seats."""
+    ids, devices = seat_directory.page(
+        db,
+        account.id,
+        q,
+        _PROVIDER_LABELS,
+        offset=offset,
+        limit=limit,
+        cursor=cursor,
+    )
+    return _project(account, db, seat_ids=ids, org_seats=devices)
+
+
+def _project(
+    account: models.Account,
+    db: Session,
+    *,
+    seat_ids: list[UUID] | None = None,
+    org_seats: list[dict[str, Any]] | None = None,
+) -> SubscriptionListResponse:
+    """Share the existing permission-scoped projection with the legacy list."""
+    entries = (
+        provider_subscription.list_for_account(db, account.id, seat_ids=seat_ids)
+        if seat_ids is not None
+        else provider_subscription.list_for_account(db, account.id)
+    )
     user_ids = {
         agent["owner_user_id"] for entry in entries for agent in entry["agents"]
     }
-    windows = provider_seat_quota.list_for_account(db, account.id)
+    windows = (
+        provider_seat_quota.list_for_account(db, account.id, seat_ids=seat_ids)
+        if seat_ids is not None
+        else provider_seat_quota.list_for_account(db, account.id)
+    )
     user_ids.update(
         UUID(user_id)
         for entry in entries
@@ -206,7 +260,8 @@ def list_subscriptions(
     )
     user_ids.update(entry["subscription"].owner_user_id for entry in entries)
     user_ids.update(entry["seat"].assigned_user_id for entry in entries)
-    org_seats = claude_org_seat.enrolled_seats(db, account.id)
+    if org_seats is None:
+        org_seats = claude_org_seat.enrolled_seats(db, account.id)
     user_ids.update(seat["member_user_id"] for seat in org_seats)
     user_ids.discard(None)
     users = {

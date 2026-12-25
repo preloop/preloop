@@ -4,6 +4,7 @@ import { customElement } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 
+import { isNewConsole } from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
 
 /** Read storage without throwing where it is blocked (private windows). */
@@ -34,7 +35,10 @@ export function notFoundAction(
   signedIn: boolean
 ): { href: string; label: string } {
   if (isConsolePath(pathname)) {
-    return { href: '/console', label: 'Back to Overview' };
+    return {
+      href: '/console',
+      label: isNewConsole() ? 'Go Home' : 'Back to Overview',
+    };
   }
   if (signedIn) return { href: '/console', label: 'Go to the console' };
   return { href: '/', label: 'Go to the home page' };
@@ -79,6 +83,18 @@ export class NotFoundView extends LitElement {
     }
   `;
 
+  /** The new frame's page header, as on every other console page. */
+  private renderInFrame(cta: { href: string; label: string }) {
+    // Loaded here so the public 404 does not carry the console header.
+    void import('../../components/view-header');
+    return html`
+      <view-header headerText="Page not found">
+        <p slot="description">This link may be out of date.</p>
+      </view-header>
+      <sl-button variant="primary" href=${cta.href}>${cta.label}</sl-button>
+    `;
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
     // Inside the console every page titles the tab through its view-header,
@@ -95,6 +111,9 @@ export class NotFoundView extends LitElement {
       window.location.pathname,
       Boolean(safeGetItem('accessToken'))
     );
+    if (isConsolePath(window.location.pathname) && isNewConsole()) {
+      return this.renderInFrame(cta);
+    }
     return html`
       <div class="wrapper">
         <sl-icon name="compass"></sl-icon>

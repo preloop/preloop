@@ -64,6 +64,7 @@ MAX_NAME_CHARS = 120
 #: "this was saved against an older filter schema" instead of quietly
 #: dropping what it no longer understands.
 FILTER_SCHEMA_VERSION = 1
+VIEW_SCHEMA_VERSION = 2
 
 
 class SessionSavedSearch(Base):

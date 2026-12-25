@@ -434,7 +434,7 @@ describe('activity-feed', () => {
       expect(event?.text).to.equal('Tool rule created');
     });
 
-    it('names the policy and spells out the action of a policy change', () => {
+    it('names the policy file and describes a rollback', () => {
       const event = feedEventFromAuditGroup(
         auditGroup(
           'configuration_change',
@@ -450,7 +450,7 @@ describe('activity-feed', () => {
           'success'
         )
       );
-      expect(event?.text).to.equal('Policy rolled back · v3');
+      expect(event?.text).to.equal('Policy file rolled back · v3');
       expect(event?.entity).to.equal('v3');
     });
 
@@ -847,6 +847,37 @@ describe('activity-feed', () => {
       expect(listItems(el)[0]).to.equal('earlier');
       window.fetch = original;
       localStorage.removeItem('accessToken');
+    });
+
+    it('paints during a slow host lookup and respects an empty answer', async () => {
+      localStorage.setItem('accessToken', 'test-token');
+      const { restore, urls } = stubFetch([
+        [auditGroup('api_key_created', { id: 'slow' }, 'success')],
+      ]);
+      try {
+        const el = document.createElement('activity-feed') as ActivityFeed;
+        el.usersFromHost = true;
+        document.body.append(el);
+        try {
+          await waitUntil(
+            () => rowText(el).length === 1,
+            'the audit row paints while the host lookup is pending',
+            { timeout: 5000 }
+          );
+          expect(urls.filter((url) => url.includes('/api/v1/users'))).to.be
+            .empty;
+          el.users = [];
+          await el.updateComplete;
+          expect(rowText(el)).to.have.length(1);
+          expect(urls.filter((url) => url.includes('/api/v1/users'))).to.be
+            .empty;
+        } finally {
+          el.remove();
+        }
+      } finally {
+        restore();
+        localStorage.removeItem('accessToken');
+      }
     });
 
     it('uses the people list the host already fetched', async () => {

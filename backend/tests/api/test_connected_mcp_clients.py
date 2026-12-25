@@ -97,8 +97,25 @@ def test_revoke_scopes_other_members_and_accounts(
         str(test_user.id),
         str(member.id),
     }
+    inventory = "/api/v1/agents/connections"
+    counts = client.get(inventory + "?count=true&kind=app").json()
+    assert counts["matched"] == 2
+    first = client.get(inventory + "?kind=app&limit=1").json()
+    second = client.get(
+        inventory, params={"kind": "app", "cursor": first["nextCursor"]}
+    ).json()
+    assert second["nextCursor"] is None
+    assert {row["user_id"] for row in first["items"] + second["items"]} == {
+        str(test_user.id),
+        str(member.id),
+    }
+    assert client.get(inventory + "?cursor=bad").status_code == 400
     assert client.delete(f"{route}/{test_viewer_user.id}/records").status_code == 404
     assert client.delete(f"{route}/{member.id}/records").status_code == 204
+    assert (
+        client.get(inventory + "?count=true&kind=app&state=active").json()["matched"]
+        == 1
+    )
     assert crud_oauth_mcp_access_token.get_by_token(
         db_session, token=str(member.id)
     ).is_revoked

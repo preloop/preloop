@@ -72,7 +72,7 @@ async def _enforce_test_push_rate_limit(user_id: str) -> None:
 
 
 @router.get("/me", response_model=NotificationPreferencesResponse)
-async def get_my_notification_preferences(
+def get_my_notification_preferences(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> models.NotificationPreferences:
@@ -310,7 +310,7 @@ async def send_test_push_notification(
 
 
 @router.get("/me/qr-code", response_model=QRCodeResponse)
-async def get_registration_qr_code(
+def get_registration_qr_code(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict:
@@ -485,7 +485,7 @@ async def register_device_via_token(
 
 
 @router.get("/register-device", response_class=HTMLResponse, include_in_schema=False)
-async def register_device_landing_page(
+def register_device_landing_page(
     request: Request, token: str, db: Session = Depends(get_db_session)
 ) -> str:
     """Landing page for device registration deep link.

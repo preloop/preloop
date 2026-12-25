@@ -1,9 +1,11 @@
 """Model-free filtering of authenticated native CI events."""
 
+import asyncio
 import hashlib
 import hmac
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -115,9 +117,10 @@ async def test_github_verifies_current_completed_attempt_and_branch(
         _request=AsyncMock(
             side_effect=[
                 run,
-                {"jobs": [job]},
+                {"total_count": 1, "jobs": [job]},
                 {"workflow_runs": [green]},
                 {
+                    "total_count": 1,
                     "jobs": [
                         {
                             **job,
@@ -126,7 +129,7 @@ async def test_github_verifies_current_completed_attempt_and_branch(
                             "run_attempt": 1,
                             "conclusion": "success",
                         }
-                    ]
+                    ],
                 },
             ]
         )
@@ -337,9 +340,10 @@ async def test_github_newer_run_must_pass_same_jobs(
         _request=AsyncMock(
             side_effect=[
                 run,
-                {"jobs": [failed_job]},
+                {"total_count": 1, "jobs": [failed_job]},
                 {"workflow_runs": [newer]},
                 {
+                    "total_count": 1,
                     "jobs": [
                         {
                             **failed_job,
@@ -348,7 +352,7 @@ async def test_github_newer_run_must_pass_same_jobs(
                             "run_attempt": 1,
                             "conclusion": job_status,
                         }
-                    ]
+                    ],
                 },
             ]
         )
@@ -448,3 +452,83 @@ async def test_gitlab_pipeline_schedule_uses_verified_membership(
         assert result is not None
         assert result["schedule_id"] == 10
         assert result["schedule_name"] == "Nightly"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["current", "rerun", "missing", "duplicate", "absent_count", "changed_count"],
+)
+async def test_large_github_attempt_pages(case: str) -> None:
+    """Check all pages within bounded concurrency and recheck current attempt."""
+    run = {
+        "id": 22,
+        "workflow_id": 5,
+        "repository": {"id": 11},
+        "head_repository": {"id": 11, "full_name": "example/project"},
+        "event": "push",
+        "run_attempt": 2,
+        "status": "completed",
+        "conclusion": "failure",
+        "path": ".github/workflows/ci.yml",
+        "head_branch": "main",
+        "run_number": 10,
+        "head_sha": "abc",
+    }
+    active = peak = reads = 0
+    pages: list[int] = []
+
+    async def request(method: str, url: str) -> dict[str, object]:
+        nonlocal active, peak, reads
+        assert method == "GET"
+        if url.endswith("/runs/22"):
+            reads += 1
+            if case == "rerun" and reads > 1:
+                return {**run, "run_attempt": 3, "status": "in_progress"}
+            return run
+        if "/workflows/" in url:
+            return {"workflow_runs": []}
+        assert "/runs/22/attempts/2/jobs?" in url
+        query = parse_qs(urlsplit(url).query)
+        size, page = int(query["per_page"][0]), int(query["page"][0])
+        assert size == 20
+        pages.append(page)
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0)
+        active -= 1
+        jobs = [
+            {
+                "run_id": 22,
+                "run_attempt": 2,
+                "id": i,
+                "conclusion": "failure" if i in (3, 169) else "success",
+            }
+            for i in range((page - 1) * size + 1, min(page * size, 169) + 1)
+        ]
+        if page == 5:
+            if case == "missing":
+                jobs.pop()
+            if case == "duplicate":
+                jobs[0]["id"] = 1
+        if case == "absent_count":
+            return {"jobs": jobs}
+        total = 170 if case == "changed_count" and page == 5 else 169
+        return {"total_count": total, "jobs": jobs}
+
+    pending = _github_failure(
+        SimpleNamespace(_request=request),
+        Delivery("github", 11, 22, 2, 169),
+        CIWebhookConfig(),
+    )
+    if case in {"missing", "duplicate", "absent_count", "changed_count"}:
+        with pytest.raises(RuntimeError):
+            await pending
+        return
+    result = await pending
+    assert 1 < peak <= 8
+    assert sorted(pages) == list(range(1, 10))
+    if case == "rerun":
+        assert result is None
+    else:
+        assert result and [j["id"] for j in result["jobs"]] == [3, 169]

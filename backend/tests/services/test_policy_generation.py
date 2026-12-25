@@ -289,7 +289,7 @@ class TestValidateOutputDefaults:
 
         assert result == VALID_POLICY_YAML.strip()
         messages = mock_litellm.completion.call_args.kwargs["messages"]
-        assert "defaults.default_approval_workflow" in messages[-1]["content"]
+        assert "defaults.default_approval_route" in messages[-1]["content"]
 
 
 @pytest.fixture(params=["_build_system_prompt", "_build_audit_system_prompt"])
@@ -307,7 +307,7 @@ class TestPromptDefaultsGuidance:
         # protects=prompt documents enforced defaults; fails_when=guidance hides
         # deny or approval workflow requirement; no_claim=no model provider call.
         assert "defaults.unknown_tools" in system_prompt
-        assert "default_approval_workflow" in system_prompt
+        assert "default_approval_route" in system_prompt
         assert "backward-compatible default" in system_prompt
 
     def test_yaml_examples_pass_apply(self, system_prompt: str) -> None:
@@ -1435,3 +1435,353 @@ class TestGeneratePolicyFromAuditEndpoint:
 
         assert result.yaml == VALID_POLICY_YAML
         instance._summarise_external_logs.assert_called_once_with(logs)
+
+
+@pytest.mark.parametrize(
+    "verb",
+    "create update delete cancel archive send pay refund invite deploy set add remove".split(),
+)
+def test_write_verb_beats_read_token_and_warns_even_when_hinted_read(verb: str) -> None:
+    """Check mixed names, camel case, server prefixes and conflicting evidence."""
+    from preloop.services.tool_access_intent import classify_tool
+
+    for name in (
+        f"records_{verb}_view",
+        f"listAnd{verb.title()}Items",
+        f"API.{verb.upper()}-item",
+    ):
+        assert classify_tool(name).kind == "write"
+        annotated = classify_tool(name, {"readOnlyHint": True})
+        assert annotated.kind == "read"
+        assert annotated.warning and verb in annotated.warning
+    assert classify_tool("get_settings").warning is None
+    assert classify_tool("get_case", {"readOnlyHint": False}).kind == "write"
+    assert classify_tool("opaque", {"destructiveHint": False}).kind == "unknown"
+
+
+def test_preview_evaluates_name_predicate_and_flags_only_matching_allows() -> None:
+    """Use actual CEL matching within the rule's server scope."""
+    inventory = _inventory(
+        {
+            "support": {"delete_view": {}, "list_views": {}, "lookup": {}},
+            "other": {"update_view": {}},
+        }
+    )
+    inventory.servers["support"].tools["lookup"].annotations = {"destructiveHint": True}
+    draft = """
+version: "1.0"
+metadata: {name: demo}
+tools:
+  - name: lookup
+    source: support
+    conditions:
+      - {expression: "true", action: allow}
+sensitive_data:
+  rules:
+    - id: view-tools
+      "on": [tool.args]
+      scope: {servers: [support]}
+      condition: "tool.name.matches('.*_view$')"
+      action: deny
+"""
+    matches = PolicyGenerationService.tool_matches(draft, inventory, None, "")
+    assert {m["tool"]: m["action"] for m in matches} == {
+        "lookup": "allow",
+        "delete_view": "deny",
+        "list_views": "unmatched",
+    }
+    [warning] = [m for m in matches if m["write_warning"]]
+    assert warning["tool"] == "lookup"
+    assert "destructive" in warning["write_warning"]
+    with pytest.raises(PolicyGenerationError, match="lookup"):
+        PolicyGenerationService.tool_matches(
+            draft, inventory, None, "Please allow only read-only calls on support"
+        )
+
+
+def test_whole_document_rejects_misclassified_allow() -> None:
+    """The model cannot allow a writer by labelling it as a read."""
+    inventory = _inventory({"support": {"get_case": {}}})
+    inventory.servers["support"].tools["get_case"].annotations = {"readOnlyHint": False}
+    draft = """
+version: "1.0"
+metadata: {name: demo}
+tools:
+  - name: get_case
+    source: support
+    conditions:
+      - {expression: "true", action: allow}
+"""
+    with pytest.raises(PolicyGenerationError, match="get_case"):
+        PolicyGenerationService.tool_matches(
+            draft, inventory, None, "Allow read-only tools"
+        )
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow reads but not writes",
+        "Write rules to allow reads",
+        "Write the policies to allow reads",
+        "Allow reads without writes",
+        "Allow reads but never allow writes",
+        "No writes, allow reads",
+        "Allow everything except writes",
+        "Writes should never be allowed",
+    ],
+)
+def test_read_requests_reject_write_grants(prompt: str) -> None:
+    """Negation and an imperative to write rules must not authorize writes."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert intent_problem(prompt, "allow", "write")
+    assert intent_problem(prompt, "allow", "unknown")
+    assert not intent_problem(prompt, "allow", "read")
+
+
+@pytest.mark.parametrize("action", ["deny", "require_approval"])
+def test_mixed_request_keeps_stricter_write_decisions(action: str) -> None:
+    """A read grant can coexist with a narrower protection on another tool."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    prompt = "Allow reads and require approval for refunds"
+    assert not intent_problem(prompt, action, "write")
+    assert not intent_problem(prompt, action, "unknown")
+    assert intent_problem(prompt, "allow", "write")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "list_and_purge",
+        "getAndRefresh",
+        "get_and_frobnicate",
+        "lookup_then_frobnicate",
+        "frobnicate_saved_search",
+        "sync",
+        "readAndOverwrite",
+        "list_and_rotate",
+    ],
+)
+def test_compound_operations_do_not_infer_read_access(name: str) -> None:
+    """Unknown second operations need review even with a known read token."""
+    from preloop.services.tool_access_intent import classify_tool
+
+    access = classify_tool(name)
+    if "frobnicate" in name:
+        assert access.kind == "unknown"
+    else:
+        assert access.kind == "write"
+        assert access.warning
+
+
+@pytest.mark.parametrize("include", [False, True])
+def test_inventory_draft_honors_context_option(include: bool) -> None:
+    """Standalone class drafts must not inherit unrelated tools or workflows."""
+    from preloop.services.policy_generation import PromptPlan
+
+    current = PolicyDocument.model_validate(yaml.safe_load(VALID_POLICY_YAML))
+    plan = PromptPlan(
+        model=MagicMock(),
+        prompt="Allow reads and require approval for writes",
+        system_prompt="",
+        user_message="",
+        current=current,
+        inventory=_inventory({"records": {"list_cases": {}, "create_case": {}}}),
+        include_current_config=include,
+    )
+    service = PolicyGenerationService(MagicMock(), "example")
+    result = service.finish_prompt(plan, service.run_prompt(plan))
+    draft = yaml.safe_load(result["yaml"])
+    assert ("bash" in {t["name"] for t in draft["tools"]}) is include
+    assert bool(draft.get("approval_routes")) is include
+    assert result["unchanged_elsewhere"] is include
+    assert {m["tool"]: m["action"] for m in result["tool_matches"]} == {
+        "list_cases": "allow",
+        "create_case": "require_approval",
+    }
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow writes with approval",
+        "Allow reads and writes with approval",
+        "Allow writes only after approval",
+        "Allow writes with human confirmation",
+        "Allow writes if approved",
+        "Allow writes, but require approval first",
+        "Allow reads and writes but ask before writes",
+        "Allow read access and write access subject to manual review",
+        "Allow reads and writes, writes need approval",
+        "Only allow writes once I approve them",
+        "Allow writes only with sign-off",
+        "Allow writes only when confirmed",
+        "Allow writes but never without approval",
+        "Allow writes after asking me",
+    ],
+)
+def test_qualified_grant_cannot_bypass_approval(prompt: str) -> None:
+    """Approval-qualified grants must not become plain allow rules."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert intent_problem(prompt, "allow", "write")
+    assert not intent_problem(prompt, "require_approval", "write")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow reads as well as writes",
+        "Allow read access and write access",
+        "Allow reads and also writes",
+        "Allow reads plus writes",
+        "Permit both read and write operations",
+        "Allow reads and writes without approval",
+        "Allow writes and require approval for reads",
+        "Allow writes without asking for confirmation",
+    ],
+)
+def test_explicit_write_grants(prompt: str) -> None:
+    """Positive grants can use coordinated subjects and optional access nouns."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert not intent_problem(prompt, "allow", "write")
+    assert intent_problem(prompt, "allow", "unknown")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow writes to permission sets",
+        "Allow writes for review moderation",
+        "Allow writes to consent forms",
+        "Allow writes to authorization records",
+        "Allow writes to the approval route",
+        "Allow writes to permission mappings",
+        "Allow writes without needing approval",
+        "Allow writes without prior approval",
+        "Allow writes without any approval",
+        "Allow writes without requiring any further human confirmation",
+        "Allow writes without extra manual review",
+        "Allow writes without pre-approval",
+    ],
+)
+def test_review_nouns_and_waivers_are_not_requirements(prompt: str) -> None:
+    """Distinguish a target or waived review from a required check."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert not intent_problem(prompt, "allow", "write")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow writes to permission sets after approval",
+        "Allow writes to consent forms with prior confirmation",
+        "Allow writes subject to approval from a manager",
+        "Allow writes but wait for review first",
+        "Allow writes for review by a human",
+        "Allow writes on approval only",
+        "Allow writes without extra review but only after approval",
+        "Allow writes, never without prior approval",
+        "Allow writes but not without any approval",
+        "Allow writes only with the account owner's permission",
+        "Allow writes only if the manager approves",
+    ],
+)
+def test_approval_requirement_survives_other_nouns_and_waivers(prompt: str) -> None:
+    """A target or waiver cannot mask another explicit approval constraint."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert intent_problem(prompt, "allow", "write")
+
+
+def test_single_tool_keeps_risk_for_a_revised_allow() -> None:
+    """The one-tool editor can change a generated decision after review."""
+    from preloop.services.policy_generation import PromptPlan
+
+    inventory = _inventory({"support": {"delete_view": {}}})
+    inventory.servers["support"].tools["delete_view"].annotations = {
+        "readOnlyHint": True
+    }
+    plan = PromptPlan(
+        model=MagicMock(),
+        prompt="Block this operation",
+        system_prompt="",
+        user_message="",
+        inventory=inventory,
+        current=None,
+        scope_mcp_server_name="support",
+        scope_tool_name="delete_view",
+    )
+    answer = {
+        "changes": [],
+        "yaml": """
+metadata: {name: Example}
+tools:
+  - name: delete_view
+    source: support
+    conditions: [{expression: "true", action: deny}]
+""",
+    }
+    result = PolicyGenerationService(MagicMock(), "example").finish_prompt(plan, answer)
+    match = result["tool_matches"][0]
+    assert match["write_warning"] is None
+    assert "delete" in match["allow_warning"]
+
+
+@pytest.mark.parametrize("destination", ["Review", "Missing"])
+def test_scoped_workflow_stays_on_the_generated_condition(destination: str) -> None:
+    """One explicit destination must never replace or inherit another."""
+    service = PolicyGenerationService(MagicMock(), "example")
+    service._inventory = _inventory({"support": {"delete_view": {}}})
+    current = PolicyDocument.model_validate(
+        {
+            "metadata": {"name": "Example"},
+            "approval_workflows": [
+                {"name": "Original", "timeout_seconds": 300},
+                {"name": "Review", "timeout_seconds": 300},
+            ],
+            "tools": [
+                {
+                    "name": "delete_view",
+                    "source": "support",
+                    "approval_workflow": "Original",
+                }
+            ],
+        }
+    )
+    answer = yaml.safe_dump(
+        {
+            "rules": [
+                {
+                    "tool": "delete_view",
+                    "action": "require_approval",
+                    "expression": "true",
+                    "approval_workflow": destination,
+                }
+            ]
+        }
+    )
+    with (
+        patch.object(service, "_resolve_model", return_value=MagicMock()),
+        patch.object(service, "_current_policy", return_value=current),
+        patch.object(service, "_complete", return_value=answer),
+    ):
+        plan = service.plan_prompt(
+            "Review each operation",
+            scope_mcp_server_name="support",
+            scope_tool_name="delete_view",
+        )
+        if destination == "Missing":
+            with pytest.raises(PolicyGenerationError, match="Unknown approval route"):
+                service.run_prompt(plan)
+            return
+        result = service.finish_prompt(plan, service.run_prompt(plan))
+    [tool] = yaml.safe_load(result["yaml"])["tools"]
+    assert tool["approval_route"] == "Original"
+    assert tool["conditions"][0]["approval_route"] == destination
+    assert result["changes"][0]["rules"][0]["approval_workflow"] == destination
+    assert "delete" in result["tool_matches"][0]["allow_warning"]

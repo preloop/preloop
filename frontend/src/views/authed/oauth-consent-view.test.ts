@@ -1,6 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import './oauth-consent-view';
+import { matchesConsentReturn } from './oauth-consent-view';
 import type { OAuthConsentView } from './oauth-consent-view';
 
 describe('OAuth login guidance', () => {
@@ -26,6 +26,24 @@ describe('OAuth login guidance', () => {
       html`<oauth-consent-view></oauth-consent-view>`
     );
   }
+  it('matches native and web returns to the reviewed callback and state', () => {
+    for (const uri of [
+      'com.example.app:/oauth/return',
+      'https://example.com/return',
+    ]) {
+      expect(matchesConsentReturn(uri, uri + '?state=reviewed', 'reviewed')).to
+        .be.true;
+      for (const other of [
+        uri + 'x?state=reviewed',
+        uri + '?state=changed',
+        uri + '?state=reviewed#fragment',
+        'org.example.app:/oauth/return?state=reviewed',
+        'https://other.example.com/return?state=reviewed',
+      ]) {
+        expect(matchesConsentReturn(uri, other, 'reviewed')).to.be.false;
+      }
+    }
+  });
   it('explains manual approval and keeps the code as the primary next step', async () => {
     const fetchStub = sinon.stub(window, 'fetch').callsFake(
       async () =>

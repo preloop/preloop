@@ -1,4 +1,9 @@
-"""Database session management."""
+"""Database session management.
+
+Disable PostgreSQL JIT at connection startup for both drivers. Compiling
+recursive visibility checks can take longer than the entire request budget,
+even on a single-row lookup. Keep each pool's existing timeouts.
+"""
 
 import asyncio
 import os
@@ -28,6 +33,7 @@ from .pool_diagnostics import (
     install_pool_hold_diagnostics,
     install_pool_saturation_metric,
 )
+from .request_pool import RequestQueuePool
 from .vector_types import check_pgvector_extension, install_pgvector_extension
 
 # Global engine instance to be reused across the application
@@ -159,12 +165,28 @@ def _permission_pool_kwargs(kind: str) -> dict[str, Any]:
 def _request_pool_kwargs(kind: str) -> dict[str, Any]:
     """Partition API capacity between general requests and hook decisions."""
     pool = _database_pool_kwargs()
-    if os.getenv("PRELOOP_SERVICE_ROLE", "all").lower() in {"api", "all"}:
+    if permission_pool_is_reserved():
         # Keep at least one steady general slot. Very small configurations
         # must account for both minima in their connection budget.
         if pool["pool_size"] > 0:
             pool["pool_size"] = max(1, pool["pool_size"] - _permission_pool_size(kind))
     return pool
+
+
+def request_pool_ceiling() -> int | None:
+    """Return how many connections general requests may hold, None if unbounded."""
+    pool = _request_pool_kwargs("SYNC")
+    if pool["pool_size"] <= 0 or pool["max_overflow"] < 0:
+        return None
+    return int(pool["pool_size"] + pool["max_overflow"])
+
+
+def permission_pool_is_reserved() -> bool:
+    """Whether this process set request capacity aside for permission checks.
+
+    Other roles would have to open extra connections to get such a pool.
+    """
+    return os.getenv("PRELOOP_SERVICE_ROLE", "all").lower() in {"api", "all"}
 
 
 def _get_permission_sync_factory() -> sessionmaker:
@@ -178,7 +200,7 @@ def _get_permission_sync_factory() -> sessionmaker:
                 **_permission_pool_kwargs("SYNC"),
                 connect_args={
                     "connect_timeout": 3,
-                    "options": "-c statement_timeout=5000",
+                    "options": "-c statement_timeout=5000 -c jit=off",
                 },
             )
             install_pool_hold_diagnostics(engine)
@@ -201,7 +223,11 @@ def _get_permission_async_factory() -> async_sessionmaker:
         engine = create_async_engine(
             _async_postgres_url(os.environ["DATABASE_URL"]),
             **pool_kwargs,
-            connect_args={"timeout": 3, "command_timeout": 5},
+            connect_args={
+                "timeout": 3,
+                "command_timeout": 5,
+                "server_settings": {"jit": "off"},
+            },
         )
         install_pool_hold_diagnostics(engine.sync_engine)
         factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -474,10 +500,11 @@ def get_engine(database_url: Optional[str] = None):
         # Configure connection pool with proper limits, recycling, and timeouts
         engine = create_engine(
             url,
+            poolclass=RequestQueuePool,
             **_request_pool_kwargs("SYNC"),
             connect_args={
                 "connect_timeout": 10,  # Timeout for establishing new connections
-                "options": "-c statement_timeout=30000",  # 30s query timeout (prevents stuck queries)
+                "options": "-c statement_timeout=30000 -c jit=off",  # 30s query timeout (prevents stuck queries)
             },
             echo=False,  # Set to True for SQL query debugging
         )
@@ -590,7 +617,7 @@ def get_health_engine(database_url: Optional[str] = None) -> Engine:
             pool_timeout=_env_int("DATABASE_HEALTH_POOL_TIMEOUT", 3),
             connect_args={
                 "connect_timeout": 3,
-                "options": "-c statement_timeout=3000",
+                "options": "-c statement_timeout=3000 -c jit=off",
             },
             echo=False,
         )
@@ -636,7 +663,7 @@ def get_auth_session_factory(database_url: Optional[str] = None) -> sessionmaker
             pool_use_lifo=True,
             connect_args={
                 "connect_timeout": 3,
-                "options": "-c statement_timeout=5000",
+                "options": "-c statement_timeout=5000 -c jit=off",
             },
             echo=False,
         )
@@ -702,6 +729,7 @@ def _create_async_engine(database_url: Optional[str], *, pooled: bool) -> AsyncE
             connect_args={
                 "timeout": 10,  # Connection timeout for asyncpg
                 "command_timeout": 30,  # Query timeout for asyncpg
+                "server_settings": {"jit": "off"},
             },
             echo=False,  # Set to True for SQL query debugging
         )

@@ -6,11 +6,20 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from preloop.route_fields import RouteFields
+
 NATIVE_TOOL_APPROVALS_ENFORCE = "enforce"
 NATIVE_TOOL_APPROVALS_OFF = "off"
+CLAUDE_CODE_PROMPTS_ASK = "ask"
+CLAUDE_CODE_PROMPTS_RULES = "rules"
+CLAUDE_CODE_PROMPTS_AUTO = "auto"
+CLAUDE_CODE_PROMPTS_TERMINAL = "terminal"
+
+#: How prompts Claude Code raises itself are answered.
+ClaudeCodePrompts = Literal["ask", "rules", "auto", "terminal"]
 
 
-class SubjectGovernanceConfig(BaseModel):
+class SubjectGovernanceConfig(RouteFields):
     allowed_models: List[str] = Field(default_factory=list)
     model_budgets: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     tool_rules: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
@@ -18,9 +27,9 @@ class SubjectGovernanceConfig(BaseModel):
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
-            "Approval workflow that governs this subject's native tool-call "
+            "Approval route that governs this subject's native tool-call "
             "approvals (agents permission-check). Falls back to the account "
-            "default workflow when unset."
+            "default route when unset."
         ),
     )
     native_tool_approvals: Optional[Literal["enforce", "off"]] = Field(
@@ -36,15 +45,50 @@ class SubjectGovernanceConfig(BaseModel):
             'off until changed. Absent/None means "enforce".'
         ),
     )
+    claude_code_prompts: Optional[ClaudeCodePrompts] = Field(
+        None,
+        description=(
+            "How prompts Claude Code raises itself are answered, when its "
+            'PermissionRequest hook is installed: "ask" asks a person in '
+            'Preloop; "rules" lets an allow rule a person wrote, or an AI review '
+            "that approves, answer them and asks a person about the rest; "
+            '"auto" approves them at once, recorded as '
+            "auto_approved_reason='claude_code_prompts_auto'; \"terminal\" "
+            "leaves them in the terminal. Deny rules and rules that require "
+            'approval apply in every mode. Flow runs treat "rules" and '
+            '"auto" as "ask". Independent of native_tool_approvals. None '
+            "inherits the account default. An update that omits the field keeps "
+            "the stored value."
+        ),
+    )
+
+
+class LimitedTool(BaseModel):
+    """One tool an agent's sets leave it, by the name it is called with."""
+
+    server_id: str | None
+    name: str
+    decision: Literal["allow", "require_approval"]
+
+
+class AgentToolLimitView(BaseModel):
+    """The sets that limit an agent and every tool they still allow."""
+
+    sets: list[str]
+    tools: list[LimitedTool]
 
 
 class SubjectGovernanceResponse(BaseModel):
     subject_type: str
     subject_id: str
     config: SubjectGovernanceConfig
+    #: Set only for an agent whose tools are limited by a tool set.
+    tool_limit: AgentToolLimitView | None = None
+    #: The agent may be limited, but its sets could not be read.
+    tool_limit_unknown: bool = False
 
 
-class AccountGovernanceDefaults(BaseModel):
+class AccountGovernanceDefaults(RouteFields):
     """Account-wide governance defaults inherited by managed agents and flows.
 
     A per-agent or per-flow subject-governance config with an explicit value
@@ -52,6 +96,8 @@ class AccountGovernanceDefaults(BaseModel):
     fallback when both are unset is "enforce" (fail safe).
     """
 
+    prefix_builtin_tools: bool = False
+    justification_mode: Literal["off", "optional", "required"] = "off"
     native_tool_approvals: Optional[Literal["enforce", "off"]] = Field(
         None,
         description=(
@@ -61,12 +107,19 @@ class AccountGovernanceDefaults(BaseModel):
             '"enforce".'
         ),
     )
+    claude_code_prompts: Optional[ClaudeCodePrompts] = Field(
+        None,
+        description=(
+            "Account default for prompts Claude Code raises itself. Agents "
+            'without their own setting inherit this; absent/None means "ask".'
+        ),
+    )
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
-            "Account default approval workflow for native tool-call "
+            "Account default approval route for native tool-call "
             "approvals. Agents and flows without their own pin inherit this; "
-            "absent falls back to the account's default workflow."
+            "absent falls back to the account's default route."
         ),
     )
 

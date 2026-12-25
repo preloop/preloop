@@ -228,7 +228,7 @@ async def test_server_applies_discovery_only_to_lean(
     )
     if available == "unavailable":
         probe.side_effect = SQLAlchemyError("fixture metadata unavailable")
-    result = {tool.name for tool in await server.list_tools()}
+    result = {tool.name for tool in await server.list_tools(run_middleware=False)}
     assert result == (
         {"get_pull_request"}
         if profile == "lean" and available is False

@@ -1,7 +1,9 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import sinon from 'sinon';
 
 import './tools-editor-component';
+import type { MCPServer } from './mcp-server-card';
 import type { ToolsEditorComponent } from './tools-editor-component';
 import type { ToolWithRules } from './tools-editor-component';
 import { resetConfirmDialogForTests } from './confirm-dialog';
@@ -27,6 +29,315 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     config_id: null,
     access_rules: [],
   };
+
+  it('requires both policy and tool management for direct writes', async () => {
+    for (const permissions of [
+      ['manage_tools'],
+      ['manage_policies'],
+      ['manage_tools', 'manage_policies'],
+    ]) {
+      const el = await fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .permissions=${permissions}
+          .mcpServers=${[server]}
+          .tools=${[tool]}
+        ></tools-editor-component>
+      `);
+      const allowed = permissions.length === 2;
+      expect(!!el.shadowRoot!.querySelector('[data-action=suggest]')).to.equal(
+        allowed
+      );
+      expect(!!el.shadowRoot!.querySelector('[data-action=add-rule]')).to.equal(
+        allowed
+      );
+    }
+  });
+
+  it('offers server actions only on a server created by the member', async () => {
+    for (const owner of ['member', 'other', null]) {
+      const el = await fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .memberId=${'member'}
+          .permissions=${['manage_own_mcp_servers']}
+          .mcpServers=${[{ ...server, owner_user_id: owner }]}
+          .tools=${[tool]}
+        ></tools-editor-component>
+      `);
+      for (const action of ['edit', 'refresh', 'delete']) {
+        expect(
+          !!el.shadowRoot!.querySelector('[data-action=' + action + ']')
+        ).to.equal(owner === 'member');
+      }
+    }
+  });
+
+  describe('inline Retry in the server directory', () => {
+    const viewer = ['view_tools', 'view_mcp_servers'];
+    const editor = [...viewer, 'edit_mcp_servers'];
+    const diagnostic = 'Sign-in not completed. Dynamic registration (DCR).';
+    const failed: MCPServer = {
+      ...server,
+      transport: 'http-streaming',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      owner_user_id: 'other',
+      auth_type: 'oauth',
+      connection_mode: 'shared',
+      connection_state: 'reconnect_required',
+      status: 'error',
+      last_error: diagnostic,
+    };
+
+    function directory(
+      permissions: string[],
+      row: MCPServer = failed
+    ): Promise<ToolsEditorComponent> {
+      return fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .serverDirectory=${true}
+          .memberId=${'member'}
+          .permissions=${permissions}
+          .mcpServers=${[row]}
+        ></tools-editor-component>
+      `);
+    }
+
+    function retry(el: ToolsEditorComponent): SlButton | null {
+      return el.shadowRoot!.querySelector<SlButton>('.card-meta > sl-button');
+    }
+
+    it('keeps the diagnostic and follows current edit permission', async () => {
+      const el = await directory(viewer);
+      const root = el.shadowRoot!;
+      const status = root.querySelector('[data-testid=server-error-state]')!;
+      expect(status.textContent?.trim()).to.equal(diagnostic);
+      expect(status.getAttribute('title')).to.equal(diagnostic);
+      expect(retry(el)).to.be.null;
+      expect(root.querySelector('[data-testid=oauth-connect]')).to.be.null;
+
+      el.permissions = editor;
+      await el.updateComplete;
+      expect(retry(el)?.textContent?.trim()).to.equal('Retry');
+      expect(retry(el)?.disabled).to.be.false;
+      expect(root.querySelector('[data-testid=oauth-connect]')).to.exist;
+
+      el.permissions = [...viewer, 'manage_mcp_servers'];
+      await el.updateComplete;
+      expect(retry(el)).to.be.null;
+      expect(root.querySelector('[data-testid=oauth-connect]')).to.be.null;
+      expect(root.querySelector('[role=status]')?.textContent?.trim()).to.equal(
+        diagnostic
+      );
+    });
+
+    it('limits own-server management to the current creator', async () => {
+      const el = await directory([...viewer, 'manage_own_mcp_servers']);
+      expect(retry(el)).to.be.null;
+      el.memberId = 'other';
+      await el.updateComplete;
+      expect(retry(el)?.textContent?.trim()).to.equal('Retry');
+      el.permissions = viewer;
+      await el.updateComplete;
+      expect(retry(el)).to.be.null;
+    });
+
+    it('excludes shared-in, read-only, disabled and scan-only failures', async () => {
+      for (const row of [
+        { ...failed, is_shared: true },
+        { ...failed, read_only: true },
+        { ...failed, status: 'disabled' },
+        { ...failed, connection_state: 'connected', last_error: 'Scan failed' },
+      ] as const) {
+        const el = await directory(editor, row);
+        expect(el.shadowRoot!.querySelector('.card-status')).to.exist;
+        expect(retry(el)).to.be.null;
+      }
+    });
+
+    it('keeps discovery failures separate from personal status', async () => {
+      const el = await directory(editor, {
+        ...failed,
+        connection_mode: 'per_member',
+        member_connection_state: 'connected',
+      });
+      el.canManageDiscovery = true;
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-testid=discovery-connect]')).to.exist;
+      expect(retry(el)).to.be.null;
+      expect(
+        root.querySelector('upstream-connections')?.shadowRoot?.textContent
+      ).to.contain('Connected');
+    });
+  });
+
+  for (const [state, label] of [
+    ['connected', 'Disconnect discovery'],
+    ['connecting', 'Cancel discovery sign-in'],
+  ]) {
+    it(`keeps the admin action ${label} separate from personal sign-in`, async () => {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: state,
+        member_connection_state: 'disconnected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .canManageDiscovery=${true}
+          .serverDirectory=${true}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      const action = root.querySelector<HTMLElement>(
+        '[data-testid=discovery-disconnect]'
+      );
+      expect(action?.textContent?.trim()).to.equal(label);
+      const disconnect = sinon.spy();
+      el.addEventListener('disconnect-oauth', disconnect);
+      action!.click();
+      expect(disconnect.firstCall.args[0].detail).to.equal(server.id);
+      expect(
+        root.querySelector('upstream-connections')?.shadowRoot?.textContent
+      ).to.contain('Not connected');
+    });
+  }
+
+  for (const mode of ['global', 'scoped']) {
+    it(`labels server health separately in ${mode} headers`, async () => {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'error',
+        connection_mode: 'per_member',
+        connection_state: 'reconnect_required',
+        member_connection_state: 'connected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .mode=${mode}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      expect(
+        root
+          .querySelector('[data-testid=server-error-state]')
+          ?.textContent?.trim()
+      ).to.equal('Server · error');
+      expect(root.querySelector('[data-testid=oauth-connection-state]')).to.be
+        .null;
+      if (mode === 'global')
+        expect(
+          root.querySelector('upstream-connections')?.shadowRoot?.textContent
+        ).to.contain('Connected');
+    });
+  }
+
+  it('labels discovery separately from the member grant in server detail', async () => {
+    localStorage.setItem('accessToken', 'synthetic-session');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json([
+        {
+          server_id: server.id,
+          auth_type: 'oauth',
+          name: server.name,
+          state: 'disconnected',
+          can_administer: false,
+        },
+      ])
+    );
+    try {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+        member_connection_state: 'disconnected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .detailView=${true}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      const panel = root.querySelector('upstream-connections')!.shadowRoot!;
+      await waitUntil(() => !!panel.querySelector('sl-button'));
+      expect(panel.textContent).to.contain('Not connected');
+      expect(panel.textContent).to.contain('Sign in');
+      expect(root.textContent).to.contain('Discovery · Connected');
+      expect(root.querySelector('[data-testid=oauth-disconnect]')).to.be.null;
+    } finally {
+      fetch.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
+  it('requires account management as well as edit and scan permissions for discovery', async () => {
+    const row = {
+      ...server,
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'disconnected',
+    };
+    const el = await fixture<ToolsEditorComponent>(
+      html`<tools-editor-component
+        .permissions=${['edit_mcp_servers', 'manage_mcp_servers']}
+        .detailView=${true}
+        .mcpServers=${[row]}
+        .tools=${[tool]}
+      ></tools-editor-component>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelector('upstream-connections')).to.exist;
+    expect(root.textContent).not.to.contain('Sign in for discovery');
+    expect(root.textContent).not.to.contain('Edit connection');
+    expect(root.querySelector('[data-action=refresh], [data-action=edit]')).to
+      .be.null;
+    el.canManageDiscovery = true;
+    el.permissions = ['manage_account'];
+    await el.updateComplete;
+    expect(root.textContent).not.to.contain('Sign in for discovery');
+    el.permissions = [
+      'manage_account',
+      'edit_mcp_servers',
+      'manage_mcp_servers',
+    ];
+    await el.updateComplete;
+    expect(root.textContent).to.contain('Sign in for discovery');
+    expect(root.textContent).to.contain('Edit connection');
+  });
+
+  it('keeps the admin and discovery states out of scoped tool badges', async () => {
+    const row = {
+      ...server,
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'connected',
+    };
+    const el = await fixture<ToolsEditorComponent>(
+      html`<tools-editor-component
+        mode="scoped"
+        .mcpServers=${[row]}
+        .tools=${[tool]}
+      ></tools-editor-component>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-testid=oauth-connection-state]'))
+      .to.be.null;
+    expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
+  });
 
   it('shows shared server tools with read-only configuration controls', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
@@ -267,6 +578,29 @@ function groupTitles(editor: ToolsEditorComponent): string[] {
     (node) => (node.textContent || '').trim()
   );
 }
+
+describe('Built-in server settings', () => {
+  for (const mode of ['global', 'scoped']) {
+    it(
+      'offers server editing only in the global built-in group in ' + mode,
+      async () => {
+        const el = await fixture<ToolsEditorComponent>(
+          html` <tools-editor-component
+            .mode=${mode}
+            .permissions=${['manage_policies', 'view_policies']}
+            .tools=${[makeTool({ name: 'search' })]}
+          >
+          </tools-editor-component>`
+        );
+        expect(
+          !!el.shadowRoot!.querySelector(
+            '.section-header builtin-server-settings'
+          )
+        ).to.equal(mode === 'global');
+      }
+    );
+  }
+});
 
 describe('ToolsEditorComponent – tool name collisions (#1135)', () => {
   it('shows the server warnings and a Shadowed badge on the tool row', async () => {
@@ -827,6 +1161,33 @@ describe('ToolsEditorComponent – organisation', () => {
     expect(groupFor(el, 'Built-in').textContent).to.contain('Built in');
   });
 
+  it("counts only what the agent's tool set allows", async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        mode="scoped"
+        .tools=${tools}
+        .mcpServers=${[own]}
+        .openSections=${['own']}
+        .toolLimit=${{
+          sets: ['Lookup only'],
+          tools: [{ server_id: 'own', name: 'zeta', decision: 'allow' }],
+        }}
+      ></tools-editor-component>
+    `);
+    const count = (title: string) =>
+      groupFor(el, title)
+        .querySelector('[data-testid="group-count"]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(count('payments')).to.contain('1 of 4 allowed by Lookup only');
+    expect(count('Built-in')).to.contain('0 of ');
+    const notes = Array.from(
+      groupFor(el, 'payments').querySelectorAll('tool-list-item')
+    ).map((row: any) => [row.tool.name, row.matchNote]);
+    expect(notes).to.deep.include(['zeta', '']);
+    expect(notes).to.deep.include(['beta', 'refused: outside Lookup only']);
+  });
+
   it('counts only available enabled tools, as "N of M enabled"', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component
@@ -1095,5 +1456,28 @@ describe('ToolsEditorComponent – organisation', () => {
         resetConfirmDialogForTests();
       }
     });
+  });
+});
+
+describe('ToolsEditorComponent in a side column', () => {
+  it('wraps server headers by its own width, not only the viewport', async () => {
+    const column = await fixture<HTMLDivElement>(html`
+      <div style="width: 320px">
+        <tools-editor-component
+          mode="scoped"
+          .mcpServers=${[{ id: 'docs', name: 'Shared documents', tool_prefix: 'documents' }]}
+          .tools=${[{ name: 'list', source: 'mcp', source_id: 'docs', is_enabled: true }]}
+        ></tools-editor-component>
+      </div>
+    `);
+    const root = column.querySelector('tools-editor-component')!.shadowRoot!;
+    const header = root.querySelector('.section-header')!;
+    const toggle = root.querySelector('.section-toggle')!;
+    await waitUntil(() => getComputedStyle(header).flexWrap === 'wrap');
+    expect(getComputedStyle(toggle).flexWrap).to.equal('wrap');
+    expect(toggle.scrollWidth).to.be.at.most(toggle.clientWidth);
+    column.style.width = '700px';
+    await waitUntil(() => getComputedStyle(header).flexWrap === 'nowrap');
+    expect(getComputedStyle(toggle).flexWrap).to.equal('nowrap');
   });
 });

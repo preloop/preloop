@@ -1,7 +1,10 @@
 """CRUD operations for ToolConfiguration model."""
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
+from uuid import UUID
 
+from sqlalchemy import Row, Text, cast, func, literal_column
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.future import select
@@ -335,6 +338,61 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             .all()
         )
 
+    def get_version(self, db: Session, *, account_id: str) -> Optional[str]:
+        """Return an opaque version of the account's configuration rows.
+
+        It changes on every write to any row, by any process or statement; see
+        ``CRUDMCPTool.get_inventory_versions``.
+
+        Args:
+            db: The database session.
+            account_id: The ID of the account.
+
+        Returns:
+            The version, or None when the account has no rows.
+        """
+        table = self.model.__tablename__
+        row = func.concat_ws(
+            ":",
+            cast(self.model.id, Text),
+            literal_column(f"{table}.xmin::text"),
+            literal_column(f"{table}.ctid::text"),
+        )
+        return db.execute(
+            select(
+                func.md5(
+                    func.string_agg(
+                        row, aggregate_order_by(literal_column("','"), self.model.id)
+                    )
+                )
+            ).where(self.model.account_id == account_id)
+        ).scalar_one()
+
+    def get_listing_rows(self, db: Session, *, account_id: str) -> Sequence[Row[Any]]:
+        """Read the columns that decide what a tool list shows.
+
+        Args:
+            db: The database session.
+            account_id: The ID of the account.
+
+        Returns:
+            One row per configuration, named like the fields of
+            ``preloop.services.mcp_catalogue.CatalogueConfig``.
+        """
+        return db.execute(
+            select(
+                self.model.id,
+                self.model.tool_name,
+                self.model.upstream_name,
+                self.model.tool_source,
+                self.model.mcp_server_id,
+                self.model.managed_agent_id,
+                self.model.is_enabled,
+                self.model.approval_workflow_id,
+                self.model.justification_mode,
+            ).where(self.model.account_id == account_id)
+        ).all()
+
     def count_by_workflow(self, db: Session, workflow_id: str) -> int:
         """Count tool configurations using a specific approval workflow.
 
@@ -357,6 +415,34 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             **(config.custom_config or {}),
             "code_inspection": "fetch",
         }
+
+    def lock_server_rule_configs(
+        self, db: Session, *, account_id: UUID, server_id: UUID
+    ) -> list[models.ToolConfiguration]:
+        """Lock global tool switches in the same order as the batch writer.
+
+        Args:
+            db: Session holding the discovery server lock.
+            account_id: Owning account.
+            server_id: Server whose enabled inventory is being checked.
+
+        Returns:
+            Current account-wide configurations, excluding agent overrides.
+        """
+        return list(
+            db.scalars(
+                select(self.model)
+                .where(
+                    self.model.account_id == account_id,
+                    self.model.mcp_server_id == server_id,
+                    self.model.tool_source == "mcp",
+                    self.model.managed_agent_id.is_(None),
+                )
+                .order_by(self.model.tool_name)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
 
     def prepare_server_rules(
         self,
@@ -405,6 +491,42 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         return {
             name: by_upstream[upstream] for name, upstream in upstream_names.items()
         }
+
+    def has_dependent_rules(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        server_id: UUID | None = None,
+        agent_id: UUID | None = None,
+    ) -> bool:
+        """Lock the parent and configurations before checking for cascading rules."""
+        if bool(server_id) == bool(agent_id):
+            raise ValueError("Choose one server or agent")
+        if server_id:
+            from preloop.models.crud import crud_mcp_server
+
+            crud_mcp_server.get(
+                db, id=server_id, account_id=str(account_id), for_update=True
+            )
+        scope = (
+            self.model.mcp_server_id == server_id
+            if server_id
+            else self.model.managed_agent_id == agent_id
+        )
+        config_ids = db.scalars(
+            select(self.model.id)
+            .where(self.model.account_id == account_id, scope)
+            .with_for_update()
+        ).all()
+        if not config_ids:
+            return False
+        protected = select(self.model.id).where(
+            self.model.id.in_(config_ids),
+            self.model.approval_workflow_id.is_not(None)
+            | self.model.access_rules.any(),
+        )
+        return bool(db.scalar(select(protected.exists())))
 
     def get_by_mcp_server(
         self, db: Session, mcp_server_id: str

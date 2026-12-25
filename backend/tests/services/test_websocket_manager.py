@@ -434,7 +434,10 @@ class TestBroadcastLoggingVolume:
 
         manager.connection_accounts = CountingAccounts({"conn-1": "acct-1"})
 
-        with patch("preloop.services.websocket_manager.logger") as mock_logger:
+        with (
+            patch("preloop.services.websocket_manager.logger") as mock_logger,
+            patch.object(wsm, "delivery_scope", return_value=MagicMock()),
+        ):
             mock_logger.isEnabledFor.return_value = False
             await manager.broadcast_json(
                 {"type": "agent_log_line"}, account_id="acct-1"
@@ -452,7 +455,10 @@ class TestBroadcastLoggingVolume:
         manager.active_connections["conn-1"] = ws
         manager.connection_accounts["conn-1"] = "acct-1"
 
-        with patch("preloop.services.websocket_manager.logger") as mock_logger:
+        with (
+            patch("preloop.services.websocket_manager.logger") as mock_logger,
+            patch.object(wsm, "delivery_scope", return_value=MagicMock()),
+        ):
             mock_logger.isEnabledFor.return_value = True
             await manager.broadcast_json(
                 {"type": "agent_log_line"}, account_id="acct-1"
@@ -596,15 +602,23 @@ class TestWebSocketManager:
 
     async def test_broadcast_json_with_complex_data(self, manager, mock_websocket):
         """Test broadcasting complex JSON data."""
-        await manager.connect(mock_websocket)
+        account, flow, execution = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        key = await manager.connect_with_account(mock_websocket, str(account))
+        manager.execution_recipients[key] = MagicMock(
+            account_id=account, delivery=AsyncMock(return_value=wsm.Delivery.FULL)
+        )
         data = {
             "type": "execution_update",
-            "execution_id": "exec_123",
+            "execution_id": str(execution),
+            "account_id": str(account),
             "status": "running",
             "logs": [{"message": "Step 1 complete"}, {"message": "Step 2 started"}],
         }
 
-        await manager.broadcast_json(data)
+        db = MagicMock()
+        db.execute.return_value.one_or_none.return_value = (account, flow)
+        with patch("preloop.services.db_executor.get_db_session", lambda: iter([db])):
+            await manager.broadcast_json(data, account_id=str(account))
 
         mock_websocket.send_text.assert_called_once()
         sent_message = mock_websocket.send_text.call_args[0][0]
@@ -822,6 +836,7 @@ class TestNatsConsumer:
         # Message without execution_id
         test_message = {"message": "No execution ID", "level": "INFO"}
         mock_msg = MagicMock()
+        mock_msg.subject = "flow-updates.example"
         mock_msg.data.decode.return_value = json.dumps(test_message)
 
         with patch(
@@ -831,8 +846,8 @@ class TestNatsConsumer:
 
             # persist should not be called (no execution_id)
             assert not mock_persist.called
-            # But broadcast should still happen
-            assert mock_ws.send_text.called
+            # A missing route must never become a global broadcast.
+            mock_ws.send_text.assert_not_awaited()
 
         # Clean up
         consumer_task.cancel()
@@ -909,7 +924,10 @@ class TestAdminAlertSupervision:
         consumer_task = asyncio.create_task(nats_consumer(manager))
         await asyncio.sleep(0.1)
         mock_msg = MagicMock()
-        mock_msg.data.decode.return_value = json.dumps({"account_id": "acct-1"})
+        mock_msg.subject = "flow-updates.example"
+        mock_msg.data.decode.return_value = json.dumps(
+            {"account_id": "acct-1", "execution_id": "example"}
+        )
 
         with patch.object(
             wsm, "_spawn_admin_alert", wraps=wsm._spawn_admin_alert
@@ -965,3 +983,88 @@ async def test_handler_cancellation_preserves_watcher_cleanup() -> None:
     await asyncio.gather(connection.task, return_exceptions=True)
     assert cleaned.is_set()
     assert not manager.revocable_connections
+
+
+class TestBroadcastAudience:
+    """Only matching local sockets justify looking up an event's associations."""
+
+    async def test_unrelated_connections_skip_routing(self) -> None:
+        manager = WebSocketManager()
+        account = str(uuid.uuid4())
+        unrelated = str(uuid.uuid4())
+        sink = AsyncMock()
+        for index in range(500):
+            key = str(index)
+            manager.active_connections[key] = MagicMock(send_text=sink.send_text)
+            manager.connection_accounts[key] = unrelated
+        event = {
+            "type": "runtime_session_updated",
+            "topic": "runtime_sessions",
+            "runtime_session_id": str(uuid.uuid4()),
+        }
+        with patch.object(wsm, "delivery_scope") as routing:
+            await manager.broadcast_json(event, account)
+            manager.connection_accounts["0"] = account
+            manager.subscribe("0", "approvals")
+            await manager.broadcast_json(event, account)
+            manager.subscribe("0", "runtime_sessions")
+            manager.session_streams["0"] = wsm.SessionStreamFilter(str(uuid.uuid4()))
+            await manager.broadcast_json(event, account)
+            routing.assert_not_awaited()
+        sink.send_text.assert_not_awaited()
+
+    async def test_scope_is_shared_but_delivery_is_personal(self) -> None:
+        manager = WebSocketManager()
+        account = uuid.uuid4()
+        event = {
+            "type": "budget_health_updated",
+            "topic": "budget_health",
+            "account_id": str(account),
+            "payload": {"estimated_cost": 3.0, "status_code": 200},
+        }
+        # The same membership can have distinct credentials and grants.
+        decisions = (wsm.Delivery.FULL, wsm.Delivery.PROJECT, wsm.Delivery.DROP)
+        copies = [AsyncMock() for _ in decisions]
+        readers = []
+        for socket, decision in zip(copies, decisions, strict=True):
+            key = await manager.connect_with_account(socket, str(account))
+            reader = MagicMock(
+                account_id=account, delivery=AsyncMock(return_value=decision)
+            )
+            manager.execution_recipients[key] = reader
+            readers.append(reader)
+        with patch.object(wsm, "delivery_scope", wraps=wsm.delivery_scope) as routing:
+            await manager.broadcast_json(event, str(account))
+            routing.assert_awaited_once()
+        for reader in readers:
+            reader.delivery.assert_awaited_once()
+            assert reader.delivery.await_args.kwargs["metered"] is True
+        assert json.loads(copies[0].send_text.await_args.args[0]) == event
+        projected = json.loads(copies[1].send_text.await_args.args[0])
+        assert projected["payload"] == {}
+        copies[2].send_text.assert_not_awaited()
+
+    async def test_subscription_changes_cannot_expand_a_frozen_audience(self) -> None:
+        manager = WebSocketManager()
+        account = str(uuid.uuid4())
+        event = {"type": "runtime_session_updated", "topic": "runtime_sessions"}
+        leaving, joining, late = AsyncMock(), AsyncMock(), AsyncMock()
+        first = await manager.connect_with_account(leaving, account)
+        second = await manager.connect_with_account(joining, account)
+        for key in (first, second):
+            manager.subscribe(key, "approvals")
+        manager.subscribe(first, "runtime_sessions")
+
+        async def change_subscriptions(*args: object) -> MagicMock:
+            manager.unsubscribe(first, "runtime_sessions")
+            manager.subscribe(second, "runtime_sessions")
+            await manager.connect_with_account(late, account)
+            return MagicMock(execution_id=None, account_notice=False)
+
+        with patch.object(
+            wsm, "delivery_scope", side_effect=change_subscriptions
+        ) as routing:
+            await manager.broadcast_json(event, account)
+            routing.assert_awaited_once()
+        for socket in (leaving, joining, late):
+            socket.send_text.assert_not_awaited()

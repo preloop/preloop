@@ -18,7 +18,7 @@ WINDOW = timedelta(minutes=15)
 
 @pytest.mark.parametrize("configured", ["", "-1", "0", "61", "bad"])
 def test_settle_default(configured: str) -> None:
-    assert gate.settle_window(configured) == WINDOW
+    assert gate.settle_window(configured) == timedelta(minutes=15)
 
 
 def test_newer_sha_resets_the_window() -> None:

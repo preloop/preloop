@@ -1,3 +1,4 @@
+import { tabPoll } from './tab-poll';
 import { getKillSwitchStatus, onApiCachesInvalidated } from '../api';
 import type { KillSwitchStatus } from '../types';
 
@@ -56,14 +57,18 @@ function notify(): void {
  * `failed` to the listeners.
  */
 export function refreshKillSwitch(
-  options: { force?: boolean } = {}
+  options: { force?: boolean; poll?: boolean } = {}
 ): Promise<KillSwitchStatus | null> {
   if (inflight) return inflight;
   if (!options.force && status && Date.now() - readAt < FRESH_MS) {
     return Promise.resolve(status);
   }
   const started = epoch;
-  const request: Promise<KillSwitchStatus | null> = getKillSwitchStatus()
+  const request: Promise<KillSwitchStatus | null> = (
+    options.poll
+      ? tabPoll('kill-switch', () => getKillSwitchStatus(true))
+      : getKillSwitchStatus()
+  )
     .then((next) => {
       if (started !== epoch) return status;
       status = next;
@@ -142,7 +147,7 @@ export function subscribeKillSwitch(listener: KillSwitchListener): () => void {
         return;
       }
       heldSkips = 0;
-      void refreshKillSwitch({ force: true });
+      void refreshKillSwitch({ force: true, poll: true });
     }, KILL_SWITCH_POLL_MS);
   }
   void refreshKillSwitch();

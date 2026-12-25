@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,14 @@ func (c *Client) CIAdminRequest(method, suffix string, payload interface{}, resu
 	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusBadRequest {
+			var body struct {
+				Detail string `json:"detail"`
+			}
+			if json.Unmarshal([]byte(apiErr.Body), &body) == nil && body.Detail == "Shared CI requires matching checkout and trigger projects. Check trigger_selected in the shared flow." {
+				return fmt.Errorf("shared CI requires matching checkout and trigger projects (HTTP 400). Check trigger_selected in preloop ci shared-flow")
+			}
+		}
 		if strings.HasPrefix(suffix, "/shared-flows/") && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed) {
 			return fmt.Errorf("shared CI flow unavailable: check the flow ID and upgrade the server if it does not support shared flows (HTTP %d)", apiErr.StatusCode)
 		}

@@ -3,6 +3,11 @@ import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { render } from 'lit';
 
+import { setConsoleSession } from '../../console-session';
+import {
+  endTestSession,
+  startTestSession,
+} from '../../test-helpers/console-session';
 import './audit-view';
 import type { AuditView } from './audit-view';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -13,6 +18,201 @@ describe('AuditView', () => {
   let wsSubscribeStub: sinon.SinonStub;
   let wsConnectStub: sinon.SinonStub;
   let wsCallback: ((message: any) => void) | null = null;
+
+  it('names the upstream member, service or missing assignment in the row and details', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    view._userMap.set('reader', { username: 'Reader' });
+    for (const [identity, label] of [
+      [{ mode: 'member', user_id: 'reader' }, 'Reader'],
+      [{ source: 'member', owner_id: 'reader' }, 'Member · Reader'],
+      [
+        {
+          source: 'assigned_member',
+          owner_id: 'reader',
+          assignment_id: 'assignment',
+        },
+        'Assigned member · Reader · assignment assignme',
+      ],
+      [{ source: 'agent_owned', owner_id: 'worker' }, 'Agent · worker'],
+      [{ source: 'key_owned', owner_id: 'worker' }, 'API key · worker'],
+      [
+        { source: 'agent_owned', owner_id: 'worker', credential_kind: 'key' },
+        'Agent · worker · Dedicated API key',
+      ],
+      [
+        { source: 'key_owned', owner_id: 'worker', credential_kind: 'key' },
+        'API key · worker · Dedicated API key',
+      ],
+      [{ source: 'shared', owner_id: 'reports' }, 'Shared · reports'],
+      [
+        { source: 'none', state: 'consent_required' },
+        'None · consent required',
+      ],
+      [{ mode: 'service', connection_id: '123456789' }, 'Service 12345678'],
+      [
+        { mode: 'per_member', state: 'assignment_required' },
+        'None · assignment required',
+      ],
+    ] as const) {
+      const details = { tool_name: 'lookup', upstream_identity: identity };
+      render(
+        view._renderGroup({
+          outcome: 'executed',
+          primary_event: {
+            id: 'e',
+            action: 'tool_call',
+            timestamp: new Date().toISOString(),
+            details,
+          },
+          sub_events: [],
+        }),
+        container
+      );
+      expect(container.textContent).to.contain('Upstream · ' + label);
+      render(view._renderEventDetails(details), container);
+      expect(container.textContent).to.contain('Upstream identity');
+      expect(container.textContent).to.contain(label);
+    }
+  });
+
+  it('claims no timeout for a prompt Claude Code also asked in its terminal', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    const rule = { asked_locally_on_expiry: true };
+    for (const [local, label] of [
+      [rule, 'Not answered in Preloop'],
+      [
+        {
+          ...rule,
+          local_run: { at: '2026-12-01T10:00:00Z', status: 'failed' },
+        },
+        'Allowed in the terminal',
+      ],
+      [{}, 'Expired'],
+    ] as const) {
+      render(
+        view.eventBadge({
+          status: 'expired',
+          decision: 'expired',
+          details: {},
+          approval: { rule: local },
+        }),
+        container
+      );
+      expect(container.textContent!.trim()).to.equal(label);
+    }
+    // Classic groups the same records.
+    const event = (id: string, action: string, details: object) => ({
+      id,
+      action,
+      status: 'expired',
+      resource_id: 'Bash',
+      timestamp: '2026-12-01T10:00:00Z',
+      details,
+    });
+    for (const [asked_locally, words] of [
+      [true, 'Not answered in Preloop'],
+      [undefined, 'Timed out'],
+    ] as const) {
+      render(
+        view._renderGroup({
+          outcome: 'expired',
+          primary_event: event('e', 'tool_call', { asked_locally }),
+          sub_events: [event('s', 'approval_expired', { asked_locally })],
+        }),
+        container
+      );
+      expect(
+        container.textContent!.includes('Not answered in Preloop')
+      ).to.equal(!!asked_locally);
+      expect(container.textContent).to.include(words);
+    }
+  });
+
+  it('names the recorded step or choice on all six rollout Audit rows', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    for (const [action, resource_type, resource_id, title] of [
+      [
+        'plan_step_handed_off',
+        'console_plan_step',
+        'agents',
+        'Plan step handed off · Onboard agents',
+      ],
+      [
+        'plan_step_handed_back',
+        'console_plan_step',
+        'controls',
+        'Plan step handed back · Controls',
+      ],
+      [
+        'plan_step_skipped',
+        'console_plan_step',
+        'review',
+        'Plan step skipped · First flow, code review',
+      ],
+      [
+        'plan_step_restored',
+        'console_plan_step',
+        'reports',
+        'Plan step restored · Reports',
+      ],
+      [
+        'console_outcome_chosen',
+        'console_outcome',
+        'team',
+        'Console outcome chosen · Roll out to a team',
+      ],
+      [
+        'console_outcome_removed',
+        'console_outcome',
+        'review',
+        'Console outcome removed · Review every pull request',
+      ],
+      ['plan_step_restored', 'console_plan_step', null, 'Plan step restored'],
+    ]) {
+      render(
+        view._renderGroup({
+          outcome: 'success',
+          primary_event: {
+            id: 'event-1',
+            action,
+            resource_type,
+            resource_id,
+            timestamp: '2026-12-01T10:00:00Z',
+            details: {},
+          },
+          sub_events: [],
+        }),
+        container
+      );
+      expect(container.querySelector('.primary-label')!.textContent).to.equal(
+        title
+      );
+    }
+  });
+
+  it('shows the statement list before the query', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    render(
+      view._renderEventDetails({
+        tool_args: { query: 'UPDATE t SET x = 1' },
+        sql_inspection: {
+          complete: true,
+          statements: [{ kind: 'UPDATE', relations: ['t'] }],
+        },
+      }),
+      container
+    );
+    const text = container.textContent || '';
+    expect(text).to.contain('Statements');
+    expect(container.querySelector('code')?.textContent).to.equal('UPDATE t');
+    expect(text.indexOf('Statements')).to.be.lessThan(
+      text.indexOf('Arguments')
+    );
+  });
 
   it('shows visible inspected requests above the stored arguments', () => {
     const view = document.createElement('audit-view') as any;
@@ -26,6 +226,7 @@ describe('AuditView', () => {
     };
     render(view._renderEventDetails(details), container);
     const content = container.textContent || '';
+    expect(container.querySelector('approval-request-content')).to.exist;
     expect(content).to.contain('PUT /zones/demo');
     expect(content).to.contain('could not be fully read');
     expect(content.indexOf('Requests')).to.be.lessThan(
@@ -383,6 +584,264 @@ describe('AuditView', () => {
     localStorage.clear();
   });
 
+  describe('the new list', () => {
+    let view: AuditView;
+    const original = location.href;
+    const login = (id: string, action: string, second: number) => ({
+      id,
+      action,
+      user_id: 'u-1',
+      resource_id: 'u-1',
+      status: 'success',
+      timestamp: `2026-12-01T10:00:0${second}Z`,
+      details: null,
+      retention: {},
+    });
+
+    afterEach(() => {
+      view?.remove();
+      endTestSession();
+      history.replaceState(null, '', original);
+    });
+
+    const open = async (permissions: string[]) => {
+      setConsoleSession({
+        enabled: true,
+        cache: startTestSession(true),
+        permissions,
+      });
+      history.replaceState(null, '', '/console/audit');
+      const items = [
+        login('security', 'auth.login.succeeded', 1),
+        login('activity', 'user.login', 0),
+      ];
+      fetchStub.callsFake(async (input: RequestInfo | URL) =>
+        String(input).includes('/events/count')
+          ? Response.json({ total: 2, matched: 2 })
+          : String(input).includes('/events/')
+            ? Response.json({ items, focus_at: null, nextCursor: null })
+            : Response.json([])
+      );
+      view = document.createElement('audit-view') as AuditView;
+      document.body.append(view);
+      await view.updateComplete;
+    };
+    const asked = () =>
+      fetchStub.getCalls().map((call: any) => String(call.args[0]));
+
+    it('asks for nothing when the person may not read it', async () => {
+      await open(['view_flows']);
+      await waitUntil(() =>
+        view.shadowRoot!.querySelector('permission-denied')
+      );
+      expect(
+        asked().filter((url) => url.includes('/audit-logs'))
+      ).to.deep.equal([]);
+    });
+
+    it('shows a sign-in once and opens both records', async () => {
+      await open(['view_audit_logs']);
+      const list = () =>
+        view.shadowRoot!.querySelector('console-windowed-list') as any;
+      await waitUntil(() => list()?.rows.length);
+      expect(list().rows.map((row: any) => row.id)).to.deep.equal(['security']);
+      const row = list().present(list().rows[0]);
+      expect(row.name).to.equal('User signed in · 2 records');
+      const holder = document.createElement('div');
+      render(row.actions, holder);
+      const second = [...holder.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Show the second record'
+      )!;
+      second.click();
+      await waitUntil(() =>
+        asked().some(
+          (url) => url.includes('/events/group') && url.includes('activity')
+        )
+      );
+    });
+  });
+
+  describe('create a rule from an audit call', () => {
+    const back = '/console/audit?tool=lookup&tool=search';
+    const original = location.href;
+    const grants = ['manage_tools', 'view_audit_logs'];
+    let view: AuditView;
+
+    afterEach(() => {
+      view?.remove();
+      endTestSession();
+      history.replaceState(null, '', original);
+    });
+
+    async function expand(
+      modern: boolean,
+      permissions: string[] | null = [
+        ...grants,
+        'manage_policies',
+        'view_approvals',
+      ]
+    ): Promise<ShadowRoot> {
+      const cache = startTestSession(modern);
+      setConsoleSession({ enabled: modern, cache, permissions });
+      history.replaceState(null, '', back + (modern ? '&event=decision' : ''));
+      const call = {
+        action: 'tool_call',
+        resource_id: 'lookup',
+        status: 'success',
+        timestamp: '2026-12-01T10:00:00Z',
+        retention: {},
+      };
+      const items = [
+        {
+          ...call,
+          id: 'decision',
+          action: 'policy_allow',
+          details: { tool_args: {} },
+        },
+        { ...call, id: 'call/a+b', details: { tool_args: { limit: 1 } } },
+        { ...call, id: 'legacy', details: { arguments: {} } },
+        {
+          ...call,
+          id: 'sanitized',
+          details: { tool_args: { value: '[REDACTED]' } },
+        },
+        {
+          ...call,
+          id: 'hidden',
+          details: { tool_args: { value: 'Hidden' }, tool_args_redacted: true },
+        },
+        {
+          ...call,
+          id: 'masked',
+          details: { tool_args: { nested: ['prefix [REDACTED:email]'] } },
+        },
+        {
+          ...call,
+          id: 'held',
+          details: { tool_args: { _preloop_policy_held_args: true } },
+        },
+        {
+          ...call,
+          id: 'ref',
+          details: { tool_args: { _preloop_reference: true } },
+        },
+        { ...call, id: 'missing', details: null },
+        { ...call, id: '', details: { tool_args: {} } },
+      ];
+      fetchStub.callsFake(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.includes('/grouped?'))
+          return Response.json({
+            groups: items.map((primary_event) => ({
+              primary_event,
+              outcome: 'executed',
+              sub_events: [],
+            })),
+            total: items.length,
+          });
+        if (path.includes('/events/count'))
+          return Response.json({ total: items.length, matched: items.length });
+        if (path.includes('/events/'))
+          return Response.json({
+            items,
+            focus_at: call.timestamp,
+            nextCursor: null,
+          });
+        return Response.json([]);
+      });
+      view = document.createElement('audit-view') as AuditView;
+      document.body.append(view);
+      const root = view.shadowRoot!;
+      await waitUntil(
+        () =>
+          !!root.querySelector(
+            modern ? '#selected-event article' : '.timeline-group'
+          )
+      );
+      if (!modern) {
+        expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+        root
+          .querySelectorAll<HTMLButtonElement>('.expand-toggle')
+          .forEach((button) => button.click());
+        await view.updateComplete;
+      }
+      return root;
+    }
+
+    for (const modern of [false, true]) {
+      const frame = modern ? 'new console' : 'Classic';
+      it(`links each reusable call and explains unavailable arguments in ${frame}`, async () => {
+        const root = await expand(modern);
+        const links = [
+          ...root.querySelectorAll<HTMLAnchorElement>(
+            'a[href*="from_activity"]'
+          ),
+        ];
+        expect(
+          links.map((link) =>
+            new URL(link.href).searchParams.get('from_activity')
+          )
+        ).to.deep.equal(['call/a+b', 'legacy']);
+        for (const link of links) {
+          expect(link.textContent?.trim()).to.equal(
+            'Create a rule from this call'
+          );
+          const url = new URL(link.href);
+          expect(url.pathname).to.equal(
+            modern ? '/console/rules/edit' : '/console/rule-editor'
+          );
+          expect(url.searchParams.get('back')).to.equal(
+            location.pathname + location.search
+          );
+        }
+        expect(
+          root.textContent?.match(/Call arguments were redacted/g)
+        ).to.have.length(3);
+        expect(root.textContent).to.include('Only a reference');
+        expect(
+          root.textContent?.match(/original call arguments are unavailable/g)
+        ).to.have.length(2);
+      });
+
+      it(`explains missing policy access before opening the editor in ${frame}`, async () => {
+        const root = await expand(modern, grants);
+        expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+        expect(root.textContent).to.include('permission to manage rules');
+      });
+
+      it(`explains missing workflow access for direct writers in ${frame}`, async () => {
+        const root = await expand(modern, [...grants, 'manage_policies']);
+        expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+        expect(root.textContent).to.include('permission to view approvals');
+      });
+
+      it(`allows the editor’s proposal path in ${frame}`, async () => {
+        const root = await expand(modern, [
+          ...grants,
+          'view_policies',
+          'view_tools',
+        ]);
+        expect(root.querySelector('a[href*="from_activity"]')).to.exist;
+      });
+
+      it(`allows rule creation without RBAC in ${frame}`, async () => {
+        const root = await expand(modern, null);
+        expect(root.querySelector('a[href*="from_activity"]')).to.exist;
+      });
+
+      for (const grant of grants) {
+        // The new page shows no events at all without the audit permission.
+        if (modern && grant !== 'view_audit_logs') continue;
+        it(`hides links and reasons with only ${grant} in ${frame}`, async () => {
+          const root = await expand(modern, [grant]);
+          expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+          expect(root.textContent).not.to.include('create a rule');
+          expect(root.textContent).not.to.include('original call arguments');
+        });
+      }
+    }
+  });
+
   it('opens a linked page at its size and keeps paging in the URL', async () => {
     window.history.replaceState(null, '', '?page=2&size=50');
     const requested: string[] = [];
@@ -468,7 +927,7 @@ describe('AuditView', () => {
     expect(state?.getAttribute('kind')).to.equal('empty');
     expect(state?.getAttribute('heading')).to.equal('No audit events yet');
     expect(state?.getAttribute('message')).to.contain(
-      'Governed tool calls, approvals, and policy decisions are recorded here'
+      'Governed tool calls, approvals, and rule decisions are recorded here'
     );
     expect(content).to.not.contain('matching your filters');
 
@@ -1000,7 +1459,7 @@ describe('AuditView', () => {
     await element.updateComplete;
 
     const expanded = element.shadowRoot?.textContent || '';
-    expect(expanded).to.contain('Policy: require approval');
+    expect(expanded).to.contain('Rule: require approval');
     expect(expanded).to.contain('Default Rule');
     expect(expanded).to.contain('Approval requested for pay');
     expect(expanded).to.contain('Notified via Email');
@@ -1274,7 +1733,7 @@ describe('AuditView', () => {
       expect(group, 'the linked group renders').to.exist;
       expect(group.classList.contains('linked')).to.equal(true);
       expect((group.textContent || '').replace(/\s+/g, ' ')).to.contain(
-        'Policy: Allow'
+        'Rule: Allow'
       );
       // Nothing else is opened on the operator's behalf.
       expect((element as any)._expandedGroups.size).to.equal(1);
@@ -1647,7 +2106,7 @@ describe('AuditView', () => {
         old_value: { name: 'v2' },
       },
     });
-    expect(label).to.equal('Policy version deleted: v2');
+    expect(label).to.equal('Policy file version deleted: v2');
     element.remove();
   });
 
@@ -1783,7 +2242,7 @@ describe('AuditView', () => {
         element.shadowRoot?.querySelectorAll('.primary-label') || []
       ).map((el) => (el.textContent || '').trim());
       expect(labels).to.deep.equal([
-        'Blocked by policy: delete_repo',
+        'Blocked by rule: delete_repo',
         'Approval required: delete_repo',
       ]);
 
@@ -2275,6 +2734,35 @@ describe('AuditView', () => {
     element.remove();
   });
 
+  it('ends direct and approved call failures with one punctuation mark', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    for (const outcome of ['failed', 'upstream_error', 'declined']) {
+      for (const error of ['Try again. ', 'Try again', 'Try again!']) {
+        for (const approved of [false, true]) {
+          if (approved && outcome === 'declined') continue;
+          render(
+            view._renderStorySummary({
+              outcome,
+              primary_event: { details: { error_reason: error } },
+              sub_events: [
+                approved
+                  ? {
+                      action: 'approval_tool_executed',
+                      status: outcome,
+                      details: { error },
+                    }
+                  : { action: 'policy_allow' },
+              ],
+            }),
+            container
+          );
+          expect(container.textContent!.trim()).to.match(/Try again[.!]$/);
+        }
+      }
+    }
+  });
+
   describe('capped totals and live dedupe (#1592)', () => {
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -2444,7 +2932,7 @@ describe('AuditView', () => {
     const details = {
       tool_name: 'Bash',
       decision: 'allow',
-      rule_description: 'Tool has approval workflow configured (legacy mode)',
+      rule_description: 'Tool has approval route configured (legacy mode)',
       evaluated_decision: 'require_approval',
       not_applied_reason: 'legacy_tool_approval_not_applied_to_native_checks',
     };
@@ -2492,7 +2980,7 @@ describe('AuditView', () => {
     await element.updateComplete;
 
     expect((element as any)._getPrimaryLabel(primary)).to.equal(
-      'Allowed by policy: Bash'
+      'Allowed by rule: Bash'
     );
     expect(
       (element as any)._getSubEventLabel({
@@ -2503,7 +2991,7 @@ describe('AuditView', () => {
         details,
       })
     ).to.equal(
-      'Policy: Allow — evaluated as approval required; the tool approval workflow is not applied to native checks'
+      'Rule: Allow — evaluated as approval required; the tool approval route is not applied to native checks'
     );
     expect(
       (element as any)._getSubEventLabel({
@@ -2517,7 +3005,7 @@ describe('AuditView', () => {
         },
       })
     ).to.equal(
-      'Policy: Allow — evaluated as approval required; the rule is not for native agent tools'
+      'Rule: Allow — evaluated as approval required; the rule is not for native agent tools'
     );
     expect(
       (element as any)._getSubEventLabel({
@@ -2527,20 +3015,20 @@ describe('AuditView', () => {
         timestamp: primary.timestamp,
         details: { rule_description: 'Force-push needs a human' },
       })
-    ).to.equal('Policy: require approval — Force-push needs a human');
+    ).to.equal('Rule: require approval — Force-push needs a human');
 
     (element.shadowRoot!.querySelector('.primary-row') as HTMLElement).click();
     await element.updateComplete;
     const text = (element.shadowRoot!.textContent || '').replace(/\s+/g, ' ');
     expect(text).to.contain(
-      'Policy: Allow — evaluated as approval required; the tool approval workflow is not applied to native checks'
+      'Rule: Allow — evaluated as approval required; the tool approval route is not applied to native checks'
     );
     expect(text).to.contain(
-      'The check allowed the command (evaluated as approval required; the tool approval workflow is not applied to native checks).'
+      'The check allowed the command (evaluated as approval required; the tool approval route is not applied to native checks).'
     );
     expect(text).to.contain('Evaluated decision');
     expect(text).to.contain(
-      'The tool approval workflow is not applied to native checks'
+      'The tool approval route is not applied to native checks'
     );
     expect(text).to.not.contain('required approval');
 
@@ -2559,7 +3047,7 @@ describe('AuditView', () => {
       /\s+/g,
       ' '
     );
-    expect(standalone).to.contain('Allowed by policy: Bash');
+    expect(standalone).to.contain('Allowed by rule: Bash');
     expect(standalone).to.contain('Evaluated decision');
     expect(standalone).to.not.contain('The check allowed the command');
 

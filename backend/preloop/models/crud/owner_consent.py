@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import ColumnElement, false, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -356,6 +356,41 @@ def poll_runner_execution(
     status = row.status
     db.commit()
     return status
+
+
+def approval_scope(
+    viewer_id: UUID | None,
+) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+    """Return private and owned predicates for account-scoped approval reads.
+
+    A binding survives a renamed tool. The reserved name alone never grants
+    access, including when the original membership has been removed.
+    """
+    row, consent = models.ApprovalRequest, models.OwnerConsent
+    bound = select(consent.id).where(consent.approval_request_id == row.id)
+    private = or_(row.tool_name == "owner_consent", bound.exists())
+    if viewer_id is None:
+        return private, false()
+    owned = bound.where(
+        consent.owner_user_id == viewer_id, consent.account_id == row.account_id
+    ).exists()
+    return private, owned
+
+
+def visible_approval(viewer_id: UUID | None) -> ColumnElement[bool]:
+    """Permit ordinary oversight plus the human membership's private consents."""
+    private, owned = approval_scope(viewer_id)
+    return or_(~private, owned)
+
+
+def has_binding(db: Session, *, approval_id: UUID) -> bool:
+    """Check whether an approval is private even if its display tool changed."""
+    return (
+        db.query(models.OwnerConsent.id)
+        .filter_by(approval_request_id=approval_id)
+        .first()
+        is not None
+    )
 
 
 def belongs_to_owner(

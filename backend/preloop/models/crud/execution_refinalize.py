@@ -18,7 +18,7 @@ def authorize(db: Session, actor: Any) -> None:
         or key.managed_agent_credential is not None
     ):
         raise PermissionError("Agent and execution credentials cannot re-finalize")
-    from preloop.utils.permissions import _scoped_held_roles
+    from preloop.models.crud.permission import _scoped_held_roles
 
     account_id, user_id = actor.account_id, actor.id
     account = db.execute(

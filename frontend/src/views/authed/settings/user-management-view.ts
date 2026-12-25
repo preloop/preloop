@@ -1,10 +1,25 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import '../members-view';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
+import { consoleHref } from '../../../console-route-aliases';
+import { normalizePath } from '../../../router';
 import '../../../components/preloop-invite-dialog';
-import { renderRoles, roleStyles } from '../../../components/role-picker';
+import './invitation-management-view';
+import type { InvitationManagementView } from './invitation-management-view';
+import {
+  permissionNames,
+  renderRoles,
+  roleStyles,
+} from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
-import { EditPermissions } from '../../../controllers/edit-permissions';
+import { InvitationAccess } from '../../../controllers/invitation-access';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   getUsers,
@@ -16,7 +31,7 @@ import {
   getUserRoles,
   assignUserRole,
   removeUserRole,
-  getFeatures,
+  type FeaturesResponse,
 } from '../../../api';
 import type { User, UserCreate, UserUpdate, Role } from '../../../types';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -46,8 +61,39 @@ import { formatLocalDateTime, formatRelativeTime } from '../../../utils/date';
 
 @customElement('user-management-view')
 export class UserManagementView extends LitElement {
+  @property({ attribute: false }) location?: { pathname: string };
+
+  private get rolesLink(): boolean {
+    return ['/console/people/roles', '/console/settings/roles'].includes(
+      normalizePath(this.location?.pathname ?? '')
+    );
+  }
+
   private readonly accessibilityStatus = new ConsoleStatus(this);
-  private readonly editPermissions = new EditPermissions(this);
+  private readonly editPermissions = new InvitationAccess(
+    this,
+    'users',
+    (keepEditor) => {
+      this.users = [];
+      this.roles = [];
+      this.subaccounts = [];
+      if (!keepEditor) this.closeInvitation();
+      this.isCreateModalOpen =
+        this.isEditModalOpen =
+        this.isRoleModalOpen =
+          false;
+      this.selectedUser = null;
+      this.newUser = {};
+      this.editUser = {};
+      this.userRoles = [];
+      this.rolesReady = false;
+      this.dialogError = null;
+      this.advancedRolesEnabled = false;
+      this.isLoading = true;
+      this.error = null;
+    },
+    (features) => this.loadDirectory(features)
+  );
   @state()
   private users: User[] = [];
 
@@ -80,6 +126,7 @@ export class UserManagementView extends LitElement {
 
   @state()
   private userRoles: Role[] = [];
+  @state() private rolesReady = false;
 
   @state()
   private newUser: Partial<UserCreate> = {};
@@ -256,53 +303,162 @@ export class UserManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
-  async connectedCallback() {
+  @state() private initialEmail = '';
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, email, signal } = request;
+    if (this.combinedDirectory) {
+      await this.updateComplete;
+      if (this.isConnected && !signal.aborted)
+        await this.renderRoot
+          .querySelector('members-view')
+          ?.openConsoleForm(request);
+      return;
+    }
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.current(this.editPermissions.generation) ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.inviting = true;
+    signal.addEventListener('abort', this.closeInvitation, { once: true });
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
+  private closeInvitation = (): void => {
+    this.initialEmail = '';
+    this.inviting = false;
+  };
+
+  private get combinedDirectory(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      !this.rolesLink &&
+      isNewConsole() &&
+      params.get('classic') !== '1' &&
+      !params.has('user')
+    );
+  }
+
+  private directoryLocation = '';
+
+  connectedCallback(): void {
     super.connectedCallback();
-    try {
-      const featuresResponse = await getFeatures();
-      if (!featuresResponse.features?.['user_management']) {
-        this.featureEnabled = false;
-        this.isLoading = false;
-        return;
-      }
-      this.advancedRolesEnabled = featuresResponse.features?.['rbac'] === true;
-      if (hasCapability(featuresResponse.features, 'account_hierarchy')) {
-        // Loaded on demand, so the gated hierarchy code stays out of this
-        // chunk where the capability is off.
-        void import('../hierarchy/subaccount-access-dialog')
-          .then((module) => module.subaccountsOfCurrentAccount())
-          .then((subaccounts) => (this.subaccounts = subaccounts))
-          .catch(() => undefined);
-      }
-    } catch {
-      // If features endpoint fails, proceed optimistically
+    this.directoryLocation = '';
+    this.onAfterEnter();
+  }
+
+  /** Back and same-page actions reuse this route host. */
+  onAfterEnter(): void {
+    const next = location.pathname + location.search;
+    if (
+      this.directoryLocation === next ||
+      (this.directoryLocation && !isNewConsole())
+    )
+      return;
+    const changed = !!this.directoryLocation;
+    this.directoryLocation = next;
+    this.requestUpdate();
+    if (changed) this.editPermissions.reload();
+  }
+
+  private async loadDirectory(
+    featuresResponse?: FeaturesResponse
+  ): Promise<void> {
+    if (this.combinedDirectory) return;
+    const generation = this.editPermissions.generation;
+    this.featureEnabled =
+      !featuresResponse || !!featuresResponse.features?.user_management;
+    this.advancedRolesEnabled = featuresResponse?.features?.rbac === true;
+    if (!this.featureEnabled || !this.editPermissions.allows('view_users')) {
+      if (this.rolesLink) this.featureEnabled = false;
+      if (!this.editPermissions.loaded)
+        this.error = 'Could not verify access to users.';
+      this.isLoading = false;
+      return;
+    }
+    if (
+      featuresResponse &&
+      hasCapability(featuresResponse.features, 'account_hierarchy')
+    ) {
+      // Loaded on demand, so the gated hierarchy code stays out of this
+      // chunk where the capability is off.
+      void import('../hierarchy/subaccount-access-dialog')
+        .then((module) =>
+          this.editPermissions.current(generation)
+            ? module.subaccountsOfCurrentAccount()
+            : []
+        )
+        .then((subaccounts) => {
+          if (this.editPermissions.current(generation))
+            this.subaccounts = subaccounts;
+        })
+        .catch(() => undefined);
     }
     await Promise.all([
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
-  }
-
-  async fetchUsers() {
-    this.isLoading = true;
-    this.error = null;
-    try {
-      const response = await getUsers();
-      this.users = response.users;
-    } catch (error) {
-      this.error =
-        error instanceof Error ? error.message : 'Failed to fetch users';
-    } finally {
-      this.isLoading = false;
+    if (!this.editPermissions.current(generation)) return;
+    if (this.advancedRolesEnabled && isNewConsole()) {
+      const id = new URLSearchParams(location.search).get('roleFor');
+      const target = this.users.find((user) => user.id === id);
+      if (target) await this.openRoleModal(target);
+    }
+    // The existing disclosure follows the entire members table.
+    if (this.rolesLink && this.advancedRolesEnabled) {
+      await this.updateComplete;
+      if (!this.editPermissions.current(generation)) return;
+      this.renderRoot
+        .querySelector('details.people-options[open]')
+        ?.scrollIntoView({
+          block: 'nearest',
+        });
     }
   }
 
-  async fetchRoles() {
+  async fetchUsers(): Promise<void> {
+    const generation = this.editPermissions.generation;
+    if (
+      !this.editPermissions.allows('view_users') ||
+      !this.editPermissions.current(generation)
+    )
+      return;
+    this.isLoading =
+      !this.inviting && !this.renderRoot.querySelector('preloop-invite-dialog');
+    this.error = null;
     try {
-      const response = await getRoles();
-      this.roles = response.roles;
+      const response = await getUsers(0, 100, () =>
+        this.editPermissions.current(generation)
+      );
+      if (this.editPermissions.current(generation)) this.users = response.users;
     } catch (error) {
-      console.error('Failed to fetch roles:', error);
+      if (!this.editPermissions.current(generation)) return;
+      this.error =
+        error instanceof Error ? error.message : 'Failed to fetch users';
+    } finally {
+      if (this.editPermissions.current(generation)) this.isLoading = false;
+    }
+  }
+
+  async fetchRoles(): Promise<void> {
+    const generation = this.editPermissions.generation;
+    if (
+      !this.editPermissions.allows('view_users') ||
+      !this.editPermissions.current(generation)
+    )
+      return;
+    try {
+      const response = await getRoles(() =>
+        this.editPermissions.current(generation)
+      );
+      if (this.editPermissions.current(generation)) this.roles = response.roles;
+    } catch (error) {
+      if (this.editPermissions.current(generation))
+        console.error('Failed to fetch roles:', error);
     }
   }
 
@@ -410,12 +566,29 @@ export class UserManagementView extends LitElement {
     this.selectedUser = user;
     this.dialogError = null;
     this.isRoleModalOpen = true;
+    this.rolesReady = false;
+    this.userRoles = [];
+    const current = this.roleEditor(user);
     try {
-      this.userRoles = await getUserRoles(user.id);
-    } catch (error) {
-      console.error('Failed to fetch user roles:', error);
-      this.userRoles = [];
+      const roles = await getUserRoles(user.id, current);
+      if (!current()) return;
+      this.userRoles = roles;
+      this.rolesReady = true;
+    } catch {
+      if (current())
+        this.dialogError =
+          'Could not verify the current roles. Reopen to retry.';
     }
+  }
+
+  private roleEditor(user: User): () => boolean {
+    const generation = this.editPermissions.generation;
+    return () =>
+      this.editPermissions.current(generation) &&
+      this.editPermissions.allows('assign_roles') &&
+      this.advancedRolesEnabled &&
+      this.isRoleModalOpen &&
+      this.selectedUser === user;
   }
 
   async handleToggleRole(
@@ -423,23 +596,43 @@ export class UserManagementView extends LitElement {
     isChecked: boolean,
     box?: HTMLInputElement
   ) {
-    if (!this.editPermissions.allows('assign_roles')) return;
-    if (!this.selectedUser) return;
-
+    if (!this.selectedUser || !this.rolesReady) return;
+    const user = this.selectedUser;
+    const current = this.roleEditor(user);
+    const role = this.roles.find((r) => r.id === roleId);
+    if (!role || !current()) return;
+    this.rolesReady = false;
     try {
-      if (isChecked) {
-        await assignUserRole(this.selectedUser.id, roleId);
-      } else {
-        await removeUserRole(this.selectedUser.id, roleId);
+      const { roles } = await getRoles(current);
+      if (!current()) return;
+      const fresh = roles.find((r) => r.id === roleId);
+      if (
+        !fresh ||
+        fresh.name !== role.name ||
+        fresh.is_system_role !== role.is_system_role ||
+        JSON.stringify(permissionNames(fresh).sort()) !==
+          JSON.stringify(permissionNames(role).sort())
+      ) {
+        this.roles = roles;
+        throw new Error('Role changed. Review access before trying again.');
       }
-      // Refresh user roles
-      this.userRoles = await getUserRoles(this.selectedUser.id);
+      if (isChecked) await assignUserRole(user.id, roleId, current);
+      else await removeUserRole(user.id, roleId, current);
+      if (!current()) return;
+      const saved = await getUserRoles(user.id, current);
+      if (!current()) return;
+      this.userRoles = saved;
+      if (saved.some((r) => r.id === roleId) !== isChecked)
+        throw new Error('Could not verify the saved roles.');
       this.dialogError = null;
     } catch (error) {
+      if (!current()) return;
       this.dialogError =
         error instanceof Error ? error.message : 'Failed to update role';
       // The change was refused: show the role as it still is on the server.
       if (box) box.checked = !isChecked;
+    } finally {
+      if (current()) this.rolesReady = true;
     }
   }
 
@@ -541,7 +734,9 @@ export class UserManagementView extends LitElement {
     const teams = UserManagementView.teamNames(user);
     const canManage = this.editPermissions.allows('manage_users');
     const canAssign =
-      !this.advancedRolesEnabled || this.editPermissions.allows('assign_roles');
+      this.editPermissions.loaded &&
+      (!this.advancedRolesEnabled ||
+        this.editPermissions.allows('assign_roles'));
     return html`
       <tr
         data-user-id=${user.id}
@@ -700,6 +895,35 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
+    // The new console folds members and invitations into one People list.
+    if (this.combinedDirectory)
+      return keyed(this.directoryLocation, html`<members-view></members-view>`);
+    const canInvite =
+      this.featureEnabled &&
+      this.editPermissions.allows('view_users') &&
+      this.editPermissions.allows('invite_users');
+    return html`
+      ${this.renderDirectory(canInvite)}
+      ${
+        canInvite || this.editPermissions.keepEditor
+          ? html`<preloop-invite-dialog
+              resume="users"
+              .initialEmail=${this.initialEmail}
+              ?open=${this.inviting}
+              @close=${this.closeInvitation}
+              @invitations-sent=${() =>
+                this.renderRoot
+                  .querySelector<InvitationManagementView>(
+                    'invitation-management-view'
+                  )
+                  ?.fetchInvitations()}
+            ></preloop-invite-dialog>`
+          : nothing
+      }
+    `;
+  }
+
+  private renderDirectory(canInvite: boolean): ReturnType<typeof html> {
     if (this.isLoading) {
       return html`
         <div class="loading">
@@ -716,24 +940,30 @@ export class UserManagementView extends LitElement {
       `;
     }
 
+    // On the Roles route a late pending page must not move the scroll target.
+    const rolesDisclosure = this.advancedRolesEnabled
+      ? html`<details class="people-options" ?open=${this.rolesLink}>
+          <summary>Roles and permissions</summary>
+          ${renderRoles(this.roles)}
+        </details>`
+      : nothing;
     return html`
       <view-header headerText="Users" width="narrow">
         <div class="user-actions" slot="main-column">
+          ${this.advancedRolesEnabled && this.editPermissions.allows('view_users') ? html`<a href=${consoleHref('/console/settings/roles')}>Roles</a>` : nothing}
           ${
-            this.editPermissions.allows('view_users') ||
-            this.editPermissions.allows('invite_users')
-              ? html`<a href="/console/settings/invitations?tab=accepted"
+            this.editPermissions.allows('view_users')
+              ? html`<a
+                  href=${consoleHref('/console/settings/invitations?tab=accepted')}
                   >Accepted invitations</a
                 >`
               : nothing
           }
-          <sl-tooltip
-            content=${this.editPermissions.allows('invite_users') ? '' : 'Requires invite_users'}
-          >
+          <sl-tooltip content=${canInvite ? '' : 'Requires invite_users'}>
             <sl-button
               variant="primary"
-              ?disabled=${!this.editPermissions.allows('invite_users')}
-              @click=${() => (this.inviting = true)}
+              ?disabled=${!canInvite}
+              @click=${() => (this.inviting = canInvite)}
             >
               <sl-icon slot="prefix" name="envelope-plus"></sl-icon>
               Invite people
@@ -779,14 +1009,15 @@ export class UserManagementView extends LitElement {
           </table>
         </div>
       </sl-card>
+      ${this.rolesLink ? rolesDisclosure : nothing}
       ${
-        this.advancedRolesEnabled
-          ? html`<details class="people-options">
-              <summary>Roles and permissions</summary>
-              ${renderRoles(this.roles)}
-            </details>`
+        this.editPermissions.allows('view_users')
+          ? html`<invitation-management-view
+              .directory=${{ users: this.users, roles: this.roles }}
+            ></invitation-management-view>`
           : nothing
       }
+      ${this.rolesLink ? nothing : rolesDisclosure}
       ${
         this.subaccounts.length > 0
           ? html`<subaccount-access-dialog></subaccount-access-dialog>`
@@ -815,12 +1046,6 @@ export class UserManagementView extends LitElement {
             </section>`
           : nothing
       }
-
-      <preloop-invite-dialog
-        ?open=${this.inviting}
-        @close=${() => (this.inviting = false)}
-      ></preloop-invite-dialog>
-
       ${
         this.editPermissions.allows('manage_users')
           ? html` <details class="people-options">
@@ -950,7 +1175,8 @@ export class UserManagementView extends LitElement {
         ${this.renderDialogError()}
         ${renderRoles(this.roles, {
           ids: this.userRoles.map((role) => role.id),
-          disabled: !this.editPermissions.allows('assign_roles'),
+          disabled:
+            !this.rolesReady || !this.editPermissions.allows('assign_roles'),
           toggle: (id, checked, box) =>
             void this.handleToggleRole(id, checked, box),
         })}

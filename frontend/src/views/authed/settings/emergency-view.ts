@@ -1,3 +1,12 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import { hasPermission } from '../../../permissions';
+import { settingsStyles, settingsBadge } from './settings-sections';
+import { DraftPreview, draftStyles } from './draft-preview';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -12,6 +21,11 @@ import {
   setKillSwitchStatus,
   subscribeKillSwitch,
 } from '../../../services/kill-switch-store';
+import {
+  resumeAreas,
+  sameStops,
+  STOPPED_AREAS,
+} from '../../../services/kill-switch-resume';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import '../../../components/view-header.ts';
 import { confirmDialog } from '../../../components/confirm-dialog';
@@ -59,9 +73,64 @@ export class EmergencyView extends LitElement {
   };
 
   private _unsubscribeHalt?: () => void;
+  private release?: () => void;
+  private readonly examples = new DraftPreview(
+    this,
+    () => {
+      const session = currentConsoleSession();
+      const status = this._haltStatus;
+      if (
+        !session?.enabled ||
+        !isNewConsole() ||
+        !this.selected.length ||
+        this._statusState !== 'known' ||
+        !status ||
+        status.account_id !== session.cache.scope.account ||
+        !hasPermission(session.permissions, 'manage_kill_switch')
+      )
+        return null;
+      return {
+        path: '/account/kill-switch/preview',
+        body: {
+          expected_account_id: session.cache.scope.account,
+          expected_user_id: session.cache.scope.effectivePerson,
+          expected_activation: Object.fromEntries(
+            status.scopes.map((row) => [row.scope, row.activated_at])
+          ),
+          scopes: this.selected,
+        },
+      };
+    },
+    () => {
+      this.selected = [];
+      this._haltError =
+        'The stop or your access changed. Check the current status.';
+      void this._refreshHaltStatus();
+    }
+  );
 
   connectedCallback() {
     super.connectedCallback();
+    void consoleSessionReady().then((session) => {
+      if (!this.isConnected) return;
+      if (session?.enabled) {
+        this.release = session.cache.onDispose(() => {
+          this._unsubscribeHalt?.();
+          this._haltStatus = null;
+          this._statusState = 'unknown';
+          this.selected = [];
+          this._haltReason = this.receipt = '';
+          this._haltError = null;
+        });
+        if (
+          this._haltStatus?.active &&
+          this._haltStatus.account_id !== session.cache.scope.account
+        ) {
+          this._applyHaltStatus(null, false);
+        }
+      }
+      this.requestUpdate();
+    });
     if (!this._haltStatus) this._statusState = 'loading';
     // The same shared read the console banner uses: one request for both.
     this._unsubscribeHalt = subscribeKillSwitch((status, failed) =>
@@ -72,6 +141,7 @@ export class EmergencyView extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this._unsubscribeHalt?.();
+    this.release?.();
     this._unsubscribeHalt = undefined;
   }
 
@@ -85,11 +155,37 @@ export class EmergencyView extends LitElement {
    * nothing read yet the state is unknown, never "not halted".
    */
   private _applyHaltStatus(status: KillSwitchStatus | null, failed: boolean) {
+    const session = currentConsoleSession();
+    if (
+      session?.enabled &&
+      status &&
+      (status.active || status.account_id) &&
+      status.account_id !== session.cache.scope.account
+    ) {
+      status = null;
+    }
     if (failed || !status) {
       if (failed) console.warn('Failed to read the kill switch status');
-      if (!this._haltStatus) this._statusState = 'unknown';
+      if (isNewConsole() || !this._haltStatus) this._statusState = 'unknown';
+      if (isNewConsole()) {
+        this.selected = [];
+        if (!status) this._haltStatus = null;
+      }
       return;
     }
+    this.selected = this.selected.filter((scope) => {
+      const previous = this._haltStatus?.scopes.find(
+        (row) => row.scope === scope
+      );
+      const current = status.scopes.find((row) => row.scope === scope);
+      return (
+        !!previous &&
+        !!current &&
+        this._haltStatus?.account_id === status.account_id &&
+        previous.operation_id === current.operation_id &&
+        previous.activated_at === current.activated_at
+      );
+    });
     this._haltStatus = status;
     this._statusState = 'known';
   }
@@ -156,7 +252,346 @@ export class EmergencyView extends LitElement {
     }
   }
 
+  @state() private selected: KillSwitchScope[] = [];
+  @state() private receipt = '';
+  private readonly areas = STOPPED_AREAS;
+
+  private get account(): string {
+    return (
+      this._haltStatus?.account_name ||
+      currentConsoleSession()?.cache.scope.account ||
+      'Current account'
+    );
+  }
+
+  /**
+   * What a resume of these areas has not compared, in words. The comparison
+   * is evidence, never a gate: after a false alarm it must be possible to
+   * resume while it is slow or down, knowing what was not looked at.
+   */
+  private unchecked(scopes: KillSwitchScope[]): string {
+    const compared =
+      this.examples.ready &&
+      scopes.length === this.selected.length &&
+      scopes.every((scope) => this.selected.includes(scope));
+    if (compared) return '';
+    const why =
+      scopes.length !== this.selected.length || this.examples.state === 'none'
+        ? 'were not compared'
+        : this.examples.state === 'failed'
+          ? 'could not be compared'
+          : 'are still being compared';
+    return `Not checked: example requests ${why}, so what new work in ${scopes
+      .map((scope) => this.areas[scope])
+      .join(', ')} will be allowed, held or blocked is not shown.`;
+  }
+
+  /** Resume through the one function the emergency banner also uses. */
+  private async resumeAreas(event: Event, all = false): Promise<void> {
+    const reviewed = this._haltStatus;
+    if (this._haltBusy || !reviewed || this._statusState !== 'known') return;
+    const scopes = all
+      ? reviewed.scopes.map((row) => row.scope)
+      : [...this.selected];
+    this._haltError = null;
+    try {
+      const error = await resumeAreas({
+        reviewed,
+        scopes,
+        opener: event.currentTarget as HTMLElement,
+        latest: () => this._haltStatus,
+        reason: this._haltReason,
+        label: all ? 'Resume all' : 'Resume selected',
+        unchecked: this.unchecked(scopes),
+        // The examples were compared with every stop on screen in place.
+        stillCurrent: () =>
+          this.isConnected &&
+          this._statusState === 'known' &&
+          (all || scopes.join() === this.selected.join()) &&
+          sameStops(reviewed, this._haltStatus),
+        onStart: () => {
+          this._haltBusy = true;
+          this.receipt = '';
+        },
+      });
+      if (error === null) return;
+      this._haltError = error || null;
+      if (error) return;
+      this.selected = [];
+      this._haltReason = '';
+      this.receipt = `${all ? 'All areas' : 'Selected areas'} resumed. Interrupted work stays stopped.`;
+    } finally {
+      this._haltBusy = false;
+    }
+  }
+
+  private async stopEverything(event: Event): Promise<void> {
+    const session = currentConsoleSession();
+    if (
+      this._haltBusy ||
+      !session?.enabled ||
+      !hasPermission(session.permissions, 'manage_kill_switch')
+    )
+      return;
+    const reason = this._haltReason.trim();
+    const account = this.account;
+    const confirmed = await confirmDialog({
+      title: 'Stop everything',
+      returnFocusOnCancel: event.currentTarget as HTMLElement,
+      message: `Block new model calls, tools and flow starts in ${account}?`,
+      detail: [
+        'Running flows receive stop requests. Work already sent to a provider may finish. Only a person can resume work.',
+        reason && 'Reason: ' + reason,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      confirmLabel: 'Stop everything',
+      variant: 'danger',
+    });
+    if (!confirmed || !this.isConnected) return;
+    const current = currentConsoleSession();
+    if (
+      !current?.enabled ||
+      !hasPermission(current.permissions, 'manage_kill_switch') ||
+      session.cache !== current.cache ||
+      account !== this.account
+    ) {
+      this._haltError = 'The account or stop changed. Review it again.';
+      return;
+    }
+    this._haltBusy = true;
+    this.receipt = '';
+    this._haltError = null;
+    try {
+      const result = await activateKillSwitch({
+        reason: reason || null,
+        expected_account_id: session.cache.scope.account,
+      });
+      if (session.cache.disposed) return;
+      setKillSwitchStatus(result);
+      this.selected = [];
+      this._haltReason = '';
+      const latest = await refreshKillSwitch({ force: true });
+      if (session.cache.disposed) return;
+      if (
+        this._statusState !== 'known' ||
+        !latest ||
+        latest.scopes.length !== 3
+      ) {
+        this._haltError =
+          'Could not verify every area. Check the latest status.';
+      } else {
+        this.receipt =
+          'New calls and starts are blocked. Check running work below.';
+      }
+    } catch {
+      if (session.cache.disposed) return;
+      await refreshKillSwitch({ force: true });
+      this._haltError =
+        'Could not confirm the change. Check the current status before trying again.';
+    } finally {
+      this._haltBusy = false;
+    }
+  }
+
+  private renderEmergency() {
+    const stale = this._statusState === 'unknown';
+    const busy = this._statusState === 'loading';
+    const status = this._haltStatus;
+    const halted = status?.scopes ?? [];
+    const session = currentConsoleSession();
+    const canAudit =
+      session && hasPermission(session.permissions, 'view_audit_logs');
+    if (
+      session?.enabled &&
+      !hasPermission(session.permissions, 'manage_kill_switch')
+    )
+      return html` <view-header headerText="Emergency stop"></view-header>
+        <section class="settings-panel settings-body" role="alert">
+          An account admin can grant access to Emergency stop.
+        </section>`;
+    const full = halted.length === 3 && !stale;
+    const state = busy
+      ? 'Checking current coverage…'
+      : stale
+        ? 'Status unknown'
+        : full
+          ? 'All new calls and starts are blocked.'
+          : halted.length
+            ? 'Some areas are stopped.'
+            : 'All three areas are accepting requests.';
+    return html` <view-header headerText="Emergency stop" description=${state}>
+        ${
+          !full
+            ? html`<sl-button
+                slot="main-column"
+                class="settings-button"
+                size="small"
+                variant="danger"
+                outline
+                ?disabled=${busy || this._haltBusy}
+                @click=${(event: Event) => this.stopEverything(event)}
+                >Stop everything</sl-button
+              >`
+            : nothing
+        }
+      </view-header>
+      <div class="column-layout dashboard">
+        <div class="main-column">
+          <section class="settings-panel">
+            <h2>${this.account}</h2>
+            <div class="settings-body">
+              <sl-textarea
+                rows="2"
+                label="Reason for the audit log (optional)"
+                maxlength="500"
+                .value=${this._haltReason}
+                ?disabled=${this._haltBusy}
+                @sl-input=${(event: Event) => (this._haltReason = (event.target as HTMLTextAreaElement).value)}
+              ></sl-textarea>
+              <p class="settings-meta">
+                ${full ? 'Choose an area to resume. Current rules still apply.' : 'Block new model calls, tools and flow starts in this account. Work already sent may finish.'}
+              </p>
+              ${
+                stale || this._haltError
+                  ? html`<div role="alert">
+                      ${this._haltError || 'Status unknown. You can still stop everything.'}
+                      <sl-button
+                        size="small"
+                        class="settings-button"
+                        @click=${this._refreshHaltStatus}
+                        >Retry</sl-button
+                      >
+                    </div>`
+                  : nothing
+              }
+              <div role="status">
+                ${this._haltBusy ? 'Checking the change…' : this.receipt}
+              </div>
+            </div>
+          </section>
+          <section class="settings-panel" aria-busy=${busy}>
+            <h2>Current coverage</h2>
+            <div class="settings-row settings-labels">
+              <span>Area</span><span>State</span><span>In-flight work</span>
+            </div>
+            ${(Object.keys(this.areas) as KillSwitchScope[]).map((scope) => {
+              const row = halted.find((entry) => entry.scope === scope);
+              const requested = row?.stop_requested;
+              const confirmed = row?.stop_confirmed;
+              const pending =
+                requested != null && confirmed != null
+                  ? requested - confirmed
+                  : null;
+              const checked = this.selected.includes(scope);
+              return html`<div class="settings-row">
+                <span
+                  >${
+                    row && !stale
+                      ? html`<sl-checkbox
+                          .checked=${checked}
+                          ?disabled=${this._haltBusy}
+                          @sl-change=${() => (this.selected = checked ? this.selected.filter((x) => x !== scope) : [...this.selected, scope])}
+                          >${this.areas[scope]}</sl-checkbox
+                        >`
+                      : this.areas[scope]
+                  }
+                  ${
+                    row
+                      ? html`<small
+                            >${row.activated_by_username || 'Unknown operator'}
+                            ·
+                            ${row.activated_at ? parseUTCDate(row.activated_at).toUTCString() : 'Time unknown'}</small
+                          >
+                          <small>${row.reason}</small>`
+                      : nothing
+                  }
+                </span>
+                ${busy ? html`<sl-skeleton></sl-skeleton>` : settingsBadge(stale ? 'Unknown' : row ? 'Blocked' : 'Active', stale ? 'neutral' : row ? 'warning' : 'success')}
+                <small
+                  >${
+                    busy
+                      ? ''
+                      : stale
+                        ? 'Check status again.'
+                        : row
+                          ? scope === 'flows'
+                            ? pending === null
+                              ? 'Stop requested · acknowledgment unknown'
+                              : requested === 0
+                                ? 'No managed runs to stop'
+                                : `${confirmed} stopped · ${pending} pending`
+                            : 'Work already sent may finish.'
+                          : {
+                              gateway: 'New model requests allowed',
+                              tools: 'New tool calls allowed',
+                              flows: 'New flow starts allowed',
+                            }[scope]
+                  }</small
+                >
+              </div>`;
+            })}
+            ${
+              halted.length && !stale
+                ? html`<div class="settings-body">
+                    ${
+                      this.selected.length
+                        ? html`
+                            ${this.examples.render()}
+                            <p class="settings-meta">
+                              Examples use your sign-in. Only new work can
+                              start. Interrupted work stays stopped.
+                            </p>
+                          `
+                        : html`<p class="settings-meta">
+                            Choose an area to compare new requests first, or
+                            resume all without comparing.
+                          </p>`
+                    }
+                    ${
+                      this.selected.length && !this.examples.ready
+                        ? html`<p class="settings-meta" data-unchecked>
+                            ${this.unchecked(this.selected)} You can resume
+                            without it.
+                          </p>`
+                        : nothing
+                    }
+                    <sl-button
+                      size="small"
+                      class="settings-button"
+                      data-resume="selected"
+                      variant=${full ? 'primary' : 'default'}
+                      ?disabled=${!this.selected.length || this._haltBusy}
+                      @click=${(event: Event) => this.resumeAreas(event)}
+                      >Resume selected</sl-button
+                    >
+                    <sl-button
+                      size="small"
+                      class="settings-button"
+                      data-resume="all"
+                      ?disabled=${this._haltBusy}
+                      @click=${(event: Event) => this.resumeAreas(event, true)}
+                      >Resume all</sl-button
+                    >
+                  </div>`
+                : nothing
+            }
+          </section>
+        </div>
+        <aside class="settings-panel settings-links">
+          <h2>In this account</h2>
+          <div class="settings-body">
+            Direct traffic outside Preloop is unaffected. Interrupted work will
+            not restart automatically.
+            ${status?.checked_at ? html`<p class="settings-meta">Last checked · ${parseUTCDate(status.checked_at).toUTCString()}</p>` : nothing}
+          </div>
+          ${canAudit ? html`<a class="settings-row" href="/console/audit?action=kill_switch_activated">Find events in Audit log</a>` : nothing}
+        </aside>
+      </div>`;
+  }
+
   render() {
+    if (isNewConsole()) return this.renderEmergency();
     return html`
       <view-header headerText="Emergency" width="narrow"></view-header>
       <div class="column-layout narrow">
@@ -366,6 +801,8 @@ export class EmergencyView extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    settingsStyles,
+    draftStyles,
     css`
       :host {
         display: block;

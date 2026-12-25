@@ -13,9 +13,12 @@ export type AgentReason =
   | 'approved'
   | 'not_allowed'
   | 'below_minimum'
+  | 'outside_pin'
   | 'blocked_version';
 
 export interface AgentDecision {
+  revision?: number;
+  exact_version?: string | null;
   agent_kind: string;
   approval_state: AgentApprovalState;
   min_version: string | null;
@@ -72,6 +75,8 @@ export interface AgentInventory {
 export type ReportSource = 'cli' | 'claude_code_plugin';
 
 export interface AgentDecisionEvent {
+  exact_version?: string | null;
+  revision?: number;
   id: string;
   created_at: string;
   agent_kind: string;
@@ -161,6 +166,7 @@ export function parseVersionList(text: string): string[] {
 export function describeAgentPolicy(decision: AgentDecision | null): string {
   if (!decision || decision.approval_state === 'unknown') return 'Undecided';
   if (decision.approval_state === 'unapproved') return 'Not allowed';
+  if (decision.exact_version) return 'Pinned · ' + decision.exact_version;
   const rules = [
     decision.min_version ? `${decision.min_version} or newer` : '',
     decision.blocked_versions.length

@@ -17,13 +17,22 @@ from fastapi import (
     Request,
     Response,
 )
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
+from preloop.api.auth.permissions import has_permission
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.audit import log_config_change
 from preloop.models import models
 from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
-from preloop.models.crud import crud_account, crud_flow, crud_secret_reference
+from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud import (
+    crud_account,
+    crud_flow,
+    crud_managed_agent,
+    crud_secret_reference,
+)
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.schemas.ai_model import (
     SubscriptionHandbackBundle,
@@ -40,6 +49,7 @@ from preloop.schemas.ai_model import (
     AIModelCredentialRotateRequest,
     AIModelCredentialRotateResponse,
     AIModelGatewayUsageSummaryResponse,
+    AIModelGatewayUsageSearchResponse,
     AIModelOverviewItem,
     AIModelOwnerFlowUsage,
     AIModelOwnerFlowUseRead,
@@ -68,7 +78,6 @@ from preloop.models.models.account import Account
 from preloop.models.models.user import User
 from preloop.models.models.ai_model import AIModel
 from preloop.schemas.gateway_usage import (
-    AccountGatewayUsageSearchResponse,
     AccountRuntimeSessionListResponse,
     GatewayTokenUsage,
 )
@@ -76,12 +85,21 @@ from preloop.schemas.ai_model_pricing import (
     AIModelPriceQuote,
     AIModelPricingResponse,
 )
+from preloop.services.shared_read import InFlight
 from preloop.services.ai_model_pricing import (
     PriceFetchUnavailableError,
     PriceFetchUnsupportedError,
     fetch_provider_pricing,
     get_effective_pricing,
     get_effective_pricing_bulk,
+)
+from preloop.services.model_directory import (
+    USAGE_SORTS,
+    DirectoryCount,
+    DirectoryPage,
+    directory,
+    registration,
+    shared_registration,
 )
 from preloop.services.model_gateway_usage import (
     ModelGatewayUsageService,
@@ -90,6 +108,11 @@ from preloop.services.model_gateway_usage import (
     normalize_usage_period,
 )
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.runtime_session_visibility import (
+    include_opening_prompts,
+    project_session_list,
+    require_session_reader,
+)
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.services.hosted_spend_guard import hosted_model_selectable
 from preloop.services.ai_model_provider import (
@@ -220,6 +243,46 @@ def _parse_failed_since(pairs: Optional[List[str]]) -> Dict[str, datetime]:
     return parsed
 
 
+def _require_model_reader(db: Session, user: models.User) -> None:
+    """Verify the membership before any model usage read, including built-ins."""
+    if not user.account_id or not user.id or not user.is_active:
+        raise HTTPException(403, "Active membership required")
+    if not crud_managed_agent.active_reader(db, user=user):
+        raise HTTPException(403, "Active membership required")
+    ensure_permission_in_oss(db, user, "view_ai_models")
+
+
+def _check_model_order(request: Request, can_view_cost: bool) -> None:
+    """Reject explicit spend ordering before reading any model pages."""
+    if (
+        not can_view_cost
+        and request.query_params.get("sort", "").removeprefix("-") == "cost"
+    ):
+        raise HTTPException(403, "Cost ordering requires access to spend")
+
+
+def _can_view_model_cost(db: Session, user: models.User) -> bool:
+    """Apply the independent spend decision to an authorized model read."""
+    _require_model_reader(db, user)
+    from preloop.services.model_directory import can_view_directory_cost
+
+    return can_view_directory_cost(db, user)
+
+
+def _model_session_scope(db: Session, user: models.User) -> ModelSessionScope:
+    """Resolve linked session access independently of model totals and spend."""
+    from preloop.services.member_scope import own_work_user_id
+
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    allowed = (
+        has_permission(user, "view_runtime_sessions", db)
+        and authorize(context, "view_runtime_sessions").allowed
+    )
+    return ModelSessionScope(
+        allowed=allowed, owner_user_id=own_work_user_id(db, user) if allowed else None
+    )
+
+
 def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
     """Sum the per-alias usage groups into one total per model.
 
@@ -249,6 +312,7 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
                 "completion_tokens": 0,
                 "total_tokens": 0,
                 "estimated_cost": 0.0,
+                "priced_cost": 0.0,
                 "unpriced_request_count": 0,
                 "failed_request_count": 0,
                 "failed_request_count_since": 0,
@@ -263,12 +327,17 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
-            "estimated_cost",
             "unpriced_request_count",
             "failed_request_count",
             "failed_request_count_since",
         ):
             total[key] += row.get(key) or 0
+        total["priced_cost"] += row.get("priced_cost") or 0.0
+        # A renamed model can have both priced and unpriced alias groups.
+        if row.get("estimated_cost") is None or total["estimated_cost"] is None:
+            total["estimated_cost"] = None
+        else:
+            total["estimated_cost"] += row["estimated_cost"]
         last_request_at = row.get("last_request_at")
         if last_request_at is not None and (
             total["last_request_at"] is None
@@ -373,15 +442,34 @@ def _credential_audit_state(db: Session, model: AIModel) -> Optional[Dict[str, A
 @require_permission("create_ai_models")
 def create_ai_model(
     ai_model_in: AIModelCreate,
+    connection_id: uuid.UUID | None = None,
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AIModel:
     """Create a new AI Model for the authenticated user's account."""
     ensure_permission_in_oss(db, current_user, "create_ai_models")
+    data = ai_model_in.model_dump()
+    if connection_id is not None:
+        source = _get_account_ai_model(
+            db=db, model_id=connection_id, current_user=current_user, view=True
+        )
+        if (
+            source.provider_name != ai_model_in.provider_name
+            or not source.credentials_secret_id
+            or source.provider_name in {"azure", "bedrock"}
+            or source.credential_type != "api_key"
+            or source.credentials_status != "active"
+            or any(data.get(k) for k in _CREDENTIAL_INPUT_FIELDS)
+        ):
+            raise HTTPException(409, "Choose a usable provider connection again.")
+        data.update(
+            credentials_secret_id=source.credentials_secret_id,
+            api_endpoint=source.api_endpoint,
+        )
     try:
         created_model = crud_ai_model.create_with_account(
             db=db,
-            obj_in=ai_model_in.dict(),
+            obj_in=data,
             account_id=current_user.account_id,
         )
     except ValueError as exc:
@@ -529,6 +617,231 @@ def _visible_overview_models(
     return models, account_default_kinds
 
 
+class CatalogDraft(BaseModel):
+    """Non-secret identifiers for previewing a new model."""
+
+    provider: str = Field(min_length=1, max_length=128)
+    identifier: str = Field(min_length=1, max_length=512)
+    endpoint: str | None = None
+    connection_id: uuid.UUID | None = None
+
+
+@router.post("/ai-models/catalog-price", tags=["AI Models"])
+@require_permission("create_ai_models")
+def preview_catalog_price(
+    draft: CatalogDraft,
+    db: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_active_user),
+) -> AIModelPricingResponse:
+    """Read published rates without creating a registration or sending a request."""
+    from preloop.services.ai_model_pricing import catalog_pricing
+
+    endpoint = draft.endpoint
+    if draft.connection_id:
+        connection = _get_account_ai_model(
+            db=db, model_id=draft.connection_id, current_user=current_user, view=True
+        )
+        if connection.provider_name != draft.provider:
+            raise HTTPException(409, "Choose a matching provider connection.")
+        endpoint = connection.api_endpoint
+    model = models.AIModel(
+        id=uuid.UUID(int=0),
+        account_id=current_user.account_id,
+        name=draft.identifier,
+        model_identifier=draft.identifier,
+        provider_name=draft.provider,
+        api_endpoint=endpoint,
+        meta_data={},
+    )
+    return catalog_pricing(model)
+
+
+_DIRECTORY_USAGE: InFlight[list[dict[str, Any]]] = InFlight()
+
+
+@router.get("/ai-models/directory", tags=["AI Models"])
+@heavy_route
+@require_permission("view_ai_models")
+def get_model_directory(
+    db: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_active_user),
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    q: str = Query("", max_length=256),
+    provider: str = "",
+    connection: str = "",
+    health: str = "",
+    credential: str = "",
+    gateway: Literal["enabled", "disabled", ""] = "",
+    reusable: bool = False,
+    unpriced: bool = False,
+    default_only: bool = False,
+    group: bool = False,
+    sort: str = "name",
+    cursor: str | None = Query(None, max_length=64),
+    count_only: bool = False,
+    limit: int = Query(50, ge=1, le=50),
+    include_usage: Annotated[
+        bool,
+        Query(
+            description=(
+                "Measure usage, cost, sessions and health. Without them the rows "
+                "return at once with those values empty."
+            ),
+        ),
+    ] = True,
+) -> DirectoryPage | DirectoryCount:
+    """List visible models or provider contexts with a fixed set of bulk reads."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from preloop.models.crud.resource_share import crud_resource_share
+    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+    from preloop.services.model_directory import can_view_directory_cost
+
+    from preloop.services.analytics_history import (
+        resolve_history_window,
+        restrict_history_window,
+    )
+
+    account = _get_current_account(db=db, current_user=current_user)
+    if not current_user.id or account.id != current_user.account_id:
+        raise HTTPException(404, "Account not found")
+    _require_model_reader(db, current_user)
+    if not include_usage and (
+        count_only
+        or group
+        or health
+        or unpriced
+        or sort.removeprefix("-") in USAGE_SORTS
+    ):
+        raise HTTPException(422, "This selection needs usage.")
+    account_id = str(account.id)
+    can_view_cost = can_view_directory_cost(db, current_user)
+    if not can_view_cost and sort.removeprefix("-") == "cost":
+        raise HTTPException(403, "Cost is unavailable")
+    history = resolve_history_window(db, account=account)
+    requested_start, requested_end = normalize_usage_period(start_date, end_date)
+    start, end = restrict_history_window(
+        db,
+        account=account,
+        start_date=requested_start,
+        end_date=requested_end,
+        history_window=history,
+    )
+    assert start is not None and end is not None
+    registrations, kinds = _visible_overview_models(db, current_user)
+    shared = crud_resource_share.public_list(
+        db, account_id=current_user.account_id, resource_type="ai_model"
+    )
+    rows = [
+        shared_registration(row)
+        for row in filter_viewable(db, current_user, VISIBLE_AI_MODEL, shared)
+    ]
+    ids = [str(row.id) for row in registrations]
+    rates = get_effective_pricing_bulk(
+        db, account_id=current_user.account_id, ai_models=registrations
+    )
+    usage: dict[str, dict[str, Any]] = {}
+    sessions: dict[str, int] = {}
+    available = include_usage
+    prior = None
+
+    def usage_groups(since: datetime, until: datetime) -> list[dict[str, Any]]:
+        """Read the same visible model set and price coverage for either window."""
+        return crud_api_usage.get_gateway_usage_by_model(
+            db,
+            account_id=account_id,
+            start_date=since,
+            end_date=until,
+            ai_model_ids=ids,
+            include_zero_priced_count=False,
+            require_complete_cost=True,
+            limit=None,
+        )
+
+    if ids and include_usage:
+        try:
+            # The page asks for its rows and their count together, over the
+            # same models and window.
+            usage = _collapse_usage_by_model(
+                _DIRECTORY_USAGE.read(
+                    (account_id, tuple(sorted(ids)), start, end),
+                    lambda: usage_groups(start, end),
+                )
+            )
+            if (
+                can_view_cost
+                and count_only
+                and (history.cutoff is None or start - (end - start) >= history.cutoff)
+            ):
+                previous = usage_groups(start - (end - start), start)
+                if all(
+                    not item.get("unpriced_request_count")
+                    and item.get("estimated_cost") is not None
+                    for item in previous
+                ):
+                    prior = sum(item["estimated_cost"] for item in previous)
+            elif not count_only:
+                sessions = crud_runtime_session.count_active_sessions_by_model(
+                    db,
+                    account_id=account_id,
+                    start_date=start,
+                    end_date=end,
+                    ai_model_ids=ids,
+                )
+        except SQLAlchemyError:
+            logger.warning("Model usage totals are unavailable")
+            available = False
+    for model in registrations:
+        key = str(model.id)
+        rows.append(
+            registration(
+                model,
+                default_kinds=kinds,
+                rate=rates[key],
+                usage=usage.get(key, {}) if available else None,
+                sessions=sessions.get(key, 0) if available else None,
+            )
+        )
+    result = directory(
+        rows,
+        group=group,
+        q=q,
+        provider=provider,
+        connection=connection,
+        health=health,
+        credential=credential,
+        gateway=gateway,
+        reusable=reusable,
+        unpriced=unpriced,
+        default_only=default_only,
+        sort=sort,
+        scope=f"{account_id}/{current_user.id}/{start_date}/{end_date}",
+        cursor=cursor,
+        count_only=count_only,
+        limit=limit,
+        period_start=start,
+        period_end=end,
+        usage_available=available,
+        prior_cost=prior,
+        can_view_cost=can_view_cost,
+    )
+    if not include_usage and isinstance(result, DirectoryPage):
+        # Health follows from the requests nobody counted here. Say nothing
+        # rather than "Pending", which is an answer.
+        for row in result.items:
+            if row.ownership != "Shared":
+                row.health = ""
+    # Only the returned registrations need inbox keys. Use the same restricted
+    # window and grouped rows that supplied their totals, even after a rename.
+    if isinstance(result, DirectoryPage) and available and not group:
+        for row in result.items:
+            if row.failures and row.ownership != "Shared":
+                row.alias_failures = _alias_failures(
+                    usage[row.id]["failure_groups"], asked_since=False
+                )
+    return result
+
+
 @router.get(
     "/ai-models/overview",
     response_model=AIModelsOverviewResponse,
@@ -538,6 +851,7 @@ def _visible_overview_models(
 @heavy_route
 @require_permission("view_ai_models")
 def get_ai_models_overview(
+    request: Request,
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     failed_since: Optional[List[str]] = Query(
@@ -571,6 +885,8 @@ def get_ai_models_overview(
     # of the account's price overrides. The per-model summary, runtime-session,
     # interaction and pricing endpoints stay for the detail page, where they
     # are asked for one model at a time.
+    can_view_cost = _can_view_model_cost(db, current_user)
+    _check_model_order(request, can_view_cost)
     period_start, period_end = normalize_usage_period(start_date, end_date)
     account_id = str(current_user.account_id)
     models, account_default_kinds = _visible_overview_models(db, current_user)
@@ -579,7 +895,10 @@ def get_ai_models_overview(
             period_start=period_start,
             period_end=period_end,
             models=[],
-            prior_period_estimated_cost=0.0 if include_prior_period else None,
+            cost_withheld=not can_view_cost,
+            prior_period_estimated_cost=0.0
+            if can_view_cost and include_prior_period
+            else None,
         )
 
     model_ids = [str(model.id) for model in models]
@@ -601,6 +920,7 @@ def get_ai_models_overview(
         ai_model_ids=model_ids,
         failed_since=failed_since_by_model or None,
         include_zero_priced_count=False,
+        require_complete_cost=True,
         limit=None,
     )
     usage_by_model = _collapse_usage_by_model(usage_rows)
@@ -642,7 +962,10 @@ def get_ai_models_overview(
                 successful_requests=max(requests - failed, 0),
                 failed_requests=failed,
                 token_usage=GatewayTokenUsage.from_row(usage),
-                estimated_cost=usage["estimated_cost"] if usage else 0.0,
+                estimated_cost=(usage.get("estimated_cost") if usage else 0.0)
+                if can_view_cost
+                else None,
+                cost_withheld=not can_view_cost,
                 unpriced_request_count=usage["unpriced_request_count"] if usage else 0,
                 active_session_count=active_sessions.get(model_id, 0),
                 last_request_at=usage["last_request_at"] if usage else None,
@@ -661,7 +984,7 @@ def get_ai_models_overview(
         )
 
     prior_cost: Optional[float] = None
-    if include_prior_period:
+    if can_view_cost and include_prior_period:
         prior_cost = crud_api_usage.sum_gateway_model_cost(
             db,
             account_id=account_id,
@@ -674,6 +997,7 @@ def get_ai_models_overview(
         period_start=period_start,
         period_end=period_end,
         models=items,
+        cost_withheld=not can_view_cost,
         prior_period_estimated_cost=prior_cost,
     )
 
@@ -686,12 +1010,15 @@ def get_ai_models_overview(
 @heavy_route
 @require_permission("view_ai_models")
 def get_ai_models_usage_overview(
+    request: Request,
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelsUsageOverviewResponse:
     """Return recorded requests, tokens and cost for each visible model."""
+    can_view_cost = _can_view_model_cost(db, current_user)
+    _check_model_order(request, can_view_cost)
     period_start, period_end = normalize_usage_period(start_date, end_date)
     models, _ = _visible_overview_models(db, current_user)
     model_ids = [str(model.id) for model in models]
@@ -710,11 +1037,17 @@ def get_ai_models_usage_overview(
                 ai_model_id=model_id,
                 total_requests=usage["request_count"] if usage else 0,
                 token_usage=GatewayTokenUsage.from_row(usage),
-                estimated_cost=usage["estimated_cost"] if usage else 0.0,
+                estimated_cost=(usage.get("estimated_cost") if usage else 0.0)
+                if can_view_cost
+                else None,
+                cost_withheld=not can_view_cost,
             )
         )
     return AIModelsUsageOverviewResponse(
-        period_start=period_start, period_end=period_end, models=items
+        period_start=period_start,
+        period_end=period_end,
+        models=items,
+        cost_withheld=not can_view_cost,
     )
 
 
@@ -854,6 +1187,7 @@ def _credential_lifetime(
 @require_permission("view_ai_models")
 def get_ai_model_used_by(
     model_id: uuid.UUID,
+    following_default: bool = False,
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelUsedByResponse:
@@ -861,6 +1195,24 @@ def get_ai_model_used_by(
     from preloop.services.ai_model_usage_links import configured_model_consumers
 
     model = _get_readable_ai_model(db=db, model_id=model_id, current_user=current_user)
+    if following_default:
+        from preloop.services.ai_model_usage_links import (
+            can_access_consumers,
+            flow_links,
+            MAX_CONSUMERS,
+        )
+
+        if model.model_kind != "llm" or not can_access_consumers(
+            db, current_user, "view_flows"
+        ):
+            return AIModelUsedByResponse()
+        unpinned = crud_flow.without_model(
+            db, account_id=str(current_user.account_id), limit=MAX_CONSUMERS + 1
+        )
+        return AIModelUsedByResponse(
+            flows=flow_links(db, user=current_user, flows=unpinned[:MAX_CONSUMERS]),
+            truncated=len(unpinned) > MAX_CONSUMERS,
+        )
     own_secret = (
         model.credentials_secret_id
         if model.account_id is not None
@@ -892,6 +1244,7 @@ _MODEL_DETAIL_WINDOW_NOTE = (
 @require_permission("view_ai_models")
 def get_ai_model_usage_summary(
     model_id: uuid.UUID,
+    include_reviews: bool = False,
     start_date: Optional[datetime] = Query(
         None,
         description="Lower bound of the summary window. " + _MODEL_DETAIL_WINDOW_NOTE,
@@ -912,19 +1265,61 @@ def get_ai_model_usage_summary(
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelGatewayUsageSummaryResponse:
     """Return model-scoped gateway usage totals for one AI model."""
+    can_view_cost = _can_view_model_cost(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
     # Same omitted-date window as the two lists. All time sends no dates,
     # and the summary must not stay on 30 days while the lists cover 7.
     start_date, end_date = model_detail_window(start_date, end_date)
-    return ModelGatewayUsageService(db).get_ai_model_summary(
+    summary = ModelGatewayUsageService(db).get_ai_model_summary(
         ai_model=db_model,
+        can_view_cost=can_view_cost,
+        session_scope=_model_session_scope(db, current_user),
         account_id=current_user.account_id,
         start_date=start_date,
         end_date=end_date,
         failed_since=failed_since,
     )
+    from preloop.services.member_scope import own_work_user_id
+
+    own = own_work_user_id(db, current_user)
+    if own is not None or include_reviews:
+        # Activity has its own permission-checked page. The aggregate cache
+        # must not receive session names or excerpts.
+        summary.usage_by_session = []
+    if include_reviews:
+        from preloop.services.ai_model_usage_links import can_access_consumers
+
+        if own is None and can_access_consumers(db, current_user, "view_flows"):
+            from preloop.plugins.account_hooks import (
+                VISIBLE_FLOW,
+                filter_viewable,
+                get_authorizer,
+            )
+
+            visible_flow_ids = None
+            if get_authorizer() is not None:
+                flows = crud_flow.get_multi(
+                    db,
+                    account_id=str(current_user.account_id),
+                    lightweight=True,
+                    limit=None,
+                )
+                visible_flow_ids = [
+                    flow.id
+                    for flow in filter_viewable(db, current_user, VISIBLE_FLOW, flows)
+                ]
+            summary.review_runs, review_cost = crud_api_usage.model_review_cost(
+                db,
+                visible_flow_ids=visible_flow_ids,
+                account_id=str(current_user.account_id),
+                model_id=str(model_id),
+                start=summary.period_start,
+                end=summary.period_end,
+            )
+            summary.cost_per_review = review_cost if can_view_cost else None
+    return summary
 
 
 @router.get(
@@ -935,7 +1330,10 @@ def get_ai_model_usage_summary(
 )
 @heavy_route
 @require_permission("view_ai_models")
+@require_permission("view_runtime_sessions")
 def list_ai_model_runtime_sessions(
+    request: Request,
+    response: Response,
     model_id: uuid.UUID,
     query: Optional[str] = Query(None, min_length=1),
     session_source_type: Optional[str] = Query(None),
@@ -948,21 +1346,29 @@ def list_ai_model_runtime_sessions(
         None,
         description=("Upper bound of the session window. " + _MODEL_DETAIL_WINDOW_NOTE),
     ),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=0, le=100),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AccountRuntimeSessionListResponse:
     """List runtime sessions that used one durable AI model."""
+    _require_model_reader(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
-    return RuntimeSessionExplorerService(db).list_account_sessions(
+    allowed = require_session_reader(db, current_user, response)
+    _check_model_order(request, allowed)
+    from preloop.services.member_scope import own_work_user_id, restrict_session_list
+
+    own_only = own_work_user_id(db, current_user)
+    listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
+        owner_user_id=str(own_only) if own_only else None,
         query=query,
+        include_opening_prompts=include_opening_prompts(db, current_user, query),
         ai_model_id=str(db_model.id),
         session_source_type=session_source_type,
         status=status,
@@ -971,11 +1377,14 @@ def list_ai_model_runtime_sessions(
         limit=limit,
         offset=offset,
     )
+    if own_only is not None:
+        restrict_session_list(db, current_user, listed)
+    return project_session_list(listed, can_view_cost=allowed)
 
 
 @router.get(
     "/ai-models/{model_id}/interactions",
-    response_model=AccountGatewayUsageSearchResponse,
+    response_model=AIModelGatewayUsageSearchResponse,
     summary="List AI Model Interactions",
     tags=["AI Models"],
 )
@@ -997,20 +1406,28 @@ def list_ai_model_interactions(
             "Upper bound of the interaction window. " + _MODEL_DETAIL_WINDOW_NOTE
         ),
     ),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=0, le=100),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
-) -> AccountGatewayUsageSearchResponse:
+) -> AIModelGatewayUsageSearchResponse:
     """List indexed gateway interactions scoped to one AI model."""
+    can_view_cost = _can_view_model_cost(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
-    return ModelGatewayUsageService(db).search_account_interactions(
+    # Unlinked captures can contain account work even after filtering sessions.
+    from preloop.services.member_scope import own_work_user_id
+
+    if own_work_user_id(db, current_user) is not None:
+        raise HTTPException(403, "Captured requests require access to account work.")
+    page = ModelGatewayUsageService(db).search_account_interactions(
         account=account,
+        model_cost_visible=can_view_cost,
+        session_scope=_model_session_scope(db, current_user),
         query=query,
         start_date=start_date,
         end_date=end_date,
@@ -1020,6 +1437,7 @@ def list_ai_model_interactions(
         limit=limit,
         offset=offset,
     )
+    return AIModelGatewayUsageSearchResponse.model_validate(page)
 
 
 # Same key the gateway reads (openai_gateway.CODEX_UPSTREAM_WS_ACCOUNT_SETTING).
@@ -1065,13 +1483,14 @@ def _apply_codex_ws_override(db_model: Any, obj_in: Dict[str, Any]) -> Dict[str,
 def update_ai_model(
     model_id: uuid.UUID,
     ai_model_in: AIModelUpdate,
+    model_only: bool = False,
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelRead:
     """Update an existing AI Model by its ID."""
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     db_model = _get_account_ai_model(
-        db=db, model_id=model_id, current_user=current_user
+        db=db, model_id=model_id, current_user=current_user, view=model_only
     )
 
     previous = _model_audit_state(db_model)
@@ -1084,6 +1503,7 @@ def update_ai_model(
             db=db,
             db_obj=db_model,
             obj_in=obj_in,
+            **({"model_only": True} if model_only else {}),
         )
     except SubscriptionCredentialConflictError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
@@ -1278,10 +1698,13 @@ def delete_ai_model(
     flows and other agents' model bindings.
     """
     from preloop.models.crud import crud_flow, crud_managed_agent_ai_model_binding
+    from preloop.services.agent_offboard_flows import blocks_model_removal
     from preloop.services.ai_model_usage_links import flow_links
 
     ensure_permission_in_oss(db, current_user, "delete_ai_models")
     model = _get_account_ai_model(db=db, model_id=model_id, current_user=current_user)
+    if blocks_model_removal(db, account_id=current_user.account_id, model=model):
+        raise HTTPException(409, detail={"message": "This model is still in use."})
     consumers = list(
         # Every match, not a page: a forced delete must mark and audit each
         # flow that loses its model.
@@ -1776,6 +2199,13 @@ def _handback_family(
         crud_ai_model.get_selectable_for_account(db, account_id=user.account_id),
         {str(row.id) for row in family},
     )
+    if crud_flow.has_unsupported_dependency(
+        db,
+        account_id=user.account_id,
+        model_ids={str(row.id) for row in family},
+        fallback_keys=set().union(*fallback_keys.values()),
+    ):
+        raise HTTPException(409, detail="The subscription is still in use.")
     consumers = {
         row.id: crud_flow.list_configured_for_model(
             db,

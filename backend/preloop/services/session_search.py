@@ -47,6 +47,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -402,6 +403,7 @@ def _keyword_only(
     db: Session,
     *,
     account_id: Any,
+    filters: CrudSessionSearchFilters,
     request: SessionSearchRequest,
 ) -> Tuple[List[SessionSearchResult], int]:
     """The keyword page, exactly as it was before fusion existed."""
@@ -409,7 +411,7 @@ def _keyword_only(
         db,
         account_id=account_id,
         query=request.query,
-        filters=_to_crud_filters(request),
+        filters=filters,
         limit=request.limit,
         offset=request.offset,
         max_snippets_per_session=request.max_snippets_per_session,
@@ -479,6 +481,7 @@ def _fused_page(
     db: Session,
     *,
     account_id: Any,
+    filters: CrudSessionSearchFilters,
     request: SessionSearchRequest,
     plan: SemanticPlan,
 ) -> Tuple[List[SessionSearchResult], int, bool]:
@@ -488,7 +491,6 @@ def _fused_page(
     page is only known after fusion, and generating headlines for candidates
     nobody will read is the most expensive way to throw work away.
     """
-    filters = _to_crud_filters(request)
     keyword_sessions: List[RankedSession] = []
     keyword_total = 0
     if request.mode != "semantic":
@@ -550,6 +552,7 @@ def _fused_page(
             account_id=account_id,
             request=request,
             page=page,
+            filters=filters,
             keyword_by_id=keyword_by_id,
             hits=hits,
             semantic_counts={
@@ -565,6 +568,7 @@ def _build_results(
     db: Session,
     *,
     account_id: Any,
+    filters: CrudSessionSearchFilters,
     request: SessionSearchRequest,
     page: Sequence[FusedSession],
     keyword_by_id: Dict[str, RankedSession],
@@ -584,7 +588,7 @@ def _build_results(
             session_ids=[
                 row.runtime_session_id for row in page if row.keyword_rank is not None
             ],
-            filters=_to_crud_filters(request),
+            filters=filters,
             max_per_session=budget,
             include_text=request.include_snippet_text,
         )
@@ -610,6 +614,7 @@ def _build_results(
                 hit.document_id for rows in chosen_hits.values() for hit in rows
             ],
             query=request.query,
+            withhold_gateway_cost=filters.withhold_gateway_cost,
         )
 
     missing = [session_id for session_id in page_ids if session_id not in keyword_by_id]
@@ -670,6 +675,8 @@ def search_sessions(
     *,
     account_id: Any,
     request: SessionSearchRequest,
+    owner_user_id: UUID | None = None,
+    withhold_gateway_cost: bool = False,
     provider: Optional[EmbeddingProvider] = None,
     now: Optional[Any] = None,
 ) -> SessionSearchResponse:
@@ -680,6 +687,9 @@ def search_sessions(
         account_id: The caller's account. Passed to every CRUD query, which
             binds it in SQL; nothing downstream filters by account.
         request: The validated request body.
+        owner_user_id: Restrict candidates to the current work owner before ranking.
+        withhold_gateway_cost: Exclude generated gateway prices from keyword matches
+            and displayed snippets. This is a server-side reader decision.
         provider: Injected embedding provider for the query vector. Built
             from the account's setting when omitted; tests pass a fake so no
             suite ever calls out.
@@ -697,11 +707,16 @@ def search_sessions(
     effective_mode = _effective_mode(request, plan)
     reasons = list(plan.reasons)
 
+    filters = _to_crud_filters(request)
+    filters.owner_user_id = owner_user_id
+    filters.withhold_gateway_cost = withhold_gateway_cost
     if effective_mode == "keyword":
-        results, total = _keyword_only(db, account_id=account_id, request=request)
+        results, total = _keyword_only(
+            db, account_id=account_id, request=request, filters=filters
+        )
     else:
         results, total, truncated = _fused_page(
-            db, account_id=account_id, request=request, plan=plan
+            db, account_id=account_id, request=request, plan=plan, filters=filters
         )
         if truncated:
             reasons.append(DEGRADED_FUSION_CANDIDATES_TRUNCATED)

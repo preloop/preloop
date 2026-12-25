@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.runtime_session import RuntimeSession
 from preloop.models.crud import (
@@ -25,6 +27,7 @@ from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import OpenAIGatewayService
 from preloop.services.openai_gateway import LiteLLMModelGatewayBackend
 from preloop.services.secret_service import CredentialRefreshError
+from tests.flow_fixtures import flow_run
 
 
 @pytest.fixture(autouse=True)
@@ -718,7 +721,9 @@ def test_create_response_requires_gateway_enabled_default_when_model_omitted(
     mock_completion.assert_not_called()
 
 
-def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
+def test_create_response_normalizes_and_calls_litellm(
+    db_session: Session, test_user: models.User
+) -> None:
     """Responses API should normalize input and return OpenAI-style response output."""
     ai_model = crud_ai_model.create_with_account(
         db=db_session,
@@ -741,8 +746,9 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
             },
             "is_default": True,
         },
-        account_id=test_user.account_id,
+        account_id=str(test_user.account_id),
     )
+    flow, execution = flow_run(db_session, test_user.account_id)
     runtime_api_key, _ = crud_api_key.create_runtime_key(
         db_session,
         name="Gateway Runtime Token",
@@ -756,16 +762,16 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
                     session_source_type="custom",
                     session_source_id="gateway-test-session",
                     runtime_principal_type="flow_execution",
-                    runtime_principal_id="11111111-1111-1111-1111-111111111111",
-                    runtime_principal_name="Test Flow",
+                    runtime_principal_id=str(execution.id),
+                    runtime_principal_name=str(flow.name),
                     started_at=ai_model.created_at,
                     last_activity_at=ai_model.created_at,
                 ).id
             ),
             "runtime_principal": {
                 "type": "flow_execution",
-                "id": "11111111-1111-1111-1111-111111111111",
-                "name": "Test Flow",
+                "id": str(execution.id),
+                "name": flow.name,
             },
         },
     )
@@ -827,6 +833,7 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
     # The endpoint returns this as X-Preloop-Usage-Id for smoke checks.
     assert service.last_usage_id == str(usage_row.id)
     assert usage_row.runtime_principal_type == "flow_execution"
+    assert usage_row.runtime_principal_id == str(execution.id)
     assert usage_row.runtime_principal_name == "Test Flow"
 
 
@@ -2005,6 +2012,8 @@ def test_build_openai_codex_payload_sanitizes_responses_payload(caplog):
     ):
         assert rejected not in upstream, rejected
     assert upstream["model"] == "gpt-5.6-sol"
+    # Report the adapter's forced flag, even when the caller asked to store.
+    assert service._last_upstream_parameters["store"] is False
     assert upstream["store"] is False
     assert upstream["stream"] is True
     assert upstream["instructions"] == "Be terse."
@@ -5170,3 +5179,136 @@ def test_stream_flat_mcp_declaration_keeps_flat_call_shape(tool_name: str) -> No
     for item in [added, completed]:
         assert item["name"] == "mcp__preloop__lookup"
         assert "namespace" not in item
+
+
+@pytest.mark.parametrize("second_status", [200, 401])
+def test_codex_expired_handshake_refreshes_once(second_status: int) -> None:
+    from io import BytesIO
+    from urllib.error import HTTPError
+    from urllib.request import Request
+
+    service = _codex_service()
+    model = _codex_ai_model()
+    attempts: list[str] = []
+
+    def open_response(request: Request, timeout: int) -> BytesIO:
+        attempts.append(str(request.get_header("Authorization")))
+        if len(attempts) == 1 or second_status == 401:
+            raise HTTPError(
+                request.full_url,
+                401,
+                "Unauthorized",
+                {},
+                BytesIO(
+                    b'{"error":{"message":"Your authentication token has expired. Please try refreshing it."}}'
+                ),
+            )
+        return BytesIO(
+            b'data: {"type":"response.completed","response":{"id":"ok"}}\n\n'
+        )
+
+    with (
+        patch.object(service, "_codex_upstream_ws_enabled", return_value=False),
+        patch.object(
+            service,
+            "_resolve_openai_codex_credentials",
+            side_effect=[
+                SimpleNamespace(value=value, payload={"account_id": "acct"})
+                for value in ("old", "new")
+            ],
+        ) as resolve,
+        patch("preloop.services.openai_gateway.urllib_request.urlopen", open_response),
+    ):
+        payload = {"model": "gpt-5.6-sol", "input": "hello"}
+        if second_status == 401:
+            with pytest.raises(ModelGatewayAPIError) as error:
+                service._create_openai_codex_response(model, payload)
+            assert error.value.status_code == 401
+        else:
+            assert service._create_openai_codex_response(model, payload)["id"] == "ok"
+        resolve.assert_called_with(model, rejected_access="old")
+        assert attempts == ["Bearer old", "Bearer new"]
+
+
+@pytest.mark.parametrize(
+    ("code", "access", "account", "resolutions"),
+    [
+        ("access_denied", "new", "acct", 1),
+        ("token_expired", "old", "acct", 2),
+        ("token_expired", "new", "different", 2),
+    ],
+)
+def test_codex_rejects_unsafe_replay(
+    code: str, access: str, account: str, resolutions: int
+) -> None:
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    service = _codex_service()
+    body = json.dumps({"error": {"code": code}}).encode()
+    rejection = HTTPError("https://example.com", 401, "Unauthorized", {}, BytesIO(body))
+    with (
+        patch.object(service, "_codex_upstream_ws_enabled", return_value=False),
+        patch.object(
+            service,
+            "_resolve_openai_codex_credentials",
+            side_effect=[
+                SimpleNamespace(value="old", payload={"account_id": "acct"}),
+                SimpleNamespace(value=access, payload={"account_id": account}),
+            ],
+        ) as resolve,
+        patch(
+            "preloop.services.openai_gateway.urllib_request.urlopen",
+            side_effect=rejection,
+        ) as send,
+        pytest.raises(ModelGatewayAPIError) as error,
+    ):
+        service._create_openai_codex_response(
+            _codex_ai_model(), {"model": "gpt-5.6-sol", "input": "hello"}
+        )
+    assert error.value.status_code == 401
+    assert resolve.call_count == resolutions
+    send.assert_called_once()
+
+
+def test_codex_refresh_failure_does_not_retry_rejected_token() -> None:
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    service = _codex_service()
+    credentials = SimpleNamespace(
+        credential_type="oauth_openai_codex",
+        value="old",
+        payload={"account_id": "acct"},
+    )
+    failure = CredentialRefreshError("Unavailable", provider="openai", status_code=503)
+    rejection = HTTPError(
+        "https://example.com",
+        401,
+        "Unauthorized",
+        {},
+        BytesIO(b'{"error":{"code":"token_expired"}}'),
+    )
+    with (
+        patch.object(service, "_codex_upstream_ws_enabled", return_value=False),
+        patch("preloop.services.openai_gateway.get_secret_service") as secrets,
+        patch(
+            "preloop.services.openai_gateway._upstream_retry_max_attempts",
+            return_value=2,
+        ),
+        patch("preloop.services.openai_gateway._sleep_before_upstream_retry"),
+        patch(
+            "preloop.services.openai_gateway.urllib_request.urlopen",
+            side_effect=rejection,
+        ) as send,
+        pytest.raises(ModelGatewayAPIError) as error,
+    ):
+        secrets.return_value.resolve_ai_model_credentials.side_effect = [
+            credentials,
+            failure,
+        ]
+        service._create_openai_codex_response(
+            _codex_ai_model(), {"model": "gpt-5.6-sol", "input": "hello"}
+        )
+    assert error.value.status_code == 502
+    send.assert_called_once()

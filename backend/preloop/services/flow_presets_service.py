@@ -23,6 +23,7 @@ from preloop.models.crud import crud_flow
 from preloop.models.db.session import get_session_factory
 from preloop.models.models.flow import Flow
 from preloop.flow_presets import FLOW_PRESETS
+from preloop.services.flow_preset_tools import initialize_preset_tools
 from preloop.utils.hashing import compute_content_hash
 
 _CLONE_EXCLUDE = {
@@ -71,13 +72,16 @@ def ensure_global_presets_exist(db: Session) -> List[schemas.FlowResponse]:
         List of created flow preset responses
     """
     created_flows = []
+    installed = crud_flow.existing_global_preset_names(db, names=get_preset_names())
 
     for preset_config in FLOW_PRESETS:
         preset_name = preset_config["name"]
 
-        # Check if global preset already exists
-        existing = crud_flow.get_global_preset_by_name(db, name=preset_name)
-        if existing:
+        # Another setup can install a missing preset while this one is seeding
+        # earlier entries. Keep the per-name recheck only on that cold path.
+        if preset_name in installed or crud_flow.get_global_preset_by_name(
+            db, name=preset_name
+        ):
             logger.debug(f"Global preset '{preset_name}' already exists")
             continue
 
@@ -150,6 +154,22 @@ def get_preset_by_name(name: str) -> Optional[dict]:
         if preset["name"] == name:
             return preset.copy()
     return None
+
+
+def initialize_preset_tracking(flow_in: schemas.FlowCreate, preset: Flow) -> None:
+    """Initialize tracking on a new draft from a validated source preset.
+
+    Args:
+        flow_in: Draft to stamp with the source hashes and customization flags.
+        preset: Source of the original template and tools.
+    """
+    flow_in.source_prompt_hash = compute_content_hash(preset.prompt_template)
+    # The wizard can edit the template before its first save.
+    flow_in.prompt_customized = (
+        compute_content_hash(flow_in.prompt_template) != flow_in.source_prompt_hash
+    )
+    initialize_preset_tools(flow_in, preset)
+    flow_in.preset_update_available = False
 
 
 def clone_preset_for_account(

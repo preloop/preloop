@@ -1,16 +1,16 @@
 """Tests for API key endpoints."""
 
-import pytest
 import uuid
 from datetime import datetime, timezone
-from unittest.mock import patch, MagicMock
-from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from preloop.api.auth.router import router as auth_router
-from preloop.models.models.user import User
 from preloop.models.models.api_key import ApiKey
+from preloop.models.models.user import User
+from sqlalchemy.orm import Session
 
 app = FastAPI()
 app.include_router(auth_router, prefix="/auth")
@@ -187,8 +187,8 @@ def test_create_api_key_with_expiration(db_session_mock, mock_current_user):
 
 def test_create_api_key_duplicate_name(db_session_mock, mock_current_user):
     """Test that creating an API key with a duplicate name fails appropriately."""
-    from sqlalchemy.exc import IntegrityError
     from preloop.api.auth.jwt import get_current_active_user
+    from sqlalchemy.exc import IntegrityError
 
     # Override the authentication dependency
     app.dependency_overrides[get_current_active_user] = lambda: mock_current_user
@@ -261,17 +261,21 @@ def test_api_key_governance_round_trip(db_session_mock, mock_current_user):
     key.user_id = mock_current_user.id
     key.account_id = mock_current_user.account_id
     key.context_data = {}
-    query = MagicMock()
-    filter_result = MagicMock()
-    filter_result.first.return_value = key
-    query.filter.return_value = filter_result
-    db_session_mock.query.return_value = query
-
     account = MagicMock()
     account.meta_data = {}
 
     try:
-        with patch("preloop.api.auth.router.crud_account.get", return_value=account):
+        with (
+            patch("preloop.api.auth.router.crud_account.get", return_value=account),
+            patch(
+                "preloop.api.auth.router.crud_account.lock_for_update",
+                return_value=account,
+            ),
+            patch(
+                "preloop.api.auth.router.crud_api_key.get_by_id_and_user",
+                return_value=key,
+            ),
+        ):
             get_response = client.get(f"/auth/api-keys/{key_id}/governance")
             assert get_response.status_code == 200
             assert get_response.json()["config"]["allowed_models"] == []

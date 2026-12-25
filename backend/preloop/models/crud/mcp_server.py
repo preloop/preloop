@@ -1,9 +1,9 @@
 """CRUD operations for MCPServer model."""
 
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import Row, and_, func, select
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -14,6 +14,10 @@ from .base import CRUDBase
 
 class MCPServerAuthConfigError(ValueError):
     """The update would leave an auth_type and auth_config that cannot work."""
+
+
+class ConnectionReviewRequiredError(ValueError):
+    """The proposed update would reset individual access without review."""
 
 
 class CRUDMCPServer(CRUDBase[models.MCPServer]):
@@ -82,9 +86,14 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         db_obj: models.MCPServer,
         obj_in: dict[str, Any],
         commit: bool = True,
+        allow_connection_reset: bool = True,
     ) -> models.MCPServer:
         """Serialize configuration replacement with callbacks and refresh results."""
-        from .upstream_mcp_oauth import crud_upstream_mcp_oauth, public_auth_config
+        from .upstream_mcp_oauth import (
+            clear_sign_in_error,
+            crud_upstream_mcp_oauth,
+            public_auth_config,
+        )
         from preloop.models.schemas.mcp_server import (
             introspection_auth_error,
             merge_auth_config,
@@ -108,6 +117,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         changes = dict(obj_in)
         old_mode = server.connection_mode
+        old_header = server.agent_key_header
         mode = changes.get("connection_mode", old_mode)
         auth_type = changes.get("auth_type", old_type)
         if mode == "per_member" and auth_type not in {"bearer", "api_key", "oauth"}:
@@ -148,22 +158,6 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         if invalid:
             raise MCPServerAuthConfigError(invalid)
-        new_name = changes.get("name", server.name)
-        new_prefix = changes.get("tool_prefix", server.tool_prefix)
-        if (new_name, new_prefix) != (server.name, server.tool_prefix):
-            from .mcp_tool_references import rename_references
-
-            rename_references(db, server, new_name, new_prefix)
-        for key, value in changes.items():
-            setattr(server, key, value)
-        changed = (
-            old_url != server.url
-            or old_type != server.auth_type
-            or old_transport != server.transport
-            or old_disabled != (server.status == "disabled")
-            # Header preferences are not part of the credential binding.
-            or without_identity_flags(next_config) != without_identity_flags(config)
-        )
         # A new discovery token does not change a member's provider account.
         binding_fields = (
             "issuer",
@@ -182,21 +176,50 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             (next_config or {}).get(key) != (config or {}).get(key)
             for key in binding_fields
         )
-        if (
+        destination_changed = (
+            old_url != changes.get("url", old_url)
+            or old_type != auth_type
+            or old_transport != changes.get("transport", old_transport)
+        )
+        disabled = changes.get("status", server.status) == "disabled"
+        reset_connections = (
             old_mode != mode
-            or old_url != server.url
-            or old_type != server.auth_type
-            or old_transport != server.transport
-            or server.status == "disabled"
+            or destination_changed
+            or disabled
             or member_binding_changed
+        )
+        if (
+            reset_connections
+            and not allow_connection_reset
+            and (old_mode == "per_member" or mode == "per_member")
         ):
+            raise ConnectionReviewRequiredError(
+                "Review affected callers before saving."
+            )
+        new_name = changes.get("name", server.name)
+        new_prefix = changes.get("tool_prefix", server.tool_prefix)
+        if (new_name, new_prefix) != (server.name, server.tool_prefix):
+            from .mcp_tool_references import rename_references
+
+            rename_references(db, server, new_name, new_prefix)
+        for key, value in changes.items():
+            setattr(server, key, value)
+        changed = (
+            destination_changed
+            or old_disabled != disabled
+            # Header preferences are not part of the credential binding.
+            or without_identity_flags(next_config) != without_identity_flags(config)
+        )
+        if reset_connections:
             db.query(models.UpstreamConnection).filter_by(server_id=server.id).delete(
                 synchronize_session=False
             )
-        if changed or old_mode != mode:
+        if changed or old_mode != mode or old_header != server.agent_key_header:
             server.grant_revision = uuid4()
         if changed:
             crud_upstream_mcp_oauth.invalidate(db, server.id)
+            if old_type == "oauth":
+                clear_sign_in_error(server)
         if server.auth_type == "oauth":
             next_config = next_config or {}
             # Consent/client changes require a new grant; name/prefix edits and
@@ -366,6 +389,46 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             .all()
         )
         return own + [server for server in shared if server.id not in own_ids]
+
+    def get_active_visible_routes(
+        self, db: Session, *, account_id: str
+    ) -> Sequence[Row[Any]]:
+        """Listing columns of ``get_active_visible_by_account``, same order.
+
+        Credentials are neither read nor decrypted.
+
+        Args:
+            db: The database session.
+            account_id: The ID of the account.
+
+        Returns:
+            One row per server, named like the fields of
+            ``preloop.services.mcp_catalogue.CatalogueServer``.
+        """
+        from preloop.plugins.account_hooks import (
+            VISIBLE_MCP_SERVER,
+            extra_visible_ids,
+        )
+
+        columns = select(
+            self.model.id,
+            self.model.name,
+            self.model.tool_prefix,
+            self.model.connection_mode,
+            self.model.auth_type,
+        ).where(self.model.status == "active")
+        order = (self.model.created_at, self.model.id)
+        own = db.execute(
+            columns.where(self.model.account_id == account_id).order_by(*order)
+        ).all()
+        shared_ids = extra_visible_ids(db, account_id, VISIBLE_MCP_SERVER)
+        if not shared_ids:
+            return own
+        own_ids = {row.id for row in own}
+        shared = db.execute(
+            columns.where(self.model.id.in_(shared_ids)).order_by(*order)
+        ).all()
+        return [*own, *(row for row in shared if row.id not in own_ids)]
 
     def get_active_visible_for_tool(
         self,

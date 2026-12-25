@@ -683,6 +683,9 @@ class GovernanceFinding(Base):
         nullable=True,
     )
     dismissed_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    decision_history: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
 
     def __repr__(self) -> str:
         return (

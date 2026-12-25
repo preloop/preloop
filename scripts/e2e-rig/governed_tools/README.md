@@ -26,8 +26,9 @@ temporary test certificate. No host DNS or trust store changes are needed.
 Each test registers a fresh account. The tests use personal API keys,
 Streamable HTTP MCP clients, real browser redirects and the REST audit log.
 The four upstreams record calls and identify synthetic credentials in memory.
-They never evaluate submitted JavaScript. The restart test allows the polling
-tool in its set so the request can outlive the original connection.
+They never evaluate submitted JavaScript. The restart test omits built-ins and checks that only the original caller
+can poll its held requests. The strict set case uses a local inspection profile
+and verifies that uncertain code never enters the approval queue.
 
 For acceptance on a build that should have all features, use
 `JOURNEY_STRICT=1 scripts/e2e-rig/governed_tools/run.sh`. Missing feature

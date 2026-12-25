@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import {
   LitElement,
   css,
@@ -603,7 +604,9 @@ export class ExtensionEnforcement extends LitElement {
                 </div>
                 <h3>Claude Team or Enterprise organization</h3>
                 <p>
-                  <a data-composer href="/console/settings/claude-organization"
+                  <a
+                    data-composer
+                    href=${consoleHref('/console/settings/claude-organization')}
                     >Choose what to deliver on the Claude organization page</a
                   >
                   and include your approvals in the managed settings block.

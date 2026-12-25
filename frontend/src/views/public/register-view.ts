@@ -72,24 +72,29 @@ export function humanizeRegisterError(message: string): string {
 /**
  * Check the sign-up fields before they reach the server, so an empty or
  * malformed field gets its own message instead of whatever the server says
- * about the first field it rejects. Returns one message per bad field.
+ * about the first field it rejects. Returns one message per bad field, keyed
+ * by the field it belongs to.
  */
-export function validateRegisterFields(fields: {
+export type RegisterFieldErrors = Partial<
+  Record<'username' | 'email' | 'password', string>
+>;
+
+export function registerFieldErrors(fields: {
   username: string;
   email: string;
   password: string;
-}): string[] {
-  const errors: string[] = [];
+}): RegisterFieldErrors {
+  const errors: RegisterFieldErrors = {};
   const invalidUsername = usernameError(fields.username);
-  if (invalidUsername) errors.push(invalidUsername);
+  if (invalidUsername) errors.username = invalidUsername;
   const email = fields.email.trim();
   if (!email) {
-    errors.push('Enter your email address.');
+    errors.email = 'Enter your email address.';
   } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    errors.push('Enter a valid email address.');
+    errors.email = 'Enter a valid email address.';
   }
   if (fields.password.length < 8) {
-    errors.push('Passwords need at least 8 characters.');
+    errors.password = 'Passwords need at least 8 characters.';
   }
   return errors;
 }
@@ -144,8 +149,43 @@ export class RegisterView extends LitElement {
   @state()
   private error = '';
 
+  /** What is wrong with each field, shown under that field. */
+  @state()
+  private fieldErrors: RegisterFieldErrors = {};
+
   @state()
   private _loading = false;
+
+  @state()
+  private altchaRequired = false;
+
+  @state()
+  private altchaReady = false;
+
+  private altchaProof = '';
+
+  private async loadAltcha() {
+    this.altchaRequired = true;
+    try {
+      await import('altcha');
+      // ALTCHA installs its stylesheet on document, outside this shadow root.
+      const styles = document.getElementById('altcha-css');
+      if (styles && !this.renderRoot.querySelector('#altcha-css')) {
+        this.renderRoot.appendChild(styles.cloneNode(true));
+      }
+      this.altchaReady = true;
+    } catch {
+      this.error =
+        'Could not load verification. Refresh this page to try again.';
+    }
+  }
+
+  private onAltchaState(
+    event: CustomEvent<{ state: string; payload?: string }>
+  ) {
+    this.altchaProof =
+      event.detail.state === 'verified' ? event.detail.payload || '' : '';
+  }
 
   /**
    * Set when the account exists but the instance requires a verified email
@@ -235,6 +275,10 @@ export class RegisterView extends LitElement {
 
       .divider::after {
         margin-left: 0.75rem;
+      }
+
+      .field-error {
+        color: var(--sl-color-danger-700);
       }
 
       .first-account-note {
@@ -327,6 +371,9 @@ export class RegisterView extends LitElement {
         features.features['first_account_pending'] === true;
       this.bootstrapPending =
         features.features['registration_bootstrap_pending'] === true;
+      if (features.features['registration_altcha'] === true) {
+        await this.loadAltcha();
+      }
     } catch (error) {
       this.oauthProviders = [];
       this.firstAccountPending = false;
@@ -344,20 +391,34 @@ export class RegisterView extends LitElement {
     const email = formData.get('email') as string;
     const password = formData.get('password') as string;
 
-    const fieldErrors = validateRegisterFields({
+    // The fields come before the verification: a browser message about the
+    // checkbox would otherwise hide what is wrong with the username.
+    this.error = '';
+    this.fieldErrors = registerFieldErrors({
       username: username || '',
       email: email || '',
       password: password || '',
     });
-    if (fieldErrors.length > 0) {
+    const firstBad = Object.keys(this.fieldErrors)[0];
+    if (firstBad) {
       this._loading = false;
-      this.error = fieldErrors.join(' ');
+      await this.updateComplete;
+      this.renderRoot.querySelector<SlInput>(`#${firstBad}`)?.focus();
       return;
     }
 
     try {
       await this.planChoiceChecked;
       const payload: Record<string, unknown> = { username, email, password };
+      if (this.altchaRequired) {
+        if (!this.altchaProof) {
+          this._loading = false;
+          this.error =
+            'Complete the verification before creating your account.';
+          return;
+        }
+        payload.altcha = this.altchaProof;
+      }
       if (this.bootstrapToken) {
         payload.bootstrap_token = this.bootstrapToken;
       }
@@ -385,6 +446,15 @@ export class RegisterView extends LitElement {
       // No Stripe checkout here. A paid plan chosen on the pricing page goes
       // to Stripe first and never reaches this form; a signup that arrives
       // with no plan is asked to choose one on its first console visit.
+
+      // The server says this address must be verified first. Signing in now
+      // would be refused, and the refusal would stand in the new account's
+      // record as a failed sign-in that nobody made.
+      if (registerResult?.email_verification_required === true) {
+        this.verificationEmail = registerResult.email || email.trim();
+        this._loading = false;
+        return;
+      }
 
       // Try to auto-log-in the user using the credentials they just submitted
       // and continue any pending flow (eg. CLI OAuth consent at
@@ -442,8 +512,19 @@ export class RegisterView extends LitElement {
       Router.go('/login?registered=true');
     } catch (error) {
       this._loading = false;
+      if (this.altchaReady) {
+        this.altchaProof = '';
+        this.renderRoot.querySelector('altcha-widget')?.reset();
+      }
       if (error instanceof Error) {
         const message = error.message || '';
+        // Settings can change while a cached registration page is open.
+        if (
+          !this.altchaRequired &&
+          /complete the registration verification/i.test(message)
+        ) {
+          await this.loadAltcha();
+        }
         if (/setup link required/i.test(message)) {
           // Unclaimed instance and our token was missing or stale: show the
           // amber setup-link notice instead of a generic error. Drop the
@@ -536,6 +617,21 @@ export class RegisterView extends LitElement {
     `;
   }
 
+  private _fieldError(field: keyof RegisterFieldErrors) {
+    const message = this.fieldErrors[field];
+    return message
+      ? html`<span slot="help-text" class="field-error" role="alert"
+          >${message}</span
+        >`
+      : nothing;
+  }
+
+  /** Editing a field takes its message away; the next submit checks again. */
+  private _clearFieldError(field: keyof RegisterFieldErrors) {
+    if (!this.fieldErrors[field]) return;
+    this.fieldErrors = { ...this.fieldErrors, [field]: undefined };
+  }
+
   private async _handleResend() {
     if (!this.verificationEmail || this.resending) return;
     this.resending = true;
@@ -623,6 +719,7 @@ export class RegisterView extends LitElement {
           }
           ${this._renderOAuthButtons()}
           <form
+            novalidate
             @submit=${this.handleRegister}
             aria-describedby=${
               this.alreadyClaimed ||
@@ -641,9 +738,11 @@ export class RegisterView extends LitElement {
                 @sl-input=${(event: Event) => {
                   const input = event.target as SlInput;
                   input.setCustomValidity(usernameError(input.value));
+                  this._clearFieldError('username');
                 }}
                 required
-              ></sl-input>
+                >${this._fieldError('username')}</sl-input
+              >
             </div>
             <div class="form-group">
               <sl-input
@@ -652,8 +751,10 @@ export class RegisterView extends LitElement {
                 id="email"
                 name="email"
                 autocomplete="email"
+                @sl-input=${() => this._clearFieldError('email')}
                 required
-              ></sl-input>
+                >${this._fieldError('email')}</sl-input
+              >
             </div>
             <div class="form-group">
               <sl-input
@@ -666,11 +767,22 @@ export class RegisterView extends LitElement {
                 required
                 password-toggle
                 help-text="At least 8 characters."
-              ></sl-input>
+                @sl-input=${() => this._clearFieldError('password')}
+                >${this._fieldError('password')}</sl-input
+              >
             </div>
+            ${
+              this.altchaReady
+                ? html`<altcha-widget
+                    challenge=${REST_API_PREFIX + '/auth/register/challenge'}
+                    @statechange=${this.onAltchaState}
+                  ></altcha-widget>`
+                : nothing
+            }
             <div class="form-actions">
               <sl-button
                 type="submit"
+                ?disabled=${this.altchaRequired && !this.altchaReady}
                 variant="primary"
                 ?loading=${this._loading}
                 >Create account</sl-button

@@ -176,6 +176,9 @@ class EventReviewBinding(BaseModel):
     #: True when Preloop started the recovery itself after a runner failure.
     #: Such a recovery names no operator.
     recovery_automatic: bool = False
+    paused_project_revision: int | None = Field(
+        default=None, ge=1, strict=True, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_recovery_source(self) -> "EventReviewBinding":
@@ -184,6 +187,10 @@ class EventReviewBinding(BaseModel):
         A recovery names the operator who asked for it or is marked
         automatic, never both and never neither.
         """
+        if self.paused_project_revision is not None and (
+            self.source != "operator_recovery" or self.recovery_requested_by is None
+        ):
+            raise ValueError("Paused projects require an explicit operator recovery")
         if self.source == "operator_recovery":
             if (
                 self.recovery_requested_by is None

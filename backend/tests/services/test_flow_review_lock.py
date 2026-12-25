@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 from time import monotonic, sleep
 
+import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -66,7 +67,10 @@ def test_reciprocal_proposal_waits_for_lower_flow_first(db_engine: Engine) -> No
             cleanup.commit()
 
 
-def test_same_digest_submission_overlaps_acceptance(db_engine: Engine) -> None:
+@pytest.mark.parametrize("concurrent", ["resubmit", "reject", "revoke", "remove_role"])
+def test_same_digest_submission_overlaps_acceptance(
+    db_engine: Engine, concurrent: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Acceptance waits on the flows while a retry validates the same document."""
     from datetime import UTC, datetime, timedelta
     from uuid import uuid4
@@ -100,6 +104,20 @@ def test_same_digest_submission_overlaps_acceptance(db_engine: Engine) -> None:
         assert owner is not None
         crud_user_role.create(
             db, obj_in={"user_id": user.id, "role_id": owner.id}, commit=False
+        )
+        second = crud_user.create(
+            db,
+            obj_in={
+                "account_id": account.id,
+                "username": uuid4().hex,
+                "email": f"{uuid4().hex}@example.com",
+                "hashed_password": "unused",
+                "is_active": True,
+            },
+            commit=False,
+        )
+        crud_user_role.create(
+            db, obj_in={"user_id": second.id, "role_id": owner.id}, commit=False
         )
         target = models.Flow(
             account_id=account.id,
@@ -177,6 +195,52 @@ def test_same_digest_submission_overlaps_acceptance(db_engine: Engine) -> None:
             ):
                 assert monotonic() < deadline
                 sleep(0.01)
+            if concurrent != "resubmit":
+                from fastapi import HTTPException
+
+                if concurrent == "reject":
+                    result = decide_proposal(
+                        digest,
+                        Decision(decision="reject", note="Keep the timeout."),
+                        retry,
+                        retry.get(models.User, second.id),
+                    )
+                    assert result["status"] == "rejected"
+                elif concurrent == "remove_role":
+                    monkeypatch.setattr(
+                        "preloop.utils.permissions.members_have_full_access",
+                        lambda: False,
+                    )
+                    assert crud_user_role.remove_role(
+                        retry, user_id=uid, role_id=owner.id
+                    )
+                    retry.commit()
+                else:
+                    retry.get(models.User, uid).is_active = False
+                    retry.commit()
+                with pytest.raises(HTTPException) as blocked:
+                    future.result(timeout=5)
+                assert blocked.value.status_code == (
+                    409 if concurrent == "reject" else 403
+                )
+                decision = flow_change_proposal.by_digest(
+                    retry, account_id=aid, digest=digest
+                )
+                assert decision.status == (
+                    "rejected" if concurrent == "reject" else "pending"
+                )
+                assert retry.get(models.Flow, tid).config_revision == 1
+                logs = (
+                    retry.query(models.AuditLog)
+                    .filter_by(resource_id=digest, resource_type="flow_change_proposal")
+                    .all()
+                )
+                assert [
+                    log.action
+                    for log in logs
+                    if log.action in ("flow_change_rejected", "flow_change_applied")
+                ] == (["flow_change_rejected"] if concurrent == "reject" else [])
+                return
             row = retry.scalars(
                 select(models.FlowChangeProposal)
                 .where(models.FlowChangeProposal.digest == digest)

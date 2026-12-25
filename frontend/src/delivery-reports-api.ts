@@ -7,7 +7,7 @@
  */
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
-import { permissionErrorFromResponse } from './permissions';
+import { PermissionError, permissionErrorFromResponse } from './permissions';
 
 export type PurposeVerdict =
   'covered' | 'partial' | 'unverified' | 'no_criteria';
@@ -26,7 +26,19 @@ export interface DeliveryReportRow {
   closed: number;
   closed_unverified: number;
   proposals: number;
-  cost_usd: number | null;
+  cost_usd?: number | null;
+  cost_per_pr?: number | null;
+  cost?: {
+    per_pull_request: number | null;
+    of: number;
+    counted: number;
+    shown: boolean;
+    subtotal: number | null;
+    sessions: string;
+  };
+  delivered?: boolean;
+  /** Older servers leave the reason for a missing price unspecified. */
+  cost_withheld?: boolean;
 }
 
 /** A report flow whose latest scheduled runs failed in a row. */
@@ -158,17 +170,25 @@ export interface ReviewerWeekReference {
   as_of: string;
 }
 
-export function getReviewerWeek(ref: ReviewerWeekReference): Promise<unknown> {
+export async function getReviewerWeek(
+  ref: ReviewerWeekReference
+): Promise<unknown> {
   const query = new URLSearchParams({
     reviewer_flow_id: ref.reviewer_flow_id,
     as_of: ref.as_of,
   });
-  return getJson(
+  const result = await readJson<{ cost_withheld?: boolean }>(
     `${REST_API_PREFIX}/projects/${encodeURIComponent(ref.project_id)}/reviewer-week?${query}`
   );
+  if (!result || result.cost_withheld)
+    throw new PermissionError('Spend is restricted.', 'view_cost');
+  return result;
 }
 
 export interface DeliveryReportDocument {
+  pull_request_cost?: import('./pull-request-cost').Coverage & {
+    per_pull_request: import('./pull-request-cost').Average;
+  };
   reviewer_week?: ReviewerWeekReference;
   status?: string;
   reason?: string;
@@ -233,65 +253,104 @@ export interface ExecutionPullRequest {
   purpose_verdict: PurposeVerdict | null;
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetchWithAuth(url);
+async function readJson<T>(
+  url: string,
+  signal?: AbortSignal,
+  body?: unknown
+): Promise<T> {
+  const response = await fetchWithAuth(url, {
+    signal,
+    ...(body === undefined
+      ? {}
+      : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+    cache: 'no-store',
+    retryAuth: false,
+  });
+  if (response.status === 401)
+    throw new PermissionError('Report access changed.', 'view_flows');
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok)
+    throw Object.assign(new Error(`HTTP ${response.status}`), {
+      status: response.status,
+    });
   return (await response.json()) as T;
 }
 
-export function listDeliveryReports(params: {
-  limit: number;
-  offset: number;
-  since?: string | null;
-}): Promise<DeliveryReportList> {
+/** Exports must check each work page and the final summary independently. */
+export function readDeliveryExport<T>(
+  path: string,
+  body?: unknown
+): Promise<T> {
+  return readJson(REST_API_PREFIX + path, undefined, body);
+}
+
+export function listDeliveryReports(
+  params: {
+    limit: number;
+    offset: number;
+    since?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<DeliveryReportList> {
   const query = new URLSearchParams({
     limit: String(params.limit),
     offset: String(params.offset),
   });
   if (params.since) query.set('since', params.since);
-  return getJson(`${REST_API_PREFIX}/delivery-reports?${query}`);
+  return readJson(`${REST_API_PREFIX}/delivery-reports?${query}`, signal);
 }
 
-export function getDeliveryReport(id: string): Promise<DeliveryReportDetail> {
-  return getJson(
-    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}`
+export function getDeliveryReport(
+  id: string,
+  signal?: AbortSignal
+): Promise<DeliveryReportDetail> {
+  return readJson(
+    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}`,
+    signal
+  );
+}
+
+export function getDeliverySummary<T extends DeliveryReportDetail>(
+  id: string,
+  signal: AbortSignal
+): Promise<T> {
+  return readJson(
+    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}/summary`,
+    signal
   );
 }
 
 export type DeliveryReportAction =
-  | { kind: 'open_issue'; index: number }
-  | { kind: 'reopen'; ref: string }
+  | { kind: 'open_issue'; index: number; title?: string }
+  | { kind: 'reopen'; ref: string; reason?: string }
   | { kind: 'dismiss'; key: string; reason: string };
 
 /** Why the server refused an action, from its `{code, message}` detail. */
 export class DeliveryReportActionError extends Error {
   constructor(
     message: string,
-    readonly code: string | null
+    readonly code: string | null,
+    readonly status: number
   ) {
     super(message);
   }
 }
 
-/**
- * Act on a proposal: open the follow-up, reopen the issue, or dismiss.
- * The click is the approval; the server refuses a stale reopen request and
- * a proposal that was already decided.
- */
-export async function actOnDeliveryReport(
-  id: string,
-  action: DeliveryReportAction
-): Promise<{ key: string; decision: ProposalDecision }> {
-  const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}/actions`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(action),
-    }
-  );
+/** Report changes must never be resubmitted by authentication or redirect. */
+async function submitReportChange<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetchWithAuth(REST_API_PREFIX + path, {
+    method: 'POST',
+    noReplay: true,
+    retryAuth: false,
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   if (response.ok) return response.json();
   let detail: unknown = null;
   try {
@@ -301,10 +360,43 @@ export async function actOnDeliveryReport(
   }
   if (detail && typeof detail === 'object' && 'message' in detail) {
     const d = detail as { message: string; code?: string };
-    throw new DeliveryReportActionError(d.message, d.code ?? null);
+    throw new DeliveryReportActionError(
+      d.message,
+      d.code ?? null,
+      response.status
+    );
   }
   throw new DeliveryReportActionError(
     typeof detail === 'string' ? detail : `HTTP ${response.status}`,
-    null
+    null,
+    response.status
+  );
+}
+
+/**
+ * Act on a proposal: open the follow-up, reopen the issue, or dismiss.
+ * The click is the approval; the server refuses a stale reopen request and
+ * a proposal that was already decided.
+ */
+export function actOnDeliveryReport(
+  id: string,
+  action: DeliveryReportAction
+): Promise<{ key: string; decision: ProposalDecision }> {
+  return submitReportChange(
+    `/delivery-reports/${encodeURIComponent(id)}/actions`,
+    action
+  );
+}
+
+export function rerunDeliveryReport(
+  detail: DeliveryReportDetail,
+  project: string
+): Promise<{ id: string }> {
+  return submitReportChange(
+    `/flows/${encodeURIComponent(detail.flow_id)}/trigger`,
+    {
+      delivery_report_project: project,
+      payload: { window: detail.window },
+    }
   );
 }

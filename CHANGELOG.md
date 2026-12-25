@@ -7,15 +7,390 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code's own prompts can be answered without a person. The setting
+  **Claude Code's own prompts**, on the agent and as account default, gets
+  **Follow my rules** (an allow rule you wrote, or an AI review that approves)
+  and **Approve automatically** (approved at once, recorded, no notification).
+  Asking a person stays the default. Deny rules, rules that require approval and
+  the emergency stop still apply. Needs an updated CLI on the agent's machine;
+  with an older one these prompts stay in the terminal. The approval of such a
+  prompt links to the setting.
+- Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
+  buttons that decide in place, with the request laid out in fields. The
+  Mattermost server needs outbound HTTPS to your Preloop address.
+- Claude Code: the prompts it still raises itself, also with
+  `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
+  adds a `PermissionRequest` hook. On an existing setup, run
+  `preloop agents approvals enable "Claude Code"` and restart sessions. It adds
+  the hook only, and works with native approvals off. To leave the prompts in
+  the terminal, use **Claude Code's own prompts** next to **Native tool
+  approvals** on the agent, or the account default. The approval route's
+  timeout decides how long it waits, and an unanswered prompt goes back to the
+  terminal. `preloop agents status` shows whether it works. While the hook is installed
+  Claude Code ignores
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
+  leaves the hook out.
+- New console: a server's **Tools** tab says what happens when an agent calls
+  each tool: Allowed, Needs approval, Blocked, or Depends with the rule's
+  sentence. Tools are grouped by what the server says about them. Search and
+  filter by outcome, and **Test a call** without running it.
+- New console: allow, ask or block a tool in the list, with **Undo**, or a
+  whole group after a review. Tools with a conditional rule keep it. People who
+  cannot save rules can propose the change where proposals are allowed.
+- New console: **My access** lists your servers, your sign-in to each one and
+  the tools you can call, with the reason.
+- New console: ask for a server. A member who may not connect one can ask for it
+  with one line why. Admins connect or decline it from the Inbox, and the member
+  sees the answer on Home and on **Tools**. Needs a small database migration.
+- Connecting a server: each listed server shows who runs it, how to sign in, and
+  its main tools marked as reads or changes. The list has 15 servers, search,
+  categories and one sample server without sign-in, run by a third party.
+- New console: **All runs** lists every run in order with sortable columns.
+  Home shows what agents are working on now. The Agents list has a column
+  chooser with usage, cost and last activity.
+- New console: end a session, or stop its runner, from the **Live** page.
+- Inbox: `A` approves and `D` denies the selected request. Decided requests
+  can be listed for all time.
+- Flow editors can inspect and edit publication checks and file patterns
+  under **Publication policy** in the console or with `preloop flow verification`.
+  Both editors detect changes made since the profile was opened.
+
 ### Changed
+
+- `preloop update`: adding missing approval hooks or Claude Code's own prompts
+  no longer runs a complete onboarding. The agent keeps its key, model and MCP
+  servers. OpenCode, Pi and DeepSeek still go through onboarding.
+- New console, **Inbox** and **Home**: a held call says who wants to do what,
+  then the main arguments, the rule and the deadline, each once. Approve and
+  Deny are on the row. Calls that look destructive open first, and Deny always
+  asks.
+- New console, **Inbox**: `J`, `K`, `A`, `D` and `X` work as soon as the list is
+  open, and the selection moves on after a decision. They stay quiet while you
+  type or while a dialog or menu is open. **Letter keys** next to the list turns
+  them off in this browser.
+- New console, approval page: an approved call says that it ran, and when, as
+  soon as the audit log has it. Agent and rule have the same names as in the
+  Inbox.
+- New console, **Rules**: the same rule on many tools is one row that opens to
+  its tools. Edit, turn on or off, or delete it for one tool or for all.
+- New console, **Tools**: a server whose tools were never scanned says **Rules
+  unknown** instead of "No rule · 0". With no server yet, the page offers to
+  connect one, try the sample server or ask for one.
+- New console: Models, Spend, Flows and Home count the same things the same way,
+  and each figure names its period. A limit says how much of it was counted.
+  A price is offered only where setting it works.
+- New console, first run: the start page shows the rollout steps after you
+  choose them. Home shows no empty plan. The Audit log shows a sign-in once and
+  keeps both records in reach.
+- New console, session page: a session without turns says so once, and offers
+  **Play** only when there is something to play.
+- `GET /console/rules/index` takes `grouped` and `copies_of`, and a rule change
+  takes `copies` and `keep_enabled`. Without them nothing changes.
+- New console: every page opens with the same frame. The title, the sentence
+  under it, the tabs and the first control stand in one place on every list, and
+  in one place on every detail page. Detail pages start with a breadcrumb.
+- New console: a button at the start of the top bar hides and shows the
+  navigation from 768 px up. The page stays centred. The choice is kept in this
+  browser. While it is hidden, the button carries the Inbox count.
+- New console: a person's page and **Delivery** no longer jump while they load.
+- New console: people who may not read the audit log no longer see **Audit log**
+  in the menu. The entry is named **Records** or **Artifacts**, the page they can
+  open.
+- New console: buttons, filters and search boxes have one height and one text
+  size. Buttons to related pages moved into **More**.
+- New console on a phone: search and one **Filters** button, with the sort order
+  inside, replace the stacked filters. Rows start on the first screen.
+- New console, **Spend**: **Breakdowns**, **Budgets**, **Pricing**, **Gateway
+  traffic** and **Imports** are tabs of one row. A breakdown is chosen in one
+  list instead of a second row of tabs.
+- New console, **Models**: one filter for models without a price. An incomplete
+  cost says why on the amount itself.
+
+- New console, first run: each step of the plan opens the matching form with what
+  is known filled in, leads on to the next step, and is ticked when you return.
+  A one-person account sees the six-step team plan only if it asks for a team.
+- New console: **Add** has one entry for agents, then asks which agent you mean.
+- New console, **Add an agent**: tools that do not say whether they change
+  anything can be chosen. Every call to them waits for approval.
+- New console: rows, groups, filters, banners, menus and tabs open, close and
+  switch with one short motion. A page change fades once. Nothing moves on a
+  first load, on a live update or with reduced motion.
+- New console: the account menu shows accounts as a tree, with a search box
+  when there are more than eight.
+- Live logs and transcripts stay on the newest line until you scroll away, and
+  then say how many lines arrived since. Growing output or a resized window no
+  longer stops them from following.
+- New console, **Inbox**: every item says what happened, names the likely cause
+  and has one button that fixes it there. Failed requests are grouped by error
+  and caller. Each model recorded at $0 is asked about on its own. A dismissed
+  or fixed item leaves one line with **Undo**.
+- New console, **Home**: a closed row says whether it is fine and carries the
+  fix. "Needs you" uses the same items, words and buttons as the Inbox. Activity
+  shows exceptions first and folds routine events into one line.
+- New console, **Spend**: **Pricing** has its own tab with models without a
+  price, models at $0, price overrides and **Apply to past usage**. **Breakdowns**
+  and **Imports and reconciliation** are pages under Spend instead of a second
+  page below the chart. Old links open the matching page.
+- Renamed approval workflows to approval routes. The intentional observable
+  change is human-readable text in errors, hook reasons, diagnostics, CLI
+  output and MCP results (`Route used:`). Match `error_code`, `reason_code`,
+  `issue_codes` or the structured MCP `route` instead of matching prose.
+  The old API routes, field names, policy keys, permission and CLI spellings
+  remain deprecated aliases. REST and CLI machine output include both names.
+  Policy exports use the new names. Untouched seeded defaults become
+  `Default Approval Route`. The old name resolves only to the account default.
+
+- New console: an approval page shows the whole held call next to the decision,
+  and an agent's question opens as its form. **Deny** asks for confirmation.
+- New console: after an emergency stop, areas can be resumed while the example
+  comparison is slow or down. The page says what was not checked, and
+  **Resume all** covers every stopped area.
+- New console: Inbox puts requests before grouped notices. Spend links keep
+  their dates and scope. The Audit log says when its range leaves events out.
+
+- New console: pages open faster. A page you return to shows its last answer at
+  once, Home and Inbox included, and refreshes behind it. Resting on a menu
+  link reads that page ahead. Models and Flows show names first and fill in
+  usage and cost in place. The header no longer shifts after it loads.
+- An active approval bypass stays on screen when one background check fails.
+
+- Slack approvals now show the requester in eligible direct messages and
+  offer full review of long arguments. For existing users with Quiet duplicate
+  alerts enabled, a queued private chat approval now delays email by 60 seconds
+  even without push. Email is skipped if the request closes first.
+
+- **Retry run** can retry the latest failed PR repair once after a runtime
+  failure or an exhausted turn budget. Preloop checks the current branch,
+  commit and feedback first. Automatic turns and spending limits stay in place.
 
 - Permission hooks now block on dial, TLS and response timeouts even with
   `--fail-open`. A stalled TLS handshake gets one retry before submission
   within the original deadline. Adjust `--tls-handshake-timeout` if needed.
   Hooks using `--credential-file` always fail closed.
 
+- The flow form loads its tool picker one page at a time instead of downloading
+  every tool with its schema. Search runs on the server, and a failed load says
+  so and can be retried. `GET /tools/summary` accepts `limit`, `offset`, `q` and
+  `source`.
+
 ### Fixed
 
+- Claude Code and Codex: the result of an approval now reaches only the agent
+  or subagent that asked, and names the tool and the call. Before, the next
+  agent of the same session to make a call could get it.
+- Approval pushes are sent for immediate delivery. Ordinary requests used the
+  power-saving priority, so a sleeping phone could hold them back. On Android the
+  app now builds the notification, which lets it offer Approve and Decline.
+  Pushes stop at the request's deadline.
+- Emails, pushes, chat posts and escalations read the request again right before
+  sending, and are skipped once it is decided or expired.
+- Claude Code's own prompts: `preloop agents status` and
+  `preloop agents approvals enable` no longer say "Asked in Preloop" when the
+  account has no approval route. They say what is missing and link to it.
+- Claude Code's own prompts: an approval nobody answered in Preloop no longer
+  says "Timed out" and "The call did not run". It says "Not answered in
+  Preloop", or "Allowed in the terminal" once Claude Code reports that the call
+  ran. Inbox, case page and audit log agree. The second needs an updated CLI.
+- Agent hooks: a permission check that the server answers with "busy, ask again"
+  (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
+  time limit. Before, one busy answer denied the tool call. A check that stays
+  unanswered still denies, and no other error is repeated. Needs the new CLI.
+- Access rules: reading an account's subjects and resources no longer loads every
+  session of the account or the whole context of every API key, so it stays quick
+  for accounts with a long history. Rule outcomes are unchanged.
+- New console: an open page catches up after the live connection was away, for
+  example during an update of the server. Requests raised in that time now appear
+  in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
+  an agent, Flows, a flow, Models, Runners and an approval case do the same, or
+  offer a refresh where the list would move. The reads of many open pages are
+  spread over a few seconds, typed text and the place on the page stay, and a tab
+  that was in the background for a while reads again when it is opened. The top
+  bar says when live updates have been away for more than a few seconds.
+- Home offers a request that arrives while others already wait. Before, only the
+  count changed.
+- New console, a live session: the message box no longer covers the newest turn.
+  The conversation ends above it at every window size, also while the box grows or
+  a phone keyboard is open. **Approve** on a held request stays in view above it.
+  The end of the **Requests** view stays above it too.
+- New console: after a gap in live updates, grouped Runners and Flows, the Home
+  requests card, an approval and older pages of a case are read again, also when a
+  load was under way.
+- Budgets: when the account settings refuse a change, the entries stay in the
+  form with the reason. Before, the whole page was replaced and they were lost.
+- Models > Providers: the **Filters** button on a phone counts **Without a price**.
+- A run that stopped at a limit names the limit: turns, tokens, time, the run's
+  own spending limit, a budget, or the provider's rate limit. Home, Inbox and
+  the run page link to the setting that stopped it, and **Fix and run again**
+  offers that same limit. When the limit was not recorded, the text says so. A
+  model an agent may not use is no longer called a budget block. The flow form
+  and API also take a token limit per run (`max_total_tokens`).
+- **Spend** grouped by agent counts agents only. Flow runs are one row with a link to
+  spend by flow, and the rows still add up to the total.
+- Inbox and Home show failures and limits that still happen before old, quiet
+  ones, with one age on each item.
+- **Onboard**, **Open failed runs** and the other links on Home open the same
+  rows and period the number counted, with the runs already on show.
+  **Spend > Gateway** can show **1 year** for this.
+- Home activity says how each held call ended (approved, denied or still
+  waiting) instead of calling all of them blocked. A call approved after its
+  caller gave up is no longer counted as an error.
+- The account menu no longer goes missing after Home loads.
+- **Your plan** counts the steps an account has already done, also when it has
+  several servers or flows and none was chosen for the plan.
+- Built-in Preloop agent: its model and tool calls work again. They were refused
+  with 401 because the check of the agent's own key could not see the private
+  conversation the key belongs to. Other people still cannot read it.
+- Servers that run agents on plain Docker: agent images that do not run as root,
+  such as the default OpenCode and Gemini images, can write `/workspace`. Runs
+  failed there with "Permission denied". No custom image is needed. Kubernetes
+  and private runners were not affected.
+- Built-in Preloop agent: when it repeats a request the person denied, it is
+  told "denied" instead of "held".
+- Hosted OpenCode conversations without a repository, such as the built-in
+  Preloop agent, no longer mark a finished answer as failed. The answer, or its
+  error, is now read from the OpenCode server.
+- Built-in Preloop agent: approving a held change no longer ends in an error
+  after the change was made. Approving the same request again returns the same
+  receipt and changes nothing. A flow can be named in any letter case, and when
+  two flows have the same name the agent changes neither.
+- Saving the first rule on a tool from the rule editor no longer fails with
+  "Field required".
+- New console: reloading an agent on its **Cost** tab stays on **Cost**.
+- Creating an account no longer records a failed sign-in when the email address
+  still has to be verified. Each mistake shows under its own field.
+- Connecting a listed server that needs no sign-in no longer waits about six
+  seconds for a sign-in check.
+- An agent that connects with its own key is no longer listed as "Not started on
+  its machine yet".
+- New console, connecting a server on a private network: the form says that the
+  address was not checked and offers **Connect without checking**, then shows
+  what the first scan found or why it failed. The check itself still refuses
+  private addresses.
+- New console, inviting a person: tool selections that belong to one agent are no
+  longer offered, and an invitation whose access would be refused cannot be sent.
+- The first-hour plan counts a call held by an agent's own tool selection.
+- New console: **Invite people** opens the form, and a member who follows an
+  invite link without permission is told why there is no form.
+
+- New console, Audit log: a call made with an agent's own credential names that
+  agent instead of "System". Searching for an agent finds its allowed, held,
+  denied, failed and refused calls, and the export holds the same events.
+
+- New console, Home and Inbox: a decision stays as one line that says what was
+  recorded, and answering a question needs one press. Home also names failing
+  flows, their cause and the budgets past a warning, with links to each. The
+  Inbox shows new discoveries as one row.
+
+- New console: failed runs count as errors on Home. A flow's failure rate
+  covers the last 30 days, says so, and shows its last runs beside it.
+
+- Audit log: a free-text search over a long range answers about twice as fast,
+  and its count stops at "more than 10,000" without reading further.
+
+- Home and the Agents page: a request whose stored cost is not in US dollars,
+  or is marked as unpriced, counts as missing a price. It is no longer dropped
+  from Home without a word or added to an agent's spend.
+
+- Previews of what a person or an agent may do show a rule that depends on the
+  call's arguments with its condition ("Held when amount > 100"), never as
+  allowed. A rule review names the people who can approve.
+
+- New console: an agent limited by a tool set shows the tools that set leaves
+  it, and its refused calls are counted. A refused call names the tool set.
+
+- New console: a session names the arguments of its tool calls and says that
+  their values are not kept. A new
+  account lands on its first steps even though it already has built-in rules.
+  In the rollout plan, **Onboard** and **Choose presets** open the right dialog
+  and page. An invitation on a server without email points to creating the user
+  directly. A failed run shows its cause under the title on a phone, and an
+  answered question shows its answer.
+
+- The audit log records an approval email as sent, failed or not configured,
+  as the mail sender reported. Earlier records are not changed.
+
+- Connecting a server at a private address says that private addresses are not
+  allowed and names the setting. The check itself is unchanged.
+
+- The API keeps answering when its database connections run out. Permission
+  checks read access rules off the event loop on their reserved connections,
+  and signed-in dashboard reads beyond what the pool can finish get a quick
+  `503` with `Retry-After` instead of blocking every request. The console asks
+  again for such a read a few times before it shows a failure. Runner
+  connections, MCP sign-in, and issue lookup and search no longer block other
+  requests while they query the database.
+  `DASHBOARD_READ_CONCURRENCY` and `DASHBOARD_READ_WAIT_SECONDS` tune the limit.
+
+- The new console shows what the classic one did, without opening anything: a
+  run's full error and published pull requests, spend by model and the starting
+  run on a session, model counts and spend with one note about unpriced
+  requests, how full each subscription seat is, and chat workspaces that do not
+  deliver. Compliance names agent types, decision history and its CSV. Help
+  states the server version, and works on phones.
+
+- In the new console you can resume work from the emergency banner, review all
+  waiting extensions together, and read Home for **Today** or **This month**.
+  The audit log announces new events instead of moving the list. The browser
+  asks about alerts only after you press **Turn on**.
+
+- A session that worked on several pull requests no longer shows a fraction of a
+  request ("1.5 requests had no price"). Only its cost is divided between them.
+
+- Console pages finish loading on busy accounts. A live update no longer
+  restarts a list that is still loading, and totals and statistics are read
+  again at most every 30 seconds. Your own changes still refresh at once.
+
+- The new console no longer opens as Classic when the API is slow. This
+  browser remembers a confirmed choice for the signed-in person and account.
+  If the choice cannot be read, you can open either console for the visit.
+
+- Console pages start their own reads sooner and no longer repeat counts. A
+  tab left open across a release now offers a reload, and never reloads by
+  itself.
+
+- A failing weekly report shows as needing attention in Start, and a flow whose
+  schedule was cleared no longer counts as scheduled.
+- Home shows the same state and priced cost for an agent as the Agents page.
+
+- Listing or searching tools no longer stalls the API process on accounts with
+  many external MCP tools. Tool definitions are reused until the inventory or a
+  tool setting changes, and call wrappers are built when a tool is called.
+- Calling a tool contacts only the server that provides it. Before, clients on
+  the current MCP protocol made Preloop list every server with member sign-ins
+  first. Listings and searches wait at most 5 seconds for such a server.
+
+- Full garbage collections no longer pause the API for over 100 ms. They skip
+  what startup loaded, and a tool call resolves settings for that tool only.
+- An upstream OAuth refresh is stored even if the request that started it is
+  cancelled, so a rotated refresh token is no longer lost.
+- External MCP tools whose parameter names use compatibility characters, such as
+  fullwidth letters or ligatures, are called with every argument intact, and such
+  a name can no longer stand in for one the call wrapper uses itself.
+
+- Spend attribution, the subscription summary, the model directory and the
+  Flows list read far less data on accounts with many gateway requests or runs.
+
+- GitHub reviewers with custom review criteria keep Preloop-managed reactions
+  and the limited PR update fields when the preset reaction steps are intact.
+  Standalone review placeholders no longer count as reviews or repair requests.
+
+- The GitHub Pull Request Reviewer skips title and description edits after a
+  successful review of the same head. Preloop handles the 👀 reaction and
+  keeps placeholder writes out of the reviewer’s PR updates.
+- Reviewer flows skip standalone review-start notices and placeholder titles.
+  Unchanged GitHub updates now explain how to submit the final review.
+- Cancelled requests (HTTP 499) no longer raise a $0 pricing alert. Their
+  tokens, costs and failure counts remain in the usage totals.
+
+- Issue implementation follow-ups reuse the published pull request branch.
+  A failed repair runtime without a saved session stops with the review
+  pending. Reviewer progress notices and failed Preloop statuses on GitHub
+  and Bitbucket no longer request code repairs. Trusted findings still do.
+- Custom MCP servers with read-only hints now offer **Reads run, writes need
+  approval** after discovery and under **Write rules for multiple tools**.
+  Review both lists before applying. Tools without a hint require approval.
 - Streamed replies from runner-routed local models no longer pay a full
   runner round trip per SSE line. The runner keeps up to 32 frames in flight,
   the server batches them to the gateway and blank separators are dropped:
@@ -33,6 +408,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paths to `{{inputs.<name>}}` prompt placeholders with defaults, and the
   unmapped body is passed as untrusted data. Flows without these keys are
   unchanged. See [Trigger a flow from a webhook](docs/webhook-triggers.md).
+- GitLab tracker flows can filter events by stable numeric project IDs
+  with `trigger_config.gitlab_project_id`, even after a repository rename.
+
+- Public password registration can require a locally verified ALTCHA
+  proof of work. Enable it with `api.registrationAltcha.enabled` in Helm
+  or `REGISTRATION_ALTCHA_ENABLED=true` on the API.
+
 - Account owners can preview and permanently remove stored content from
   one finished flow execution with `preloop flow executions cleanup`.
   Confirmation preserves published reviews and returns an audit receipt.
@@ -69,6 +451,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preloop runner rename <name>` changes it, restarting an installed service.
   `runner fg` without `--name` now keeps the saved name instead of resetting
   it to the hostname.
+- Helm: `gateway.databaseUrlSecret` lets the gateway Deployment read
+  `DATABASE_URL` from its own Secret. Migration and init jobs keep
+  `database.urlFromSecret`.
+
+### Security
+
+- Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
+  and `/wp-admin` instead of the console single-page app.
 
 ## [1.1.0-rc.13] - 2026-12-09
 

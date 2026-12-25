@@ -126,5 +126,5 @@ def test_delivery_retains_redemption_value(invitation_client, resend: bool) -> N
 
 def test_response_schema_documents_metadata(invitation_client) -> None:
     schema = invitation_client.client.get("/openapi.json").json()
-    for name in ("InvitationResponse", "InvitationCreated", "InvitationEmailDelivery"):
+    for name in ("InvitationResponse", "InvitationCreated", "InvitationResendResult"):
         assert "token" not in schema["components"]["schemas"][name]["properties"]

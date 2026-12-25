@@ -1,3 +1,6 @@
+import { consoleHref } from '../console-route-aliases';
+import { currentConsoleSession } from '../console-session';
+import { openSessionWindow, sessionHref } from '../utils/session-window';
 import { terminalLocation, terminalPlace } from '../utils/terminal-location';
 import { cleanSessionSubject } from '../utils/session-subject';
 import type { RuntimeSessionSummary } from '../types';
@@ -13,7 +16,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import type { ObservedSession } from '../utils/session-observer';
-import { formatCost } from '../utils/session-observer';
+import { formatCost, sessionCostWithheld } from '../utils/session-observer';
 import { formatCount, formatCountExact } from '../utils/count-format';
 import {
   noteAuthorIcon,
@@ -113,6 +116,21 @@ export class SessionListPanel extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      .session-window-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 32px;
+        min-height: 32px;
+        color: var(--console-meta-color);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .session-window-link {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+
       :host {
         display: block;
         min-height: 0;
@@ -490,7 +508,9 @@ export class SessionListPanel extends LitElement {
   private renderWasteBadge(session: ObservedSession) {
     const score = session.optimizationWasteScore;
     if (score === null || score === undefined) return '';
-    const savings = session.optimizationPotentialSavingsUsd;
+    const savings = sessionCostWithheld(session.raw)
+      ? null
+      : session.optimizationPotentialSavingsUsd;
     return html`
       <div class="waste-row">
         <sl-badge class="chip" variant=${this.getWasteVariant(score)} pill>
@@ -647,10 +667,33 @@ export class SessionListPanel extends LitElement {
     return id === current ? 0 : -1;
   }
 
+  /**
+   * The new console's separate Open in window link beside a row title. It
+   * opens even a read-only or ended session and never takes control.
+   */
+  private renderWindowLink(session: ObservedSession) {
+    const frame = currentConsoleSession();
+    if (
+      !frame?.enabled ||
+      !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(session.id)
+    )
+      return nothing;
+    return html`<a
+      class="session-window-link"
+      data-session-window
+      href=${sessionHref(session.id, null, true)}
+      aria-label=${'Open ' + session.title + ' in window'}
+      title="Open in window"
+      @click=${(event: MouseEvent) =>
+        openSessionWindow(event, frame.cache.scope.account, session.id)}
+      ><sl-icon name="window-plus" aria-hidden="true"></sl-icon
+    ></a>`;
+  }
+
   /** Native links retain the page filters but drop another session's turn. */
   private sessionHref(id: string): string {
     const url = new URL(window.location.href);
-    url.pathname = '/console/runtime-sessions';
+    url.pathname = consoleHref('/console/runtime-sessions');
     url.searchParams.set('sessionId', id);
     url.searchParams.delete('spawn_id');
     if (this.metadataOnly) url.searchParams.delete('replay');
@@ -813,19 +856,29 @@ export class SessionListPanel extends LitElement {
                               : nothing
                           }
                           ${
-                            (session.raw as Record<string, unknown>)
-                              ?.cost_is_known !== false
-                              ? html`<div class="metric cost">
+                            sessionCostWithheld(session.raw)
+                              ? html`<div
+                                  class="metric cost"
+                                  title="Spend is restricted"
+                                >
                                   ${this.hasMeasuredRequests(session) || totalTokensOf(session.tokenUsage) > 0 ? '·' : nothing}
-                                  ${formatCost(session.estimatedCost)} est.
+                                  Withheld
                                 </div>`
-                              : nothing
+                              : session.estimatedCost !== null &&
+                                  (session.raw as Record<string, unknown>)
+                                    ?.cost_is_known !== false
+                                ? html`<div class="metric cost">
+                                    ${this.hasMeasuredRequests(session) || totalTokensOf(session.tokenUsage) > 0 ? '·' : nothing}
+                                    ${formatCost(session.estimatedCost)} est.
+                                  </div>`
+                                : nothing
                           }
                         </div>
                         ${this.renderWasteBadge(session)}
                         ${this.renderNoteIndicator(session)}`
                 }
               </a>
+              ${this.renderWindowLink(session)}
               ${
                 session.parentSessionId
                   ? html` <div class="meta session-lineage">

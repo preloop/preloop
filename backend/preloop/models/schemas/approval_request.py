@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from preloop.models.schemas.external_approval import ExternalApprovalResult
+from preloop.route_fields import RouteFields
 
 # `Notification via {channel} to {recipients} ({status})` as stored for the
 # authenticated console timeline. Recipients may be emails or usernames.
@@ -85,6 +86,71 @@ def public_event_detail(event_type: str, detail: str) -> str:
     return _EMAIL_RE.sub("[redacted]", text)
 
 
+# Whole words of a tool name. Commands are free text and keep the wider list.
+_DANGER_WORDS = frozenset(
+    {
+        "push",
+        "deploy",
+        "redeploy",
+        "deployment",
+        "rm",
+        "delete",
+        "drop",
+        "force",
+        "prod",
+        "production",
+        "stripe",
+        "charge",
+        "transfer",
+    }
+)
+# An acronym before a capitalized word, then plain and capitalized words.
+_NAME_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_DANGER_TOKENS = (
+    "push",
+    "deploy",
+    "rm ",
+    "rm\t",
+    "delete",
+    "drop ",
+    "force",
+    "prod",
+    "production",
+    "stripe",
+    "charge",
+    "transfer",
+)
+
+
+def names_danger(
+    tool_name: Optional[str], tool_args: Optional[Dict[str, Any]] = None
+) -> bool:
+    """Whether the call itself names something hard to undo.
+
+    Unlike ``classify_approval_risk`` this says nothing about an unknown tool:
+    it reports only what the tool name or its command states. A name is read
+    word by word, split at every sign and at camelCase, so "product" does not
+    count as "prod".
+
+    Args:
+        tool_name: The called tool.
+        tool_args: Its arguments; only a shell command is read.
+
+    Returns:
+        True when the name or command carries a known danger word.
+    """
+    name = (tool_name or "").lower()
+    args = tool_args if isinstance(tool_args, dict) else {}
+    command = str(args.get("command") or args.get("cmd") or "").lower()
+    if any(
+        word.lower() in _DANGER_WORDS for word in _NAME_WORD_RE.findall(tool_name or "")
+    ) or any(token in command for token in _DANGER_TOKENS):
+        return True
+    return name in {"bash", "shell"} and any(
+        token in command for token in ("rm", "git push", "kubectl", "terraform")
+    )
+
+
 def classify_approval_risk(
     tool_name: Optional[str],
     tool_args: Optional[Dict[str, Any]] = None,
@@ -93,30 +159,9 @@ def classify_approval_risk(
     """Describe an unmatched hook escalation as unassessed on all surfaces."""
     if (rule_context or {}).get("source") == "agent_permission_hook":
         return "unassessed"
+    if names_danger(tool_name, tool_args):
+        return "danger"
     name = (tool_name or "").lower()
-    args = tool_args if isinstance(tool_args, dict) else {}
-    command = str(args.get("command") or args.get("cmd") or "").lower()
-    blob = f"{name} {command}"
-    danger_tokens = (
-        "push",
-        "deploy",
-        "rm ",
-        "rm\t",
-        "delete",
-        "drop ",
-        "force",
-        "prod",
-        "production",
-        "stripe",
-        "charge",
-        "transfer",
-    )
-    if any(token in blob for token in danger_tokens):
-        return "danger"
-    if name in {"bash", "shell"} and any(
-        token in command for token in ("rm", "git push", "kubectl", "terraform")
-    ):
-        return "danger"
     if name in {"read", "glob", "grep", "ls", "list_dir"}:
         return "low"
     return "danger"
@@ -184,7 +229,7 @@ class ApprovalFlowExecutionSummary(BaseModel):
         return str(value) if value else None
 
 
-class ApprovalRequestBase(BaseModel):
+class ApprovalRequestBase(RouteFields):
     """Base schema for approval requests."""
 
     tool_name: str = Field(..., description="Name of the tool being executed")
@@ -212,7 +257,7 @@ class ApprovalRequestCreate(ApprovalRequestBase):
     expires_at: Optional[datetime] = None
 
 
-class ApprovalRequestUpdate(BaseModel):
+class ApprovalRequestUpdate(RouteFields):
     """Schema for updating an approval request."""
 
     external_reference: Optional[str] = None
@@ -282,6 +327,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     id: UUID
     account_id: UUID  # Changed from str to UUID for validation, serializer converts to str for JSON
     tool_configuration_id: Optional[UUID]
+    tool_source: str | None = None
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
     timeout_approval_notice: Optional[str] = None

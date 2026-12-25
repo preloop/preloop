@@ -749,7 +749,7 @@ export function summarize(
     sentences.push(
       `${capitalize(list(types.map(name)))} matches are handled by the rule ${
         ruleId || 'without an id'
-      } in the policy YAML.`
+      } in the policy file.`
     );
   }
   for (const entry of form.referenceOnly) {

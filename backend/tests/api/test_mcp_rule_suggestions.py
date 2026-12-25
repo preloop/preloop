@@ -111,7 +111,7 @@ def _server(
     db.add(
         models.ApprovalWorkflow(
             account_id=user.account_id,
-            name="Default Approval Workflow",
+            name="Default Approval Route",
             is_default=True,
         )
     )
@@ -173,7 +173,7 @@ def test_model_rule_that_passes_every_check_is_offered_unticked(
     assert rule["ticked"] is False
     assert rule["sentence"] == (
         "When any agent calls billing create_refund when amount is over 5000: "
-        "ask for approval using Default Approval Workflow."
+        "ask for approval using Default Approval Route."
     )
     outcomes = {
         c["label"]: (c["matches"][0]["action"] if c["matches"] else "allow")
@@ -407,9 +407,7 @@ def test_server_with_catalog_tools_added_manually_gets_curated_rules(
         r for r in body["rules"] if r["description"] == "Refunds need approval"
     )
     assert refund["sentence"].startswith("When any agent calls Stripe")
-    assert refund["sentence"].endswith(
-        "ask for approval using Default Approval Workflow."
-    )
+    assert refund["sentence"].endswith("ask for approval using Default Approval Route.")
     by_label = {c["label"]: c for c in body["checks"]}
     assert by_label["an $80.00 refund"]["matches"][0]["action"] == "require_approval"
 
@@ -698,7 +696,7 @@ def test_coverage_lines_count_the_rules_the_server_already_has(
     assert "existing rules" in body["otherwise_line"]
 
 
-def test_stripe_writes_keep_unannotated_tools(
+def test_stripe_writes_keep_uncertain_tools(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
     """Missing hints keep even mixed-purpose tools in the approval draft."""
@@ -707,9 +705,16 @@ def test_stripe_writes_keep_unannotated_tools(
         client, server, instruction="all tools that change data need approval"
     )
     names = {tool["name"] for tool in STRIPE_TOOLS}
-    assert set(body["uncertain_tools"]) == names
-    assert {rule["tool"] for rule in body["rules"] if rule["ticked"]} == names
-    assert body["excluded_tools"] == []
+    reads = {
+        "list_available_accounts_or_orgs",
+        "search_stripe_documentation",
+        "stripe_api_read",
+        "stripe_api_search",
+    }
+    writes = {"stripe_api_write", "send_stripe_feedback"}
+    assert set(body["uncertain_tools"]) == names - reads - writes
+    assert {rule["tool"] for rule in body["rules"] if rule["ticked"]} == names - reads
+    assert set(body["excluded_tools"]) == reads
     assert body["dropped"] == []
     assert body["otherwise_line"] == (
         "Other calls follow your existing rules and account defaults."
@@ -849,6 +854,161 @@ def test_disabled_rule_does_not_count_as_an_explicit_access_choice(
 
     assert client.post(route, json=payload).json()["results"][0]["status"] == "created"
     assert client.post(route, json=payload).json()["results"][0]["status"] == "exists"
+
+
+def test_read_only_preset_checks_current_hints_before_saving(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Only explicit reads can run, even if hints changed after preview."""
+    from preloop.models.crud import crud_tool_configuration
+
+    tools = copy.deepcopy(BILLING_TOOLS)
+    tools[0]["annotations"] = {"readOnlyHint": False}
+    tools[2]["annotations"] = {"readOnlyHint": True}
+    server = _server(db_session, test_user, tools=tools, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    rules = [{"tool": tool["name"], "action": "require_approval"} for tool in tools]
+    rules[2]["action"] = "allow"
+    payload = {
+        "read_only_preset": True,
+        "rules": rules,
+        "expected_rules": {rule["tool"]: None for rule in rules},
+    }
+    for candidate in rules[:2]:
+        candidate["action"] = "allow"
+        result = client.post(route, json=payload)
+        assert result.status_code == 400
+        assert "read-only" in result.json()["detail"]
+        assert not crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+        candidate["action"] = "require_approval"
+
+    result = client.post(route, json=payload)
+    assert result.is_success, result.text
+    assert {r["tool"]: r["action"] for r in result.json()["results"]} == {
+        "create_refund": "require_approval",
+        "delete_customer": "require_approval",
+        "list_invoices": "allow",
+    }
+
+
+@pytest.mark.parametrize(
+    "change", ["added", "disabled", "disconnected", "deny", "lost_hint", "stale_rule"]
+)
+def test_reviewed_read_preset_rechecks_discovery(
+    client: TestClient, db_session: Session, test_user: Any, change: str
+) -> None:
+    """A changed server must not turn a reviewed preset into a partial edit."""
+    from preloop.models.crud import (
+        crud_mcp_server,
+        crud_mcp_tool,
+        crud_tool_configuration,
+    )
+    from preloop.models.schemas.tool_configuration import ToolConfigurationUpdate
+
+    tools = copy.deepcopy(BILLING_TOOLS[:2])
+    tools[1]["annotations"] = {"readOnlyHint": False}
+    server = _server(db_session, test_user, tools=tools, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    name = tools[0]["name"]
+    # Earlier clients can still save a selected subset without the preset.
+    action = "deny" if change == "deny" else "allow"
+    selected = {"rules": [{"tool": name, "action": action}]}
+    assert client.post(route, json=selected).is_success
+    [config] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    [rule] = config.access_rules
+    payload: dict[str, Any] = {
+        "read_only_preset": True,
+        "rules": [{"tool": t["name"], "action": "require_approval"} for t in tools],
+        "expected_rules": {
+            name: {"id": str(rule.id), "action": action},
+            tools[1]["name"]: None,
+        },
+    }
+    if change == "added":
+        crud_mcp_tool.create(
+            db_session,
+            obj_in={
+                **BILLING_TOOLS[2],
+                "mcp_server_id": server.id,
+                "discovered_at": "2026-01-02T00:00:00Z",
+            },
+        )
+    elif change == "disabled":
+        crud_tool_configuration.update(
+            db_session,
+            db_obj=config,
+            config_in=ToolConfigurationUpdate(is_enabled=False),
+        )
+    elif change == "disconnected":
+        crud_mcp_server.update(db_session, db_obj=server, obj_in={"auth_type": "oauth"})
+    elif change == "lost_hint":
+        tool = crud_mcp_tool.get_by_server_and_name(
+            db_session, server.id, tools[1]["name"]
+        )
+        assert tool is not None
+        crud_mcp_tool.update(db_session, db_obj=tool, obj_in={"annotations": {}})
+    elif change == "stale_rule":
+        payload["expected_rules"][name]["action"] = "require_approval"
+
+    result = client.post(route, json=payload)
+    assert result.status_code == 400
+    [unchanged] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    assert [r.action for r in unchanged.access_rules] == [action]
+    if change == "disabled":
+        # The corrected inventory excludes the disabled tool.
+        payload["rules"].pop(0)
+        del payload["expected_rules"][name]
+        assert client.post(route, json=payload).is_success
+
+
+def test_reviewed_read_preset_preserves_workflow_only_configuration(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """A workflow added after review is a conflict even without an access rule."""
+    from preloop.models.crud import crud_approval_workflow, crud_tool_configuration
+    from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
+
+    tools = [{**BILLING_TOOLS[2], "annotations": {"readOnlyHint": True}}]
+    server = _server(db_session, test_user, tools=tools, model=False)
+    name = tools[0]["name"]
+    account_id = str(test_user.account_id)
+    workflow = crud_approval_workflow.get_default(db_session, account_id)
+    assert workflow is not None
+    crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=account_id,
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+            tool_name=name,
+            upstream_name=name,
+            approval_workflow_id=workflow.id,
+        ),
+    )
+    result = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={
+            "rules": [{"tool": name, "action": "allow"}],
+            "expected_rules": {name: None},
+            "read_only_preset": True,
+        },
+    )
+    assert result.status_code == 400
+    [config] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    assert config.approval_workflow_id == workflow.id
+    assert not config.access_rules
+
+
+def test_hint_check_without_reviewed_rules_keeps_selected_tools(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """The optional hint check alone retains the older selected-tool contract."""
+    server = _server(db_session, test_user, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    selected = [{"tool": BILLING_TOOLS[0]["name"], "action": "require_approval"}]
+    result = client.post(route, json={"rules": selected, "read_only_preset": True})
+    assert result.is_success, result.text
+    assert [row["tool"] for row in result.json()["results"]] == [selected[0]["tool"]]
 
 
 def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
@@ -1014,3 +1174,153 @@ examples:
     assert not result["rules"]
     assert not result["dropped"]
     assert not result["checks"]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_sql_presets(
+    client: TestClient, db_session: Session, test_user: Any, strict: bool
+) -> None:
+    """Save both presets on a prefixed server and evaluate the actual route."""
+    schema = {
+        "type": "object",
+        "required": ["query"],
+        "properties": {"query": {"type": "string"}},
+    }
+    server = _server(
+        db_session,
+        test_user,
+        model=False,
+        tools=[
+            {"name": name, "description": name, "input_schema": schema}
+            for name in ("execute_sql", "search")
+        ],
+    )
+    server.tool_prefix = "demo"
+    db_session.commit()
+    with patch(ASK, side_effect=AssertionError("unexpected model call")):
+        presets = _suggest(client, server)["code_presets"]
+    assert len(presets) == 2
+    assert presets[0]["name"] == "Read-only queries run, anything else needs approval"
+    preset = presets[int(strict)]
+    assert preset["tool"] == "demo_execute_sql"
+    custom = "require_approval" if strict else "allow"
+    assert [c["matches"][0]["action"] for c in preset["checks"]] == [
+        "allow",
+        custom,
+        "require_approval",
+        "require_approval",
+    ]
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={"rules": preset["rules"]},
+    )
+    assert saved.status_code == 200, saved.text
+    for sql, action in [
+        ("TABLE inventory", "allow"),
+        ("SELECT report()", custom),
+        ("DELETE FROM inventory", "require_approval"),
+        ("???", "require_approval"),
+    ]:
+        decision = evaluate_policy(
+            db_session,
+            tool_name="demo_execute_sql",
+            tool_args={"query": sql},
+            account_id=test_user.account_id,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+            upstream_name="execute_sql",
+            record=False,
+            extra_bindings={"sql": {"writes": False, "read_only": True}},
+        )
+        assert decision.action == action
+        if action == "require_approval":
+            assert decision.rule_context["sql_profile"] == {"argument": "query"}
+
+
+def test_read_write_generation_matches_inventory(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """An example-free allow from the model must not grant writes."""
+    tools = {
+        "support_create_view": {"readOnlyHint": False},
+        "support_update_view": {},
+        "support_delete_view": {"readOnlyHint": True, "destructiveHint": True},
+        "rewards_start_finder_search": {"readOnlyHint": False},
+        "rewards_get_campaign": {},
+        "support_list_issues": {"readOnlyHint": True},
+        "support_lookup": {"destructiveHint": True},
+        "support_operation": {},
+    }
+    server = _server(
+        db_session,
+        test_user,
+        tools=[
+            dict(name=name, description="", input_schema={}, annotations=hints)
+            for name, hints in tools.items()
+        ],
+    )
+    from preloop.models.crud.tool_configuration import (
+        get_or_create_tool_configuration_sync,
+    )
+
+    get_or_create_tool_configuration_sync(
+        db_session,
+        values={
+            "account_id": test_user.account_id,
+            "tool_source": "mcp",
+            "mcp_server_id": server.id,
+            "tool_name": "support_create_view",
+            "upstream_name": "support_create_view",
+            "is_enabled": False,
+        },
+    )
+    prompt = "Allow read-only tools and require approval for writes"
+    answer = 'rules: [{tool: support_create_view, action: allow, expression: "true"}]'
+    with (
+        patch(
+            "preloop.services.policy_generation.PolicyGenerationService._complete",
+            return_value=answer,
+        ),
+        patch(ASK, return_value=answer),
+    ):
+        response = client.post(
+            "/api/v1/policies/generate",
+            json={"prompt": prompt, "scope_mcp_server_name": server.name},
+        )
+        suggestions = _suggest(client, server, instruction=prompt)
+    assert response.status_code == 200, response.text
+    reads = {"support_list_issues"}
+    expected = {
+        name: "allow" if name in reads else "require_approval" for name in tools
+    }
+    assert {
+        c["tool"]: c["rules"][0]["action"] for c in response.json()["changes"]
+    } == expected
+    matches = response.json()["tool_matches"]
+    assert {m["tool"]: m["action"] for m in matches} == expected
+    assert {m["tool"] for m in matches if not m["enabled"]} == {"support_create_view"}
+    assert {rule["tool"]: rule["action"] for rule in suggestions["rules"]} == expected
+    coverage = _suggest(client, server, instruction="Require approval for all writes")
+    assert set(coverage["excluded_tools"]) == reads | {"rewards_get_campaign"}
+    assert coverage["uncertain_tools"] == ["support_operation"]
+
+
+def test_revision_checks_model_selection_and_explicit_allows(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Reject an incorrect read selection, and warn on an intentional write grant."""
+    server = _server(db_session, test_user)
+    answer = 'rules: [{tool: create_refund, action: allow, expression: "true"}]'
+    with patch(ASK, return_value=answer):
+        result = _suggest(
+            client, server, instruction="Please allow tools that do not change data"
+        )
+    assert not result["rules"]
+    assert "create_refund" in result["message"]
+    explicit = _suggest(client, server, instruction="Allow writes")
+    assert {rule["tool"] for rule in explicit["rules"]} == {
+        "create_refund",
+        "delete_customer",
+    }
+    assert all(rule["write_warning"] for rule in explicit["rules"])
+    assert "create_refund" not in (explicit["reads_line"] or "")

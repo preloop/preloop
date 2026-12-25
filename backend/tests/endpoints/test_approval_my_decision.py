@@ -169,6 +169,8 @@ async def test_one_of_two_approvers_declining_records_a_vote(close: bool) -> Non
         status="pending",
         responses=[],
         approval_workflow=workflow,
+        # A bare mock answers every attribute; this request carries no plan.
+        rule_context={},
     )
     db = MagicMock(
         commit=AsyncMock(),
@@ -214,6 +216,48 @@ async def test_one_of_two_approvers_declining_records_a_vote(close: bool) -> Non
             "timestamp": result.responses[0]["timestamp"],
         }
     ]
+
+
+def test_decided_filters_history_and_my_votes_before_paging(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Keep terminal outcomes and my own votes, never a colleague's open work."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def request(voter: Any) -> models.ApprovalRequest:
+        return _pending_with_vote(db_session, test_user.account_id, voter, "declined")
+
+    mine = request(test_user.id)
+    stale = request(uuid4())
+    stale.expires_at = now - timedelta(minutes=5)
+    expected = {str(mine.id): "pending", str(stale.id): "expired"}
+    for status in ("approved", "declined", "expired", "cancelled"):
+        row = request(uuid4())
+        row.status = status
+        expected[str(row.id)] = status
+    request(uuid4())
+    other_tool = request(test_user.id)
+    other_tool.tool_name = "other"
+    other_question = request(test_user.id)
+    other_question.tool_args = {"question": "Something else?"}
+    db_session.flush()
+
+    found = {}
+    for skip in range(0, len(expected), 2):
+        response = client.get(
+            "/api/v1/approval-requests",
+            params={
+                "status": "decided",
+                "tool_name": "ask_user",
+                "q": "Ship it",
+                "skip": skip,
+                "limit": 2,
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers["X-Total-Count"] == str(len(expected))
+        found.update({item["id"]: item["status"] for item in response.json()})
+    assert found == expected
 
 
 def test_awaiting_me_filters_voted_rows_before_the_page_limit(

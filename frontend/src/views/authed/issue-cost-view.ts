@@ -1,3 +1,5 @@
+import { disclose } from '../../console-motion';
+import { consoleHref } from '../../console-route-aliases';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
@@ -524,7 +526,8 @@ export class IssueCostView extends AuthedElement {
             (execution) =>
               html`<tr data-execution=${execution.execution_id}>
                 <td>
-                  <a href="/console/flows/executions/${execution.execution_id}"
+                  <a
+                    href=${consoleHref(`/console/flows/executions/${execution.execution_id}`)}
                     >${execution.flow_name || execution.flow_id}</a
                   >
                 </td>
@@ -843,15 +846,9 @@ export class IssueCostView extends AuthedElement {
         @click=${() => void this.toggleUnassigned()}
         >${this.unassignedRuns ? 'Hide runs' : 'Show runs'}</sl-button
       >
-      ${
-        this.unassignedRuns
-          ? this.renderExecutionTable(
-              this.unassignedRuns,
-              'Unassigned executions',
-              true
-            )
-          : nothing
-      }
+      ${disclose(this.unassignedRuns, (runs) =>
+        this.renderExecutionTable(runs, 'Unassigned executions', true)
+      )}
     </sl-card>`;
   }
 

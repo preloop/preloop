@@ -289,7 +289,7 @@ def _authenticate_with_api_key(
     runtime_session_id = _runtime_session_id_from_api_key(api_key)
     runtime_session = None
     if runtime_session_id is not None:
-        runtime_session = crud_runtime_session.get_account_session(
+        runtime_session = crud_runtime_session.get_for_key_authentication(
             session,
             account_id=api_key.account_id,
             runtime_session_id=runtime_session_id,
@@ -394,9 +394,7 @@ def _authenticate_with_api_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    api_key.last_used_at = datetime.now(UTC)
-    session.add(api_key)
-    session.commit()
+    crud_api_key.record_usage(session, api_key)
     # Principal context for later authorization. JWT sessions have no key.
     user._auth_api_key = api_key
     return user
@@ -445,7 +443,7 @@ def authenticate_runtime_bearer_token(
 
     runtime_session = None
     if runtime_session_id is not None:
-        runtime_session = crud_runtime_session.get_account_session(
+        runtime_session = crud_runtime_session.get_for_key_authentication(
             session,
             account_id=api_key.account_id,
             runtime_session_id=runtime_session_id,
@@ -992,8 +990,12 @@ def get_current_user(
             enforce_enrollment_session(context, request)
             user._auth_session_digest = session_digest(token, token_data)
             user._auth_bound_channel_action = channel_action
+            user._auth_impersonated = bool(token_data.claims.get("impersonated_by"))
             user._auth_cli_session = token_data.sid is not None
             user._auth_context = context
+            if request is not None and token_data.claims.get("impersonated_by"):
+                # Only expose the delegation after validating the signed session.
+                request.state.impersonated_by = token_data.claims["impersonated_by"]
             if channel_action:
                 request.state.paired_channel_action = True
                 request.state.channel_provider = token_data.claims.get(

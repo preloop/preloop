@@ -68,7 +68,7 @@ Amount: ${{trigger_event.payload.amount}}
 Contract ID: {{trigger_event.payload.contract_id}}
 
 Use the pay tool to send the payment. The tool is configured with
-an approval workflow - small amounts are auto-approved, larger amounts
+an approval route - small amounts are auto-approved, larger amounts
 require human approval.
 
 After payment completes, report the status. Do not retry if declined."""

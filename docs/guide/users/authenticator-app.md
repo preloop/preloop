@@ -15,6 +15,10 @@ hosted installations, including installations with a single user.
 4. Copy or download the ten recovery codes and keep them somewhere private,
    separate from your phone. Select **I saved them**, then **Done**.
 
+You manage your second factor only from a console session signed in in a
+browser. A session started by the command line tool stays signed in, and
+the card says to sign in to the console in a browser instead.
+
 After password sign-in, the **Confirm your sign-in** step asks for the current
 authenticator code; enter it and select **Verify**. Each code can be used only
 once. If you just used one to enroll or change a setting, wait for the

@@ -10,7 +10,7 @@ How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safet
 
 Preloop governs Claude Code on two planes:
 
-- **Tool calls**: a managed `preloop` MCP server entry routes governed tools through the **Preloop MCP Firewall**, where access rules (allow / deny / require_approval) and approval workflows apply.
+- **Tool calls**: a managed `preloop` MCP server entry routes governed tools through the **Preloop MCP Firewall**, where access rules (allow / deny / require_approval) and approval routes apply.
 - **Model traffic**: onboarding can rewrite Claude Code's environment so model calls go through the **Preloop Gateway** using a managed model alias, giving you cost analytics and budget controls.
 
 Onboarding offers a **native tool-approval hook**, with Yes selected by default,
@@ -87,7 +87,7 @@ Allow and deny rules still apply. Approve pending calls on the Preloop Console's
 **Approvals** page. Frequent skill or subagent calls can repeatedly stop an
 otherwise unattended session.
 
-The selected approval workflow controls expiry. A newly installed Claude hook
+The selected approval route controls expiry. A newly installed Claude hook
 has a **570-second approval expiry budget** and a **585-second hook deadline**,
 including 15 seconds of HTTP headroom, within the **600-second host timeout**.
 An earlier workflow timeout wins. A previously configured shorter hook cap is
@@ -247,13 +247,15 @@ Useful flags (see `preloop agents onboard --help`):
 | `--skip-live-validate` | Skip the post-onboarding direct gateway probe |
 | `--tags key=value` | Add key-value tags to the enrolled agent |
 
-On subscription OAuth, stock families follow Claude Code defaults. With subscription OAuth and Claude family autoregistration enabled, new Anthropic releases need no manual refresh: after a Claude Code update, the gateway registers first-used identifiers against the agent's subscription credential. Custom models retain explicit mappings.
+### How Claude releases are selected
 
-Fable follows the same rule on Claude Code 2.1.321 and later, the first build with a built-in fable default: with subscription OAuth and no `--pin-model-families`, onboarding and refresh write no `ANTHROPIC_DEFAULT_FABLE_MODEL` pair and no Fable custom model option, so `/model fable` asks for Claude Code's own newest Fable id and the gateway registers it on first use. On older Claude Code builds, API-key accounts, or with `--pin-model-families`, the Fable pair is kept; `preloop agents refresh` moves it to the newest Fable release the agent may use and prints a warning when a newer release exists that is not yet in the account catalog or the agent's allowed models.
+With family autoregistration enabled (the default), a managed agent allowed `anthropic/claude-opus-5-5` can immediately use `claude-opus-5-6` or `claude-opus-5-6[1m]`. Pick the model in Claude Code or let the `opus` selector choose it. No refresh, restart or re-enrollment is needed.
 
-If the agent's allowed models name an older release of a Claude family (for example `anthropic/claude-fable-5-1`), refresh and onboarding add the newer release they bind and print the addition. An allowed-models list that does not name the family is left alone. The gateway does not change allowed models on its own; a request for a newer release of an allowed family is denied with a 403 that names the allowed release and suggests `preloop agents refresh`.
+The same rule applies to Sonnet, Haiku and Fable. A versioned Claude alias allows that release and newer versions of that family. It grants no older versions or other families. To pin one exact release, enter its AI model ID in **Allowed models** instead of the release alias. Independent API key, flow, gateway subject and shared-owner restrictions still apply.
 
-Anthropic API-key credentials do not support this automatic registration. Onboarding therefore pins API-key routes to the registered family models and saves that choice for refresh. Run `preloop models sync` to populate new identifiers before selecting them. For subscription routes, use `--pin-model-families` when gateway family autoregistration is disabled. The choice persists across later runs; `preloop agents refresh "claude code" --pin-model-families=false` clears it. With explicit pins enabled, refresh verifies family upgrades against the live provider list.
+On subscription OAuth, onboarding leaves stock selectors with Claude Code, including Fable from Claude Code 2.1.321 onward. Older builds retain a Fable mapping. API-key onboarding and `--pin-model-families` retain family mappings. The SessionStart hook checks managed version pins against the live model list. Before moving a pin it sends a synthetic token-count request through the agent’s gateway to check routing and policy without generating a response. It keeps existing pins if discovery fails and leaves custom mappings and local overrides alone.
+
+On first use the gateway registers a missing model against the subscription credential. For native Anthropic API keys it requires a bound older model in the same family and positive upstream verification. Usage and pricing follow the new model. A context-window selector is passed through to Anthropic and priced against the base release.
 
 ### What gets written
 
@@ -316,11 +318,118 @@ approval from the [mobile apps](mobile-apps.md), watch, or web console.
 
 If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cli.md#if-approvals-cannot-reach-preloop).
 
+### Prompts Claude Code raises itself (PermissionRequest hook)
+
+Claude Code asks for confirmation on some calls even with
+`--dangerously-skip-permissions`, and even after the `PreToolUse` hook allowed
+them. Examples are removing files with a wildcard after a `cd`, and shell
+syntax its parser cannot read. Onboarding therefore also installs a
+`PermissionRequest` hook, which asks the same question in Preloop.
+
+The approval shows the agent, the session, the tool and the whole command, and
+says that Claude Code asked. Claude Code does not pass on the warning text it
+shows in the terminal, so read the command.
+
+| Situation | What happens |
+| --- | --- |
+| Main conversation | The terminal prompt and the approval are open together. The first answer wins. A terminal answer closes the approval. In bypass mode Claude Code blocks the call itself after its two minute countdown. |
+| Background agent | Claude Code shows no terminal prompt until the hook ends. During that wait the prompt can be answered **only in Preloop**. |
+| Nobody answers in time | The approval expires, the call is not denied, and Claude Code asks in the terminal. |
+| How that is recorded | "Not answered in Preloop", because Preloop does not see the terminal's answer. When Claude Code reports that the call ran, the approval says "Allowed in the terminal". This needs a CLI and a server that both have this feature. |
+| Preloop unreachable, or the connection is lost while waiting | No decision. Claude Code asks in the terminal. |
+| Native approvals off, on the agent or for the account | Still asked in Preloop. Other calls are approved automatically, as before. |
+| **Claude Code's own prompts** set to another choice | See [Who answers these prompts](#who-answers-these-prompts). |
+| No approval route | A person cannot be asked in Preloop. Claude Code asks in the terminal. |
+| `claude -p`, Agent SDK, flow runs | Not asked in Preloop. Claude Code refuses the call at once and tells the model how to rephrase it. |
+
+An answer covers one call: permission changes that Claude Code suggests are
+never applied. If your rules also required an approval for the call before
+Claude Code raised its prompt, you are asked twice, because the first approval
+did not cover Claude Code's own warning.
+
+#### Who answers these prompts
+
+Native approvals do not decide about these prompts. They have their own
+setting, **Claude Code's own prompts**, below **Native tool approvals** on the
+agent's Tools & governance tab (**Rules** in the New UI). On the approval of
+such a prompt, **Change how these prompts are answered** opens it.
+
+| Choice | What answers the prompt |
+| --- | --- |
+| **Ask in Preloop** | A person, on the agent's approval route. This is what happens when nobody chose anything. |
+| **Follow my rules** | An allow rule a person wrote that matches the call, or the AI review of the agent's approval route when it approves. A person is asked about everything else, also when the AI denies or is not sure. |
+| **Approve automatically** | Preloop, at once. Nobody is notified. The call is listed under **Decided** and in the audit log as approved automatically. |
+| **Leave in the terminal** | Only Claude Code asks, in its terminal. |
+
+!!! warning "Approve automatically runs risky calls unseen"
+    Claude Code raises these prompts for calls it finds risky, such as removing
+    files with a wildcard. With this choice they run without anyone seeing them
+    first. Add deny rules for what must never run.
+
+These hold for every choice:
+
+- A deny rule refuses the call.
+- A rule that requires approval asks a person, even if its route has an AI
+  review. The AI's view is added to the approval.
+- An emergency stop and a paused agent stop the call.
+- Flow runs and `claude -p` work as in the table above.
+
+These do not answer a prompt under **Follow my rules**: rules that Preloop
+created and nobody edited, the safe-read defaults, an earlier approval, and a
+route that approves on timeout. A person is asked. While a time-boxed bypass is
+active, nobody is asked in Preloop and the prompt appears in the terminal.
+
+**Account default.** An administrator can set it with
+`PUT /api/v1/account/governance-defaults` and
+`{"claude_code_prompts": "ask"}`, or `rules`, `auto` or `terminal`. An agent's
+own choice wins over it. Changing either needs permission to manage policies.
+On one machine, use the opt-out below.
+
+**The installed CLI matters.** **Follow my rules** and **Approve automatically**
+need a CLI that knows them. With an older CLI, a prompt these choices would
+have answered stays in the terminal; the others are asked in Preloop as before.
+Run `preloop update` on the machine.
+
+Questions (`AskUserQuestion`) and plan approval are not forwarded by this hook.
+
+**How long it waits.** The approval route of the agent decides; the hook sets
+no limit of its own below 30 days. The default is 5 minutes. To answer
+background agents hours later, open **Approval routes** in the console and set
+the route's timeout, for example to `43200` seconds for 12 hours. The timeout
+applies to every approval on that route. A proxy in front of Preloop can end
+the wait earlier; the bundled Helm chart allows 24 hours.
+
+**Check it.** `preloop agents status "Claude Code"` says whether the hook is
+installed, which choice applies and whether the agent or the account made it,
+and which route and timeout apply. It also says when the installed CLI does not
+know the choice made on the server.
+
+**Already onboarded?** Add only this hook:
+
+```bash
+preloop agents approvals enable "Claude Code"
+```
+
+The command asks nothing and changes nothing else: the agent keeps its key,
+model, MCP servers and console control. The offer in `preloop update` does the
+same. Then restart running Claude Code sessions to use the hook.
+
+!!! warning "Turns off a Claude Code override"
+    Claude Code ignores `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`
+    while any `PermissionRequest` hook is installed, so the prompts it had
+    silenced come back. To keep the override and these prompts in the terminal
+    only, run `preloop agents approvals enable "Claude Code" --no-claude-prompts`,
+    or onboard with `--no-claude-prompts`. The choice is remembered until you
+    run the command without the flag. Other approvals keep working.
+
+Settings delivered through a Claude organization contain only the `PreToolUse`
+hook.
+
 ---
 
 ## Using governed tools
 
-Once onboarded, tools exposed through the managed `preloop` MCP server are subject to your account's access rules and approval workflows. When Claude Code invokes a tool that requires approval, the call blocks until you approve or deny it (dashboard, email, or mobile), then the result is returned to the agent as usual.
+Once onboarded, tools exposed through the managed `preloop` MCP server are subject to your account's access rules and approval routes. When Claude Code invokes a tool that requires approval, the call blocks until you approve or deny it (dashboard, email, or mobile), then the result is returned to the agent as usual.
 
 Multi-step workflows behave the same way: each governed tool call in the sequence creates its own approval request as your rules dictate.
 
@@ -349,8 +458,9 @@ require separate recovery destinations. Recover each one before retrying offboar
 alone cannot recover a refresh token that has rotated.
 
 The CLI prints the effective approval wait separately from the host hook
-timeout. Claude Code caps the host timeout at 600 seconds, leaving up to 570
-seconds for approval and 30 seconds for the hook to finish.
+timeout. The `PreToolUse` hook gets 600 seconds: up to 570 seconds for approval
+and 30 seconds for the hook to finish. The `PermissionRequest` hook follows the
+approval route's timeout instead.
 
 ---
 
@@ -392,8 +502,10 @@ and uses each seat's Claude subscription.
    }
    ```
 
-3. In claude.ai, open **Organization settings > Claude Code > Managed
-   settings** and merge the selected block into your existing settings.
+3. As an organization owner, open **Organization settings > Claude Code**
+   in claude.ai and click **Manage** under **Managed settings**.
+   Saving replaces the whole configuration. Merge the selected block into
+   your existing settings before saving.
    The provided server skips the MCP allowlist check.
    [Managed MCP server precedence](https://code.claude.com/docs/en/managed-mcp#how-provided-servers-load)
 4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
@@ -406,14 +518,7 @@ and uses each seat's Claude subscription.
    verifies it. Joining the account also links inventory already reported.
    **Devices** shows the block revision at the last report. Re-copy and
    paste the block after a change to the managed approvals or enrollment key.
-6. To invite new seats, turn on **Invite Claude Team members who are not in
-   Preloop yet** and choose the invitation role. This is off by default.
-   Verified account domains take precedence. If the account has none, set
-   **Fallback invitation domains** (initially the connection’s allowed
-   domains). **Invite claimed seats too** also permits invitations based on
-   the device’s reported address. The connection can issue ten invitations
-   per hour. Revoke a pending invitation on this page or resend its email
-   from **Settings > Invitations**.
+6. To invite a member, follow [Invite one Claude seat](#invite-one-claude-seat).
 
 Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
 Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered
@@ -432,6 +537,12 @@ metering. **Discovery and enforcement** adds a Claude Code plugin that reports
 the seat's Claude extensions when a session starts. The Preloop CLI adds
 background reporting between sessions and inventory across supported agents.
 
+After the first inventory report, the Agents page shows **Organization managed**
+for a device without a separate local enrollment. This confirms that the
+Claude organization plugin reported inventory. MCP sign-in, model routing
+and Agent Control each have their own setup. Running the CLI just to clear
+this status is unnecessary.
+
 To govern Claude Code's built-in tools, install the CLI and provision a
 Preloop hook credential on each device. If you use the **Optional: approval
 hooks** download, merge it into the managed settings after provisioning those
@@ -442,6 +553,30 @@ command to run** is selected. A self-hosted operator can set
 `CLAUDE_ORG_AUTO_BOOTSTRAP_PILOT` to the pilot's Claude organization UUID
 to preselect automatic CLI installation for that organization. The admin can
 change the choice before copying the block.
+
+### Invite one Claude seat
+
+Under **Seat invitations**, leave **Automatically invite Claude Team members
+who are not in Preloop yet** off (the default). Check **Invitation role**,
+then find the seat’s email address and click **Invite** in the row marked
+**Not in Preloop**.
+
+If **Invite** is disabled, check that the connection is **Enabled** and wait
+for any update to finish. For a **Claimed** seat, verify the device first or
+select **Invite claimed seats too** only if you recognize the reported
+address. This choice applies to both manual and automatic invitations.
+
+Both methods use the selected role and share a limit of ten invitations per
+connection per hour. Verified account domains take precedence. If the account
+has none, set **Fallback invitation domains** (initially the connection’s
+allowed domains).
+
+To cancel, click **Revoke** under **Pending seat invitations**. To resend
+the email, find the pending invitation in your console.
+
+- In Classic, open **Settings > People & access > Invitations** and choose
+  **Resend invitation** from the row’s menu.
+- In New, open **People > Invitations** and click **Resend**.
 
 ### Install the organization plugin
 

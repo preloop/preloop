@@ -277,6 +277,8 @@ def _mode_denies(api_key: Any, where: str) -> bool:
         return True
     mode = getattr(settings, "api_key_scope_enforcement", "enforce")
     context = getattr(api_key, "context_data", None)
+    if isinstance(context, dict) and context.get("builtin_agent") is True:
+        return True
     if isinstance(context, dict) and context.get("flow_execution_id"):
         from preloop.schemas.flow_change import FLOW_DEFINITION_TOOLS
         from preloop.services.mcp_config_service import (
@@ -322,6 +324,7 @@ def _changes_approval_configuration(request: Request | None) -> bool:
         "tool-configurations",
         "access-rules",
         "approval-workflows",
+        "approval-routes",
         "approval-bypasses",
         "teams",
         "roles",

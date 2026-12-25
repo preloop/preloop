@@ -21,6 +21,7 @@ from preloop.services.grant_introspection import grant_denial_reason
 from preloop.services.model_content_policy import evaluate_model_io, load_model_io_rules
 from preloop.services.policy import load_policy_from_string
 from preloop.services.policy.loader import _detect_condition_type
+from preloop.services.policy.schema import PolicyDocument
 from preloop.services.policy_evaluator import (
     _also_matched_rule_ids,
     _evaluate_loaded_access_rules,
@@ -143,13 +144,14 @@ async def simulate_policy(
     db: Session,
     account_id: UUID,
     user_id: UUID,
+    validated_draft: PolicyDocument | None = None,
 ) -> PolicyEvaluationResponse:
     """Use the production matchers with recording explicitly disabled.
 
     A model sample is separate from tool arguments: model-I/O rules do not
     run against a serialized tool call in production either.
     """
-    policy = None
+    policy = validated_draft
     config = None
     rules: list[Any] = []
     trace: list[dict[str, Any]] = []
@@ -162,10 +164,11 @@ async def simulate_policy(
         "execution_id": None,
         "trigger_event": {},
     }
-    if request.draft_yaml is not None:
+    if request.draft_yaml is not None and policy is None:
         policy, validation = load_policy_from_string(request.draft_yaml)
         if policy is None:
             raise ValueError("; ".join(error.message for error in validation.errors))
+    if policy is not None:
         tools = [
             t
             for t in policy.tools or []
@@ -177,15 +180,20 @@ async def simulate_policy(
         config = models.ToolConfiguration(
             id=uuid4(),
             approval_workflow_id=tool.approval_workflow if tool else None,
+            custom_config=tool.custom_config if tool else None,
         )
         for index, condition in enumerate(tool.conditions or [] if tool else []):
+            if not condition.enabled:
+                continue
             rules.append(
                 models.ToolAccessRule(
                     id=f"draft-{index + 1}",
                     priority=index,
                     action=condition.action,
                     condition_expression=condition.expression,
-                    condition_type=condition.condition_type,
+                    condition_type="cel"
+                    if condition.condition_type == "cel"
+                    else _detect_condition_type(condition.expression),
                     description=condition.description,
                     is_enabled=True,
                     approval_workflow_id=None,
@@ -379,6 +387,7 @@ async def simulate_policy(
         )
     else:
         from preloop.services.code_call_profiles import (
+            inspection_root,
             inspection_input,
             route_profile,
             inspect_arguments,
@@ -394,8 +403,8 @@ async def simulate_policy(
                 binding = await run_in_threadpool(
                     inspect_arguments, profile, request.args
                 )
-                if binding is not None:
-                    bindings["code"] = binding
+                if binding is not None and profile is not None:
+                    bindings[inspection_root(profile)] = binding
         decision = _evaluate_loaded_access_rules(
             rules=rules,
             tool_config=config,
@@ -421,7 +430,15 @@ async def simulate_policy(
         decision=decision.action,
         matched_rule=matched,
         description=decision.rule_description,
-        checked_rules=trace,
+        checked_rules=[
+            RuleCheck(
+                id=row["id"],
+                expression=row["expression"],
+                matched=row["matched"],
+                error=row["error"],
+            )
+            for row in trace
+        ],
         also_matched_rule_ids=getattr(decision, "also_matched_rule_ids", also),
         sensitive_data_decision=sensitive.action,
     )

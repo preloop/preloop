@@ -724,3 +724,57 @@ async def test_unmatched_draft_identifies_the_effective_fallback(
     assert result.decision == "allow"
     assert result.matched_rule is None
     assert result.fallback_source == fallback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT 1", "allow"),
+        ("DELETE FROM t", "require_approval"),
+    ],
+)
+async def test_draft_sql_argument_mapping(query: str, expected: str) -> None:
+    """A draft mapping must select the same input as a saved policy."""
+    request = PolicyEvaluationRequest(
+        name="report",
+        server="reports",
+        args={"source_text": query},
+        draft_yaml="""version: "1.0"
+metadata:
+  name: Reports
+tools:
+  - name: report
+    source: reports
+    custom_config:
+      sql_inspection:
+        argument: source_text
+    conditions:
+      - expression: sql.writes
+        condition_type: cel
+        action: require_approval
+      - expression: sql.read_only
+        condition_type: cel
+        action: allow
+""",
+    )
+    schema = {
+        "type": "object",
+        "properties": {"source_text": {"type": "string"}},
+        "required": ["source_text"],
+    }
+    with (
+        patch(
+            "preloop.services.policy_simulation.crud_mcp_server.get_by_name",
+            return_value=models.MCPServer(id=uuid4(), name="reports"),
+        ),
+        patch(
+            "preloop.models.crud.mcp_tool.inspection_route",
+            return_value=("https://example.com", schema),
+        ),
+    ):
+        result = await simulate_policy(
+            request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+        )
+    assert result.decision == expected
+    assert result.matched_rule == ("draft-2" if expected == "allow" else "draft-1")

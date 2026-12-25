@@ -6,11 +6,14 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_audit_log
+from preloop.services.mcp_catalog import CatalogServer, load_catalog
 from preloop.services.policy_evaluator import evaluate_policy
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "stripe_mcp_tools.json"
@@ -344,3 +347,76 @@ def test_generated_rule_without_source_is_applied_to_the_mcp_tool(
         )
         == "require_approval"
     )
+
+
+def test_every_entry_says_who_runs_it_and_dates_its_tools(client: TestClient) -> None:
+    """A card can be judged before anyone connects."""
+    entries = client.get("/api/v1/mcp-servers/catalog").json()
+    assert len(entries) >= 15
+    assert len({e["id"] for e in entries}) == len(entries)
+    for entry in entries:
+        assert entry["publisher"] and entry["category"], entry["id"]
+        assert entry["docs_url"].startswith("https://"), entry["id"]
+        assert bool(entry["tools"]) == bool(entry["tools_as_of"]), entry["id"]
+
+
+def test_one_sample_server_needs_no_sign_in(client: TestClient) -> None:
+    """Someone without other accounts can still reach a first call."""
+    entries = client.get("/api/v1/mcp-servers/catalog").json()
+    [sample] = [e for e in entries if e["sample"]]
+    assert sample["auth_type"] == "none"
+    assert sample["publisher"] != "Preloop"
+    assert {tool["access"] for tool in sample["tools"]} == {"read"}
+
+
+def test_starter_rules_name_documented_or_listed_tools() -> None:
+    """Servers that change code or customer data start with approval rules."""
+    entries = {e.id: e for e in load_catalog().servers}
+    for name in ("github", "supabase", "neon", "intercom", "stripe"):
+        rules = entries[name].starter_rules
+        assert any(r.action == "require_approval" and r.default for r in rules), name
+    # A query tool that can also write is never marked as reading.
+    marks = {t.name: t.access for t in entries["neon"].tools}
+    assert marks["run_sql"] == "change"
+
+
+def test_tools_without_a_date_are_refused() -> None:
+    with pytest.raises(ValidationError, match="tools_as_of"):
+        CatalogServer(
+            id="x",
+            name="X",
+            description="",
+            url="https://example.com/mcp",
+            docs_url="https://example.com",
+            tools=[{"name": "read", "access": "read"}],
+        )
+
+
+@pytest.mark.parametrize(
+    ("url", "status", "asked"),
+    [
+        ("https://mcp.deepwiki.com/mcp", 405, False),
+        # A listed server that starts to want a sign-in is asked how.
+        ("https://mcp.deepwiki.com/mcp", 401, True),
+        ("https://mcp.unlisted.example/mcp", 405, True),
+    ],
+)
+def test_check_skips_discovery_only_for_a_listed_open_server(
+    monkeypatch: pytest.MonkeyPatch, url: str, status: int, asked: bool
+) -> None:
+    """The sample server must not cost seven requests for an absent sign-in."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from preloop.api.endpoints import mcp_servers
+    from preloop.services.upstream_mcp_oauth import OAuthError
+
+    http = MagicMock(get=AsyncMock(return_value=MagicMock(status_code=status)))
+    discover = AsyncMock(side_effect=OAuthError("none"))
+    monkeypatch.setattr(mcp_servers, "OAuthHTTP", lambda: http)
+    monkeypatch.setattr(mcp_servers, "discover", discover)
+
+    result = asyncio.run(mcp_servers._check_sign_in(url, {"sets": []}))
+
+    assert discover.called is asked
+    assert result == {"sets": [], "oauth": False, "required": status == 401}

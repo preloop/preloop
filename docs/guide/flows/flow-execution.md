@@ -316,7 +316,7 @@ All agents connect to the Preloop MCP server for tool access. The connection is 
 | `PRELOOP_MCP_URL` | Preloop MCP server URL (set automatically) |
 | `PRELOOP_API_TOKEN` | Short-lived runtime token for authenticated MCP and gateway access |
 
-Tools available to the agent are restricted to the flow's configured tool list. Approval policies and justification requirements are enforced server-side by the MCP server.
+Tools available to the agent are restricted to the flow's configured tool list. Approval rules and justification requirements are enforced server-side by the MCP server.
 
 ### Model Gateway Access
 
@@ -370,7 +370,7 @@ If the flow uses a gateway-enabled model, also review the execution's gateway ev
 ```
 [WARNING] Approval declined by approver: Reason: Budget exceeded
 ```
-**Fix:** Adjust approval workflow or amount
+**Fix:** Adjust approval route or amount
 
 ### Step 3: Check Tool Calls
 
@@ -468,8 +468,11 @@ curl -X POST 'https://<your-preloop-host>/api/v1/flows/executions/{execution_id}
   that already covers the commit.
 - At the account's running limit, the new execution stays queued until a slot
   opens. Account and flow spend limits also apply.
-- For a controller-owned review or CI continuation, open the publishing run's
-  follow-up preview. For a conversation continuation, send the request again in
+- For a stopped PR repair, use **Retry run** on the latest failed or timed-out
+  repair. This [manual retry](durable-implementation-feedback.md#retry-a-stopped-repair)
+  leaves automatic turns unchanged. For a thread stopped because its flow was
+  disabled, enable the flow and open the publishing run's follow-up preview.
+- For a conversation continuation, send the request again in
   the conversation. To repeat a paused run that continued with an approval or
   child results, retry the original run from the start.
 - Read-only reviews require their configured tracker event or restricted CI

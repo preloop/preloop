@@ -5,8 +5,8 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional, Sequence
-from uuid import UUID
+from typing import Any, NamedTuple, Optional, Sequence
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     DateTime,
@@ -22,26 +22,39 @@ from sqlalchemy import (
     literal_column,
     or_,
     select,
+    text,
     true,
     tuple_,
     values,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
+from preloop.models.gateway_usage import (
+    AGENT_GATEWAY_INDEX_PREDICATE,
+    GATEWAY_USAGE_PURPOSES,
+)
 from preloop.utils.agent_kind import normalize_agent_kind
 from preloop.utils.agent_name import short_hostname
 
+from .agent_usage_unpriced import unpriced_counter_available
 from .api_usage import (
     EMPTY_CACHE_SPLIT,
     cache_split_columns,
     cache_split_from_row,
+    exclude_customer_overhead_condition,
     gateway_action_condition,
+    missing_price_condition,
+    unpriced_execution_condition,
+    untrusted_price_condition,
+    zero_price_alert_condition,
 )
 from .base import CRUDBase
+from .name_search import NameSearch
+from .untrusted_prices import untrusted_costs
 
 ApiUsage = models.ApiUsage
 ManagedAgent = models.ManagedAgent
@@ -134,6 +147,56 @@ def _later(*moments: Optional[datetime]) -> Optional[datetime]:
     return max(present) if present else None
 
 
+#: States more traffic cannot change: a lifecycle decision, an ended session,
+#: or an agent already in the narrowest window.
+_SETTLED_ACTIVITY = frozenset({"decommissioned", "suspended", "ended", "active_now"})
+
+
+def agent_activity_status(
+    *,
+    lifecycle_state: str,
+    ended_at: Optional[datetime],
+    last_activity_at: Optional[datetime],
+    last_request_at: Optional[datetime],
+    has_traffic: bool,
+    now: datetime,
+) -> str:
+    """Return the activity state every page shows for one agent.
+
+    "Active now" means traffic recency, never registration recency:
+    ``last_seen_at`` is stamped by CLI enrollment and heartbeats, and
+    ``last_activity_at`` at session-token mint, so counting them alone made a
+    freshly onboarded agent with zero requests render as active. An agent
+    without traffic is idle; once traffic exists, later session activity keeps
+    it fresh.
+
+    Args:
+        lifecycle_state: The agent's lifecycle state.
+        ended_at: When the session the agent is bound to ended.
+        last_activity_at: Last activity of the bound session.
+        last_request_at: Last model or tool request in any session the agent
+            owns: a per-run session keeps it fresh while the bound one is quiet.
+        has_traffic: Whether the agent ever made a request.
+        now: Current time, timezone-aware.
+
+    Returns:
+        ``decommissioned``, ``suspended``, ``ended``, ``active_now``,
+        ``recently_active`` or ``idle``.
+    """
+    if lifecycle_state in ("decommissioned", "suspended"):
+        return lifecycle_state
+    if ended_at is not None:
+        return "ended"
+    latest = _later(last_activity_at, last_request_at) if has_traffic else None
+    if latest is None:
+        return "idle"
+    if now - latest <= MANAGED_AGENT_ACTIVE_WINDOW:
+        return "active_now"
+    if now - latest <= MANAGED_AGENT_RECENT_WINDOW:
+        return "recently_active"
+    return "idle"
+
+
 def _agent_traffic_condition() -> Any:
     """Return a filter that keeps the agent's own gateway calls.
 
@@ -192,9 +255,8 @@ def _latest_agent_models(
     """Return the model of each agent's newest own call, in two statements.
 
     One rule for every read: the newest call the agent made itself, under its
-    principal or in a session it owns, whichever is newer. Each scope is one
-    index-backed ``LIMIT 1`` probe (a LATERAL per principal and per owned
-    session), so the statement count does not grow with the number of agents.
+    principal or in a session it owns, whichever is newer. Probe each base
+    principal once, then rank all owned sessions together by owner.
 
     Args:
         db: Active database session.
@@ -270,39 +332,68 @@ def _latest_agent_models(
         for session_id in session_ids
     ]
     if owned_pairs:
+        # A missing principal winner must not open the entire account's
+        # history for every other owner. Keep its bound with each session.
         owned = _owned_sessions_from(
             owned_pairs,
             ("owned_session_id", "owner_type", "owner_id"),
             "model_owned_sessions",
+            cutoffs=[
+                newest[(kind, key)][0] if (kind, key) in newest else None
+                for _, kind, key in owned_pairs
+            ],
         )
-        # A session call must strictly beat the principal's own timestamp.
-        # Bound all probes by the oldest winner only when every owner has one.
-        owners = {(kind, key) for _, kind, key in owned_pairs}
-        newer = []
-        if owners <= newest.keys():
-            newer.append(ApiUsage.timestamp > min(newest[key][0] for key in owners))
-        session_latest = (
-            select(*_own_call_columns())
+        owner = (owned.c.owner_type, owned.c.owner_id)
+        # OFFSET 0 separates the account/session/timestamp range scan from
+        # the outer limit. Keep the published partial-index predicate here
+        # and defer the current JSON purpose check until after base-principal
+        # exclusions. Ties at the cutoff still lose to the principal in offer.
+        scope = (
+            select(*_own_call_columns(), ApiUsage.meta_data)
             .where(
                 ApiUsage.runtime_session_id == owned.c.owned_session_id,
+                ApiUsage.timestamp
+                >= func.coalesce(
+                    owned.c.cutoff, literal_column("'-infinity'::timestamp")
+                ),
                 *_session_usage_filter(
                     account_id=account_id,
                     known_principals=ownership.known_principals,
                     start_date=start_date,
                     end_date=end_date,
                 ),
-                _agent_traffic_condition(),
-                *newer,
+                text(AGENT_GATEWAY_INDEX_PREDICATE),
             )
-            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-            .limit(1)
-            .lateral("session_latest_own_call")
+            .order_by(ApiUsage.timestamp.desc())
+            .offset(literal_column("0"))
+            .correlate(owned)
+            .subquery("bounded_usage")
         )
-        for row in db.execute(
-            select(owned.c.owner_type, owned.c.owner_id, session_latest).select_from(
-                owned.join(session_latest, true())
+        # The session index orders by time only. Keep all ties so the
+        # final owner ranking can break them by request id.
+        latest = (
+            select(
+                scope.c.own_call_id,
+                scope.c.own_call_at,
+                scope.c.own_model_alias,
+                scope.c.own_provider_name,
             )
-        ):
+            .where(
+                func.coalesce(scope.c.meta_data["purpose"].astext, "").notin_(
+                    sorted(GATEWAY_USAGE_PURPOSES)
+                )
+            )
+            .order_by(scope.c.own_call_at.desc())
+            .fetch(1, with_ties=True)
+            .lateral("session_candidate")
+        )
+        session_latest = (
+            select(*owner, latest)
+            .select_from(owned.join(latest, true()))
+            .distinct(*owner)
+            .order_by(*owner, latest.c.own_call_at.desc(), latest.c.own_call_id.desc())
+        )
+        for row in db.execute(session_latest):
             offer((row.owner_type, row.owner_id), row, 1)
     return {key: (value[3], value[4]) for key, value in newest.items()}
 
@@ -369,6 +460,73 @@ def _latest_gateway_usage_for_principal(
     return q.order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc()).first()
 
 
+# Gateway counters are maintained by database triggers. Keep tool traffic
+# separate so it cannot change the last model, token count or gateway spend.
+_MCP_USAGE = "mcp_tool_call"
+
+
+def _mcp_usage(
+    db: Session,
+    account_id: str,
+    agent_ids: Sequence[str],
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+) -> dict[str, Any]:
+    """Batch tool traffic by authenticated agent, independent of model metering."""
+    if not agent_ids:
+        return {}
+    if start_date is None and end_date is None:
+        total = models.AgentUsageTotal
+        rows = db.execute(
+            select(
+                total.principal_id,
+                total.request_count.label("calls"),
+                total.success_count.label("successful"),
+                total.last_request_at.label("latest"),
+            ).where(
+                total.account_id == account_id,
+                total.principal_type == _MCP_USAGE,
+                total.principal_id.in_(agent_ids),
+                total.session_id.is_(None),
+            )
+        )
+        return {str(row.principal_id): row for row in rows}
+    query = select(
+        ApiUsage.runtime_principal_id,
+        func.count().label("calls"),
+        func.count().filter(ApiUsage.status_code == 200).label("successful"),
+        func.max(ApiUsage.timestamp).label("latest"),
+    ).where(
+        ApiUsage.account_id == account_id,
+        ApiUsage.runtime_principal_type == "managed_agent",
+        ApiUsage.runtime_principal_id.in_(agent_ids),
+        ApiUsage.action_type == _MCP_USAGE,
+    )
+    if start_date:
+        query = query.where(ApiUsage.timestamp >= start_date)
+    if end_date:
+        query = query.where(ApiUsage.timestamp <= end_date)
+    return {
+        str(row.runtime_principal_id): row
+        for row in db.execute(query.group_by(ApiUsage.runtime_principal_id))
+    }
+
+
+def _with_mcp_usage(aggregate: dict[str, Any], activity: Any) -> dict[str, Any]:
+    """Keep cost, token counts and the most recent model strictly model-only."""
+    if not activity:
+        return aggregate
+    return {
+        **aggregate,
+        "total_requests": aggregate["total_requests"] + activity.calls,
+        "successful_requests": aggregate["successful_requests"] + activity.successful,
+        "failed_requests": aggregate["failed_requests"]
+        + activity.calls
+        - activity.successful,
+        "last_request_at": _later(aggregate["last_request_at"], activity.latest),
+    }
+
+
 def _empty_usage_aggregate() -> dict[str, Any]:
     """Return a zeroed principal usage aggregate."""
     return {
@@ -381,6 +539,7 @@ def _empty_usage_aggregate() -> dict[str, Any]:
         "total_tokens": 0,
         **EMPTY_CACHE_SPLIT,
         "estimated_cost": 0.0,
+        "unpriced_requests": 0,
         "latest_model_alias": None,
         "latest_provider_name": None,
         "last_request_at": None,
@@ -421,6 +580,12 @@ def normalize_reachable_session_ids(values: Sequence[Any]) -> list[str]:
 class _PageRow:
     """One listed agent: the page columns plus its model request count."""
 
+    id: UUID
+    session_source_type: str
+    session_source_id: str
+    request_count: int
+    last_request_at: datetime | None
+
     def __init__(self, **values: Any) -> None:
         """Expose every column as an attribute, like the SQL row it replaces.
 
@@ -430,8 +595,19 @@ class _PageRow:
         self.__dict__.update(values)
 
 
-def _usage_total_columns() -> list[Any]:
-    """Return the summed columns of one agent usage aggregate."""
+def _usage_total_columns(*, index_only: bool = False) -> list[Any]:
+    """Return the summed columns of one agent usage aggregate.
+
+    Args:
+        index_only: Count NULL-cost requests with tokens as
+            ``null_cost_requests`` instead of ``unpriced_requests``. Every
+            column then comes from ``ix_api_usage_principal_totals``, which
+            does not carry ``cost_source``; the caller subtracts the
+            subscription-covered part (see :func:`_covered_null_cost_column`).
+
+    Returns:
+        The labelled aggregate columns.
+    """
     return [
         func.count(ApiUsage.id).label("request_count"),
         func.coalesce(
@@ -446,8 +622,73 @@ def _usage_total_columns() -> list[Any]:
         ),
         func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
         func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label("estimated_cost"),
+        _null_cost_count_column() if index_only else _unpriced_count_column(),
         *cache_split_columns(),
     ]
+
+
+def _null_cost_count_column() -> Any:
+    """Count requests with tokens and no cost, whatever their cost source."""
+    return func.coalesce(
+        func.sum(
+            case(
+                (
+                    and_(ApiUsage.estimated_cost.is_(None), ApiUsage.total_tokens > 0),
+                    1,
+                ),
+                else_=0,
+            )
+        ),
+        0,
+    ).label("null_cost_requests")
+
+
+def _covered_null_cost_column() -> Any:
+    """Count subscription-covered requests with tokens and no cost.
+
+    Read over ``cost_source = 'subscription'`` rows only, so that
+    ``null_cost_requests`` minus this count is exactly
+    :func:`unpriced_execution_condition`.
+    """
+    return func.count(ApiUsage.id).label("covered_null_cost")
+
+
+def _unpriced_count_column() -> Any:
+    """Count requests with billable tokens and no resolved price.
+
+    The same rule as the usage totals' ``unpriced_requests``: a NULL cost on a
+    call with tokens that subscription did not cover. ``SUM(estimated_cost)``
+    skips these rows, so the sum alone cannot tell them from a real zero.
+    """
+    return func.coalesce(
+        func.sum(case((unpriced_execution_condition(), 1), else_=0)), 0
+    ).label("unpriced_requests")
+
+
+def priced_cost(aggregate: dict[str, Any]) -> Optional[float]:
+    """Return an aggregate's spend, or None when none of it is priced.
+
+    A sum over only unpriced requests is not a zero: it is unknown. When some
+    requests are priced and some are not, the sum of the priced ones is kept
+    and ``unpriced_requests`` says how many are missing from it.
+
+    Args:
+        aggregate: One principal usage aggregate.
+
+    Returns:
+        The spend, or None when every counted request with tokens is unpriced,
+        or when nothing is priced and coverage was not counted yet.
+    """
+    cost = float(aggregate.get("estimated_cost") or 0.0)
+    unpriced = aggregate.get("unpriced_requests", 0)
+    if cost == 0.0 and (
+        (unpriced is None and int(aggregate.get("total_tokens") or 0) > 0)
+        or (unpriced is not None and int(unpriced) > 0)
+    ):
+        # Nothing priced, and either some requests are unpriced or the stored
+        # counters have not checked yet: unknown, not a confirmed zero.
+        return None
+    return cost
 
 
 def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
@@ -459,8 +700,71 @@ def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
     aggregate["completion_tokens"] += int(row.completion_tokens or 0)
     aggregate["total_tokens"] += int(row.total_tokens or 0)
     aggregate["estimated_cost"] += float(row.estimated_cost or 0.0)
+    # None (not counted) is sticky: an unknown part makes the whole unknown.
+    if aggregate.get("unpriced_requests", 0) is None or int(
+        getattr(row, "unpriced_unknown", 0) or 0
+    ):
+        aggregate["unpriced_requests"] = None
+    else:
+        aggregate["unpriced_requests"] = int(
+            aggregate.get("unpriced_requests") or 0
+        ) + int(getattr(row, "unpriced_requests", 0) or 0)
     for key, value in cache_split_from_row(row).items():
         aggregate[key] = int(aggregate.get(key) or 0) + value
+
+
+def _set_untrusted_prices_apart(
+    db: Session,
+    *,
+    account_id: str,
+    ownership: _AgentSessionOwnership,
+    results: dict[tuple[str, str], dict[str, Any]],
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+) -> None:
+    """Move untrusted costs out of the spend and into the unpriced count.
+
+    The stored counters and the covering index sum every stored cost and know
+    neither its source nor its currency. See
+    :mod:`preloop.models.crud.untrusted_prices` for what this reads.
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the usage.
+        ownership: Sessions owned by each principal.
+        results: Aggregates to correct in place.
+        start_date: Optional inclusive lower bound for usage.
+        end_date: Optional inclusive upper bound for usage.
+    """
+    rows = list(
+        untrusted_costs(db, account_id, start_date=start_date, end_date=end_date)
+    )
+    if not rows:
+        return
+    known = set(ownership.known_principals)
+    owners: dict[str, list[tuple[str, str]]] = {}
+    for principal, session_ids in ownership.sessions_by_principal.items():
+        for session_id in session_ids:
+            owners.setdefault(str(session_id), []).append(principal)
+    for row in rows:
+        principal = (row.runtime_principal_type, row.runtime_principal_id)
+        # A row under an agent's own principal is that agent's wherever it ran.
+        if principal in results:
+            targets = [principal]
+        elif principal in known:
+            continue
+        else:
+            targets = owners.get(str(row.runtime_session_id), [])
+        for target in targets:
+            aggregate = results.get(target)
+            if aggregate is None:
+                continue
+            # Rounded, so a sum that is all untrusted leaves an exact zero.
+            aggregate["estimated_cost"] = round(
+                aggregate["estimated_cost"] - float(row.cost), 12
+            )
+            if aggregate["unpriced_requests"] is not None:
+                aggregate["unpriced_requests"] += int(row.unpriced)
 
 
 def _like_prefix(value: str) -> str:
@@ -492,6 +796,31 @@ class _AgentSessionOwnership:
     #: one of these is that agent's wherever it ran, so the session pass
     #: never counts it a second time.
     known_principals: list[tuple[str, str]] = field(default_factory=list)
+
+
+class AgentUsageFigures(NamedTuple):
+    """The all-time figures of one agent, as the agent list prints them."""
+
+    agent_id: str
+    owner_id: Any
+    requests: int
+    tokens: int
+    spend: Optional[float]
+    unsubscribed: Optional[float]
+
+
+def _without_subscriptions(
+    spend: Optional[float], usage: dict[str, Any]
+) -> Optional[float]:
+    """Add the API price of subscription requests, or None without a full basis."""
+    if spend is None or usage["unpriced_requests"] != 0:
+        return None
+    block = usage["subscription_usage"]
+    if not block or not block["request_count"]:
+        return spend
+    if not block["covered_requests"]:
+        return None
+    return spend + float(block["api_equivalent_cost"])
 
 
 def _agent_session_ownership(
@@ -653,8 +982,8 @@ def _session_usage_filter(
     return conditions
 
 
-def _subscription_columns() -> list[Any]:
-    """Sums of subscription-routed rows, as the Cost page computes them.
+def _subscription_rows(*owner: Any) -> Any:
+    """Project the numeric price once per subscription request.
 
     Subscription rows (``cost_source='subscription'``) record $0 marginal
     spend and carry ``meta_data.api_equivalent_cost``, an ESTIMATE of the
@@ -664,22 +993,35 @@ def _subscription_columns() -> list[Any]:
     """
     # Strict mode does not unwrap arrays; silent mode treats absent keys and
     # non-object metadata like the original JSON key lookup. The type filter
-    # yields SQL NULL for every nonnumeric price, so count and sum can use the
-    # same expression without a separate coverage CASE and third extraction.
+    # yields SQL NULL for every nonnumeric price. OFFSET 0 prevents PostgreSQL
+    # from flattening this projection and extracting large JSON metadata
+    # twice, once for coverage and again for the sum.
     equivalent = func.jsonb_path_query_first(
         ApiUsage.meta_data,
         cast('strict $.api_equivalent_cost ? (@.type() == "number")', JSONPATH),
         literal_column("'{}'::jsonb", JSONB),
         True,
     )
+    return select(
+        *owner,
+        ApiUsage.prompt_tokens,
+        ApiUsage.completion_tokens,
+        ApiUsage.total_tokens,
+        ApiUsage.estimated_cost,
+        equivalent.label("equivalent"),
+    ).offset(literal_column("0"))
+
+
+def _subscription_columns(rows: Any) -> list[Any]:
+    """Sum a projected subscription scope, counting zero prices as covered."""
     return [
-        func.count(ApiUsage.id).label("sub_requests"),
-        func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("sub_prompt"),
-        func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label("sub_completion"),
-        func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("sub_total"),
-        func.count(equivalent).label("sub_covered"),
+        func.count().label("sub_requests"),
+        func.coalesce(func.sum(rows.c.prompt_tokens), 0).label("sub_prompt"),
+        func.coalesce(func.sum(rows.c.completion_tokens), 0).label("sub_completion"),
+        func.coalesce(func.sum(rows.c.total_tokens), 0).label("sub_total"),
+        func.count(rows.c.equivalent).label("sub_covered"),
         func.coalesce(
-            func.sum(cast(equivalent, Float)),
+            func.sum(cast(rows.c.equivalent, Float)),
             0.0,
         ).label("sub_equivalent"),
     ]
@@ -739,11 +1081,26 @@ def _read_stored_usage(
         "sub_covered",
         "sub_equivalent",
     )
+    # Code can run before revision agent_usage_unpriced adds the column; then
+    # every scope's price coverage is unknown.
+    counted = unpriced_counter_available(db)
 
     def sums() -> list[Any]:
-        return [
+        columns = [
             func.coalesce(func.sum(getattr(total, name)), 0).label(name)
             for name in fields
+        ]
+        if not counted:
+            return [*columns, literal_column("1").label("unpriced_unknown")]
+        return [
+            *columns,
+            func.coalesce(func.sum(total.unpriced_requests), 0).label(
+                "unpriced_requests"
+            ),
+            # Scopes not yet counted: their price coverage is unknown.
+            func.count()
+            .filter(total.unpriced_requests.is_(None))
+            .label("unpriced_unknown"),
         ]
 
     direct_filter = [
@@ -856,6 +1213,9 @@ def _read_stored_usage(
         results=results,
         latest_usage_ids=latest_usage_ids,
     )
+    _set_untrusted_prices_apart(
+        db, account_id=account_id, ownership=ownership, results=results
+    )
     for result in results.values():
         result["_stored_totals"] = True
     return results
@@ -920,27 +1280,39 @@ def _session_ids_param(session_ids: list[Any]) -> Any:
 
 
 def _owned_sessions_from(
-    owned_pairs: list[tuple[Any, str, str]], names: tuple[str, str, str], name: str
+    owned_pairs: list[tuple[Any, str, str]],
+    names: tuple[str, str, str],
+    name: str,
+    *,
+    cutoffs: Optional[list[Optional[datetime]]] = None,
 ) -> Any:
-    """``(session, owner_type, owner_id)`` rows as ``unnest`` of three arrays.
+    """Expand session-owner arrays and optional per-session time bounds.
 
     A VALUES list bound three parameters per owned session, so an agent with
-    more than 21,845 sessions failed to load. Three array parameters keep the
+    more than 21,845 sessions failed to load. Array parameters keep the
     statement the same size however many sessions an agent owns.
     """
     session_ids, owner_types, owner_ids = (
         list(part) for part in zip(*owned_pairs, strict=False)
     )
+    dates = (
+        [bindparam(None, value=cutoffs, type_=ARRAY(DateTime))]
+        if cutoffs is not None
+        else []
+    )
+    columns = [column("cutoff", DateTime)] if cutoffs is not None else []
     return (
         func.unnest(
             bindparam(None, value=session_ids, type_=ARRAY(PG_UUID(as_uuid=True))),
             bindparam(None, value=owner_types, type_=ARRAY(String)),
             bindparam(None, value=owner_ids, type_=ARRAY(String)),
+            *dates,
         )
         .table_valued(
             column(names[0], PG_UUID(as_uuid=True)),
             column(names[1], String),
             column(names[2], String),
+            *columns,
         )
         .render_derived(name=name)
     )
@@ -957,6 +1329,7 @@ def _usage_aggregates_for_principals(
     include_subscription_usage: bool = True,
     use_stored_totals: bool = False,
     include_latest_model: bool = True,
+    defer_agent_estimates: bool = False,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Return principal-scoped usage totals for many agents in few queries.
 
@@ -972,6 +1345,8 @@ def _usage_aggregates_for_principals(
             Disable for list reads to avoid parsing historical request metadata.
         use_stored_totals: Use complete stored counters for an all-time list.
         include_latest_model: Resolve the latest model for windowed reads.
+        defer_agent_estimates: Inventory only. Count subscription traffic
+            without computing the price or internal unpriced counter.
 
     Returns:
         Mapping from principal tuple to the same aggregate shape produced by
@@ -1000,7 +1375,12 @@ def _usage_aggregates_for_principals(
             and (upper is None or (started_at is not None and started_at <= upper))
         )
 
-    if use_stored_totals and start_date is None and end_date is None:
+    if (
+        use_stored_totals
+        and not defer_agent_estimates
+        and start_date is None
+        and end_date is None
+    ):
         return _read_stored_usage(
             db,
             account_id=account_id,
@@ -1036,7 +1416,10 @@ def _usage_aggregates_for_principals(
             conditions.append(ApiUsage.timestamp <= end_date)
         return conditions
 
-    total_columns = _usage_total_columns()
+    # Every totals column is in the covering index, so the scan stays
+    # index-only. That index has no cost_source: the subscription-covered
+    # NULL-cost requests come from the subscription partial index instead.
+    total_columns = _usage_total_columns(index_only=True)
     if not include_latest_model:
         total_columns.append(func.max(ApiUsage.timestamp).label("last_request_at"))
     totals = (
@@ -1044,12 +1427,64 @@ def _usage_aggregates_for_principals(
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
     )
+    # Detailed reads already visit every subscription row for the estimate.
+    # Count covered NULL costs in that pass. The list needs only those rows
+    # and must never read the pricing metadata.
+    subscription_filters = [
+        *_principal_usage_filter(),
+        ApiUsage.cost_source == literal_column("'subscription'"),
+    ]
+    if defer_agent_estimates:
+        # The Inventory needs only the presence of a tooltip. The partial
+        # index can count these rows without reading pricing metadata.
+        include_subscription_usage = False
+        subscription = (
+            select(func.count().label("deferred_subscription_requests"))
+            .where(*subscription_filters)
+            .lateral("principal_subscription_counts")
+        )
+    elif include_subscription_usage:
+        priced = (
+            _subscription_rows()
+            .where(*subscription_filters)
+            .correlate(principal_rows)
+            .subquery()
+        )
+        subscription = select(
+            *_subscription_columns(priced),
+            func.count()
+            .filter(priced.c.estimated_cost.is_(None), priced.c.total_tokens > 0)
+            .label("covered_null_cost"),
+        ).lateral("principal_subscription_totals")
+    else:
+        subscription = (
+            select(_covered_null_cost_column())
+            .where(
+                *subscription_filters,
+                ApiUsage.estimated_cost.is_(None),
+                ApiUsage.total_tokens > 0,
+            )
+            .lateral("principal_covered_null_cost")
+        )
     usage_query = select(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
+        subscription,
     )
-    usage_from = principal_rows.join(totals, true())
+    if defer_agent_estimates:
+        # This counter is internal and omitted from usage_by_agent. Keep
+        # unknown coverage explicit until the full price pass.
+        usage_query = usage_query.add_columns(
+            totals.c.null_cost_requests.label("unpriced_unknown")
+        )
+    else:
+        usage_query = usage_query.add_columns(
+            (totals.c.null_cost_requests - subscription.c.covered_null_cost).label(
+                "unpriced_requests"
+            )
+        )
+    usage_from = principal_rows.join(totals, true()).join(subscription, true())
     if include_latest_model:
         # Recency includes internal calls; the model comes from the agent's own calls.
         latest = (
@@ -1070,18 +1505,6 @@ def _usage_aggregates_for_principals(
         )
         usage_query = usage_query.add_columns(latest, own_call)
         usage_from = usage_from.outerjoin(latest, true()).outerjoin(own_call, true())
-    # Detailed readers include the API-equivalent price of subscription traffic.
-    if include_subscription_usage:
-        subscription = (
-            select(*_subscription_columns())
-            .where(
-                *_principal_usage_filter(),
-                ApiUsage.cost_source == literal_column("'subscription'"),
-            )
-            .lateral("principal_subscription_totals")
-        )
-        usage_query = usage_query.add_columns(subscription)
-        usage_from = usage_from.join(subscription, true())
     usage_rows = db.execute(usage_query.select_from(usage_from)).all()
     own_calls: dict[tuple[str, str], Any] = {}
     for row in usage_rows:
@@ -1093,7 +1516,11 @@ def _usage_aggregates_for_principals(
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
         results[key]["last_request_at"] = row.last_request_at
-        if include_subscription_usage:
+        if defer_agent_estimates:
+            results[key]["deferred_subscription_requests"] = (
+                row.deferred_subscription_requests
+            )
+        elif include_subscription_usage:
             _add_subscription(results[key], row)
 
     # Rows in the agent's own sessions written under another principal (a
@@ -1110,11 +1537,18 @@ def _usage_aggregates_for_principals(
             ("owned_session_id", "owner_type", "owner_id"),
             "agent_owned_sessions",
         )
+        session_columns = _usage_total_columns()
+        if defer_agent_estimates:
+            session_columns.append(
+                func.count()
+                .filter(ApiUsage.cost_source == "subscription")
+                .label("deferred_subscription_requests")
+            )
         session_rows = db.execute(
             select(
                 owned.c.owner_type,
                 owned.c.owner_id,
-                *_usage_total_columns(),
+                *session_columns,
                 func.max(ApiUsage.timestamp).label("last_request_at"),
             )
             .select_from(
@@ -1137,14 +1571,18 @@ def _usage_aggregates_for_principals(
             if key not in results or not int(row.request_count or 0):
                 continue
             _add_usage_totals(results[key], row)
+            if defer_agent_estimates:
+                results[key]["deferred_subscription_requests"] += (
+                    row.deferred_subscription_requests
+                )
             current = results[key]["last_request_at"]
             if current is None or (
                 row.last_request_at is not None and row.last_request_at > current
             ):
                 results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
-            for row in db.execute(
-                select(owned.c.owner_type, owned.c.owner_id, *_subscription_columns())
+            session_prices = (
+                _subscription_rows(owned.c.owner_type, owned.c.owner_id)
                 .select_from(
                     owned.join(
                         ApiUsage,
@@ -1160,12 +1598,24 @@ def _usage_aggregates_for_principals(
                     ),
                     ApiUsage.cost_source == literal_column("'subscription'"),
                 )
-                .group_by(owned.c.owner_type, owned.c.owner_id)
+                .subquery()
+            )
+            owner = (session_prices.c.owner_type, session_prices.c.owner_id)
+            for row in db.execute(
+                select(*owner, *_subscription_columns(session_prices)).group_by(*owner)
             ).all():
                 key = (row.owner_type, row.owner_id)
                 if key in results:
                     _add_subscription(results[key], row)
 
+    _set_untrusted_prices_apart(
+        db,
+        account_id=account_id,
+        ownership=ownership,
+        results=results,
+        start_date=start_date,
+        end_date=end_date,
+    )
     if include_latest_model:
         # The model is the agent's own newest call: Preloop's summaries and
         # reviews recorded under the agent run on another model.
@@ -1183,6 +1633,74 @@ def _usage_aggregates_for_principals(
             unique_principals,
         )
     return results
+
+
+def _last_owned_session_requests(
+    db: Session,
+    *,
+    account_id: str,
+    principals: list[tuple[str, str]],
+    use_stored_totals: bool,
+) -> dict[tuple[str, str], datetime]:
+    """Newest request in each agent's sessions written under another principal.
+
+    The recency part of what :func:`_usage_aggregates_for_principals` adds for
+    owned sessions, with the same ownership rule and row filter.
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the agents and sessions.
+        principals: Base principals of the agents.
+        use_stored_totals: Read the stored counters instead of raw requests.
+
+    Returns:
+        Newest request time by principal; agents without such traffic are absent.
+    """
+    if not principals:
+        return {}
+    ownership = _agent_session_ownership(
+        db, account_id=account_id, principals=principals
+    )
+    owned_pairs = [
+        (session_id, principal[0], principal[1])
+        for principal, session_ids in ownership.sessions_by_principal.items()
+        for session_id in session_ids
+    ]
+    if not owned_pairs:
+        return {}
+    owned = _owned_sessions_from(
+        owned_pairs, ("owned_session_id", "owner_type", "owner_id"), "owned_recency"
+    )
+    if use_stored_totals:
+        total = models.AgentUsageTotal
+        source, moment = total, total.last_request_at
+        matches = total.session_id == owned.c.owned_session_id
+        conditions = [
+            total.account_id == account_id,
+            or_(
+                total.principal_type.is_(None),
+                total.principal_id.is_(None),
+                tuple_(total.principal_type, total.principal_id).notin_(
+                    ownership.known_principals
+                ),
+            ),
+        ]
+    else:
+        source, moment = ApiUsage, ApiUsage.timestamp
+        matches = ApiUsage.runtime_session_id == owned.c.owned_session_id
+        conditions = _session_usage_filter(
+            account_id=account_id,
+            known_principals=ownership.known_principals,
+            start_date=None,
+            end_date=None,
+        )
+    rows = db.execute(
+        select(owned.c.owner_type, owned.c.owner_id, func.max(moment).label("latest"))
+        .select_from(owned.join(source, matches))
+        .where(*conditions)
+        .group_by(owned.c.owner_type, owned.c.owner_id)
+    )
+    return {(row.owner_type, row.owner_id): row.latest for row in rows}
 
 
 def _stored_totals_ready(db: Session) -> bool:
@@ -1279,6 +1797,24 @@ def _owner_claimed(agent: Any) -> Any:
 class CRUDManagedAgent(CRUDBase[ManagedAgent]):
     """CRUD helpers for account-scoped managed-agent registry entries."""
 
+    def active_reader(self, db: Session, *, user: models.User) -> bool:
+        """Check the current membership, linked person and account in one query."""
+        return (
+            db.query(models.User.id)
+            .join(models.Account, models.Account.id == models.User.account_id)
+            .join(models.Person, models.Person.id == models.User.person_id)
+            .filter(
+                models.User.id == user.id,
+                models.User.account_id == user.account_id,
+                models.User.person_id == user.person_id,
+                models.User.is_active.is_(True),
+                models.Account.is_active.is_(True),
+                models.Person.identity_status == "active",
+            )
+            .first()
+            is not None
+        )
+
     def list_batch_after(
         self,
         db: Session,
@@ -1357,6 +1893,65 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             .all()
         )
         return {row.owner_user_id for row in rows if row.owner_user_id is not None}
+
+    def record_mcp_call(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        agent_id: str,
+        api_key_id: str | None,
+        succeeded: bool,
+        elapsed_ms: int | None,
+    ) -> None:
+        """Record one completed MCP request without retaining arguments or results."""
+        now = _utc_now().replace(tzinfo=None)
+        usage_id = uuid4()
+        db.add(
+            ApiUsage(
+                id=usage_id,
+                account_id=UUID(account_id),
+                api_key_id=UUID(api_key_id) if api_key_id else None,
+                action_type=_MCP_USAGE,
+                endpoint="/mcp",
+                method="POST",
+                runtime_principal_type="managed_agent",
+                runtime_principal_id=agent_id,
+                status_code=200 if succeeded else 502,
+                duration=(elapsed_ms or 0) / 1000,
+                timestamp=now,
+            )
+        )
+        # Increment atomically in the same transaction. Concurrent completions
+        # can arrive out of order, so only the newest updates the timestamp.
+        total = models.AgentUsageTotal
+        statement = insert(total).values(
+            account_id=UUID(account_id),
+            principal_type=_MCP_USAGE,
+            principal_id=agent_id,
+            session_id=None,
+            request_count=1,
+            success_count=int(succeeded),
+            error_count=int(not succeeded),
+            last_request_at=now,
+            last_usage_id=usage_id,
+        )
+        db.execute(
+            statement.on_conflict_do_update(
+                constraint="uq_agent_usage_total_scope",
+                set_={
+                    "request_count": total.request_count + 1,
+                    "success_count": total.success_count + int(succeeded),
+                    "error_count": total.error_count + int(not succeeded),
+                    "last_request_at": func.greatest(total.last_request_at, now),
+                    "last_usage_id": case(
+                        (total.last_request_at <= now, usage_id),
+                        else_=total.last_usage_id,
+                    ),
+                    "updated_at": func.now(),
+                },
+            )
+        )
 
     def has_recorded_usage(self, db: Session, *, agent: ManagedAgent) -> bool:
         """Tell whether any request was ever recorded for the agent.
@@ -1785,6 +2380,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 db_obj.control_last_heartbeat_at = None
                 db_obj.control_session_mode = None
             if lifecycle_state == "decommissioned":
+                from .upstream_connections import clear_machine
+
+                clear_machine(db, agent_id=db_obj.id)
                 db_obj.runtime_session_id = None
         db.add(db_obj)
         if commit:
@@ -2201,6 +2799,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         *,
         account_id: str,
         query: Optional[str] = None,
+        name_only: bool = False,
         agent_kind: Optional[str] = None,
         last_seen_after: Optional[datetime] = None,
         status: str = "all",
@@ -2208,6 +2807,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         owner_username: Optional[str] = None,
         limit: Optional[int] = 20,
         offset: int = 0,
+        page_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """List managed agents with runtime-session and gateway usage summary.
 
@@ -2240,7 +2840,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         else:
             base_query = base_query.filter(self.model.account_id == account_id)
 
-        if query:
+        name = (
+            NameSearch(self.model.display_name, query) if query and name_only else None
+        )
+        if name:
+            base_query = base_query.filter(name.matches)
+        elif query:
             normalized_query = f"%{' '.join(query.strip().split())}%"
             base_query = base_query.filter(
                 or_(
@@ -2281,14 +2886,16 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 )
             )
 
+        if page_ids is not None:
+            base_query = base_query.filter(self.model.id.in_(page_ids))
         stored_ready = _stored_totals_ready(db)
-        total = base_query.count()
+        total = base_query.count() if page_ids is None else len(page_ids)
 
-        # Rank with one index-bounded max() per agent, then aggregate only
+        # Rank with indexed gateway and MCP timestamps, then aggregate only
         # the page's principals. Joining api_usage for every
         # agent and grouping on every column before the LIMIT made the cost
         # follow the account's whole gateway history (#1694).
-        last_request = (
+        last_gateway = (
             db.query(func.max(ApiUsage.timestamp))
             .filter(
                 ApiUsage.runtime_session_id == self.model.runtime_session_id,
@@ -2299,7 +2906,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         )
         if stored_ready:
             stored = models.AgentUsageTotal
-            last_request = (
+            last_gateway = (
                 db.query(func.max(stored.last_request_at))
                 .filter(
                     stored.account_id == self.model.account_id,
@@ -2308,6 +2915,21 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 .correlate(self.model)
                 .scalar_subquery()
             )
+        if name:
+            base_query = base_query.order_by(name.exact_first)
+        tool_total = models.AgentUsageTotal
+        last_tool = (
+            select(tool_total.last_request_at)
+            .where(
+                tool_total.account_id == self.model.account_id,
+                tool_total.principal_type == _MCP_USAGE,
+                tool_total.principal_id == cast(self.model.id, String),
+                tool_total.session_id.is_(None),
+            )
+            .correlate(self.model)
+            .scalar_subquery()
+        )
+        last_request = func.greatest(last_gateway, last_tool)
         page = (
             base_query.with_entities(
                 self.model.id,
@@ -2386,11 +3008,15 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             use_stored_totals=stored_ready,
         )
 
+        activity = _mcp_usage(db, account_id, [str(r.id) for r in page])
         items = []
         for row in rows:
-            aggregate = aggregates.get(
-                (row.session_source_type, row.session_source_id),
-                _empty_usage_aggregate(),
+            aggregate = _with_mcp_usage(
+                aggregates.get(
+                    (row.session_source_type, row.session_source_id),
+                    _empty_usage_aggregate(),
+                ),
+                activity.get(str(row.id)),
             )
             # Status reads the agent's traffic in every session it owns, not
             # only the bound one the page query ranked (B-02).
@@ -2412,15 +3038,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 )
                 items.append(public.model_dump(mode="json"))
                 continue
-            aggregate = aggregates.get(
-                (row.session_source_type, row.session_source_id),
-                _empty_usage_aggregate(),
-            )
             summary["total_requests"] = aggregate["total_requests"]
             summary["successful_requests"] = aggregate["successful_requests"]
             summary["failed_requests"] = aggregate["failed_requests"]
             summary["token_usage"] = _token_usage_from_aggregate(aggregate)
-            summary["estimated_cost"] = aggregate["estimated_cost"]
+            summary["estimated_cost"] = priced_cost(aggregate)
+            summary["cost_unpriced_requests"] = aggregate["unpriced_requests"]
             summary["subscription_usage"] = aggregate["subscription_usage"]
             summary["subscription_usage_computed"] = bool(
                 aggregate.get("_stored_totals")
@@ -2431,6 +3054,165 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             items.append(summary)
 
         return {"total": total, "items": items}
+
+    def activity_statuses(
+        self, db: Session, *, account_id: str, agent_ids: Sequence[str]
+    ) -> dict[str, str]:
+        """Return the activity state of the account's own agents, without totals.
+
+        The same state :meth:`list_for_account` returns, from the timestamps
+        :func:`agent_activity_status` needs and nothing else. The sessions an
+        agent owns are resolved only when they can still change the answer.
+
+        Args:
+            db: Active database session.
+            account_id: Account that owns the agents.
+            agent_ids: Agents to read. Agents of another account are left out.
+
+        Returns:
+            ``activity_status`` by agent id.
+        """
+        if not agent_ids:
+            return {}
+        stored = models.AgentUsageTotal
+        ready = _stored_totals_ready(db)
+        moment = stored.last_request_at if ready else ApiUsage.timestamp
+
+        def newest(*conditions: Any) -> Any:
+            return (
+                select(func.max(moment))
+                .where(*conditions)
+                .correlate(self.model)
+                .scalar_subquery()
+            )
+
+        if ready:
+            bound = newest(
+                stored.account_id == self.model.account_id,
+                stored.session_id == self.model.runtime_session_id,
+            )
+            own = newest(
+                stored.account_id == self.model.account_id,
+                stored.principal_type == self.model.session_source_type,
+                stored.principal_id == self.model.session_source_id,
+            )
+        else:
+            bound = newest(
+                ApiUsage.runtime_session_id == self.model.runtime_session_id,
+                gateway_action_condition(),
+            )
+            own = newest(
+                ApiUsage.account_id == self.model.account_id,
+                ApiUsage.runtime_principal_type == self.model.session_source_type,
+                ApiUsage.runtime_principal_id == self.model.session_source_id,
+                gateway_action_condition(),
+            )
+        tools = (
+            select(stored.last_request_at)
+            .where(
+                stored.account_id == self.model.account_id,
+                stored.principal_type == _MCP_USAGE,
+                stored.principal_id == cast(self.model.id, String),
+                stored.session_id.is_(None),
+            )
+            .correlate(self.model)
+            .scalar_subquery()
+        )
+        rows = db.execute(
+            select(
+                self.model.id,
+                self.model.session_source_type,
+                self.model.session_source_id,
+                self.model.lifecycle_state,
+                RuntimeSession.ended_at,
+                RuntimeSession.last_activity_at,
+                func.greatest(bound, own, tools).label("last_request_at"),
+            )
+            .outerjoin(
+                RuntimeSession, self.model.runtime_session_id == RuntimeSession.id
+            )
+            .where(self.model.account_id == account_id, self.model.id.in_(agent_ids))
+        ).all()
+        now = _utc_now()
+
+        def status(row: Any, last_request_at: Optional[datetime]) -> str:
+            return agent_activity_status(
+                lifecycle_state=row.lifecycle_state,
+                ended_at=row.ended_at,
+                last_activity_at=row.last_activity_at,
+                last_request_at=last_request_at,
+                has_traffic=last_request_at is not None,
+                now=now,
+            )
+
+        states = {str(row.id): status(row, row.last_request_at) for row in rows}
+        open_rows = [r for r in rows if states[str(r.id)] not in _SETTLED_ACTIVITY]
+        elsewhere = _last_owned_session_requests(
+            db,
+            account_id=account_id,
+            principals=[
+                (r.session_source_type, r.session_source_id) for r in open_rows
+            ],
+            use_stored_totals=ready,
+        )
+        for row in open_rows:
+            latest = elsewhere.get((row.session_source_type, row.session_source_id))
+            states[str(row.id)] = status(row, _later(row.last_request_at, latest))
+        return states
+
+    def stored_usage_ready(self, db: Session) -> bool:
+        """Return whether all-time totals can be read without raw requests."""
+        return _stored_totals_ready(db)
+
+    def stored_usage_figures(
+        self, db: Session, *, account_id: str
+    ) -> list[AgentUsageFigures]:
+        """Return the all-time figures the agent list prints, for ordering it.
+
+        Reads only the stored counters, with the ownership rules of the list.
+
+        Args:
+            db: Active database session.
+            account_id: Account that owns the agents.
+
+        Returns:
+            One entry per agent of the account.
+        """
+        a = self.model
+        rows = db.execute(
+            select(a.id, a.owner_user_id, a.session_source_type, a.session_source_id)
+            .where(a.account_id == account_id)
+            .order_by(a.id)
+        ).all()
+        aggregates = _usage_aggregates_for_principals(
+            db,
+            account_id=account_id,
+            principals=[(r.session_source_type, r.session_source_id) for r in rows],
+            include_subscription_usage=False,
+            use_stored_totals=True,
+        )
+        activity = _mcp_usage(db, account_id, [str(row.id) for row in rows])
+        figures = []
+        for row in rows:
+            usage = _with_mcp_usage(
+                aggregates.get(
+                    (row.session_source_type, row.session_source_id),
+                    _empty_usage_aggregate(),
+                ),
+                activity.get(str(row.id)),
+            )
+            spend = priced_cost(usage)
+            figures.append(
+                AgentUsageFigures(
+                    agent_id=str(row.id),
+                    owner_id=row.owner_user_id,
+                    requests=usage["total_requests"],
+                    tokens=usage["total_tokens"],
+                    spend=spend,
+                    unsubscribed=_without_subscriptions(spend, usage),
+                )
+            )
+        return figures
 
     def session_ownership(
         self, db: Session, *, account_id: str, agent: ManagedAgent
@@ -2486,7 +3268,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             if include_usage
             else [
                 literal_column("0").label("request_count"),
-                literal_column("0.0").label("estimated_cost"),
+                literal_column("NULL").label("estimated_cost"),
                 literal_column("NULL").label("latest_model_alias"),
                 literal_column("NULL").label("latest_provider_name"),
                 literal_column("NULL").label("last_request_at"),
@@ -2624,10 +3406,18 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 ).get(principal, (None, None))
                 latest_fields["latest_model_alias"] = alias
                 latest_fields["latest_provider_name"] = provider
+            tool_activity = _mcp_usage(db, account_id, [agent_id]).get(agent_id)
+            latest_tool = tool_activity.latest if tool_activity else None
+            # Both timestamps are stored as naive UTC. Preserve the
+            # identity endpoint's existing timestamp representation.
+            if latest_tool is not None and (
+                latest is None or latest_tool > latest.last_request_at
+            ):
+                latest_fields["last_request_at"] = latest_tool
             identity = _PageRow(
                 **{
                     **row._asdict(),
-                    "request_count": int(latest is not None),
+                    "request_count": int(latest is not None or latest_tool is not None),
                     **latest_fields,
                 }
             )
@@ -2635,6 +3425,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             # Recency's existence flag is not a request total.
             summary["total_requests"] = 0
             summary["usage_computed"] = False
+            summary["estimated_cost"] = None
             return summary
         aggregate = _usage_aggregate_for_principal(
             db,
@@ -2645,6 +3436,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             # All-time figures: the stored counters replace a live scan of
             # every api_usage row the agent ever wrote.
             use_stored_totals=_stored_totals_ready(db),
+        )
+        aggregate = _with_mcp_usage(
+            aggregate, _mcp_usage(db, account_id, [agent_id]).get(agent_id)
         )
         row = _PageRow(
             **{
@@ -2662,7 +3456,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         summary["successful_requests"] = aggregate["successful_requests"]
         summary["failed_requests"] = aggregate["failed_requests"]
         summary["token_usage"] = _token_usage_from_aggregate(aggregate)
-        summary["estimated_cost"] = aggregate["estimated_cost"]
+        summary["estimated_cost"] = priced_cost(aggregate)
+        summary["cost_unpriced_requests"] = aggregate["unpriced_requests"]
         summary["subscription_usage"] = aggregate["subscription_usage"]
         summary["subscription_usage_computed"] = True
         summary["latest_model_alias"] = aggregate["latest_model_alias"]
@@ -2685,7 +3480,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         if agent is None:
             return None
 
-        return _usage_aggregate_for_principal(
+        aggregate = _usage_aggregate_for_principal(
             db,
             account_id=account_id,
             principal_type=agent.session_source_type,
@@ -2699,6 +3494,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ),
         )
 
+        aggregate["estimated_cost"] = priced_cost(aggregate)
+        return _with_mcp_usage(
+            aggregate,
+            _mcp_usage(db, account_id, [agent_id], start_date, end_date).get(agent_id),
+        )
+
     def get_usage_by_agent_for_account(
         self,
         db: Session,
@@ -2707,6 +3508,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         include_latest_model: bool = True,
+        defer_agent_estimates: bool = False,
     ) -> list[dict[str, Any]]:
         """Return every own agent's usage in a window, by the agent rule.
 
@@ -2721,6 +3523,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             start_date: Inclusive lower bound on the usage timestamp.
             end_date: Inclusive upper bound on the usage timestamp.
             include_latest_model: Resolve the latest model for windowed reads.
+            defer_agent_estimates: Count subscriptions without pricing them.
 
         Returns:
             One dict per agent with traffic: ``agent_id`` plus the aggregate.
@@ -2743,18 +3546,27 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             start_date=start_date,
             end_date=end_date,
             include_latest_model=include_latest_model,
+            defer_agent_estimates=defer_agent_estimates,
             use_stored_totals=(
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),
         )
+        activity = _mcp_usage(
+            db, account_id, [str(agent.id) for agent in agents], start_date, end_date
+        )
         rows: list[dict[str, Any]] = []
         for agent in agents:
-            aggregate = aggregates.get(
-                (agent.session_source_type, agent.session_source_id)
+            aggregate = _with_mcp_usage(
+                aggregates.get(
+                    (agent.session_source_type, agent.session_source_id),
+                    _empty_usage_aggregate(),
+                ),
+                activity.get(str(agent.id)),
             )
             if not aggregate or not aggregate["total_requests"]:
                 continue
             aggregate.pop("_stored_totals", None)
+            aggregate.pop("unpriced_requests", None)
             rows.append({"agent_id": str(agent.id), **aggregate})
         return rows
 
@@ -2769,10 +3581,24 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         end_date: Optional[datetime] = None,
         ownership: Optional[_AgentSessionOwnership] = None,
     ) -> list[dict[str, Any]]:
-        """Return historical model usage grouped across all sessions for one agent."""
+        """Return historical model usage grouped across all sessions for one agent.
+
+        Each row also counts the requests its summed cost leaves out
+        (``unpriced_request_count``: tokens and no price, or a stored cost that
+        is untrusted or not in dollars), the ones priced at
+        exactly zero outside subscriptions and client cancellations (HTTP 499),
+        and subscription-covered requests. Cancellations still count toward
+        usage and the priced subtotal.
+        """
         agent = self.get_for_account(db, account_id=account_id, agent_id=agent_id)
         if agent is None:
             return []
+        has_tokens = ApiUsage.total_tokens > 0
+        unpriced = or_(
+            and_(ApiUsage.estimated_cost.is_(None), has_tokens),
+            missing_price_condition(),
+        )
+        subscription = ApiUsage.cost_source == "subscription"
 
         q = db.query(
             ApiUsage.ai_model_id,
@@ -2784,8 +3610,22 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
+            func.sum(
+                case((untrusted_price_condition(), None), else_=ApiUsage.estimated_cost)
+            ).label("estimated_cost"),
+            func.coalesce(func.sum(case((unpriced, 1), else_=0)), 0).label(
+                "unpriced_request_count"
+            ),
+            func.count()
+            .filter(
+                exclude_customer_overhead_condition(),
+                zero_price_alert_condition(),
+                # An untrusted zero is unpriced, not priced at zero.
+                untrusted_price_condition().is_not(true()),
+            )
+            .label("zero_priced_request_count"),
+            func.coalesce(func.sum(case((subscription, 1), else_=0)), 0).label(
+                "subscription_request_count"
             ),
             func.max(ApiUsage.timestamp).label("last_request_at"),
         ).filter(
@@ -2847,7 +3687,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else None,
+                "unpriced_request_count": int(row.unpriced_request_count or 0),
+                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
+                "subscription_request_count": int(row.subscription_request_count or 0),
                 "last_request_at": row.last_request_at,
             }
             for row in rows
@@ -2856,52 +3701,14 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
     @staticmethod
     def _row_to_summary(row: Any) -> dict[str, Any]:
         """Normalize one list row into API response data."""
-        now = _utc_now()
-        # "Active now" means traffic recency, never registration recency:
-        # last_seen_at is stamped by CLI enrollment/heartbeats and
-        # last_activity_at is stamped at session-token mint, so counting them
-        # unconditionally made a freshly onboarded agent with zero requests
-        # render as active while the dashboard (which requires requests)
-        # showed "No active agents right now". An agent with no gateway
-        # requests is idle; once traffic exists, later session activity keeps
-        # it fresh.
-        has_gateway_traffic = int(row.request_count or 0) > 0
-        # The later of the bound session's activity and the agent's last
-        # request: traffic in a per-run session keeps the agent fresh even
-        # when its bound session has been quiet (B-02).
-        moments = [
-            moment
-            for moment in (
-                _coerce_utc(row.last_activity_at),
-                _coerce_utc(row.last_request_at),
-            )
-            if moment is not None
-        ]
-        last_activity = max(moments) if has_gateway_traffic and moments else None
-        if row.lifecycle_state == "decommissioned":
-            activity_status = "decommissioned"
-            is_active_now = False
-        elif row.lifecycle_state == "suspended":
-            activity_status = "suspended"
-            is_active_now = False
-        elif row.ended_at is not None:
-            activity_status = "ended"
-            is_active_now = False
-        elif (
-            last_activity is not None
-            and (now - last_activity) <= MANAGED_AGENT_ACTIVE_WINDOW
-        ):
-            activity_status = "active_now"
-            is_active_now = True
-        elif (
-            last_activity is not None
-            and (now - last_activity) <= MANAGED_AGENT_RECENT_WINDOW
-        ):
-            activity_status = "recently_active"
-            is_active_now = False
-        else:
-            activity_status = "idle"
-            is_active_now = False
+        activity_status = agent_activity_status(
+            lifecycle_state=row.lifecycle_state,
+            ended_at=row.ended_at,
+            last_activity_at=row.last_activity_at,
+            last_request_at=row.last_request_at,
+            has_traffic=int(row.request_count or 0) > 0,
+            now=_utc_now(),
+        )
         return {
             "id": str(row.id),
             "runtime_session_id": (
@@ -2929,7 +3736,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             "lifecycle_reason": row.lifecycle_reason,
             "lifecycle_updated_at": row.lifecycle_updated_at,
             "tags": row.tags or {},
-            "is_active_now": is_active_now,
+            "is_active_now": activity_status == "active_now",
             "activity_status": activity_status,
             "turn_state": getattr(row, "turn_state", None),
             "turn_started_at": getattr(row, "turn_started_at", None),
@@ -2947,7 +3754,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             "total_requests": int(row.request_count or 0),
             "successful_requests": 0,
             "failed_requests": 0,
-            "estimated_cost": float(row.estimated_cost or 0.0),
+            # NULL when usage was not read: unknown, not free.
+            "estimated_cost": None
+            if row.estimated_cost is None
+            else float(row.estimated_cost),
             "latest_model_alias": row.latest_model_alias,
             "latest_provider_name": row.latest_provider_name,
             "last_request_at": row.last_request_at,

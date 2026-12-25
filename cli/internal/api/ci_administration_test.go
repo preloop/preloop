@@ -21,3 +21,16 @@ func TestSharedFlowLegacyServerDoesNotExposeResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestCIProjectMismatchGuidance(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"Shared CI requires matching checkout and trigger projects. Check trigger_selected in the shared flow.","extra":"synthetic-secret"}`))
+	}))
+	defer server.Close()
+	client, _ := NewClient("synthetic-token", server.URL)
+	err := client.CIAdminRequest(http.MethodPost, "/preview", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "trigger_selected") || strings.Contains(err.Error(), "synthetic-secret") {
+		t.Fatalf("expected safe project guidance, got %v", err)
+	}
+}

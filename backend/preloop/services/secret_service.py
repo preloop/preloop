@@ -857,6 +857,7 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         allow_refresh: bool = False,
+        rejected_access: Optional[str] = None,
     ) -> Optional[ResolvedModelCredentials]:
         """Resolve typed credentials for an AI model."""
         if ai_model.credentials_secret:
@@ -872,6 +873,7 @@ class SecretService:
                     resolved,
                     db=db,
                     allow_refresh=allow_refresh,
+                    rejected_access=rejected_access,
                 )
             return ResolvedModelCredentials(
                 credential_type="api_key",
@@ -903,6 +905,7 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         allow_refresh: bool = False,
+        rejected_access: Optional[str] = None,
     ) -> Optional[ResolvedModelCredentials]:
         try:
             payload = json.loads(resolved_secret.value or "")
@@ -919,7 +922,7 @@ class SecretService:
         if (
             credential_type == OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
             and allow_refresh
-            and self._openai_codex_refresh_required(payload)
+            and self._openai_codex_refresh_required(payload, rejected_access)
         ):
             if db is None:
                 raise CredentialRefreshError(
@@ -929,6 +932,7 @@ class SecretService:
                 ai_model,
                 payload,
                 db=db,
+                rejected_access=rejected_access,
             )
 
         if (
@@ -993,7 +997,14 @@ class SecretService:
             secret_reference_id=resolved_secret.secret_reference_id,
         )
 
-    def _openai_codex_refresh_required(self, payload: Dict[str, Any]) -> bool:
+    def _openai_codex_refresh_required(
+        self, payload: Dict[str, Any], rejected_access: Optional[str] = None
+    ) -> bool:
+        if (
+            rejected_access
+            and rejected_access == str(payload.get("access") or "").strip()
+        ):
+            return True
         expires_raw = payload.get("expires")
         expires_ms = self._coerce_epoch_millis(expires_raw)
         if expires_ms is None:
@@ -1077,7 +1088,13 @@ class SecretService:
         payload: Dict[str, Any],
         *,
         db: Optional[Session] = None,
+        rejected_access: Optional[str] = None,
     ) -> Dict[str, Any]:
+        # Check the rejected token again under lock. A concurrent request
+        # may already have rotated this single-use grant.
+        def refresh_required(current: Dict[str, Any]) -> bool:
+            return self._openai_codex_refresh_required(current, rejected_access)
+
         if (
             db is not None
             and ai_model.credentials_secret is not None
@@ -1086,9 +1103,9 @@ class SecretService:
             payload = self._lock_and_reload_oauth_payload(
                 db,
                 ai_model.credentials_secret,
-                refresh_required=self._openai_codex_refresh_required,
+                refresh_required=refresh_required,
             )
-            if not self._openai_codex_refresh_required(payload):
+            if not refresh_required(payload):
                 return payload
 
             self._raise_terminal_refresh_error(ai_model.credentials_secret, "openai")

@@ -117,6 +117,7 @@ def recheck_after_approval(
     source: str,
     server_id: str | None,
     upstream_name: str | None,
+    arguments: dict[str, object] | None = None,
 ) -> bool:
     """Intersect the active binding and endpoint with the specific approved route."""
     with get_session_factory()() as db:
@@ -155,8 +156,10 @@ def recheck_after_approval(
                 agent_id=caller.managed_agent_id,
             )
             if surface:
-                _, set_name, rule = surface.decision(
-                    UUID(server_id) if server_id else None, upstream_name or name
+                action, set_name, rule = surface.decision(
+                    UUID(server_id) if server_id else None,
+                    upstream_name or name,
+                    arguments or {},
                 )
             if source == "builtin" and server_id is None:
                 if (
@@ -169,7 +172,7 @@ def recheck_after_approval(
                 source == "mcp"
                 and server_id
                 and upstream_name
-                and (surface is None or surface.allows(UUID(server_id), upstream_name))
+                and (surface is None or action != "deny")
             )
             if route_allowed:
                 config = get_tool_config_for_route(

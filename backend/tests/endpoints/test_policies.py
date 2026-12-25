@@ -427,7 +427,7 @@ class TestExportPolicy:
             return_value=mock_policy,
         )
 
-        result = await policies.export_policy(
+        result = policies.export_policy(
             format="yaml",
             policy_name="My Export",
             account=mock_account,
@@ -458,7 +458,7 @@ class TestExportPolicy:
             return_value=mock_policy,
         )
 
-        result = await policies.export_policy(
+        result = policies.export_policy(
             format="json",
             policy_name="My Export",
             account=mock_account,
@@ -923,7 +923,7 @@ tools:
             "$.tools[0].approval_workflow",
         }
         assert "Available MCP servers: [my-server]" in result.warnings
-        assert "Available approval workflows: [my-workflow]" in result.warnings
+        assert "Available approval routes: [my-workflow]" in result.warnings
 
     async def test_workflow_references_outside_tools_are_resolved(
         self, db_session, account_objects, mock_upload_file

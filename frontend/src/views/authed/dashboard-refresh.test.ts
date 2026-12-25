@@ -1,6 +1,7 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
 import './dashboard-control-plane-view';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   REALTIME_TOPIC_INTERVAL_MS,
   type DashboardView,
@@ -65,8 +66,38 @@ describe('Overview refresh backpressure', () => {
 
     await clock.tickAsync(1);
     expect(gateway.calledOnce, 'one coalesced gateway refresh').to.equal(true);
-    expect(fleet.calledOnce).to.equal(true);
     expect(budget.calledOnce).to.equal(true);
+    expect(fleet.called).to.equal(false);
+    await clock.tickAsync(30_000 - REALTIME_TOPIC_INTERVAL_MS);
+    expect(fleet.calledOnce).to.equal(true);
+  });
+
+  it('holds fleet and gateway while hidden without delaying approvals', async () => {
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(unifiedWebSocketManager, 'connect').resolves();
+    let hidden = false;
+    sinon.stub(document, 'hidden').get(() => hidden);
+    element['connectRealtime']();
+    const fleet = sinon.stub().resolves();
+    const gateway = sinon.stub().resolves();
+    const approvals = sinon.stub().resolves();
+    try {
+      element['scheduleTopicRefresh']('fleet', fleet);
+      hidden = true;
+      element['scheduleTopicRefresh']('gateway', gateway);
+      element['scheduleTopicRefresh']('gateway', gateway);
+      element['scheduleTopicRefresh']('approvals', approvals);
+      await clock.tickAsync(31_000);
+      expect(approvals.calledOnce).to.equal(true);
+      expect(fleet.called || gateway.called).to.equal(false);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await clock.tickAsync(250);
+      expect(fleet.calledOnce && gateway.calledOnce).to.equal(true);
+    } finally {
+      element['unsubscribeRealtime']?.();
+      window.clearInterval(element['backgroundTimer'] ?? undefined);
+    }
   });
 
   it('does not launch realtime requests during a slow initial load', async () => {

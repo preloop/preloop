@@ -461,7 +461,9 @@ def remaining_parent_seconds(execution: FlowExecution) -> Optional[int]:
         return None
     if started.tzinfo is None:
         started = started.replace(tzinfo=timezone.utc)
-    elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+    # A future timestamp (clock skew or local timestamp conversion) cannot
+    # increase a child's allocation above the configured parent budget.
+    elapsed = max(0.0, (datetime.now(timezone.utc) - started).total_seconds())
     return max(0, int(budget - elapsed))
 
 
@@ -713,6 +715,7 @@ async def delegate_flow(
     parent_execution_id: Any,
     reference: str,
     payload: Optional[Dict[str, Any]] = None,
+    shared_artifact_ids: Optional[List[str]] = None,
     label: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     max_cost_usd: Optional[float] = None,
@@ -730,6 +733,7 @@ async def delegate_flow(
         parent_execution_id: The calling execution, from its runtime identity
             and never from a tool argument.
         reference: Slug or name of the flow to run.
+        shared_artifact_ids: Explicit direct-child evidence grant.
         payload: Trigger payload for the child.
         label: Optional label recorded on the child.
         timeout_seconds: Optional window, clamped to the caller's own.
@@ -818,8 +822,18 @@ async def delegate_flow(
         )
         return record
 
+    if shared_artifact_ids is not None:
+        if not isinstance(shared_artifact_ids, list) or len(shared_artifact_ids) > 16:
+            raise DelegationUnavailableError("Expected at most 16 artifact IDs")
+        try:
+            shared_artifact_ids = [
+                str(uuid.UUID(str(item))) for item in shared_artifact_ids
+            ]
+        except ValueError as exc:
+            raise DelegationUnavailableError("Expected artifact UUIDs") from exc
     child, child_flow = await _start_child(
         db,
+        shared_artifact_ids=shared_artifact_ids,
         decision=decision,
         payload=payload,
         label=label,
@@ -845,6 +859,7 @@ async def _start_child(
     label: Optional[str],
     timeout_seconds: Optional[int],
     correlation_id: Optional[str],
+    shared_artifact_ids: Optional[List[str]] = None,
 ) -> Tuple[FlowExecution, Flow]:
     """Create the child row through the trigger service and read it back.
 
@@ -860,15 +875,19 @@ async def _start_child(
     from preloop.services.flow_trigger_service import FlowTriggerService
 
     service = FlowTriggerService(db)
+    details = _child_trigger_details(
+        decision=decision,
+        payload=payload,
+        label=label,
+        timeout_seconds=timeout_seconds,
+        correlation_id=correlation_id,
+    )
+    if shared_artifact_ids:
+        details[DELEGATION_DETAILS_KEY]["shared_artifact_ids"] = shared_artifact_ids
+        details["payload"]["shared_artifact_ids"] = shared_artifact_ids
     result = await service.trigger_flow(
         flow_id=decision.target_flow.id,
-        trigger_event_data=_child_trigger_details(
-            decision=decision,
-            payload=payload,
-            label=label,
-            timeout_seconds=timeout_seconds,
-            correlation_id=correlation_id,
-        ),
+        trigger_event_data=details,
         triggered_by=f"flow {decision.parent_flow.name}",
         parent_execution_id=decision.parent_execution.id,
         root_execution_id=decision.root_execution_id,

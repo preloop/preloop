@@ -14,13 +14,23 @@ Operator recovery records a separate source on the App binding, with the
 original execution as retry lineage and the operator account user as
 requester. A transactional reservation admits one recovery at a time per
 originating execution; a further attempt is admitted only after the previous
-one ended without a result. The runner's own failures (`runner_unavailable`, `runner_error`)
+one ended without a result. For the original execution only, an operator
+may also recover a validated agent failure with an explicit error verdict
+bound to the original head and base commits. The runner's own failures (`runner_unavailable`, `runner_error`)
 start the same recovery without an operator, bounded by
 `native_review_automatic_recoveries` and marked `recovery_automatic` on the
 binding in place of a requester. Recovery does not depend on the flow revision of
 the original run: the flow as configured now must admit the review. Dispatch,
 lease issuance and publication require the original candidate and current App
 admission, including a live check for a closed or changed pull request.
+
+The signed-in account owner can confirm one recovery for a project removed
+from automatic triggers on an enabled, hosted, shared read-only flow with
+other trigger projects. The binding records the owner and the confirmed
+flow revision. Admission and publication recheck both, the retained checkout,
+posting scope and the unchanged same-repository candidate. Only trigger
+membership is waived. Automatic triggers, CI credentials and project lists
+stay unchanged.
 
 Operator surfaces: the flow page card **Post review on the pull request**
 (`frontend/src/components/flow-platform-review-card.ts`), the execution page
@@ -481,6 +491,7 @@ reading.
 | 31 | Adding a posting list changes anything for a flow without one | absent or null is every project; no new key is stored or returned | `test_unset_list_starts_from_any_admitted_project_and_posts_ci_runs`, `test_explicit_null_list_is_the_same_as_unset` |
 | 32 | A review is posted although the reviewer saw only part of a diff read, and nothing says so | Not refused. Hosted Codex cuts each tool result to a per-result limit (for a custom model, one tenth of its context window in tokens, at most 64,000; see `restricted-ci.md`, "Tool output limit and clipped results"). A result Codex cut is stored with `agent_clipped: true` and Codex's original token count, kept separate from Preloop's own `truncated`, and leaves `capture_complete` true. `tool_evidence` counts `agent_clipped_results`, and `bound_reads`, `clipped_bound_reads` and `unknown_bound_reads` for successful bound reads joined to their result by call id. The inspection floor is not proof of coverage; a controller checks `clipped_bound_reads == 0` and `unknown_bound_reads == 0` before publishing | `test_platform_review.py`: `test_summary_counts_a_clipped_bound_read`, `test_summary_reports_zero_clips_for_a_whole_read`, `test_running_session_read_is_unknown_not_whole`, `test_clipped_unrelated_result_is_not_a_bound_read`, `test_clipped_diff_read_still_posts_under_captured`; `test_execution_tool_evidence.py`: `test_clipped_exec_result_is_recorded_and_stays_complete`, `test_sentence_elsewhere_in_a_result_is_not_a_clip` |
 | 33 | A failed or tampered execution is turned into a posted review | Human owner/admin only; controller capture provenance and a narrow failure allowlist; no stop, timeout or prior gate rejection; shared pure native selection and schema/binding/inspection/integrity evaluation; captured evidence floor and the configured stricter level; unchanged stored flow revision; preview digest rechecked with flow/execution locks; atomic outcome/audit receipt; normal publication authority, target checks and unique claim, with the recovered base SHA pinned on periodic attempts too | `test_execution_refinalize.py`: `test_envelope_is_not_authority`, `test_tampered_evidence_cannot_promote`, `test_live_rejection_and_timeout_receipts_cannot_be_overridden`, `test_flow_edit_cannot_reinterpret_old_answer`, `test_changed_result_invalidates_preview`, `test_base_moved_cannot_post_even_on_periodic_pass`, `test_publication_race_posts_once`; API: `test_ci_identity_cannot_preview`, `test_member_cannot_recover`, `test_agent_credential_cannot_inherit_owner` |
+| 34 | A paused project is reviewed without current owner approval | Require explicit console confirmation for the current revision, retained checkout and posting scope. Refuse automatic and stale requests and changed candidates. | `test_paused_project_recovery_requires_owner_confirmation`, `test_paused_project_confirmation_preserves_other_checks`, `test_shared_checkout_does_not_imply_trigger_admission` |
 
 ## GitHub App permissions
 

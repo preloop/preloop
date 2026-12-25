@@ -1,13 +1,15 @@
 """CRUD operations for tracked CLI clients."""
 
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Any, List, NamedTuple, Optional
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from ..models.cli_client import CliClient
+from preloop.models import models
+
 from .base import CRUDBase
 
 # Columns accepted by get_all_paginated's sort_by parameter ("version" and
@@ -21,12 +23,92 @@ CLI_CLIENT_SORT_FIELDS = (
 )
 
 
+CliClient = models.CliClient
+
+
+class CliCheckIn(NamedTuple):
+    """Registration and location work to perform after commit."""
+
+    created: bool
+    needs_geo: bool
+
+
 class CRUDCliClient(CRUDBase[CliClient]):
     """CRUD operations for CLI clients (version-check telemetry)."""
 
     def get_by_client_id(self, db: Session, *, client_id: UUID) -> Optional[CliClient]:
         """Get a client by its install identifier."""
         return db.query(CliClient).filter(CliClient.client_id == client_id).first()
+
+    def record_check_in(
+        self,
+        db: Session,
+        *,
+        client_id: UUID,
+        cli_version: str,
+        ip_address: str,
+        now: datetime,
+        os: str | None = None,
+        arch: str | None = None,
+        preloop_url: str | None = None,
+        token_fingerprint: str | None = None,
+        account_id: UUID | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> CliCheckIn:
+        """Register or update one install in the caller's transaction.
+
+        Lock the previous state for both the counter and IP comparison. Missing
+        rows cannot be locked, so let the unique index arbitrate first checks.
+        """
+        locked = (
+            select(CliClient)
+            .where(CliClient.client_id == client_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        client = db.scalar(locked)
+        if client is None:
+            created_id = db.scalar(
+                insert(CliClient)
+                .values(
+                    client_id=client_id,
+                    cli_version=cli_version,
+                    os=os,
+                    arch=arch,
+                    preloop_url=preloop_url,
+                    token_fingerprint=token_fingerprint,
+                    account_id=account_id,
+                    ip_address=ip_address,
+                    first_seen=now,
+                    last_seen=now,
+                    check_count=1,
+                    metadata_=metadata,
+                )
+                .on_conflict_do_nothing(index_elements=[CliClient.client_id])
+                .returning(CliClient.id)
+            )
+            if created_id is not None:
+                return CliCheckIn(created=True, needs_geo=True)
+            # The conflicting insert committed. Read its values under lock.
+            client = db.scalars(locked).one()
+
+        needs_geo = client.lat is None or (
+            bool(ip_address) and client.ip_address != ip_address
+        )
+        client.cli_version = cli_version
+        client.os = os or client.os
+        client.arch = arch or client.arch
+        client.preloop_url = preloop_url or client.preloop_url
+        client.token_fingerprint = token_fingerprint or client.token_fingerprint
+        if account_id:
+            client.account_id = account_id
+        if metadata:
+            client.metadata_ = metadata
+        client.ip_address = ip_address
+        client.last_seen = max(client.last_seen, now)
+        client.check_count += 1
+        db.flush([client])
+        return CliCheckIn(created=False, needs_geo=needs_geo)
 
     def get_all_paginated(
         self,

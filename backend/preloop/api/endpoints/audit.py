@@ -13,7 +13,10 @@ from pydantic import BaseModel, Field, computed_field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.models.crud import crud_audit_log
+from preloop.api.common import get_account_for_user
+from preloop.models.crud import audit_events, console_read, crud_audit_log
+from preloop.services.evidence_selection import EventSelection, event_page
+from preloop.services.record_expiry import require_console
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models import models
 
@@ -1043,3 +1046,75 @@ def get_audit_entry(
     if row is None:
         raise HTTPException(status_code=404, detail="Audit entry not found")
     return AuditLogResponse.model_validate(row)
+
+
+@router.post("/audit-logs/events/page", dependencies=[Depends(require_console)])
+@require_permission("view_audit_logs")
+def read_events(
+    selection: EventSelection,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    cursor: str | None = Query(None, max_length=128),
+    limit: int = Query(50, ge=1, le=50),
+) -> dict[str, Any]:
+    """Read one grouped window. Counts settle independently."""
+    try:
+        with console_read.bounded(db, 8000):
+            return event_page(
+                db, account, current_user, selection, cursor=cursor, limit=limit
+            )
+    except TimeoutError as exc:
+        raise HTTPException(504, "Audit read timed out. Retry.") from exc
+
+
+@router.post("/audit-logs/events/count", dependencies=[Depends(require_console)])
+@require_permission("view_audit_logs")
+def count_events(
+    selection: EventSelection,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Count groups in the requested interval, before and after filters.
+
+    A count is exact unless a part of it filters on row JSON and passes
+    ``audit_events.COUNT_CAP``; then the response carries the cap and
+    ``matched_more`` or ``total_more``, which the page shows as "more than".
+    """
+    base = EventSelection(start=selection.start, end=selection.end)
+    cap = audit_events.COUNT_CAP
+    try:
+        with console_read.bounded(db, 2000):
+            matched, matched_more = audit_events.count_groups(
+                db, current_user.account_id, selection.model_dump(), cap=cap
+            )
+            total, total_more = (
+                (matched, matched_more)
+                if selection == base
+                else audit_events.count_groups(
+                    db, current_user.account_id, base.model_dump(), cap=cap
+                )
+            )
+            return {
+                "matched": matched,
+                "total": total,
+                "matched_more": matched_more,
+                "total_more": total_more,
+            }
+    except TimeoutError as exc:
+        raise HTTPException(504, "Audit read timed out. Retry.") from exc
+
+
+@router.get("/audit-logs/events/group", dependencies=[Depends(require_console)])
+@require_permission("view_audit_logs")
+def resolve_event(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    reference: str = Query(min_length=1, max_length=255),
+    cursor: str | None = Query(None, max_length=128),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Resolve an event, decision or correlation id across calendar boundaries."""
+    return event_page(
+        db, account, current_user, None, reference=reference, cursor=cursor
+    )

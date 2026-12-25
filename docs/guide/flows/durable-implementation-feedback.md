@@ -373,6 +373,23 @@ setting; they require an explicit cold handoff. Disable future direct uploads by
 removing this overlay or setting `FLOW_ARTIFACT_DIRECT_UPLOAD=false` consistently,
 while preserving stored artifacts and keys for recovery.
 
+## Retry a stopped repair
+
+Open the latest failed or timed-out **repair** and select **Retry run**.
+This is available after a runtime failure or when the automatic turn budget
+is exhausted. Retrying the original issue execution starts the issue from scratch.
+
+Preloop checks that the flow is enabled, its feedback policy is unchanged,
+the pull request is open on the same branch and commit, and no repair is active.
+It reads current review and CI feedback, including findings posted since the stop.
+If nothing still needs a repair or the gates prevent work, no run starts.
+
+Each click can authorize one repair on the existing PR. It uses the same
+thread and leaves the automatic turn count unchanged. Permissions, concurrency,
+cost, expiry and no-progress limits still apply. If the manual launch fails,
+the controller stops with feedback pending. You can retry that failed repair
+after addressing the cause.
+
 ## Adopt one existing publication
 
 First enable feedback on the flow and direct artifact uploads on the API and

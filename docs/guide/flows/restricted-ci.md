@@ -580,6 +580,31 @@ execute a command, and cannot satisfy the inspection requirement. If the hook
 is unavailable or the reviewer ignores the reminder, the final check and
 continuation rules still apply.
 
+If the bound diff includes paths ending in `.pdf` or `.bin`, the same hook
+also flags their counts after the first command, even when that command
+qualifies. Counts include removed paths. The reminder helps the reviewer
+budget time for visual checks and distinguish checksums from verification
+of a signature. It uses no filenames or file contents in the message.
+The controller and flow instructions determine which checks are required.
+
+For example, a source review might inspect a firmware manifest and compare
+its hashes with the changed images. If all required inspection is complete,
+the reviewer can request changes for a source defect and disclose that
+signature verification and hardware testing remain outstanding. A matching
+hash alone cannot authenticate a signer or demonstrate device behavior.
+Report observed mismatches as findings. If the flow requires signature
+verification and the trusted key is unavailable, the reviewer must return
+an incomplete review with the missing evidence and provisional findings.
+
+This guidance also appears in the initial read-only review prompt, including
+when shell feedback is unavailable. It does not change validation, convert
+an error verdict into success or authorize publication of incomplete reviews.
+
+If a reviewer returns a schema-valid error verdict and only the commit
+status was posted, open **Output** on the failed execution to read the
+incomplete review. Treat its findings as provisional. Check which work
+remains before requesting recovery. No draft is posted to the pull request.
+
 **Inspection continuation.** With `agent_config.native_result: true`, the
 Codex CLI ends a session when the model answers without a tool call and captures
 that answer as the result. If the session exits successfully without a qualifying
@@ -1609,6 +1634,23 @@ succeed, the API returns HTTP 409 with its execution ID.
 This action applies to a finished, failed hosted App review without a captured
 result. A run whose container started and then died (a failed setup command,
 a crash, an out-of-memory kill) has no review result and qualifies as well.
+An operator can also recover an original review when the agent explicitly
+reported failure with a schema-valid error verdict for the exact head and
+base commits. Fix the cause first, such as a missing inspection tool.
+Preloop preserves the original evidence and never automatically retries
+that error. A completed review requesting changes remains ineligible.
+
+If the project was removed from automatic triggers but remains in the
+checkout list of a hosted shared read-only flow with other trigger projects,
+the account owner can confirm one recovery in the console. The confirmation
+names the current flow revision. Changing that revision invalidates it.
+The project must still be in publication scope. This exception applies only
+to the failed review and leaves automatic triggers and CI access unchanged.
+
+The shared-flow API and `preloop ci shared-flow` show `trigger_selected` for
+each checkout project. Restricted CI requires the two project lists to match.
+Replacing the lists to make a grant work can restart automatic reviews.
+
 The PR must still be open in the original repository, with the original head,
 base commit, base branch and draft state. The flow may have been edited since
 the failed run, such as a project added to or removed from a shared flow. The
@@ -2325,8 +2367,10 @@ completion callback. It is SHA-256 over this canonical form of the result:
 1. Take `result` as `GET .../result` returns it to the execution's CI
    identity: the stored document without controller-private members (keys
    listed in `result_withheld_paths` are not in it). An account user's
-   `result` holds the whole document; the digest still covers only the
-   restricted form.
+   `result` can include controller fields and omit tokens, prices and
+   generated spend summaries when the user lacks `view_cost`. The digest
+   always covers the CI projection of the stored result. Schema validation
+   describes the original capture, even if a reader cannot see every field.
 2. Serialise it as JSON with object keys sorted, no whitespace (separators
    `,` and `:`), non-ASCII characters written as UTF-8 rather than `\u`
    escapes, and no `NaN` or `Infinity`.

@@ -1,3 +1,5 @@
+import { isNewConsole } from './console-preferences';
+import { pendingPolicyProposals } from '../policy-proposals-api';
 import { loadExtensionAttentionItems } from './attention-extension';
 import { loadMCPFindings } from '../mcp-findings-api';
 import {
@@ -151,6 +153,7 @@ export async function loadAttentionInputs(
   ).toISOString();
   const prefetched = options.prefetched || {};
   // Started alongside the others; never rejects (see loadPolicyNoticeData).
+  const policyProposals = pendingPolicyProposals().catch(() => []);
   const policyNoticeData = loadPolicyNoticeData();
   const classifierStatus = loadClassifierStatus();
   // The governor's active holds (#2542). Fails soft: an older server, or an
@@ -161,6 +164,7 @@ export async function loadAttentionInputs(
       ? Promise.resolve(prefetched.approvals)
       : listApprovalRequests({
           status: 'pending',
+          ...(isNewConsole() && { inbox: true }),
           limit: ATTENTION_QUERY.approvalsLimit,
         })
   ).then((approvals) => {
@@ -222,11 +226,13 @@ export async function loadAttentionInputs(
       : getAccountRuntimeSessions({
           status: 'all',
           limit: ATTENTION_QUERY.sessionsLimit,
+          includePromptPreviews: false,
           startDate: sessionsStart,
         }),
     prefetched.executions
       ? Promise.resolve(prefetched.executions)
       : getFlowExecutions({
+          part: 'page',
           status: 'FAILED',
           limit: ATTENTION_QUERY.executionsLimit,
         }),
@@ -326,6 +332,7 @@ export async function loadAttentionInputs(
       answeredItems.status === 'fulfilled' && Array.isArray(answeredItems.value)
         ? (answeredItems.value as AttentionApproval[])
         : [],
+    policyProposals: await policyProposals,
     policyNotices: (await policyNoticeData).notices,
     classifierStatus: await classifierStatus,
     policyBlocks: (await policyNoticeData).blocks,

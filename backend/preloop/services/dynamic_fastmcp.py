@@ -9,36 +9,60 @@ Phase 1B: Added support for proxied tools from external MCP servers.
 import asyncio
 from copy import deepcopy
 from datetime import datetime
-from dataclasses import dataclass, field as dataclass_field
-import copy
+from dataclasses import dataclass, field as dataclass_field, replace
 import hashlib
 import inspect
 import json
 import keyword
 import logging
 import threading
+import unicodedata
 import uuid
+from collections.abc import Hashable
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 
 import httpx
 import httpx2
 import anyio
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
+from fastmcp.server.middleware.dereference import DereferenceRefsMiddleware
+from fastmcp.server.middleware.middleware import CallNext, MiddlewareContext
+from fastmcp.server.providers.local_provider import LocalProvider
 from fastmcp.tools import Tool
 from fastmcp.tools import ToolResult
+from mcp.server.context import ServerRequestContext
+from mcp.shared.inbound import MCP_METHOD_HEADER, MCP_NAME_HEADER, decode_header_value
 from mcp.types import (
     AudioContent,
     EmbeddedResource,
     ImageContent,
+    ListToolsResult,
+    PaginatedRequestParams,
     ResourceLink,
     TextContent,
     ToolAnnotations,
 )
+from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 
 from preloop.api.auth.key_scopes import mcp_scope_allowed
 from preloop.schemas.management_tools import MANAGEMENT_NAMES
+from preloop.services.mcp_catalogue import (
+    CatalogueTool,
+    ProxiedTool,
+    as_catalogue_tool,
+    catalogue_store,
+    declares_param_headers,
+)
+from preloop.services.mcp_discovery import (
+    CallTool,
+    SearchTools,
+    discovery_tools,
+    search_tools,
+)
 from preloop.services.approval_outcome import ApprovalOutcome, mcp_approval_outcomes
 from preloop.services.audit.async_writer import outbox_enabled
 
@@ -51,25 +75,40 @@ from preloop.services.member_connections import (
     SignInRequiredError,
     check_dispatch,
     select_connection,
+    matches_approval,
+    machine_recovery,
 )
-from preloop.services.mcp_client_pool import get_mcp_client_pool
+from preloop.services.mcp_client_pool import (
+    get_mcp_client_pool,
+    mcp_client_config_fingerprint,
+)
+from preloop.services.member_inventory import member_inventories
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.services.grant_introspection import GrantResult, grant_introspector
+from preloop.models import models
 from preloop.models.crud import crud_account, crud_mcp_server, crud_tool_configuration
 from preloop.services.mcp_tool_collisions import (
-    exposed_tool_name,
     is_valid_mcp_tool_name,
     upstream_tool_name as _upstream_tool_name,
 )
 from preloop.models.db.session import get_db_session as get_db
 from preloop.api.endpoints.tools import BUILTIN_TOOLS, TOOL_NAME_ALIASES
-from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+from preloop.tools.builtin_defs import (
+    BUILTIN_TOOL_ANNOTATIONS,
+    BRIDGE_SCHEMAS,
+    CODE_MODE,
+)
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.services import kill_switch as kill_switch_service
+from preloop.services.approval_intent import (
+    justification_modes as resolve_justification_modes,
+)
+from preloop.services.tool_schema_tokens import apply_justification_to_schema
 from preloop.services.subject_governance import (
     _tool_enabled_override_names,
     get_scoped_tool_rules,
-    is_tool_enabled_for_subject,
+    oauth_subject,
+    tool_enabled_check,
 )
 from preloop.services.sensitive_data import tool_policy as sensitive_tool_policy
 from preloop.services.sensitive_data.storage import (
@@ -82,14 +121,51 @@ from preloop.services.sensitive_data.storage import (
 )
 from preloop.utils.redaction import redact_dict
 
+if TYPE_CHECKING:
+    from preloop.services.management_tools import ManagementBridge
+
 logger = logging.getLogger(__name__)
 
 # Invocation uses the same account/tool catalogue as discovery, but does not
 # grant the caller discovery authority. Keep this internal lookup local to the
-# current task and reset it before dispatching any tool implementation.
-_invocation_catalogue: ContextVar[bool] = ContextVar(
-    "invocation_catalogue", default=False
+# current task and reset it before dispatching any tool implementation. The value
+# is the called tool's exposed name (possibly empty), or None in a listing.
+_invocation_catalogue: ContextVar[Optional[str]] = ContextVar(
+    "invocation_catalogue", default=None
 )
+
+# The tool named by the ``tools/call`` whose headers the SDK is checking. It
+# asks for a full ``tools/list`` first, but reads this one schema from it.
+_header_check_name: ContextVar[Optional[str]] = ContextVar(
+    "header_check_name", default=None
+)
+
+# Set while FastMCP looks for local app tools to name in a finished result.
+_binding_app_tools: ContextVar[bool] = ContextVar("binding_app_tools", default=False)
+
+
+def _header_check_target(ctx: ServerRequestContext[Any, Any]) -> Optional[str]:
+    """Name the tool being called when the SDK lists tools to check its headers.
+
+    The SDK compares ``Mcp-Method`` and ``Mcp-Name`` with the request body
+    before it does this, and only on modern protocol versions. A client's own
+    ``tools/list`` can therefore never carry ``tools/call`` here. Older versions
+    do not compare them, so their headers mean nothing.
+
+    Args:
+        ctx: Context of a ``tools/list`` handler run.
+
+    Returns:
+        The called tool, or None for a listing a client asked for.
+    """
+    headers = getattr(ctx.request, "headers", None)
+    if (
+        headers is None
+        or ctx.protocol_version not in MODERN_PROTOCOL_VERSIONS
+        or headers.get(MCP_METHOD_HEADER) != "tools/call"
+    ):
+        return None
+    return decode_header_value(headers.get(MCP_NAME_HEADER))
 
 
 def with_builtin_annotations(tool: Tool) -> Tool:
@@ -112,27 +188,35 @@ def with_builtin_annotations(tool: Tool) -> Tool:
     )
 
 
-def upstream_tool_annotations(mcp_tool: Any) -> Optional[ToolAnnotations]:
-    """Rebuild a proxied tool's upstream annotations, unchanged.
-
-    Args:
-        mcp_tool: The cached ``MCPTool`` row for the proxied tool.
-
-    Returns:
-        The stored upstream annotations, or None when the upstream sent none
-        or the stored value is not a valid annotations object.
-    """
-    stored = getattr(mcp_tool, "annotations", None)
-    if not isinstance(stored, dict) or not stored:
-        return None
-    try:
-        return ToolAnnotations.model_validate(stored)
-    except ValueError:
-        logger.warning(
-            "Ignoring invalid stored annotations for proxied tool %r",
-            getattr(mcp_tool, "name", None),
-        )
-        return None
+def github_reviewer_tool(tool: Tool) -> Tool:
+    """Offer the reviewer only the fields needed for its two PR writes."""
+    schema = dict(tool.parameters)
+    schema["properties"] = {
+        key: value
+        for key, value in schema["properties"].items()
+        if key
+        in {
+            "project",
+            "pull_request",
+            "review_action",
+            "review_body",
+            "review_comments",
+            "description",
+        }
+    }
+    schema["properties"]["review_action"] = {
+        "type": "string",
+        "enum": ["approve", "request_changes", "comment"],
+    }
+    schema["properties"]["description"] = {"type": "string", "minLength": 1}
+    return tool.model_copy(
+        update={
+            "parameters": schema,
+            "description": "Submit the final review with review_action, review_body and optional inline review_comments. "
+            "For a separate PR summary edit, send a changed description. Read first with get_pull_request. "
+            "Preloop handles reactions. Never send a progress update or repeat a write.",
+        }
+    )
 
 
 def _deprecated_alias_names() -> frozenset[str]:
@@ -656,6 +740,7 @@ class GrantDispatchSnapshot:
         default_factory=lambda: {"mode": "shared"}
     )
     connection_version: int | None = None
+    read_only_arguments: dict[str, Any] | None = None
 
 
 _grant_dispatch_var: ContextVar[Optional[GrantDispatchSnapshot]] = ContextVar(
@@ -705,9 +790,12 @@ async def _evaluate_snapshot_grant(
         snapshot.client_config["auth_config"] = auth
     config = IntrospectionConfig.model_validate(auth["introspection"])
     auth_type = snapshot.client_config["auth_type"]
-    if auth_type not in {"bearer", "oauth"}:
+    if auth_type == "api_key" and snapshot.identity.get("credential_kind") == "key":
+        token = auth.get("api_key")
+    elif auth_type in {"bearer", "oauth"}:
+        token = auth.get("token" if auth_type == "bearer" else "access_token")
+    else:
         raise ValueError("introspection requires bearer or OAuth authentication")
-    token = auth.get("token" if auth_type == "bearer" else "access_token")
     result = await grant_introspector.evaluate(
         token if isinstance(token, str) else None,
         config,
@@ -727,12 +815,72 @@ async def _evaluate_snapshot_grant(
     return result
 
 
+class _JustificationError(Exception):
+    """The call lacks a required reason or its requirement could not be verified."""
+
+
+def _check_proxy_justification(
+    db: Session,
+    caller: UserContext,
+    tool_name: str,
+    server: models.MCPServer,
+) -> None:
+    """Check the resolved route before contacting the upstream.
+
+    Args:
+        db: Session used to select the dispatch owner.
+        caller: Authenticated caller and tool sets.
+        tool_name: Exposed tool name.
+        server: Exact owner selected for this invocation.
+
+    Raises:
+        _JustificationError: A reason is required or policy lookup failed.
+    """
+    try:
+        configs = crud_tool_configuration.get_multi_by_account(
+            db, account_id=str(caller.account_id), limit=None
+        )
+        visible = _configs_visible_to_caller(
+            configs, getattr(caller, "managed_agent_id", None)
+        )
+        account = crud_account.get(db, id=caller.account_id)
+        upstream = _upstream_tool_name(getattr(server, "tool_prefix", None), tool_name)
+        modes = resolve_justification_modes(
+            db,
+            caller,
+            getattr(account, "meta_data", {}) or {},
+            visible,
+            (),
+            [(tool_name, server.id, upstream, server.name)],
+        )
+    except Exception as error:
+        logger.error(
+            "Cannot verify justification for '%s': %s", tool_name, type(error).__name__
+        )
+        raise _JustificationError(
+            f"Error: Unable to verify justification requirements "
+            f"for tool '{tool_name}'. Please try again."
+        ) from error
+    if modes.get((False, tool_name)) == "required":
+        raise _JustificationError(_missing_justification_message(tool_name))
+
+
+def _missing_justification_message(name: str) -> str:
+    """Show the agent the exact argument needed to retry."""
+    return (
+        f"Justification required: retry '{name}' with a non-empty "
+        "string in the tool arguments, for example "
+        '{"justification": "Explain why this action is needed"}.'
+    )
+
+
 async def _prepare_grant_dispatch(
     account_id: str,
     tool_name: str,
     *,
     introspect: bool = True,
     caller: UserContext | None = None,
+    check_justification: bool = False,
 ) -> tuple[Optional[GrantDispatchSnapshot], Optional[GrantResult]]:
     """Resolve through CRUD, release the DB, then introspect the forwarded token."""
 
@@ -742,12 +890,23 @@ async def _prepare_grant_dispatch(
             server = _resolve_proxied_tool_server(db, account_id, tool_name)
             if server is None:
                 return None
-            identity = {"mode": "shared"}
+            identity = {
+                "mode": "shared",
+                "source": "shared",
+                "owner_kind": "server",
+                "owner_id": str(server.id),
+            }
             version = None
-            if getattr(server, "connection_mode", "shared") == "per_member":
+            per_member = getattr(server, "connection_mode", "shared") == "per_member"
+            if per_member:
                 auth, identity, version = select_connection(db, server, caller)
-            else:
+            if check_justification and caller is not None:
+                _check_proxy_justification(db, caller, tool_name, server)
+            if not per_member:
                 auth = deepcopy(server.auth_config)
+            auth_type = server.auth_type
+            if identity.get("credential_kind") == "key":
+                auth_type = "api_key" if "api_key" in auth else "bearer"
             return GrantDispatchSnapshot(
                 identity=identity,
                 connection_version=version,
@@ -770,12 +929,17 @@ async def _prepare_grant_dispatch(
                 client_config={
                     "server_id": str(server.id),
                     "url": server.url,
-                    "auth_type": server.auth_type,
+                    "auth_type": auth_type,
                     "auth_config": auth,
                     **(
                         {
                             "connection_id": identity["connection_id"],
                             "connection_version": version,
+                            **(
+                                {"grant_revision": server.grant_revision}
+                                if identity.get("credential_kind") == "key"
+                                else {}
+                            ),
                         }
                         if "connection_id" in identity
                         else {}
@@ -808,9 +972,85 @@ async def _prepare_grant_dispatch(
                 snapshot.client_config["server_id"],
                 snapshot.server_name,
                 reason=getattr(error, "reason", None) or "reconnect_required",
+                **machine_recovery(snapshot.identity, caller),
             ) from None
         snapshot.client_config["auth_config"] = current.config
+        # A refresh can advance the selected version during preparation.
+        snapshot.client_config["connection_version"] = current.version
+        snapshot = replace(snapshot, connection_version=current.version)
     return snapshot, await _evaluate_snapshot_grant(snapshot) if introspect else None
+
+
+def _member_inventory_key(snapshot: GrantDispatchSnapshot) -> Hashable:
+    """Identify one sign-in at one state; any change to it asks upstream again.
+
+    Args:
+        snapshot: The caller's connection as resolved for this request.
+
+    Returns:
+        A process-local key. Credentials enter it only as a digest.
+    """
+    config = snapshot.client_config
+    return (
+        snapshot.account_id,
+        config["server_id"],
+        snapshot.registry_revision,
+        snapshot.grant_revision,
+        tuple(sorted(snapshot.identity.items())),
+        snapshot.connection_version,
+        mcp_client_config_fingerprint(
+            config.get("url", ""),
+            config.get("auth_type", "none"),
+            config.get("auth_config"),
+            config.get("transport", ""),
+        ),
+    )
+
+
+async def _member_inventory(
+    caller: UserContext, server_id: str, exposed_name: str
+) -> frozenset[str] | None:
+    """List a member's upstream names, preserving sign-in prompts on failure.
+
+    The caller's connection and grant are resolved on every call. Only the
+    upstream answer for that exact state is shared or reused.
+
+    Args:
+        caller: Whose sign-in decides.
+        server_id: The per-member server asked.
+        exposed_name: Any tool it serves, used to resolve the route.
+
+    Returns:
+        The upstream names, or None when they are unknown.
+    """
+    inventories = member_inventories()
+    try:
+        async with asyncio.timeout(inventories.lookup_seconds):
+            async with inventories.preparing:
+                snapshot, grant = await _prepare_grant_dispatch(
+                    caller.account_id, exposed_name, caller=caller
+                )
+            if (
+                snapshot is None
+                or snapshot.client_config["server_id"] != server_id
+                or snapshot.identity.get("mode") != "member"
+                or (grant and grant.deny_reason)
+            ):
+                return None
+            config = snapshot.client_config
+
+            async def fetch() -> frozenset[str]:
+                client = await get_mcp_client_pool().get_client(**config)
+                return frozenset(tool.name for tool in await client.list_tools())
+
+            return await inventories.names(_member_inventory_key(snapshot), fetch)
+    except SignInRequiredError:
+        return None
+    except Exception as error:
+        # A failed lookup is not evidence that the member has no tools.
+        # Dispatch checks the live inventory again on its own session.
+        logger.warning("Member tool listing failed: %s", type(error).__name__)
+        return None
 
 
 def _audit_grant_kwargs(
@@ -1063,28 +1303,24 @@ def _audit_error_kwargs(
     error_code: Optional[str],
     error_reason: Optional[str],
     upstream_identity: dict[str, str] | None = None,
+    tool_source: str | None = None,
 ) -> dict[str, Any]:
-    """Pass error_code/error_reason only to audit services that accept them."""
-    if error_code is None and error_reason is None and upstream_identity is None:
+    """Pass optional call metadata only to audit services that accept it."""
+    fields = (
+        ("error_code", error_code),
+        ("error_reason", error_reason),
+        ("upstream_identity", upstream_identity),
+        ("tool_source", tool_source),
+    )
+    if all(value is None for _, value in fields):
         return {}
     try:
         params = inspect.signature(audit_service.log_tool_call_async).parameters
     except (TypeError, ValueError):
-        for key, value in (
-            ("error_code", error_code),
-            ("error_reason", error_reason),
-            ("upstream_identity", upstream_identity),
-        ):
-            if value is not None:
-                _warn_dropped_audit_field(key)
-        return {}
+        params = {}
     accepts_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
     out: dict[str, Any] = {}
-    for key, value in (
-        ("error_code", error_code),
-        ("error_reason", error_reason),
-        ("upstream_identity", upstream_identity),
-    ):
+    for key, value in fields:
         if value is not None and (accepts_any or key in params):
             out[key] = value
         elif value is not None:
@@ -1600,6 +1836,8 @@ _WRAPPER_NAMESPACE_KEYS = (
     "_record_grant_denial",
     "GrantResult",
     "SignInRequiredError",
+    "matches_approval",
+    "machine_recovery",
     "grant_introspector",
     "param_names",
     "logger",
@@ -1663,19 +1901,6 @@ _RESERVED_WRAPPER_LOCALS = (
     | _RESERVED_WRAPPER_BODY_LOCALS
     | frozenset(_WRAPPER_BODY_BUILTINS)
 )
-
-
-def _schema_fingerprint(schema: Any) -> str:
-    """Return a stable digest of a stored upstream input schema.
-
-    Args:
-        schema: The tool's ``input_schema`` (JSON-compatible, possibly None).
-
-    Returns:
-        A hex SHA-256 of the canonical JSON form.
-    """
-    canonical = json.dumps(schema or {}, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _schema_fields(schema: Any) -> tuple[frozenset[str], frozenset[str]]:
@@ -1769,30 +1994,17 @@ def _is_safe_tool_identifier(name: str) -> bool:
     return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
 
 
-def _is_safe_generated_identifier(name: str) -> bool:
-    """Return whether *name* is safe to interpolate raw as a parameter name.
-
-    Upstream ``tools/list`` names are attacker-controlled. Generated wrappers
-    ``exec()`` a function whose signature interpolates those names, so anything
-    that is not a non-keyword identifier, that collides with locals in the
-    generated body, that shadows an exec-namespace global, or that shadows a
-    builtin the body calls, must not be interpolated raw.
-
-    Args:
-        name: Candidate parameter name from an upstream MCP server.
-
-    Returns:
-        True if *name* may be interpolated into generated Python source.
-    """
-    return _is_safe_tool_identifier(name) and name not in _RESERVED_WRAPPER_LOCALS
+def _folded(name: Any) -> Any:
+    """Return *name* as Python reads it when it compiles an identifier."""
+    return unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
 
 
 def _unused_wrapper_alias(base: str, taken: set[str]) -> str:
     """Return a unique identifier derived from *base* that is safe to interpolate.
 
     Args:
-        base: Original upstream parameter name (a reserved wrapper identifier).
-        taken: Names already used by the schema or earlier aliases.
+        base: Upstream parameter name, folded as Python reads it.
+        taken: Folded names already used by the schema or earlier aliases.
 
     Returns:
         A unique alias such as ``type_`` or ``type__``.
@@ -1808,6 +2020,166 @@ def _unused_wrapper_alias(base: str, taken: set[str]) -> str:
     return candidate
 
 
+def _wrapper_signature(
+    tool_name: str, input_schema: Any
+) -> tuple[str, list[tuple[str, str]]]:
+    """Derive a wrapper's parameter list from an upstream input schema.
+
+    Upstream ``tools/list`` names are attacker-controlled and end up in source
+    that is executed. Only non-keyword identifiers are interpolated, and a name
+    that collides with the generated body's locals, its namespace or a builtin
+    it calls is replaced by an alias. Python folds identifiers to NFKC when it
+    compiles them, so a fullwidth ``tool_name`` would become the real one:
+    names are compared folded, and a name that folding changes is aliased.
+
+    Args:
+        tool_name: Exposed tool name, for log messages.
+        input_schema: The stored upstream schema.
+
+    Returns:
+        The source of the parameter list, and ``(alias, original)`` per
+        accepted parameter: aliased names are interpolated as aliases while
+        ``arguments[original]`` still forwards the upstream key.
+    """
+    properties = input_schema.get("properties", {})
+    required_params = set(input_schema.get("required", []))
+
+    req_params = []
+    opt_params = []
+    param_names = []
+    taken_names = {_folded(name) for name in properties}
+
+    for param_name, param_def in properties.items():
+        if not _is_safe_tool_identifier(param_name):
+            logger.warning(
+                "Skipping unsafe parameter name %r on proxied tool %r",
+                param_name,
+                tool_name,
+            )
+            continue
+        folded = _folded(param_name)
+        if folded != param_name or folded in _RESERVED_WRAPPER_LOCALS:
+            alias = _unused_wrapper_alias(folded, taken_names)
+            taken_names.add(alias)
+            logger.debug(
+                "Aliasing wrapper-colliding parameter %r to %r on tool %r",
+                param_name,
+                alias,
+                tool_name,
+            )
+        else:
+            alias = param_name
+        param_names.append((alias, param_name))
+        if not isinstance(param_def, dict):
+            param_def = {}
+
+        # Mirror the advertised JSON Schema instead of flattening complex
+        # shapes (arrays, unions, objects) to `str`.
+        type_str = _python_type_for_schema(param_def)
+
+        # Add Optional if not required
+        if param_name not in required_params:
+            opt_params.append(f"{alias}: {_optional_annotation(type_str)} = None")
+        else:
+            req_params.append(f"{alias}: {type_str}")
+
+    # Add Context parameter at the end
+    opt_params.append("ctx: Optional[Context] = None")
+    return ", ".join(req_params + opt_params), param_names
+
+
+def _member_listed(server: Any) -> bool:
+    """Whether each member's own sign-in decides which tools a server offers."""
+    return (
+        getattr(server, "connection_mode", None) == "per_member"
+        and server.auth_type == "oauth"
+    )
+
+
+def _wrapper_can_be_built(tool: CatalogueTool) -> bool:
+    """Whether a call to this tool could be dispatched; checked once per schema.
+
+    Wrappers are generated on the first call, but a tool that can never be
+    called must not be listed.
+    """
+    if tool.wrapper_ok is None:
+        try:
+            params, _ = _wrapper_signature(tool.exposed_name, tool.input_schema)
+            compile(f"async def wrapper({params}): ...", "<mcp-tool>", "exec")
+            tool.advertised()
+            tool.wrapper_ok = True
+        except Exception as error:
+            logger.warning(
+                "Proxied tool %r has an unusable schema: %s",
+                tool.exposed_name,
+                type(error).__name__,
+            )
+            tool.wrapper_ok = False
+    return tool.wrapper_ok
+
+
+class _DereferenceBuiltins(DereferenceRefsMiddleware):
+    """Inline ``$ref`` in listed schemas, except where the catalogue did it.
+
+    The stock middleware walks every schema of every listing on the event
+    loop. External tools are inlined once, when their description is built.
+    """
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[Any],
+        call_next: CallNext[Any, Any],
+    ) -> list[Tool]:
+        """Inline the tools that did not come from the shared catalogue."""
+        tools = list(await call_next(context))
+        pending = [tool for tool in tools if not isinstance(tool, ProxiedTool)]
+
+        async def rest(_: MiddlewareContext[Any]) -> list[Tool]:
+            return pending
+
+        inlined = iter(await super().on_list_tools(context, rest))
+        return [
+            tool if isinstance(tool, ProxiedTool) else next(inlined) for tool in tools
+        ]
+
+
+class _ProxiedToolProvider(LocalProvider):
+    """Holds call wrappers of external tools; resolves them, never lists them.
+
+    The registry spans every account of the process. Listing goes through the
+    caller's own catalogue instead, so no request walks other accounts' tools.
+    """
+
+    async def _list_tools(self) -> list[Tool]:
+        """Offer nothing to a listing."""
+        return []
+
+
+def _builtin_aliases(caller: UserContext, tools: list[Tool]) -> dict[str, str]:
+    """Map public names only to built-ins on this caller's filtered surface."""
+    proxies = caller.mcp_proxy_server_names or {}
+    return {
+        "preloop_" + tool.name: tool.name
+        for tool in tools
+        if tool.name not in proxies and not tool.name.startswith("preloop_")
+    }
+
+
+def _public_tools(caller: UserContext | None, tools: list[Tool]) -> list[Tool]:
+    """Project the wire catalogue without mutating shared tools or route keys."""
+    if caller is None or getattr(caller, "prefix_builtin_tools", False) is not True:
+        return tools
+    aliases = _builtin_aliases(caller, tools)
+    # As in the canonical catalogue, a visible built-in owns a collision.
+    return [
+        tool.model_copy(update={"name": "preloop_" + tool.name})
+        if "preloop_" + tool.name in aliases
+        else tool
+        for tool in tools
+        if tool.name not in aliases
+    ]
+
+
 class DynamicFastMCP(FastMCP):
     """FastMCP extension with per-user dynamic tool filtering.
 
@@ -1818,14 +2190,26 @@ class DynamicFastMCP(FastMCP):
     """
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+        dereference = kwargs.pop("dereference_schemas", True)
+        super().__init__(*args, dereference_schemas=False, **kwargs)
+        # Newer FastMCP releases answer the SDK's header check from one cache of
+        # schemas by tool name. This server's names mean different tools in
+        # different accounts, so the check must keep asking for the caller's.
+        self._mcp_server.get_tool_input_schema = None
+        if dereference:
+            self.add_middleware(_DereferenceBuiltins())
+        self._proxied_provider = _ProxiedToolProvider(on_duplicate="replace")
+        self.add_provider(self._proxied_provider)
         self._user_context_provider: Optional[Callable[[], Optional[UserContext]]] = (
             None
         )
+        # Only the application host can bind live per-person admission.
+        self.management_bridge: ManagementBridge | None = None
         # Track proxied tool -> server mapping for routing
         self._proxied_tool_servers: Dict[str, str] = {}
         self._proxied_tool_server_names: Dict[str, str] = {}
-        # Track registered proxied tools to avoid re-registration
+        # Names whose wrapper exists. One is built when a tool is first
+        # called: generating thousands to answer a listing blocked the loop.
         self._registered_proxied_tools: set = set()
         # original schema key -> generated wrapper parameter name
         self._proxied_param_aliases: Dict[str, Dict[str, str]] = {}
@@ -1847,8 +2231,8 @@ class DynamicFastMCP(FastMCP):
         Wrappers resolve their server at call time, so this is cleanup, not
         a routing fix: other pods keep a wrapper that answers "no active MCP
         server" until another server in the account exposes the same name
-        again. The next ``list_tools`` re-registers a name that is still
-        served. Returns the number of wrappers removed.
+        again. The next call of a name that is still served builds it again.
+        Returns the number of wrappers removed.
         """
         safe_account_id = str(account_id).replace("-", "_")
         removed = 0
@@ -1865,7 +2249,7 @@ class DynamicFastMCP(FastMCP):
                 self._proxied_schema_fingerprints.pop(internal_name, None)
                 self._proxied_schema_fields.pop(internal_name, None)
                 try:
-                    self.local_provider.remove_tool(internal_name)
+                    self._proxied_provider.remove_tool(internal_name)
                 except Exception:
                     logger.debug("Proxied wrapper already absent", exc_info=True)
                 removed += 1
@@ -1944,6 +2328,130 @@ class DynamicFastMCP(FastMCP):
             )
         return await super().get_prompt(name, version)
 
+    async def _on_list_tools(
+        self,
+        ctx: ServerRequestContext[Any, Any],
+        params: PaginatedRequestParams | None,
+    ) -> ListToolsResult:
+        """Answer ``tools/list``, or the SDK's lookup before a ``tools/call``.
+
+        Args:
+            ctx: Request context.
+            params: Pagination of the listing.
+
+        Returns:
+            The caller's tools, or only the called one for a header check.
+        """
+        token = _header_check_name.set(_header_check_target(ctx))
+        try:
+            return await super()._on_list_tools(ctx, params)
+        finally:
+            _header_check_name.reset(token)
+
+    async def _header_check_tools(self, name: str) -> list[Tool]:
+        """Return the called tool if its schema can make the SDK refuse headers.
+
+        Only a schema that declares ``x-mcp-header`` can. Without one the check
+        passes whatever is listed, so nothing is. Otherwise the caller must be
+        able to see the tool, exactly as in a listing: a refusal here must not
+        reveal a hidden one. At most the called server is contacted.
+
+        Args:
+            name: Exposed name of the called tool.
+
+        Returns:
+            That tool, or nothing. Dispatch decides about the call either way.
+        """
+        caller = self._get_current_user_context()
+        if (
+            caller is None
+            # The facade's own two tools declare no headers.
+            or getattr(caller, "discovery_mode", False) is True
+            or not self._api_key_scope_allowed("mcp:read")
+            or not (
+                await self._may_declare_param_headers(caller.account_id, name)
+                or (
+                    caller.prefix_builtin_tools
+                    and name.startswith("preloop_")
+                    and await self._may_declare_param_headers(
+                        caller.account_id, name.removeprefix("preloop_")
+                    )
+                )
+            )
+        ):
+            return []
+        visible = await self._invocation_tools(name)
+        canonical = (
+            _builtin_aliases(caller, visible).get(name, name)
+            if caller.prefix_builtin_tools
+            else name
+        )
+        tool = next((tool for tool in visible if tool.name == canonical), None)
+        if tool is None:
+            return []
+        if canonical != name:
+            return [tool.model_copy(update={"name": name})]
+        entry = (
+            (caller.mcp_proxied_tools or {}).get(name)
+            if name in (caller.mcp_proxy_server_names or {})
+            else None
+        )
+        if entry is not None and _member_listed(entry.server):
+            inventory = await _member_inventory(caller, str(entry.server.id), name)
+            if inventory is not None and entry.name not in inventory:
+                return []
+        return [tool]
+
+    async def _may_declare_param_headers(self, account_id: str, name: str) -> bool:
+        """Whether any tool of this name declares headers, visible or not.
+
+        Args:
+            account_id: Account whose external tools are searched.
+            name: Exposed name of the called tool.
+
+        Returns:
+            False only when no such tool does. A failed lookup is a yes.
+        """
+
+        def external() -> bool:
+            db = next(get_db())
+            try:
+                return any(
+                    tool.param_headers
+                    for _, tool in catalogue_store.get(db, account_id).enabled
+                    if tool.exposed_name == name
+                )
+            finally:
+                db.close()
+
+        try:
+            builtin = await self.get_tool(name)
+            if builtin is not None and declares_param_headers(builtin.parameters):
+                return True
+            return await run_db_off_loop(external)
+        except Exception as error:
+            logger.warning("Header declaration lookup: %s", type(error).__name__)
+            return True
+
+    async def _rebind_prefab_tool_names(self, result: Any) -> Any:
+        """Finish a result without listing every server's tools for it.
+
+        FastMCP names the local app tools a Prefab payload refers to. This
+        server has none, and an upstream's references must not bind to other
+        tools, so there is nothing to look up.
+
+        Args:
+            result: The finished call result.
+
+        Returns:
+            The result, with unknown references in their portable form.
+        """
+        token = _binding_app_tools.set(True)
+        try:
+            return await super()._rebind_prefab_tool_names(result)
+        finally:
+            _binding_app_tools.reset(token)
+
     async def list_tools(self, *, run_middleware: bool = True) -> list[Tool]:
         """Override FastMCP's list_tools to filter based on user context.
 
@@ -1959,9 +2467,16 @@ class DynamicFastMCP(FastMCP):
         Returns:
             List of tools available to the current user
         """
-        if not _invocation_catalogue.get() and not self._api_key_scope_allowed(
-            "mcp:read"
-        ):
+        if _binding_app_tools.get():
+            return []
+        if (checked := _header_check_name.get()) is not None:
+            token = _header_check_name.set(None)
+            try:
+                return await self._header_check_tools(checked)
+            finally:
+                _header_check_name.reset(token)
+        called = _invocation_catalogue.get()
+        if called is None and not self._api_key_scope_allowed("mcp:read"):
             return []
         user_context = self._get_current_user_context()
         if getattr(user_context, "tool_set_unavailable", False) is True:
@@ -1969,11 +2484,20 @@ class DynamicFastMCP(FastMCP):
 
             raise MCPError(code=-32004, message="Tool set unavailable")
         surface = getattr(user_context, "tool_surface", None)
-        if run_middleware and (self._restricted_protocol() or surface):
-            # FastMCP re-enters this override with run_middleware=False. Start
-            # the batch there so one request checks one authority snapshot.
-            return list(await super().list_tools(run_middleware=True))
-        logger.info("!!! list_tools called - ENTRY POINT !!!")
+        discovery = getattr(user_context, "discovery_mode", False) is True
+        if run_middleware:
+            # FastMCP re-enters this override with run_middleware=False. Do all
+            # the work there, so one listing builds one catalogue and checks
+            # one authority snapshot. Doing it on both passes built it again
+            # from its own output, which counted external tools as builtins.
+            visible = list(await super().list_tools(run_middleware=True))
+            # Only change the protocol list. Dispatch and approval replay use
+            # the full caller-specific catalogue, including its route metadata.
+            if discovery and called is None and visible:
+                return discovery_tools()
+            return (
+                visible if called is not None else _public_tools(user_context, visible)
+            )
 
         logger.debug("User context available: %s", user_context is not None)
 
@@ -1981,24 +2505,36 @@ class DynamicFastMCP(FastMCP):
             logger.warning("No user context available, returning empty tool list")
             return []
 
-        logger.info(
-            f"Filtering tools for user {user_context.username}, has_tracker={user_context.has_tracker}"
-        )
+        bridge_names: set[str] = set()
+        if self.management_bridge is not None:
+            admission = await self.management_bridge.admit(user_context)
+            if admission:
+                bridge_names = {
+                    name
+                    for name in BRIDGE_SCHEMAS
+                    if admission.enabled(user_context, name)
+                }
 
         # Start with empty list
         available_tools = []
 
         # Add built-in tools (filtered by tracker requirements metadata)
-        default_tools = [
-            t for t in await super().list_tools(run_middleware=run_middleware)
-        ]
+        default_tools = [t for t in await super().list_tools(run_middleware=False)]
         # Filter out internal proxied tool names (they start with "account_")
         builtin_tools = [
             with_builtin_annotations(t)
             for t in default_tools
             if not t.name.startswith("account_")
+            and (t.name not in BRIDGE_SCHEMAS or t.name in bridge_names)
             and (not surface or surface.allows(None, t.name))
         ]
+        if getattr(user_context, "github_reviewer", False) is True:
+            builtin_tools = [
+                github_reviewer_tool(tool)
+                if tool.name == "update_pull_request"
+                else tool
+                for tool in builtin_tools
+            ]
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
             builtin_tools = [
                 tool
@@ -2020,23 +2556,17 @@ class DynamicFastMCP(FastMCP):
             requires_tracker = meta.get("requires_tracker", False)
 
             if requires_tracker and not user_context.has_tracker:
-                logger.info(
-                    f"Skipping tool '{tool.name}' (requires tracker but none configured)"
-                )
                 continue
 
             if required_types and not any(
                 t in user_context.tracker_types for t in required_types
             ):
-                logger.info(
-                    f"Skipping tool '{tool.name}' (requires tracker types {required_types}, have {user_context.tracker_types})"
-                )
                 continue
 
             filtered_tools.append(tool)
 
         available_tools.extend(filtered_tools)
-        logger.info(
+        logger.debug(
             f"Added {len(filtered_tools)} default tools after tracker-type filtering "
             f"(filtered out {len(builtin_tools) - len(filtered_tools)} tracker-specific tools, "
             f"{len(default_tools) - len(builtin_tools)} internal names)"
@@ -2044,11 +2574,16 @@ class DynamicFastMCP(FastMCP):
 
         if (
             surface is None
+            and self.management_bridge is None
             and user_context.mcp_tools_cache is not None
+            and user_context.mcp_catalogue_use in (None, (called,))
+            and not any(
+                tool.name in BRIDGE_SCHEMAS for tool in user_context.mcp_tools_cache
+            )
             and getattr(user_context, "credential_type", "legacy")
             != "restricted_runtime"
         ):
-            logger.info("Returning cached tools from UserContext")
+            logger.debug("Returning cached tools from UserContext")
             # The cache has no key, so the bridge hide rule (a per-request
             # header) is applied after reading it, never stored in it.
             return await self._hide_ask_user_for_bridge(
@@ -2057,12 +2592,14 @@ class DynamicFastMCP(FastMCP):
 
         # Add proxied tools from external MCP servers (Phase 1B)
         # Now with dynamic registration for streaming approval support
-        proxied_tools_data = []
+        proxied_tools_data: list[tuple[Any, CatalogueTool]] = []
+        advertised: dict[str, Tool] = {}
         justification_modes = {}
         builtin_enabled_map = {}
         account_meta = {}
         approval_status_available = True
         proxy_server_names: dict[str, str] = {}
+        member_routes: dict[str, str] = {}
 
         try:
             # One shared DB session for all list_tools metadata lookups so we
@@ -2093,15 +2630,23 @@ class DynamicFastMCP(FastMCP):
                         allowed_resources = {
                             str(grant.server_id): set(grant.tools) for grant in grants
                         }
-                    proxied = _get_proxied_tools_sync(user_context.account_id, db)
+                    # Keep the shared pairs. New tuples for every tool of a large
+                    # account, on every call, bring on full garbage collections.
+                    proxied = [
+                        pair
+                        if isinstance(pair[1], CatalogueTool)
+                        else (pair[0], as_catalogue_tool(*pair))
+                        for pair in _get_proxied_tools_sync(user_context.account_id, db)
+                    ]
                     if allowed_resources is not None:
                         # Discovery retains the current deterministic owner of
                         # duplicate exposed names. Filtering that owner cannot
                         # fall through to a shadowed, separately granted server.
                         proxied = [
-                            (owner, tool)
-                            for owner, tool in proxied
-                            if tool.name in allowed_resources.get(str(owner.id), set())
+                            pair
+                            for pair in proxied
+                            if pair[1].name
+                            in allowed_resources.get(str(pair[0].id), set())
                         ]
                     configs = crud_tool_configuration.get_multi_by_account(
                         db, account_id=str(user_context.account_id), limit=None
@@ -2112,21 +2657,6 @@ class DynamicFastMCP(FastMCP):
                     visible = _configs_visible_to_caller(
                         configs, getattr(user_context, "managed_agent_id", None)
                     )
-                    # Keep builtin alias settings separate from upstream names.
-                    modes: dict[tuple[bool, str], str] = {}
-                    for tc in visible:
-                        if tc.justification_mode not in ("optional", "required"):
-                            continue
-                        builtin = tc.tool_source == "builtin"
-                        names = (
-                            _tool_enabled_override_names(tc.tool_name)
-                            if builtin
-                            else (tc.tool_name,)
-                        )
-                        for alias_name in names:
-                            key = (builtin, alias_name)
-                            if tc.justification_mode == "required" or key not in modes:
-                                modes[key] = tc.justification_mode
                     # A disable stored under either alias name disables both.
                     # An enable does not override a disable of the other name.
                     enabled: dict[str, bool] = {}
@@ -2139,6 +2669,28 @@ class DynamicFastMCP(FastMCP):
                             enabled[alias_name] = bool(tc.is_enabled)
                     acc = crud_account.get(db, id=user_context.account_id)
                     meta = getattr(acc, "meta_data", {}) or {}
+                    modes = resolve_justification_modes(
+                        db,
+                        user_context,
+                        meta,
+                        visible,
+                        # Dispatch reads no other tool's settings.
+                        (
+                            tool.name
+                            for tool in filtered_tools
+                            if called is None
+                            or tool.name == called
+                            or (
+                                user_context.prefix_builtin_tools
+                                and called == "preloop_" + tool.name
+                            )
+                        ),
+                        (
+                            (tool.exposed_name, owner.id, tool.name, owner.name)
+                            for owner, tool in proxied
+                            if called is None or tool.exposed_name == called
+                        ),
+                    )
                     approval_status = True
                     if (
                         getattr(user_context, "codex_tools", "default") == "lean"
@@ -2163,8 +2715,7 @@ class DynamicFastMCP(FastMCP):
                                 configs=visible,
                                 account_meta=meta,
                                 proxied_names={
-                                    exposed_tool_name(owner.tool_prefix, tool.name)
-                                    for owner, tool in proxied
+                                    tool.exposed_name for _, tool in proxied
                                 },
                             )
                         except (SQLAlchemyError, SensitiveDataPolicyError, ValueError):
@@ -2173,14 +2724,37 @@ class DynamicFastMCP(FastMCP):
                             logger.warning(
                                 "Approval discovery unavailable; retaining replay tool"
                             )
-                    return proxied, modes, enabled, meta, approval_status
+                    # Describe the tools here, not on the event loop. Every
+                    # form is kept, so an unchanged tool costs one lookup.
+                    usable, invalid, failures = [], 0, 0
+                    shown: dict[str, Tool] = {}
+                    for pair in proxied:
+                        tool = pair[1]
+                        if not is_valid_mcp_tool_name(tool.exposed_name):
+                            invalid += 1
+                        elif not _wrapper_can_be_built(tool):
+                            failures += 1
+                        else:
+                            usable.append(pair)
+                            shown[tool.exposed_name] = tool.advertised(
+                                modes.get((False, tool.exposed_name)) if modes else None
+                            )
+                    if invalid or failures:
+                        logger.warning(
+                            "Proxied tools left out: invalid_names=%d "
+                            "wrapper_failures=%d",
+                            invalid,
+                            failures,
+                        )
+                    return usable, shown, modes, enabled, meta, approval_status
                 finally:
                     db.close()
 
-            logger.info("Fetching DB metadata for list_tools...")
+            logger.debug("Fetching DB metadata for list_tools...")
             loop = asyncio.get_event_loop()
             (
                 proxied_tools_data,
+                advertised,
                 justification_modes,
                 builtin_enabled_map,
                 account_meta,
@@ -2189,130 +2763,57 @@ class DynamicFastMCP(FastMCP):
                 loop.run_in_executor(None, _fetch_list_tools_metadata),
                 timeout=30,
             )
-            logger.info(f"Fetched {len(proxied_tools_data)} proxied tools")
+            logger.debug(f"Fetched {len(proxied_tools_data)} proxied tools")
 
             if surface is not None:
                 proxied_tools_data = [
-                    (owner, tool)
-                    for owner, tool in proxied_tools_data
-                    if surface.allows(owner.id, tool.name)
+                    pair
+                    for pair in proxied_tools_data
+                    if surface.allows(pair[0].id, pair[1].name)
                 ]
 
-            # Dynamically register wrapper functions for proxied tools
-            proxied_tool_map = {}  # Track original_name -> internal_name mapping
-
-            for mcp_server, mcp_tool in proxied_tools_data:
-                # The name agents see: ``<tool_prefix>_<tool>`` when the
-                # server has an explicit prefix (#1135), else the upstream
-                # name. Discovery already dropped shadowed duplicates.
-                exposed_name = exposed_tool_name(
-                    getattr(mcp_server, "tool_prefix", None), mcp_tool.name
-                )
-                if not is_valid_mcp_tool_name(exposed_name):
-                    logger.warning(
-                        "Skipping proxied tool with unsupported name %r",
-                        exposed_name,
+            # Filter after owner and tool-set selection, never falling through
+            # to a shadowed server. Internal routing must not contact unrelated
+            # providers whenever the caller invokes a tool.
+            for owner, entry in proxied_tools_data:
+                if _member_listed(owner):
+                    member_routes.setdefault(str(owner.id), entry.exposed_name)
+            if member_routes and called is None:
+                inventories = await asyncio.gather(
+                    *(
+                        _member_inventory(user_context, server_id, name)
+                        for server_id, name in member_routes.items()
                     )
-                    continue
-
-                # Create internal name with namespace (sanitize account_id)
-                safe_account_id = user_context.account_id.replace("-", "_")
-                internal_name = f"account_{safe_account_id}_{exposed_name}"
-                proxied_tool_map[exposed_name] = (
-                    internal_name,
-                    mcp_tool,
-                    mcp_server,
                 )
-
-                # Register on first sight, and again when a rescan stored a
-                # different input schema: the wrapper's signature is what
-                # FastMCP validates calls against, so a stale one rejects the
-                # fields ``tools/list`` now advertises.
-                fingerprint = _schema_fingerprint(mcp_tool.input_schema)
-                stale = (
-                    internal_name in self._registered_proxied_tools
-                    and self._proxied_schema_fingerprints.get(internal_name)
-                    != fingerprint
-                )
-                if internal_name not in self._registered_proxied_tools or stale:
-                    logger.info(
-                        "%s proxied tool: %s (internal: %s)",
-                        "Rebuilding stale" if stale else "Dynamically registering",
-                        exposed_name,
-                        internal_name,
+                known = {
+                    server_id: inventory
+                    for server_id, inventory in zip(
+                        member_routes, inventories, strict=True
                     )
+                    if inventory is not None
+                }
+                proxied_tools_data = [
+                    (owner, tool)
+                    for owner, tool in proxied_tools_data
+                    if str(owner.id) not in known or tool.name in known[str(owner.id)]
+                ]
 
-                    # Create wrapper function with approval and streaming
-                    try:
-                        wrapper = self._create_proxied_tool_wrapper(
-                            tool_name=exposed_name,
-                            account_id=user_context.account_id,
-                            description=mcp_tool.description or "",
-                            input_schema=mcp_tool.input_schema,
-                        )
-                    except Exception:
-                        logger.warning(
-                            "Skipping proxied tool %r: wrapper creation failed",
-                            exposed_name,
-                        )
-                        continue
-                    if wrapper is None:
-                        continue
-
-                    # Register with FastMCP using @mcp.tool() decorator. A
-                    # rebuild replaces the entry under the same key in place.
-                    self.tool()(wrapper)
-
-                    # Track as registered
-                    self._registered_proxied_tools.add(internal_name)
-                    self._proxied_schema_fingerprints[internal_name] = fingerprint
-                    self._proxied_schema_fields[internal_name] = _schema_fields(
-                        mcp_tool.input_schema
-                    )
-
-                # Always track the mapping for name translation
-                self._proxied_tool_servers[exposed_name] = str(mcp_server.id)
-                self._proxied_tool_server_names[exposed_name] = mcp_server.name
-
-            # Now get all registered tools and map back to original names
-            all_registered = await super().list_tools(run_middleware=run_middleware)
-            logger.info(
-                f"Total registered tools after dynamic registration: {len(all_registered)}"
+            for owner, entry in proxied_tools_data:
+                available_tools.append(advertised[entry.exposed_name])
+                proxy_server_names[entry.exposed_name] = owner.name
+            # Dispatch builds the called tool's wrapper from this entry.
+            user_context.mcp_proxied_tools = {
+                tool.exposed_name: tool for _, tool in proxied_tools_data
+            }
+            # Always track the mapping for name translation
+            self._proxied_tool_servers.update(
+                (tool.exposed_name, str(owner.id)) for owner, tool in proxied_tools_data
             )
-
-            for original_name, (
-                internal_name,
-                mcp_tool,
-                mcp_server,
-            ) in proxied_tool_map.items():
-                # Check if this tool was registered
-                if any(t.name == internal_name for t in all_registered):
-                    # Add with original name for client visibility
-                    tool = Tool(
-                        name=original_name,  # Client sees original name
-                        description=mcp_tool.description or "",
-                        parameters=mcp_tool.input_schema,
-                        annotations=upstream_tool_annotations(mcp_tool),
-                    )
-                    available_tools.append(tool)
-                    proxy_server_names[original_name] = mcp_server.name
-                    logger.info(
-                        "Exposing proxied tool: tool=%s server_id=%s",
-                        original_name,
-                        mcp_server.id,
-                    )
-                else:
-                    logger.warning(
-                        f"Proxied tool {internal_name} was not found in registered tools!"
-                    )
-
-            logger.info(
-                f"Added {len(proxied_tool_map)} proxied tools to available list"
-            )
+            self._proxied_tool_server_names.update(proxy_server_names)
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
-            if surface is not None or self._restricted_protocol():
+            if discovery or surface is not None or self._restricted_protocol():
                 return []
             # Continue with just default tools
 
@@ -2334,6 +2835,7 @@ class DynamicFastMCP(FastMCP):
         ]
         if user_context.allowed_flow_tools is None or surface is not None:
             subject_context = {
+                **oauth_subject(user_context),
                 "api_key_id": user_context.api_key_id,
                 "managed_agent_id": getattr(user_context, "managed_agent_id", None),
             }
@@ -2350,7 +2852,7 @@ class DynamicFastMCP(FastMCP):
                     if explicit:
                         enabled_filtered.append(tool)
                     else:
-                        logger.info(
+                        logger.debug(
                             f"Skipping builtin tool '{tool.name}' "
                             "(disabled by tool configuration)"
                         )
@@ -2363,13 +2865,13 @@ class DynamicFastMCP(FastMCP):
                 ):
                     enabled_filtered.append(tool)
                 else:
-                    logger.info(
+                    logger.debug(
                         f"Skipping builtin tool '{tool.name}' "
                         "(default-disabled, no explicit enable configured)"
                     )
             available_tools = enabled_filtered
             if before_count != len(available_tools):
-                logger.info(
+                logger.debug(
                     f"Builtin enable/disable filter removed "
                     f"{before_count - len(available_tools)} tools"
                 )
@@ -2396,7 +2898,7 @@ class DynamicFastMCP(FastMCP):
                 ):
                     allowed.add(APPROVAL_STATUS_TOOL)
             available_tools = [tool for tool in available_tools if tool.name in allowed]
-            logger.info(
+            logger.debug(
                 f"Flow execution restriction: filtered {original_count} tools down to "
                 f"{len(available_tools)} allowed tools for flow execution "
                 f"{user_context.flow_execution_id}"
@@ -2421,41 +2923,22 @@ class DynamicFastMCP(FastMCP):
         ]
 
         # ── Inject justification parameter based on ToolConfiguration ────
+        # External tools already carry theirs.
         try:
             modified_tools = []
             for tool in available_tools:
-                j_mode = justification_modes.get(
-                    (tool.name in builtin_names, tool.name)
+                j_mode = (
+                    justification_modes.get((True, tool.name))
+                    if tool.name in builtin_names
+                    else None
                 )
                 if j_mode:
-                    modified_schema = copy.deepcopy(tool.parameters)
-                    if "properties" not in modified_schema:
-                        modified_schema["properties"] = {}
-                    modified_schema["properties"]["justification"] = {
-                        "type": "string",
-                        "description": (
-                            "Provide your reasoning and context for why "
-                            "this tool is being called. This will be "
-                            "reviewed by approvers and logged for audit "
-                            "purposes."
-                        ),
-                    }
-                    if j_mode == "required":
-                        required = list(modified_schema.get("required", []))
-                        if "justification" not in required:
-                            required.append("justification")
-                            modified_schema["required"] = required
-                    tool = Tool(
-                        name=tool.name,
-                        title=tool.title,
-                        description=tool.description or "",
-                        parameters=modified_schema,
-                        annotations=tool.annotations,
-                    )
-                    logger.info(
-                        f"Injected justification parameter "
-                        f"(mode={j_mode}) into "
-                        f"tool '{tool.name}'"
+                    tool = tool.model_copy(
+                        update={
+                            "parameters": apply_justification_to_schema(
+                                tool.parameters, j_mode
+                            )
+                        }
                     )
                 modified_tools.append(tool)
 
@@ -2465,41 +2948,29 @@ class DynamicFastMCP(FastMCP):
                 f"Error injecting justification parameters: {type(e).__name__}"
             )
 
-        logger.info(
-            f"Returning {len(available_tools)} total tools for user {user_context.username} before governance filter"
-        )
-
         # ── Apply subject governance to filter out disabled tools ─────────
         try:
             subject_context = {
+                **oauth_subject(user_context),
                 "api_key_id": user_context.api_key_id,
                 "flow_id": getattr(user_context, "flow_id", None),
                 "managed_agent_id": getattr(user_context, "managed_agent_id", None),
             }
 
-            final_tools = []
-            for tool in available_tools:
-                if is_tool_enabled_for_subject(
-                    account_meta, tool_name=tool.name, subject_context=subject_context
-                ):
-                    final_tools.append(tool)
-
-            available_tools = final_tools
+            enabled = tool_enabled_check(account_meta, subject_context=subject_context)
+            available_tools = [tool for tool in available_tools if enabled(tool.name)]
 
         except Exception as e:
             logger.error(
                 f"Error filtering tools through subject governance: {type(e).__name__}"
             )
-            if surface is not None or self._restricted_protocol():
+            if discovery or surface is not None or self._restricted_protocol():
                 return []
 
         if self._restricted_protocol() and not any(
             tool.name not in builtin_names for tool in available_tools
         ):
             return []
-
-        for tool in available_tools:
-            logger.info(f"  - {tool.name}")
 
         available_tools = self._ask_user_variant(
             user_context, available_tools, account_meta, builtin_names
@@ -2509,6 +2980,16 @@ class DynamicFastMCP(FastMCP):
             for tool in available_tools
             if tool.name not in builtin_names
         }
+        logger.info(
+            "Built MCP catalogue: total=%d proxied=%d",
+            len(available_tools),
+            len(user_context.mcp_proxy_server_names),
+        )
+        # A dispatch catalogue describes only the called tool completely and is
+        # not filtered by member inventories, so nothing else may reuse it.
+        user_context.mcp_catalogue_use = (
+            (called,) if called is not None or member_routes else None
+        )
         user_context.mcp_tools_cache = available_tools
         return await self._hide_ask_user_for_bridge(user_context, available_tools)
 
@@ -2596,6 +3077,81 @@ class DynamicFastMCP(FastMCP):
             logger.error(f"Error getting user context: {type(e).__name__}")
             return None
 
+    def _ensure_proxied_wrapper(
+        self, account_id: str, tool: Optional[CatalogueTool]
+    ) -> None:
+        """Generate the call wrapper of one tool, or renew an outdated one.
+
+        The wrapper's signature is what FastMCP validates calls against, so one
+        built before a rescan would reject the fields the list now advertises.
+
+        Args:
+            account_id: Account the tool was listed for.
+            tool: Its catalogue entry. None leaves the registry alone.
+        """
+        if tool is None:
+            return
+        internal_name = f"account_{account_id.replace('-', '_')}_{tool.exposed_name}"
+        if (
+            internal_name in self._registered_proxied_tools
+            and self._proxied_schema_fingerprints.get(internal_name) == tool.fingerprint
+        ):
+            return
+        wrapper = self._create_proxied_tool_wrapper(
+            tool_name=tool.exposed_name,
+            account_id=account_id,
+            description=tool.description or "",
+            input_schema=tool.input_schema,
+        )
+        if wrapper is None:
+            return
+        self._proxied_provider.tool()(wrapper)
+        self._registered_proxied_tools.add(internal_name)
+        self._proxied_schema_fingerprints[internal_name] = tool.fingerprint
+        self._proxied_schema_fields[internal_name] = _schema_fields(tool.input_schema)
+
+    async def _ensure_replay_wrapper(self, account_id: str, client_name: str) -> None:
+        """Prepare the wrapper of an approved call that may predate this process.
+
+        Args:
+            account_id: Account that owns the approval.
+            client_name: Exposed tool name stored with it.
+        """
+        caller = self._get_current_user_context()
+        listed = (
+            getattr(caller, "mcp_proxied_tools", None)
+            if getattr(caller, "account_id", None) == account_id
+            else None
+        )
+        tool = (listed or {}).get(client_name)
+        if tool is None:
+
+            def find() -> tuple[Any, CatalogueTool] | None:
+                db = next(get_db())
+                try:
+                    return next(
+                        (
+                            pair
+                            for pair in catalogue_store.get(db, account_id).enabled
+                            if pair[1].exposed_name == client_name
+                        ),
+                        None,
+                    )
+                finally:
+                    db.close()
+
+            try:
+                found = await asyncio.to_thread(find)
+            except Exception as error:
+                logger.warning("Approved tool lookup failed: %s", type(error).__name__)
+                return
+            if found is None or not _wrapper_can_be_built(found[1]):
+                return
+            owner, tool = found
+            self._proxied_tool_servers[client_name] = str(owner.id)
+            self._proxied_tool_server_names[client_name] = owner.name
+        self._ensure_proxied_wrapper(account_id, tool)
+
     def _create_proxied_tool_wrapper(
         self,
         tool_name: str,
@@ -2633,64 +3189,7 @@ class DynamicFastMCP(FastMCP):
         safe_account_id = account_id.replace("-", "_")
         internal_name = f"account_{safe_account_id}_{tool_name}"
 
-        # Extract parameters from input schema
-        properties = input_schema.get("properties", {})
-        required_params = set(input_schema.get("required", []))
-
-        # Build parameter list dynamically. ``param_names`` stores
-        # ``(alias, original)`` so reserved names can be interpolated as aliases
-        # while ``arguments[original]`` still forwards the upstream key.
-        req_params = []
-        opt_params = []
-        param_names = []
-        taken_names = set(properties) if isinstance(properties, dict) else set()
-
-        for param_name, param_def in properties.items():
-            if not _is_safe_tool_identifier(param_name):
-                logger.warning(
-                    "Skipping unsafe parameter name %r on proxied tool %r",
-                    param_name,
-                    tool_name,
-                )
-                continue
-            if param_name in _RESERVED_WRAPPER_LOCALS:
-                alias = _unused_wrapper_alias(param_name, taken_names)
-                taken_names.add(alias)
-                logger.info(
-                    "Aliasing wrapper-colliding parameter %r to %r on tool %r",
-                    param_name,
-                    alias,
-                    tool_name,
-                )
-            elif not _is_safe_generated_identifier(param_name):
-                logger.warning(
-                    "Skipping unsafe parameter name %r on proxied tool %r",
-                    param_name,
-                    tool_name,
-                )
-                continue
-            else:
-                alias = param_name
-            param_names.append((alias, param_name))
-            if not isinstance(param_def, dict):
-                param_def = {}
-
-            # Mirror the advertised JSON Schema instead of flattening complex
-            # shapes (arrays, unions, objects) to `str`.
-            type_str = _python_type_for_schema(param_def)
-
-            # Add Optional if not required
-            if param_name not in required_params:
-                opt_params.append(f"{alias}: {_optional_annotation(type_str)} = None")
-            else:
-                req_params.append(f"{alias}: {type_str}")
-
-        # Add Context parameter at the end
-        opt_params.append("ctx: Optional[Context] = None")
-
-        # Create function signature string
-        params = req_params + opt_params
-        params_str = ", ".join(params)
+        params_str, param_names = _wrapper_signature(tool_name, input_schema)
 
         # Only the validated signature is interpolated into the source.
         # The exposed tool name is passed through the execution namespace.
@@ -2753,11 +3252,11 @@ async def proxied_tool_wrapper({params_str}):
     if snapshot is None:
         return _wrapper_tool_error("Access denied: no active MCP server provides this tool", status="refused")
 
-    if denial := await self._tool_set_refusal(user_context, tool_name, snapshot):
+    if denial := await self._tool_set_refusal(user_context, tool_name, snapshot,arguments=arguments):
         return _wrapper_tool_error(denial, status="refused")
     from preloop.services.dynamic_fastmcp import _approved_mcp_route, _approved_identity
     approved_route = _approved_mcp_route.get()
-    if approved_route is not None and snapshot.identity != (_approved_identity.get() or {{"mode": "shared"}}):
+    if approved_route is not None and not matches_approval(snapshot.identity, _approved_identity.get()):
         return _wrapper_tool_error("Access denied: approved upstream identity changed", status="refused")
     if approved_route is not None and (
         snapshot.client_config["server_id"] != approved_route[0]
@@ -2871,20 +3370,48 @@ async def proxied_tool_wrapper({params_str}):
         from preloop.services.mcp_client_pool import (
             _unwrap_exception_group,
             is_mcp_unavailable_error,
+            MCPAuthenticationError,
             MCPToolOutcomeUnknownError,
+            MCPReadOnlyCallError,
+            MCPReadValidationError,
+            MCPToolNotAdvertisedError,
         )
 
         cause = _unwrap_exception_group(e)
         server_label = snapshot.server_name
-        logger.error(
-            "Error executing proxied tool %s: error_type=%s",
-            tool_name, type(cause).__name__,
-        )
+        if isinstance(cause, MCPAuthenticationError) and cause.status_code in (401, 403):
+            logger.warning(
+                "Upstream MCP authorization rejected: status=%s dispatched=%s correlation_id=%s",
+                cause.status_code, cause.dispatched, corr_id,
+            )
+        else:
+            logger.error(
+                "Error executing proxied tool %s: error_type=%s",
+                tool_name, type(cause).__name__,
+            )
+        if isinstance(cause, MCPReadOnlyCallError):
+            cause = MCPReadOnlyCallError(tool_name)
+        if isinstance(cause, MCPToolNotAdvertisedError):
+            cause = MCPToolNotAdvertisedError(
+                f"Your {{server_label}} sign-in does not include this tool."
+            )
         unavailable = is_mcp_unavailable_error(cause)
         outcome = _proxied_exception_outcome(
             cause, server_id=None if snapshot.identity.get("connection_id") else locals().get("server_id"), unavailable=unavailable
         )
-        if isinstance(cause, MCPToolOutcomeUnknownError):
+        if getattr(cause, "status_code", None) == 401 and (
+            snapshot.identity.get("assignment_id") or
+            (snapshot.identity.get("mode") == "member" and snapshot.identity.get("connection_id"))
+        ):
+            error = SignInRequiredError(snapshot.client_config["server_id"], server_label,
+                reason="reconnect_required", **machine_recovery(snapshot.identity, user_context))
+            result = _wrapper_tool_error(str(error), status=outcome)
+            result.structured_content = error.details
+            return result
+        if isinstance(cause, (
+            MCPToolOutcomeUnknownError, MCPReadOnlyCallError,
+            MCPReadValidationError, MCPToolNotAdvertisedError
+        )):
             return _wrapper_tool_error(str(cause), status=outcome)
         from preloop.services.external_approval import scope_refusal_detail
         refusal = scope_refusal_detail(cause)
@@ -2919,6 +3446,8 @@ async def proxied_tool_wrapper({params_str}):
             "_record_grant_denial": _record_grant_denial,
             "GrantResult": GrantResult,
             "SignInRequiredError": SignInRequiredError,
+            "matches_approval": matches_approval,
+            "machine_recovery": machine_recovery,
             "grant_introspector": grant_introspector,
             "param_names": param_names,
             "logger": logger,
@@ -2959,12 +3488,6 @@ async def proxied_tool_wrapper({params_str}):
         original_to_alias = {original: alias for alias, original in param_names}
         self._proxied_param_aliases[internal_name] = original_to_alias
 
-        logger.info(
-            "Created wrapper function for %s with parameters: %s",
-            tool_name,
-            [original for _, original in param_names],
-        )
-
         return wrapper
 
     def _remap_wrapper_arguments(
@@ -3000,6 +3523,14 @@ async def proxied_tool_wrapper({params_str}):
             mapped[target] = value
         return mapped
 
+    async def _invocation_tools(self, name: str) -> list[Tool]:
+        """Get canonical tools for dispatch, including on the discovery endpoint."""
+        token = _invocation_catalogue.set(name)
+        try:
+            return await self.list_tools()
+        finally:
+            _invocation_catalogue.reset(token)
+
     async def call_tool(
         self,
         name: str,
@@ -3028,18 +3559,88 @@ async def proxied_tool_wrapper({params_str}):
         """
         arguments = arguments or {}
 
+        # Unwrap once, before any policy, justification or audit decisions.
+        # FastMCP re-entry and translated proxy names are already dispatched.
+        caller = self._get_current_user_context()
+        discovery = (
+            run_middleware
+            and caller is not None
+            and getattr(caller, "discovery_mode", False) is True
+            and not _is_proxy_translation_var.get(False)
+        )
+        search = None
+        if discovery:
+            try:
+                if name == "search_tools":
+                    search = SearchTools.model_validate(arguments)
+                elif name == "call_tool":
+                    target = CallTool.model_validate(arguments)
+                    name, arguments = target.name, target.arguments
+                else:
+                    return _tool_error_result(
+                        "Use search_tools or call_tool on this endpoint"
+                    )
+            except ValidationError:
+                return _tool_error_result(f"Invalid arguments for {name}")
+
+        invocation_tools = None
+        if (
+            run_middleware
+            and caller is not None
+            and getattr(caller, "prefix_builtin_tools", False) is True
+            and name.startswith("preloop_")
+            and not _is_proxy_translation_var.get(False)
+        ):
+            invocation_tools = await self._invocation_tools(name)
+            name = _builtin_aliases(caller, invocation_tools).get(name, name)
+
         # Check even on FastMCP re-entry and approval replay. Scope grants do
         # not replace the account, tool, runtime or policy checks below.
-        if not self._api_key_scope_allowed("mcp:write"):
+        # A bridge read needs only read authority. The broker additionally
+        # checks write authority for every operation with a mutating class.
+        bridge_read = (
+            name in BRIDGE_SCHEMAS
+            and self.management_bridge is not None
+            and self._api_key_scope_allowed("mcp:read")
+        )
+        if not bridge_read and not self._api_key_scope_allowed("mcp:write"):
             denial = "Access denied: API key requires mcp:write"
             self._record_attributed_refusal(name, arguments, denial)
             return _tool_error_result(denial)
+
+        if search is not None and caller is not None:
+            if not self._api_key_scope_allowed("mcp:read"):
+                return _tool_error_result("Access denied: API key requires mcp:read")
+            # FastMCP applies list middleware and re-enters list_tools with
+            # run_middleware=False, just like a direct catalogue request.
+            visible = list(await super().list_tools(run_middleware=True))
+            servers = caller.mcp_proxy_server_names or {}
+            if caller.prefix_builtin_tools:
+                aliases = _builtin_aliases(caller, visible)
+                servers = {
+                    name: label
+                    for name, label in servers.items()
+                    if name not in aliases
+                }
+            return await asyncio.to_thread(
+                search_tools,
+                search,
+                _public_tools(caller, visible),
+                servers,
+                BUILTIN_SERVER_NAME,
+            )
 
         # FastMCP's middleware re-enters this override with
         # run_middleware=False after the outer call has already authorized
         # and will record the outcome. Running this body again records a
         # second succeeded row for one client request (the timeline shows
         # every MCP call twice, ~10ms apart).
+        caller = self._get_current_user_context()
+        if (
+            getattr(caller, "builtin_agent", False) is True
+            and name not in BRIDGE_SCHEMAS
+        ):
+            return _tool_error_result("This tool is unavailable to the Preloop agent.")
         if not run_middleware:
             dispatch_arguments = (
                 self._remap_wrapper_arguments(name, arguments)
@@ -3053,11 +3654,12 @@ async def proxied_tool_wrapper({params_str}):
                 run_middleware=False,
             )
 
-        # Extract justification from arguments before it reaches the tool function.
-        # Justification is injected into the schema by list_tools() but isn't part
-        # of the actual tool's function signature.
-        justification = arguments.pop("justification", None)
-        _justification_var.set(justification)
+        supplied = arguments.pop("justification", None)
+        justification = (
+            supplied if isinstance(supplied, str) and supplied.strip() else None
+        )
+        if not _is_proxy_translation_var.get(False):
+            _justification_var.set(justification)
         logger.info(f"!!! call_tool called for tool: {name} !!!")
 
         # ── Internal proxied tool name re-entry ─────────────────────────
@@ -3229,17 +3831,22 @@ async def proxied_tool_wrapper({params_str}):
 
         # Use the caller's catalogue to choose the route before applying
         # name-based builtin configuration or translating to a proxy wrapper.
-        catalogue_token = _invocation_catalogue.set(True)
-        try:
-            available_tools = await self.list_tools(run_middleware=run_middleware)
-        finally:
-            _invocation_catalogue.reset(catalogue_token)
+        available_tools = (
+            invocation_tools
+            if invocation_tools is not None
+            else await self._invocation_tools(name)
+        )
         listed = any(tool.name == name for tool in available_tools)
+        if discovery and not listed:
+            # Do not reveal configuration or justification rules for a hidden tool.
+            return await _refuse("Access denied: tool is not available")
         proxy_names = user_context.mcp_proxy_server_names
         # A caller-supplied catalogue has no route metadata.
         is_proxied = listed and name in (
             proxy_names if proxy_names is not None else self._proxied_tool_servers
         )
+        if bridge_read and is_proxied and not self._api_key_scope_allowed("mcp:write"):
+            return await _refuse("Access denied: API key requires mcp:write")
         if proxy_names is None:
             proxy_names = self._proxied_tool_server_names
         scope_server_name = proxy_names.get(name) if is_proxied else BUILTIN_SERVER_NAME
@@ -3251,53 +3858,41 @@ async def proxied_tool_wrapper({params_str}):
         # Skip during async re-execution (_bypass_approval_var=True) because
         # justification was already validated on the original call and is not
         # persisted in tool_args.
-        if not _bypass_approval_var.get(False):
+        enforce_config = not _bypass_approval_var.get(False)
+        # Proxy settings must use the exact server selected for dispatch below.
+        if enforce_config and not is_proxied:
             try:
 
-                def _check_tool_config():
+                def _check_tool_config() -> tuple[bool, bool | None]:
+                    """Resolve builtin aliases and the account default together."""
                     db = next(get_db())
                     try:
                         configs = crud_tool_configuration.get_multi_by_account(
-                            db,
-                            account_id=str(user_context.account_id),
-                            limit=None,
+                            db, account_id=str(user_context.account_id), limit=None
                         )
-                        # Scope-aware (mirrors list_tools): agent-scoped rows
-                        # apply only to the calling agent and override the
-                        # account-wide row; rows scoped to other agents are
-                        # invisible.
                         visible = _configs_visible_to_caller(
-                            configs,
-                            getattr(user_context, "managed_agent_id", None),
+                            configs, getattr(user_context, "managed_agent_id", None)
                         )
-                        requires_just = False
                         builtin_enabled = None
                         for tc in visible:
-                            builtin = tc.tool_source == "builtin"
-                            if builtin == is_proxied:
-                                continue
-                            names = (
-                                _tool_enabled_override_names(tc.tool_name)
-                                if builtin
-                                else (tc.tool_name,)
-                            )
-                            if name not in names:
-                                continue
-                            if tc.justification_mode == "required":
-                                requires_just = True
-                            # Disable wins when search and search_issues disagree.
-                            if builtin and builtin_enabled is not False:
-                                builtin_enabled = bool(tc.is_enabled)
-                        if is_proxied and requires_just and not justification:
-                            owner = _resolve_proxied_tool_server(
-                                db, user_context.account_id, name
-                            )
                             if (
-                                owner is not None
-                                and owner.connection_mode == "per_member"
+                                tc.tool_source == "builtin"
+                                and name in _tool_enabled_override_names(tc.tool_name)
+                                and builtin_enabled is not False
                             ):
-                                select_connection(db, owner, user_context)
-                        return requires_just, builtin_enabled
+                                builtin_enabled = bool(tc.is_enabled)
+                        if builtin_enabled is False or justification:
+                            return False, builtin_enabled
+                        account = crud_account.get(db, id=user_context.account_id)
+                        modes = resolve_justification_modes(
+                            db,
+                            user_context,
+                            getattr(account, "meta_data", {}) or {},
+                            visible,
+                            (name,),
+                            (),
+                        )
+                        return modes.get((True, name)) == "required", builtin_enabled
                     finally:
                         db.close()
 
@@ -3344,6 +3939,7 @@ async def proxied_tool_wrapper({params_str}):
                             timeout=30,
                         )
                         call_subject_context = {
+                            **oauth_subject(user_context),
                             "api_key_id": user_context.api_key_id,
                             "managed_agent_id": getattr(
                                 user_context, "managed_agent_id", None
@@ -3383,16 +3979,8 @@ async def proxied_tool_wrapper({params_str}):
                                 }
                             )
                         return await _refuse(denied_text)
-                if requires_justification and not justification:
-                    return await _refuse(
-                        f"Justification required: Tool '{name}' requires a "
-                        f"'justification' parameter explaining why this tool "
-                        f"is being called."
-                    )
-            except SignInRequiredError as error:
-                result = await _refuse(str(error), error.identity)
-                result.structured_content = error.details
-                return result
+                if requires_justification:
+                    return await _refuse(_missing_justification_message(name))
             except Exception as e:
                 # SECURITY: Fail closed — if we cannot verify whether
                 # justification is required, block the call rather than
@@ -3435,20 +4023,18 @@ async def proxied_tool_wrapper({params_str}):
         # Keep its copied credentials in memory through any synchronous wait.
         if is_proxied:
             try:
-                if (
-                    getattr(user_context, "credential_type", "legacy")
-                    == "restricted_runtime"
-                ):
-                    snapshot, grant = await _prepare_grant_dispatch(
-                        user_context.account_id,
-                        name,
-                        introspect=False,
-                        caller=user_context,
-                    )
-                else:
-                    snapshot, grant = await _prepare_grant_dispatch(
-                        user_context.account_id, name, caller=user_context
-                    )
+                snapshot, grant = await _prepare_grant_dispatch(
+                    user_context.account_id,
+                    name,
+                    introspect=(
+                        getattr(user_context, "credential_type", "legacy")
+                        != "restricted_runtime"
+                    ),
+                    caller=user_context,
+                    check_justification=enforce_config and not justification,
+                )
+            except _JustificationError as error:
+                return await _refuse(str(error))
             except SignInRequiredError as error:
                 result = await _refuse(str(error), error.identity)
                 result.structured_content = error.details
@@ -3604,11 +4190,13 @@ async def proxied_tool_wrapper({params_str}):
             set_details = {}
             set_action = "allow"
             if user_context.tool_surface is not None:
-                set_action, set_name, set_rule = user_context.tool_surface.decision(
+                set_action, set_name, set_rule = await asyncio.to_thread(
+                    user_context.tool_surface.decision,
                     uuid.UUID(snapshot.client_config["server_id"])
                     if snapshot
                     else None,
                     snapshot.upstream_name if snapshot else name,
+                    upstream_arguments if upstream_arguments is not None else arguments,
                 )
                 set_details = {
                     "tool_set": set_name,
@@ -3674,6 +4262,11 @@ async def proxied_tool_wrapper({params_str}):
                     await db.commit()
 
             action, approval_workflow_id, reason = _policy_decision
+            if snapshot and getattr(_policy_decision, "read_only", False) is True:
+                snapshot = replace(
+                    snapshot, read_only_arguments=deepcopy(policy_arguments)
+                )
+                _grant_dispatch_var.set(snapshot)
             owner_action = await run_db_off_loop(
                 lambda: _shared_tool_ceiling(
                     user_context.account_id,
@@ -3698,7 +4291,17 @@ async def proxied_tool_wrapper({params_str}):
                 args_outcome and args_outcome.action == "require_approval"
             ):
                 action = "require_approval"
-                approval_workflow_id = await run_db_off_loop(
+                pinned = (
+                    user_context.tool_surface.write_workflows.get(
+                        (
+                            uuid.UUID(snapshot.client_config["server_id"]),
+                            snapshot.upstream_name,
+                        )
+                    )
+                    if snapshot and user_context.tool_surface
+                    else None
+                )
+                approval_workflow_id = pinned or await run_db_off_loop(
                     lambda: _resolve_approval_workflow_id(user_context.account_id, None)
                 )
                 reason = f"{set_name} requires approval for {set_rule}"
@@ -3751,8 +4354,8 @@ async def proxied_tool_wrapper({params_str}):
                     )
                     return await _refuse(
                         f"Tool '{name}' requires approval but no "
-                        "approval workflow is configured for this "
-                        "account. Configure an approval workflow "
+                        "approval route is configured for this "
+                        "account. Configure an approval route "
                         "(or mark one as default) and retry."
                     )
             elif args_outcome is not None and args_outcome.action == "require_approval":
@@ -3776,8 +4379,8 @@ async def proxied_tool_wrapper({params_str}):
                     )
                     return await _refuse(
                         f"Tool '{name}' requires approval but no "
-                        "approval workflow is configured for this "
-                        "account. Configure an approval workflow "
+                        "approval route is configured for this "
+                        "account. Configure an approval route "
                         "(or mark one as default) and retry."
                     )
                 _rule_workflow_id_var.set(str(workflow_id))
@@ -3796,6 +4399,11 @@ async def proxied_tool_wrapper({params_str}):
                         "tool_set_caller": user_context.set_approval_caller(),
                     }
                 )
+
+            # Planning cannot file requests or notify a workflow. Never skip
+            # an outer approval rule to run the dry run.
+            if name == CODE_MODE and _rule_workflow_id_var.get(None):
+                return await _refuse("Dry run requires independent approval.")
 
             # Gate even builtins without their own wrapper (e.g. approval polling).
             # This runs before FastMCP opens the wrapper's progress context.
@@ -3867,6 +4475,16 @@ async def proxied_tool_wrapper({params_str}):
             safe_account_id = user_context.account_id.replace("-", "_")
             internal_name = f"account_{safe_account_id}_{name}"
             logger.info(f"Translating proxied tool name: {name} -> {internal_name}")
+            try:
+                self._ensure_proxied_wrapper(
+                    user_context.account_id,
+                    (user_context.mcp_proxied_tools or {}).get(name),
+                )
+            except Exception as e:
+                logger.error(
+                    "Could not prepare proxied tool %r: %s", name, type(e).__name__
+                )
+                return await _refuse(f"Access denied: Tool '{name}' is not available")
             # Modify target name for the FastMCP router
             name = internal_name
             dispatch_arguments = self._remap_wrapper_arguments(
@@ -4020,6 +4638,7 @@ async def proxied_tool_wrapper({params_str}):
                             audit_error_code,
                             audit_error_reason,
                             snapshot.identity if snapshot else None,
+                            tool_source="mcp" if is_proxied else "builtin",
                         ),
                     )
                     if not outbox_enabled():
@@ -4193,7 +4812,7 @@ async def proxied_tool_wrapper({params_str}):
             )
             return _wrapper_tool_error(
                 f"Result withheld: tool '{client_tool_name}' requires approval "
-                "but no approval workflow is configured for this account.",
+                "but no approval route is configured for this account.",
                 status=TOOL_CALL_STATUS_REFUSED,
             )
         from preloop.services.approval_helper import require_approval
@@ -4322,6 +4941,11 @@ async def proxied_tool_wrapper({params_str}):
                 snapshot.upstream_name,
                 arguments,
                 correlation_id=correlation_id,
+                **(
+                    {"read_only": True}
+                    if snapshot.read_only_arguments == arguments
+                    else {}
+                ),
                 **(
                     {"before_dispatch": lambda: verify_dispatch(snapshot)}
                     if snapshot.grant_revision
@@ -4483,6 +5107,11 @@ async def proxied_tool_wrapper({params_str}):
                     arguments,
                     correlation_id=correlation_id,
                     **(
+                        {"read_only": True}
+                        if snapshot.read_only_arguments == arguments
+                        else {}
+                    ),
+                    **(
                         {"before_dispatch": lambda: verify_dispatch(fresh)}
                         if fresh.grant_revision
                         else {}
@@ -4552,17 +5181,52 @@ async def proxied_tool_wrapper({params_str}):
         """
         from preloop.services.audit import get_audit_service
 
+        # Only a successful dispatch should end one-time credential setup.
+        if (
+            status == TOOL_CALL_STATUS_SUCCEEDED
+            and getattr(user_context, "runtime_principal_type", None) == "managed_agent"
+            and user_context.managed_agent_id
+            and user_context.api_key_id
+            and user_context.user_id is None
+        ):
+            from preloop.services.mcp_client_usage import record_agent_tool_use
+
+            record_agent_tool_use(user_context.api_key_id)
+
         if outbox_enabled() and audit_fields is None:
             raise ValueError("Durable tool outcomes require audit fields")
         durable_fields = audit_fields if outbox_enabled() else None
+        agent_id = getattr(user_context, "managed_agent_id", None)
+        if getattr(user_context, "runtime_principal_type", None) == "managed_agent":
+            agent_id = user_context.runtime_principal_id
+        completed = bool(
+            agent_id and status in {TOOL_CALL_STATUS_SUCCEEDED, TOOL_CALL_STATUS_FAILED}
+        )
+
+        def record_request(db: Session) -> None:
+            """Count once at completion, whether or not a runtime session exists."""
+            if completed:
+                from preloop.models.crud import crud_managed_agent
+
+                crud_managed_agent.record_mcp_call(
+                    db,
+                    account_id=user_context.account_id,
+                    agent_id=str(agent_id),
+                    api_key_id=user_context.api_key_id,
+                    succeeded=status == TOOL_CALL_STATUS_SUCCEEDED,
+                    elapsed_ms=elapsed_ms,
+                )
+
         if not getattr(user_context, "runtime_session_id", None):
-            if durable_fields is not None:
+            if durable_fields is not None or completed:
                 from preloop.models.db.session import get_session_factory
 
                 with get_session_factory()() as db:
-                    get_audit_service().enqueue_in_transaction(
-                        db, "log_tool_call", **durable_fields
-                    )
+                    record_request(db)
+                    if durable_fields is not None:
+                        get_audit_service().enqueue_in_transaction(
+                            db, "log_tool_call", **durable_fields
+                        )
                     db.commit()
             return
 
@@ -4643,6 +5307,7 @@ async def proxied_tool_wrapper({params_str}):
         persisted_tool_name = client_tool_name
         db = next(get_db())
         try:
+            record_request(db)
             activity = crud_runtime_session_activity.log_tool_call(
                 db,
                 account_id=user_context.account_id,
@@ -5003,7 +5668,14 @@ async def proxied_tool_wrapper({params_str}):
                 "arguments_withheld": True,
                 "arg_keys": sorted(str(k) for k in (arguments or {})),
             }
+            tool_source = None
             if server_name is not None:
+                proxies = getattr(user_context, "mcp_proxy_server_names", None) or {}
+                builtin = (
+                    server_name == BUILTIN_SERVER_NAME
+                    and client_tool_name not in proxies
+                )
+                tool_source = "builtin" if builtin else "mcp"
                 try:
                     if storage_module.has_cached_config(account_id):
                         config = storage_module.cached_config(account_id)
@@ -5050,7 +5722,11 @@ async def proxied_tool_wrapper({params_str}):
                 api_key_name=user_context.api_key_name,
                 **_audit_grant_kwargs(audit_service, grant),
                 **_audit_error_kwargs(
-                    audit_service, error_code, _short_reason(reason), upstream_identity
+                    audit_service,
+                    error_code,
+                    _short_reason(reason),
+                    upstream_identity,
+                    tool_source=tool_source,
                 ),
             )
             if not outbox_enabled():
@@ -5118,6 +5794,7 @@ async def proxied_tool_wrapper({params_str}):
         snapshot: GrantDispatchSnapshot | None = None,
         *,
         consider_builtin: bool = False,
+        arguments: dict[str, Any] | None = None,
     ) -> str | None:
         """Check the current owner before policy and the concrete upstream before dispatch."""
         surface = getattr(caller, "tool_surface", None)
@@ -5129,8 +5806,12 @@ async def proxied_tool_wrapper({params_str}):
             and any(tool["name"] == name for tool in BUILTIN_TOOLS)
         ):
             return None
-        if snapshot is not None and surface.allows(
-            uuid.UUID(snapshot.client_config["server_id"]), snapshot.upstream_name
+        if (
+            snapshot is not None
+            and arguments is None
+            and surface.allows(
+                uuid.UUID(snapshot.client_config["server_id"]), snapshot.upstream_name
+            )
         ):
             return None
 
@@ -5148,7 +5829,9 @@ async def proxied_tool_wrapper({params_str}):
                     if server:
                         server_id = server.id
                         upstream = _upstream_tool_name(server.tool_prefix, name)
-                decision, set_name, rule = surface.decision(server_id, upstream)
+                decision, set_name, rule = surface.decision(
+                    server_id, upstream, arguments
+                )
                 if decision != "deny" and (
                     server_id or any(tool["name"] == name for tool in BUILTIN_TOOLS)
                 ):
@@ -5399,6 +6082,7 @@ async def proxied_tool_wrapper({params_str}):
                 if execution_id and execution is None:
                     return "Access denied: approval execution is unavailable"
                 subject_context = {
+                    **oauth_subject(self._get_current_user_context()),
                     "api_key_id": str(request.api_key_id)
                     if getattr(request, "api_key_id", None)
                     else None,
@@ -5426,8 +6110,8 @@ async def proxied_tool_wrapper({params_str}):
                     }
                 ):
                     return "Access denied: approved runtime resource changed"
-                if snapshot and snapshot.identity != (
-                    approved_identity or {"mode": "shared"}
+                if snapshot and not matches_approval(
+                    snapshot.identity, approved_identity
                 ):
                     return "Access denied: approved upstream identity changed"
                 decision = await evaluate_policy_async(
@@ -5460,7 +6144,7 @@ async def proxied_tool_wrapper({params_str}):
                 if decision.action == "require_approval" and str(
                     decision.approval_workflow_id
                 ) != str(request.approval_workflow_id):
-                    return "Access denied: approval workflow changed"
+                    return "Access denied: approval route changed"
                 _approved_identity.set(approved_identity)
                 _approved_mcp_route.set((server_id, config.upstream_name))
         except Exception:
@@ -5491,7 +6175,7 @@ async def proxied_tool_wrapper({params_str}):
             ):
                 return _tool_error_result(denial)
         if getattr(user_context, "tool_surface", None) is not None:
-            token = _invocation_catalogue.set(True)
+            token = _invocation_catalogue.set(client_name)
             try:
                 visible = await self.list_tools(run_middleware=False)
             finally:
@@ -5530,6 +6214,8 @@ async def proxied_tool_wrapper({params_str}):
             return _tool_error_result(denial)
         _approved_mcp_route.set(None)
         _approved_identity.set(None)
+        if not builtin:
+            await self._ensure_replay_wrapper(account_id, client_name)
         if not builtin and client_name in self._proxied_tool_servers:
             try:
                 replay_snapshot, replay_grant = await _prepare_grant_dispatch(
@@ -5662,6 +6348,19 @@ async def otlp_tool_session_id(user_context: Any) -> Optional[str]:
     return str(session_id) if session_id is not None else None
 
 
+def flow_tool_names(tools: Any) -> list[str]:
+    """Read both current and legacy names from an execution's tool list."""
+    names = []
+    for tool in tools:
+        if isinstance(tool, str):
+            names.append(tool)
+        elif isinstance(tool, dict):
+            name = tool.get("tool_name") or tool.get("name")
+            if name:
+                names.append(name)
+    return names
+
+
 def flow_allowed_tool_names(
     allowed_flow_tools: Any, context: UserContext | None = None
 ) -> set[str]:
@@ -5672,6 +6371,8 @@ def flow_allowed_tool_names(
     agree on ``search`` / ``search_issues``.
     """
     allowed = {str(name) for name in (allowed_flow_tools or [])}
+    if getattr(context, "builtin_agent", False) is True:
+        return allowed.intersection(BRIDGE_SCHEMAS)
     if (
         context
         and getattr(context, "runtime_principal_type", None) == "flow_execution"
@@ -5772,17 +6473,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             # Combine allowed_mcp_tools with tool names from allowed_mcp_servers
             allowed_mcp_tools = api_key.context_data.get("allowed_mcp_tools")
             if allowed_mcp_tools is not None:
-                # Extract tool names from the allowed_mcp_tools list
-                # This could be a list of strings or a list of dicts with "name" or "tool_name" key
-                allowed_flow_tools = []
-                for tool in allowed_mcp_tools:
-                    if isinstance(tool, str):
-                        allowed_flow_tools.append(tool)
-                    elif isinstance(tool, dict):
-                        # Support both "tool_name" (from DB schema) and "name" (legacy)
-                        tool_name = tool.get("tool_name") or tool.get("name")
-                        if tool_name:
-                            allowed_flow_tools.append(tool_name)
+                allowed_flow_tools = flow_tool_names(allowed_mcp_tools)
 
                 logger.info(
                     f"Flow execution context: execution_id={flow_execution_id}, "
@@ -5802,6 +6493,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             runtime_principal_name = user.username
         elif api_key is None and isinstance(oauth_caller, str) and oauth_caller:
             runtime_principal_type = "mcp_oauth"
+            runtime_principal_id = getattr(
+                auth_user.access_token, "oauth_client_id", None
+            )
             runtime_principal_name = oauth_caller
 
         user_context = UserContext(
@@ -5850,10 +6544,19 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
 
         from preloop.models.crud import tool_sets
 
+        user_context.prefix_builtin_tools = (
+            getattr(account, "prefix_builtin_tools", False) is True
+        )
+        user_context.github_reviewer = bool(
+            flow_execution_id
+            and api_key
+            and (api_key.context_data or {}).get("github_reviewer") is True
+        )
         user_context.oauth_token_id = getattr(
             auth_user.access_token, "oauth_token_id", None
         )
         user_context.tool_set_slug = scope.get("preloop.tool_set_slug")
+        user_context.discovery_mode = scope.get("preloop.discovery_mode") is True
         bound_id = getattr(api_key, "tool_set_id", None)
         if api_key is None and isinstance(user_context.oauth_client_id, str):
             bound_id = tool_sets.client_binding(
@@ -5872,15 +6575,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             user_context.tool_surface = tool_sets.ToolSurface(False, False, frozenset())
             user_context.tool_set_unavailable = True
 
-        logger.info(
-            f"Created user context for {user.username} "
-            f"(account: {user.account_id}), has_tracker={user_has_tracker}, "
-            f"tracker_types={user_tracker_types}, "
-            f"flow_execution_id={flow_execution_id}, "
-            f"runtime_session_id={runtime_session_id}, "
-            f"runtime_principal={runtime_principal_type}:{runtime_principal_id}"
+        user_context.builtin_agent = bool(
+            api_key and (api_key.context_data or {}).get("builtin_agent") is True
         )
-
         return user_context
     finally:
         db.close()

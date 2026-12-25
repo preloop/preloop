@@ -6,11 +6,21 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Union
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+
 from ..models.account_halt import HALT_SCOPES
 from .base import CRUDBase
+
+
+def _operation_id(row: models.AccountHalt) -> str | None:
+    """Identify scopes from one transition across retries and status reads."""
+    if row.activated_at is None:
+        return None
+    timestamp = row.activated_at.astimezone(timezone.utc).isoformat()
+    return str(uuid.uuid5(uuid.UUID(str(row.account_id)), f"halt:{timestamp}"))
 
 
 class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
@@ -67,6 +77,15 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
 
         try:
             self.lock_account(db, account_id=account_id)
+            if active and {"tools", "flows"}.intersection(scopes):
+                # Cancel frozen writes in the same transaction as the halt.
+                # Recovery must never replay a previously authorized plan.
+                db.query(models.AgentHold).filter(
+                    models.AgentHold.account_id == account_id,
+                    models.AgentHold.status.in_(("held", "ready")),
+                ).update(
+                    {models.AgentHold.status: "cancelled"}, synchronize_session=False
+                )
             previous = self.active_scopes(db, account_id=account_id)
             rows = self.set_scopes(
                 db,
@@ -77,7 +96,16 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
                 reason=reason,
                 commit=False,
             )
-            for scope in scopes:
+            if active and scopes:
+                from .agent_settings import cancel
+
+                cancel(
+                    db,
+                    account_id,
+                    "Emergency stop. Start a new conversation after recovery.",
+                )
+            for row in rows:
+                scope = row.scope
                 crud_audit_log.log_action(
                     db,
                     account_id=account_id,
@@ -90,6 +118,7 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
                     status="success",
                     details={
                         "scope": scope,
+                        "operation_id": _operation_id(row),
                         "scopes": scopes,
                         "reason": reason,
                         "changed": (scope in previous) != active,
@@ -243,6 +272,23 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
             db.flush()
         return [rows[scope] for scope in scopes]
 
+    def stop_receipts(
+        self, db: Session, *, account_id: uuid.UUID, activated_at: datetime
+    ) -> tuple[int, int]:
+        """Count durable requests and acknowledgments for this halt only."""
+        run = models.FlowExecution
+        requested, confirmed = (
+            db.query(func.count(run.id), func.count(run.stop_confirmed_at))
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .filter(
+                models.Flow.account_id == account_id,
+                run.stop_source == "account_halt",
+                run.stop_requested_at == activated_at,
+            )
+            .one()
+        )
+        return requested, confirmed
+
     def snapshot_for_account(
         self,
         db: Session,
@@ -257,6 +303,7 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
             if row is None or not row.is_active:
                 continue
             scopes[scope] = {
+                "operation_id": _operation_id(row),
                 "activated_by_user_id": (
                     str(row.activated_by_user_id)
                     if row.activated_by_user_id is not None

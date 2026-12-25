@@ -637,9 +637,8 @@ def test_enforce_or_raise_names_model_and_allowlist_when_not_allowed(
     assert exc_info.value.code == "model_not_allowed"
     assert exc_info.value.message == (
         "Model 'vendor/alpha-chat' is not in this agent's allowed models "
-        "(Beta Flash, Alpha Chat). Edit the agent's governance in the Preloop "
-        "console or pick an allowed model, then run `preloop agents refresh` "
-        "to update the local model pins."
+        "(Beta Flash, Alpha Chat). Pick an allowed model or edit the applicable governance "
+        "policy in the Preloop console."
     )
 
 

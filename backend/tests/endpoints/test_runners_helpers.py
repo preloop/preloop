@@ -461,6 +461,9 @@ async def test_runner_log_batch_replay_has_stable_persistence_ids(monkeypatch) -
     db = MagicMock()
     execution_id, batch_id = uuid4(), uuid4()
     append = MagicMock()
+    monkeypatch.setattr(
+        runners, "execution_scope", AsyncMock(return_value=(uuid4(), uuid4()))
+    )
     monkeypatch.setattr(runners.crud_flow_execution_log, "append_logs", append)
     publish = AsyncMock()
     monkeypatch.setattr(runners, "_publish_flow_update", publish)
@@ -488,6 +491,9 @@ async def test_runner_log_broadcast_timeout_does_not_block_control(monkeypatch) 
         await asyncio.Event().wait()
 
     append = MagicMock()
+    monkeypatch.setattr(
+        runners, "execution_scope", AsyncMock(return_value=(uuid4(), uuid4()))
+    )
     monkeypatch.setattr(runners.crud_flow_execution_log, "append_logs", append)
     monkeypatch.setattr(runners, "_publish_flow_update", stalled)
     monkeypatch.setattr(runners, "RUNNER_LOG_BROADCAST_TIMEOUT", 0.01)
@@ -503,6 +509,9 @@ async def test_legacy_terminal_log_frame_remains_bounded_and_supported(
     monkeypatch,
 ) -> None:
     append = MagicMock()
+    monkeypatch.setattr(
+        runners, "execution_scope", AsyncMock(return_value=(uuid4(), uuid4()))
+    )
     monkeypatch.setattr(runners.crud_flow_execution_log, "append_logs", append)
     monkeypatch.setattr(runners, "_publish_flow_update", AsyncMock())
     await runners.persist_runner_logs(MagicMock(), uuid4(), ["progress"] * 512, None)
@@ -683,6 +692,9 @@ async def test_runner_log_lines_are_stored_once_not_again_by_the_persister(
     async def persister_store(execution_id: str, log_data: dict) -> None:
         stored.append(log_data["payload"]["line"])
 
+    monkeypatch.setattr(
+        runners, "execution_scope", AsyncMock(return_value=(uuid4(), uuid4()))
+    )
     monkeypatch.setattr(runners.crud_flow_execution_log, "append_logs", append)
     monkeypatch.setattr(runners, "_publish_flow_update", publish)
     monkeypatch.setattr(websocket_manager, "persist_execution_log", persister_store)

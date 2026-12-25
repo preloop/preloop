@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import parse_http_list
 
 import httpx
 
@@ -26,6 +27,9 @@ import httpx
 _DECODED_BODY_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
 
 GOOGLE_ISSUER = "https://accounts.google.com"
+CLIENT_REJECTION_ERRORS = frozenset(
+    {"invalid_client", "invalid_client_metadata", "unauthorized_client"}
+)
 
 #: Advertised issuer spellings mapped to the issuer the authorization server
 #: metadata actually reports. Google's protected-resource metadata lists
@@ -54,12 +58,27 @@ DEFAULT_AUTHORIZATION_PARAMS = {
 }
 
 
+#: Credential attempts in progress. The event loop alone keeps weak references.
+_refreshes: set[asyncio.Task[Any]] = set()
+
+
+def _finish_refresh(task: asyncio.Task[Any]) -> None:
+    """Forget a finished attempt and mark an error nobody waited for as handled."""
+    _refreshes.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 class OAuthError(ValueError):
     """A fixed, credential-free error safe for API responses and logs."""
 
 
 class OAuthHostError(OAuthError):
     """The hostname could not be resolved before making a request."""
+
+
+class OAuthPrivateAddressError(OAuthError):
+    """The address is private and the operator has not allowed its network."""
 
 
 class OAuthDiscoveryError(OAuthError):
@@ -82,12 +101,22 @@ class OAuthTokenError(OAuthError):
         self.retry_after = retry_after
 
 
+class OAuthClientRejectedError(OAuthTokenError):
+    """The issuer explicitly rejected the client during authorization."""
+
+
 async def resolve_addresses(host: str, port: int) -> list[str]:
     """Resolve off the event loop; the transport dials only a checked address."""
     entries = await asyncio.get_running_loop().getaddrinfo(
         host, port, type=socket.SOCK_STREAM
     )
     return list(dict.fromkeys(str(entry[4][0]) for entry in entries))
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Compare HTTP origins after normalizing host case and default ports."""
+    parsed = httpx.URL(url)
+    return parsed.scheme, parsed.host, parsed.port
 
 
 class OAuthHTTP:
@@ -129,6 +158,7 @@ class OAuthHTTP:
             ]
             if not answers:
                 raise ValueError
+            private = False
             for answer in answers:
                 address = ipaddress.ip_address(answer)
                 address = getattr(address, "ipv4_mapped", None) or address
@@ -138,13 +168,25 @@ class OAuthHTTP:
                     or address.is_multicast
                     or address.is_unspecified
                     or address.is_reserved
-                    or (not address.is_global and not allowed)
-                    or (parsed.scheme != "https" and not allowed)
                 ):
                     raise ValueError
+                if (not address.is_global and not allowed) or (
+                    parsed.scheme != "https" and not allowed
+                ):
+                    # The same refusal as before. Only its reason is kept, for
+                    # the one case an operator can change in the settings.
+                    private = private or not address.is_global
+                    if not private:
+                        raise ValueError
+            if private:
+                raise OAuthPrivateAddressError(
+                    "OAuth URL is invalid or targets a blocked network."
+                )
             return httpx.URL(url), answers[0]
         except socket.gaierror:
             raise OAuthHostError("Could not resolve the server hostname.") from None
+        except OAuthPrivateAddressError:
+            raise
         except (ValueError, TypeError, OSError):
             raise OAuthError(
                 "OAuth URL is invalid or targets a blocked network."
@@ -254,15 +296,39 @@ class OAuthHTTP:
                 self.retries += 1
                 await asyncio.sleep(delay)
                 continue
+            if probe:
+                return response
             if response.is_redirect:
                 location = response.headers.get("location")
                 if not location or url in seen or redirects >= 3:
                     raise OAuthError("OAuth metadata redirect loop or limit exceeded.")
+                try:
+                    target = urljoin(url, location)
+                    if _origin(target) != _origin(url):
+                        return response
+                except (ValueError, httpx.InvalidURL):
+                    raise OAuthError("Invalid OAuth metadata redirect.") from None
                 seen.add(url)
-                url = urljoin(url, location)
+                url = target
                 redirects += 1
                 continue
+            # Expose the final public URL, never the pinned socket address.
+            response.request = httpx.Request("GET", url)
             return response
+
+    async def challenge(self, url: str) -> str:
+        """Check for a 401 without following redirects or sending credentials."""
+        response = await self.get(url, probe=True)
+        if response.status_code == 405:
+            # POST-only transports can challenge an empty request. Send it
+            # once, without an MCP message or any registration/token data.
+            try:
+                response = await self._request("POST", url, probe=True)
+            except (httpx.TransportError, TimeoutError, OSError):
+                raise OAuthError("OAuth challenge unavailable.") from None
+        if response.status_code != 401:
+            return ""
+        return str(response.headers.get("www-authenticate", ""))
 
     async def public_client_document(self, url: str) -> dict[str, Any]:
         """Read the exact public URL once without credentials or redirects."""
@@ -313,15 +379,22 @@ class OAuthHTTP:
                 retry_after=max(1, retry_delay(response)),
             )
         if response.status_code not in {200, 201}:
-            if body is not None:
+            if body is not None or (
+                data and data.get("grant_type") == "authorization_code"
+            ):
                 try:
                     error = response.json()
                 except (ValueError, UnicodeError):
                     error = None
+                reason = error.get("error") if isinstance(error, dict) else None
                 if (
-                    isinstance(error, dict)
-                    and error.get("error") == "invalid_redirect_uri"
+                    body is None
+                    and response.status_code in {400, 401}
+                    and isinstance(reason, str)
+                    and reason in CLIENT_REJECTION_ERRORS
                 ):
+                    raise OAuthClientRejectedError("OAuth client rejected.")
+                if body is not None and reason == "invalid_redirect_uri":
                     raise OAuthRedirectRejectedError(
                         "OAuth registration failed. Register the Preloop callback URI "
                         "with the provider, then reconnect using that client ID."
@@ -421,49 +494,132 @@ async def discover(
         ) from None
 
 
-async def _discover(
-    resource: str, config: dict[str, Any], http: OAuthHTTP
-) -> dict[str, Any]:
-    """Discover the protected resource, then its explicitly selected issuer."""
-    # No bearer credentials, even on the initial challenge probe.
+def _matches_resource(endpoint: str, metadata_url: str, advertised: str) -> bool:
+    """Bind the audience to the fetched RFC 9728 location and transport path."""
+    transport = httpx.URL(endpoint)
+    server = urlsplit(str(transport))
+    location = urlsplit(metadata_url)
+    prefix = "/.well-known/oauth-protected-resource"
+    if (
+        location[:2] != server[:2]
+        or (location.query and location.query != server.query)
+        or location.fragment
+        or not location.path.startswith(prefix)
+    ):
+        return False
+    path = location.path[len(prefix) :]
+    if path and not path.startswith("/"):
+        return False
+    # A well-known document can name the exact transport, even at the root.
+    # Normalize the authority but keep the path and query bound byte for byte.
     try:
-        challenge = await http.get(resource, probe=True)
-    except OAuthHostError as exc:
-        raise OAuthDiscoveryError("dns", str(exc)) from None
-    header = challenge.headers.get("www-authenticate", "")
+        audience = urlsplit(advertised)
+        if (
+            audience.path == server.path
+            and audience.query == server.query
+            and httpx.URL(advertised) == transport
+        ):
+            return True
+    except (ValueError, httpx.InvalidURL):
+        return False
+    origin = f"{location.scheme}://{location.netloc}"
+    query = "?" + location.query if location.query else ""
+    if path in {"", "/"}:
+        # HTTP sends "/" for either spelling of an origin.
+        return advertised in {origin + query, origin + "/" + query}
+    return advertised == origin + path + query and (
+        server.path == path or server.path.startswith(path + "/")
+    )
+
+
+async def _protected_metadata(
+    endpoint: str, http: OAuthHTTP, header: str
+) -> dict[str, Any] | None:
+    """Use an explicit location exclusively, otherwise try the path then root."""
     match = re.search(
         r'\bresource_metadata\s*=\s*(?:"([^"\\]+)"|([^\s,]+))', header, re.I
     )
-    explicit = "resource_metadata" in header.lower()
-    if explicit and not match:
-        raise OAuthError("OAuth protected resource challenge is malformed.")
-    protected: dict[str, Any] | None
     if match:
-        response = await http.get(match.group(1) or match.group(2))
-        if response.status_code != 200:
-            raise OAuthDiscoveryError(
-                "advertised", "Advertised OAuth resource metadata is unavailable."
-            )
-        protected = metadata_object(response)
+        urls = [match.group(1) or match.group(2)]
+    elif "resource_metadata" in header.lower():
+        raise OAuthError("OAuth protected resource challenge is malformed.")
     else:
-        protected = await _first_metadata(
-            well_known(resource, "oauth-protected-resource"), http
-        )
-    if protected is not None:
-        # A queried transport can challenge with metadata for its query-free
-        # resource. Honor that audience only when the endpoint advertised it.
+        urls = well_known(endpoint, "oauth-protected-resource")
+    for url in urls:
+        response = await http.get(url)
+        if response.status_code != 200:
+            if match:
+                raise OAuthDiscoveryError(
+                    "advertised", "Advertised OAuth resource metadata is unavailable."
+                )
+            if response.status_code in {404, 405} or response.is_redirect:
+                continue
+            raise OAuthError("OAuth metadata could not be read.")
+        protected = metadata_object(response)
         advertised = protected.get("resource")
         if not advertised or not isinstance(advertised, str):
             raise OAuthDiscoveryError(
                 "resource", "Resource metadata is missing resource."
             )
-        if match and advertised == resource.partition("?")[0]:
-            resource = advertised
-        if advertised != resource:
+        if not _matches_resource(endpoint, str(response.url), advertised):
             raise OAuthDiscoveryError(
                 "resource_mismatch",
                 "OAuth resource metadata does not match the configured resource.",
             )
+        return protected
+    return None
+
+
+def _challenge_scope(header: str, protected: dict[str, Any]) -> str | None:
+    """Read one RFC 6750 Bearer scope, respecting quotes and scheme boundaries."""
+    bearer = False
+    seen = False
+    scope = None
+    for part in parse_http_list(header):
+        # A scheme precedes the first auth-param. Subsequent parameters can
+        # have whitespace around '=' and commas inside quoted strings.
+        if not re.match(r"[^\s=]+\s*=", part):
+            scheme, _, part = part.partition(" ")
+            bearer = scheme.lower() == "bearer"
+            if bearer and seen:
+                return None
+            seen |= bearer
+        name, _, value = part.partition("=")
+        if not bearer or name.strip().lower() != "scope":
+            continue
+        if scope is not None:
+            return None
+        scope = value.strip()
+        if scope.startswith('"') and scope.endswith('"'):
+            scope = scope[1:-1]
+        # RFC 6749 §3.3 excludes quotes, backslashes and whitespace.
+        if not all(
+            re.fullmatch(r"[\x21\x23-\x5B\x5D-\x7E]+", token)
+            and _supports(protected, "scopes_supported", token)
+            for token in scope.split(" ")
+        ):
+            return None
+    return scope
+
+
+async def _discover(
+    resource: str, config: dict[str, Any], http: OAuthHTTP
+) -> dict[str, Any]:
+    """Discover the protected resource, then its explicitly selected issuer."""
+    endpoint = resource
+    try:
+        header = await http.challenge(endpoint)
+        parsed = urlsplit(endpoint)
+        if not header and parsed.path.endswith("/") and parsed.path != "/":
+            candidate = urlunsplit(parsed._replace(path=parsed.path[:-1]))
+            header = await http.challenge(candidate)
+            if header:
+                endpoint = candidate
+    except OAuthHostError as exc:
+        raise OAuthDiscoveryError("dns", str(exc)) from None
+    protected = await _protected_metadata(endpoint, http, header)
+    if protected is not None:
+        resource = protected["resource"]
         issuers = protected.get("authorization_servers")
         if (
             not isinstance(issuers, list)
@@ -506,6 +662,7 @@ async def _discover(
                 "/.well-known/openid-configuration/{path} or /{path}/.well-known/openid-configuration.",
             )
     else:
+        resource = endpoint
         # Legacy MCP servers may publish AS metadata directly. Never try this
         # after an explicit challenge or contradictory resource metadata.
         origin = urlunsplit((*urlsplit(resource)[:2], "", "", ""))
@@ -557,7 +714,13 @@ async def _discover(
         raise OAuthError("OAuth provider does not support authorization code flow.")
     if not _supports(metadata, "grant_types_supported", "authorization_code"):
         raise OAuthError("OAuth provider does not support authorization code grants.")
-    return {**metadata, "issuer": issuer, "resource": resource}
+    return {
+        **metadata,
+        "issuer": issuer,
+        "resource": resource,
+        "server_url": endpoint,
+        "challenge_scope": _challenge_scope(header, protected) if protected else None,
+    }
 
 
 def _supports(metadata: dict[str, Any], key: str, value: str) -> bool:
@@ -636,6 +799,12 @@ async def configure_client(
 ) -> dict[str, Any]:
     """Use an explicit client, published client metadata, or dynamic registration."""
     result = dict(config)
+    if (
+        "scope" not in result
+        and "scopes" not in result
+        and metadata.get("challenge_scope")
+    ):
+        result["scope"] = metadata["challenge_scope"]
     if result.get("client_id") and not isinstance(result["client_id"], str):
         raise OAuthError("OAuth client_id must be a string.")
     scopes = result.get("scope", result.get("scopes", ""))
@@ -880,42 +1049,77 @@ class UpstreamMCPOAuthService:
         force_version: int | None = None,
         connection_id: Any = None,
     ) -> Any:
-        """Read before every session; serialize refresh without caching grants."""
-        from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
+        """Read before every session; serialize refresh without caching grants.
 
+        Each attempt runs to its end even if the caller is cancelled. A provider
+        that rotates refresh tokens has already retired the old one when it
+        answers, so stopping between the claim and the stored result would sign
+        the member out. Waiting for another request's refresh ends with the
+        caller.
+
+        Args:
+            server_id: Upstream MCP server.
+            force_version: Refresh if this version is still current.
+            connection_id: Member or machine connection; None for the server's.
+
+        Returns:
+            The current credential snapshot.
+        """
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
-            snapshot = await self._db(
-                "prepare",
-                server_id,
-                force_version=force_version,
-                **(
-                    {"connection_id": connection_id}
-                    if connection_id is not None
-                    else {}
-                ),
+            attempt = asyncio.create_task(
+                self._read_or_refresh(server_id, force_version, connection_id)
             )
-            if snapshot is None:
-                await asyncio.sleep(0.05)
-                continue
-            if snapshot.lease_id is None:
+            _refreshes.add(attempt)
+            attempt.add_done_callback(_finish_refresh)
+            snapshot, refreshed = await asyncio.shield(attempt)
+            if snapshot is not None:
                 return snapshot
-            try:
-                config = await request_tokens(snapshot.config, self.http_factory())
-            except (OAuthError, KeyError) as error:
-                retry_after = (
-                    error.retry_after if isinstance(error, OAuthTokenError) else None
-                )
-                await self._db("fail", snapshot, retry_after=retry_after)
-                raise OAuthError(
-                    "OAuth refresh failed. Reconnect the account or retry after the provider rate limit."
-                ) from None
-            if not await self._db("complete", snapshot, config):
-                raise OAuthContextError(
-                    "OAuth configuration changed during refresh. Start a new connection."
-                )
-            # Re-read the winning version, including any concurrent disconnect.
-            force_version = None
+            if refreshed:
+                # Re-read the winning version, including any concurrent disconnect.
+                force_version = None
+            else:
+                await asyncio.sleep(0.05)
         error = OAuthError("OAuth refresh is in progress. Try the request again later.")
         error.reason = "retry_later"  # type: ignore[attr-defined]
         raise error
+
+    async def _read_or_refresh(
+        self, server_id: Any, force_version: int | None, connection_id: Any
+    ) -> tuple[Any, bool]:
+        """Read the credential once, refreshing it if this call claims the lease.
+
+        Args:
+            server_id: Upstream MCP server.
+            force_version: Refresh if this version is still current.
+            connection_id: Member or machine connection; None for the server's.
+
+        Returns:
+            The usable snapshot or None, and whether a refresh was stored. None
+            without a refresh means another request holds the lease.
+        """
+        from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
+
+        snapshot = await self._db(
+            "prepare",
+            server_id,
+            force_version=force_version,
+            **({"connection_id": connection_id} if connection_id is not None else {}),
+        )
+        if snapshot is None or snapshot.lease_id is None:
+            return snapshot, False
+        try:
+            config = await request_tokens(snapshot.config, self.http_factory())
+        except (OAuthError, KeyError) as error:
+            retry_after = (
+                error.retry_after if isinstance(error, OAuthTokenError) else None
+            )
+            await self._db("fail", snapshot, retry_after=retry_after)
+            raise OAuthError(
+                "OAuth refresh failed. Reconnect the account or retry after the provider rate limit."
+            ) from None
+        if not await self._db("complete", snapshot, config):
+            raise OAuthContextError(
+                "OAuth configuration changed during refresh. Start a new connection."
+            )
+        return None, True

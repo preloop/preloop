@@ -138,8 +138,8 @@ def test_validate_defaults(action: str) -> None:
         errors = invalid_default_settings(
             DefaultsDefinition(unknown_tools=action), set()
         )
-        assert errors and "default_approval_workflow" in errors[0]
-    assert "default_approval_workflow" in invalid_default_settings(defaults, set())[0]
+        assert errors and "default_approval_route" in errors[0]
+    assert "default_approval_route" in invalid_default_settings(defaults, set())[0]
 
 
 @pytest.mark.parametrize("raw", ["broken", {"unknown_tools": "invalid"}])
@@ -313,6 +313,13 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
     from preloop.services.dynamic_fastmcp import DynamicFastMCP, _approved_id_var
 
     server = DynamicFastMCP("replay-test")
+    caller = SimpleNamespace(
+        username="member",
+        user_id=str(uuid4()),
+        runtime_principal_type="mcp_oauth",
+        oauth_client_id="registration",
+    )
+    server.set_user_context_provider(lambda: caller)
     account_id, server_id, config_id = uuid4(), uuid4(), uuid4()
     server._proxied_tool_servers["docs_fetch"] = str(server_id)
     request = SimpleNamespace(
@@ -359,6 +366,9 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
         assert "blocks approval replay" in await server._approval_replay_denial(
             str(account_id), internal_name, {}
         )
+        subject = evaluator.evaluate_policy_async.await_args.kwargs["subject_context"]
+        assert subject["user_id"] == caller.user_id
+        assert subject["runtime_principal_id"] == caller.oauth_client_id
         evaluator.evaluate_policy_async.return_value = evaluator.PolicyDecision(
             "require_approval",
             request.approval_workflow_id,
@@ -446,7 +456,7 @@ async def test_validate_upload_parity(
         with pytest.raises(HTTPException) as error:
             await policies.upload_policy(**kwargs)
         assert error.value.status_code == 400
-        assert "default_approval_workflow" in str(error.value.detail)
+        assert "default_approval_route" in str(error.value.detail)
 
 
 @pytest.mark.asyncio

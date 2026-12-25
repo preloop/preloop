@@ -102,10 +102,13 @@ def body(provider: str, delivery: str, message: Any) -> str:
             if "text" in block:
                 lines.append(block["text"]["text"])
             fields = iter(block.get("fields", []))
-            lines.extend(
-                f"{label['text']}: {value['text']}"
-                for label, value in zip(fields, fields, strict=False)
-            )
+            if delivery == "bot" and "Asked by " in message["text"]:
+                lines.extend(field["text"] for field in fields)
+            else:
+                lines.extend(
+                    f"{label['text']}: {value['text']}"
+                    for label, value in zip(fields, fields, strict=False)
+                )
             if block["type"] == "context":
                 lines.extend(element["text"] for element in block["elements"])
         return "\n".join(lines)
@@ -183,8 +186,12 @@ async def test_tool_approval_context(
     assert (
         visible.splitlines()[0] == f"Review {mention}agent wants to run update_record"
     )
-    assert "Rule: Sensitive record" in visible
-    assert "Explanation: Changes require a reviewer." in visible
+    if (provider, delivery) == ("slack", "bot"):
+        assert "Rule\nSensitive record" in visible
+        assert "Why\nChanges require a reviewer." in visible
+    else:
+        assert "Rule: Sensitive record" in visible
+        assert "Explanation: Changes require a reviewer." in visible
     assert "record:" in visible and "sample-" in visible and "…" in visible
     assert "REDACTED" in visible
     wire = json.dumps(message, ensure_ascii=False)
@@ -328,11 +335,9 @@ def test_slack_bounds_and_literal_fields() -> None:
     assert len(blocks[0]["text"]["text"].encode("utf-16-le")) <= 300
     assert len(blocks) <= 50
     fields = [b["fields"] for b in blocks if "fields" in b]
-    assert len(fields[0]) == 10
-    assert fields[0][:2] == [
-        {"type": "plain_text", "text": "id"},
-        {"type": "plain_text", "text": "<!channel>"},
-    ]
+    assert fields == [[{"type": "plain_text", "text": "id: <!channel>"}]]
+    assert sum("2,000 characters" in str(block) for block in blocks) == 7
+    assert blocks[-1]["elements"][0]["action_id"] == "review"
     assert all(len(group) <= 10 for group in fields)
     assert all(
         len(f["text"].encode("utf-16-le")) <= 4000 for group in fields for f in group
@@ -342,7 +347,7 @@ def test_slack_bounds_and_literal_fields() -> None:
         for b in blocks
         if "text" in b
     )
-    assert "More arguments" in str(blocks)
+    assert "53 more arguments" in str(blocks)
     assert "<!date^" in str(blocks)
     deadline = next(b for b in blocks if "<!date^" in str(b))
     assert deadline["elements"][0] == {
@@ -414,3 +419,101 @@ def test_private_approval_recipient_and_expiry_notice(provider: str) -> None:
     assert notice in text
     if provider == "teams":
         assert presentation["card"]["content"]["body"][-1]["text"] == notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+async def test_intent_before_arguments(
+    provider: str, delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show the agent's statement separately from the generated summary."""
+    payload = await render(
+        provider,
+        delivery,
+        {
+            "tool_name": "query",
+            "summary": "Allow query?",
+            "agent_reasoning": "Check remaining capacity",
+            "tool_args": {"region": "west"},
+        },
+        monkeypatch,
+    )
+    text = body(provider, delivery, payload)
+    if (provider, delivery) == ("slack", "bot"):
+        assert text.index("west") < text.index("Check remaining capacity")
+    else:
+        assert text.index("Check remaining capacity") < text.index("west")
+
+
+def test_sql_statements_before_query() -> None:
+    from preloop.services.chat_approval_context import approval_context
+
+    ctx = {
+        "sql_inspection": {
+            "complete": True,
+            "statements": [{"kind": "UPDATE", "relations": ["sales.orders"]}],
+        }
+    }
+    args = {"query": "UPDATE sales.orders SET x=1"}
+    _, rows = approval_context(
+        tool_name="execute_sql", tool_args=args, rule_context=ctx
+    )
+    assert rows[-2:] == [
+        ("Statements", "UPDATE sales.orders"),
+        ("query", args["query"]),
+    ]
+    for key in ["reference_only", "tool_args_redacted"]:
+        _, rows = approval_context(
+            tool_name="execute_sql", tool_args=args, rule_context={**ctx, key: True}
+        )
+        assert "Statements" not in dict(rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+@pytest.mark.parametrize("tool", ["update_record", "ask_user"])
+async def test_shared_or_restricted_chat_hides_signed_in_member(
+    provider: str, delivery: str, tool: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Filter the composite before formatting headlines, facts and fallback text."""
+    for member in ("Member A", "Member B"):
+        caller = f"Example client, signed in as {member}"
+        message = await render(
+            provider,
+            delivery,
+            {
+                "managed_agent_name": caller,
+                **(
+                    {
+                        "agent": {"name": "Example client"},
+                        "is_question": tool == "ask_user",
+                    }
+                    if delivery == "bot" and provider != "slack"
+                    else {}
+                ),
+                "tool_name": tool,
+                "tool_args": {"question": "Continue?"} if tool == "ask_user" else {},
+            },
+            monkeypatch,
+        )
+        assert "Example client" in body(provider, delivery, message)
+        assert member not in str(message)
+
+
+def test_private_review_keeps_the_signed_in_member_once() -> None:
+    """Keep the caller on the private Slack message and its review modal."""
+    from preloop.services.slack_approvals import review_modal
+
+    label = "Example client, signed in as Member A"
+    request = models.ApprovalRequest(
+        id=REQUEST_ID,
+        status="pending",
+        managed_agent_name=label,
+        tool_name="update_record",
+        tool_args={},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, REQUEST_ID, [], requester="Member A")
+    modal = review_modal(request, "receipt", None, "Member A")
+    assert f"Asked by {label}" in message["text"]
+    assert f"Asked by {label}" in str(modal["blocks"])

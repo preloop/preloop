@@ -440,7 +440,7 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 
 	// The host renders this while the command is still running. Its hook
 	// configuration is static, so link to the signed-in pending list.
-	waitMessage := "Waiting for approval in Preloop: " + approvalHookBaseURL(baseURL) + "/console/approvals"
+	waitMessage := approvalHookWaitMessage(baseURL)
 
 	switch source {
 	case permissionSourceDevinCLI:
@@ -467,6 +467,10 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 		// statusMessage replaces Claude Code's "running PreToolUse hook"
 		// spinner text while an approval is held.
 		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command, hostTimeoutSeconds, waitMessage); err != nil {
+			return err
+		}
+		// Claude Code's own prompts, which a PreToolUse allow does not answer.
+		if err := syncClaudePromptHook(agent, configPath, waitMessage); err != nil {
 			return err
 		}
 		// Typed slash commands never reach PreToolUse; UserPromptExpansion
@@ -748,7 +752,7 @@ func removeApprovalHooks(agent AgentConfig, out io.Writer) error {
 			return err
 		}
 		// settings.json holds unrelated user settings, so never delete the file.
-		for _, event := range []string{"PreToolUse", claudePromptExpansionEvent} {
+		for _, event := range []string{"PreToolUse", claudePromptHookEvent, claudePromptExpansionEvent} {
 			if err := removeNestedCommandHook(configPath, event, false); err != nil {
 				return err
 			}
@@ -1059,7 +1063,7 @@ func setPermissionHookCredentialStoreTranscript(agent AgentConfig, storeTranscri
 	if err != nil {
 		return fmt.Errorf("failed to encode permission hook credential: %w", err)
 	}
-	if err := os.WriteFile(path, encoded, 0600); err != nil {
+	if err := writePrivateHookFile(path, encoded); err != nil {
 		return fmt.Errorf("failed to write permission hook credential: %w", err)
 	}
 	return nil
@@ -1070,6 +1074,10 @@ func approvalHookBaseURL(baseURL string) string {
 		return trimmed
 	}
 	return config.DefaultAPIURL
+}
+
+func approvalHookWaitMessage(baseURL string) string {
+	return "Waiting for approval in Preloop: " + approvalHookBaseURL(baseURL) + "/console/approvals"
 }
 
 func writePermissionHookCredential(
@@ -1107,19 +1115,23 @@ func writePermissionHookCredential(
 		WorkspaceRoot:     workspaceRoot,
 		SafeReadAutoAllow: &safeReadAutoAllow,
 	}
-	// A credential refresh must preserve this profile's connection budget.
+	// A credential refresh must preserve this profile's connection budget and
+	// the operator's choice about Claude Code's own prompts.
+	var existing permissionHookCredential
 	if data, readErr := os.ReadFile(path); readErr == nil {
-		var existing permissionHookCredential
-		if json.Unmarshal(data, &existing) == nil && existing.Source == source &&
-			existing.TLSHandshakeTimeoutSeconds != nil && validTLSSeconds(*existing.TLSHandshakeTimeoutSeconds) {
+		if json.Unmarshal(data, &existing) != nil || existing.Source != source {
+			existing = permissionHookCredential{}
+		}
+		if existing.TLSHandshakeTimeoutSeconds != nil && validTLSSeconds(*existing.TLSHandshakeTimeoutSeconds) {
 			cred.TLSHandshakeTimeoutSeconds = existing.TLSHandshakeTimeoutSeconds
 		}
 	}
+	cred.NoClaudePrompts = source == permissionSourceClaudeCode && claudePromptsDisabled(existing.NoClaudePrompts)
 	data, err := json.MarshalIndent(cred, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to encode permission hook credential: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := writePrivateHookFile(path, data); err != nil {
 		return fmt.Errorf("failed to write permission hook credential: %w", err)
 	}
 	return nil

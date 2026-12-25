@@ -207,16 +207,17 @@ async function register(page: Page): Promise<User> {
     .click();
   expect((await response).status()).toBe(201);
   await followMail(page, user, 'verify-email');
-  await page
-    .getByRole('link', { name: 'Go to the console', exact: true })
-    .click();
+  // Verifying the address signs the person in and opens the console itself.
   await page.waitForURL('**/console**');
+  await session(page);
   return user;
 }
 
 /** Use the console's actual sign-out control. */
 async function signOut(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'User Menu', exact: true }).click();
+  await page
+    .getByRole('button', { name: /^(User Menu|Person menu)$/ })
+    .click();
   // auth-change can briefly route to /login before the awaited server logout
   // finishes and assigns /. Wait for that final document navigation.
   await Promise.all([

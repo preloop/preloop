@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { auditHref } from '../utils/audit-link';
 import { REST_API_PREFIX } from '../api-path';
 import { formatUsd } from '../utils/money';
@@ -231,9 +232,6 @@ export const AUDIT_NEWS_ACTIONS = [
 ] as const;
 /** What an `onlyTools` feed reads: the rows Fleet activity counts. */
 export const FLEET_FEED_ACTIONS = ['tool_call'] as const;
-/** How long the feed waits for a host that says it is fetching the users. */
-const HOST_USERS_WAIT_MS = 1500;
-
 /** Tool call outcomes that mean the call ran and did not succeed. */
 const TOOL_FAILED_OUTCOMES = new Set([
   'failed',
@@ -383,12 +381,12 @@ const CONFIG_LABELS: Record<string, string> = {
   mcp_server: 'MCP server',
   tool_configuration: 'Tool',
   tool_rule: 'Tool rule',
-  approval_workflow: 'Approval workflow',
+  approval_workflow: 'Approval route',
   tracker: 'Tracker',
   flow: 'Flow',
   api_key: 'API key',
   budget_policy: 'Budget',
-  policy: 'Policy',
+  policy: 'Policy file',
 };
 
 function toneFromOutcome(outcome: string | undefined): FeedTone {
@@ -1443,12 +1441,9 @@ export class ActivityFeed extends LitElement {
    */
   @property({ type: Array }) users: FeedContext['users'] | null = null;
   /**
-   * True when the host fetches the people list itself and will set `users`.
-   *
-   * The feed then waits briefly for that list instead of asking for the same
-   * one. It still falls back to its own lookup if the host comes back with
-   * nothing (an operator without `view_users`, an older server), so the
-   * standalone behaviour is never lost.
+   * The host owns the lookup, including its permission check. A missing list
+   * is pending and an empty array is a complete answer. The timeline has
+   * its own first-paint deadline and can display rows while names load.
    */
   @property({ type: Boolean }) usersFromHost = false;
   @property({ attribute: false }) auditWindow?: {
@@ -1494,8 +1489,8 @@ export class ActivityFeed extends LitElement {
   private seen = new Set<string>();
   /** Resolved (never rejected) once the user lookup has had its turn. */
   private usersReady: Promise<void> = Promise.resolve();
-  /** Called when the host sets a non-empty `users`, so the wait can end. */
-  private hostUsersArrived: (() => void) | null = null;
+  /** Release the lookup when the host responds or the feed disconnects. */
+  private finishHostLookup: (() => void) | null = null;
   private scrollAnchor: { top: number; height: number } | null = null;
 
   static styles = [
@@ -1934,6 +1929,8 @@ export class ActivityFeed extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.finishHostLookup?.();
+    this.finishHostLookup = null;
     this.sizeObserver?.disconnect();
     this.sizeObserver = null;
     if (this.measureFrame !== null) {
@@ -1973,17 +1970,15 @@ export class ActivityFeed extends LitElement {
    * does not. Never rejects: a name is a nicety, not a row.
    */
   private async resolveUsers(): Promise<void> {
-    if (this.users?.length) return;
     if (this.usersFromHost) {
-      await Promise.race([
-        new Promise<void>((resolve) => {
-          this.hostUsersArrived = resolve;
-        }),
-        new Promise((resolve) => setTimeout(resolve, HOST_USERS_WAIT_MS)),
-      ]);
-      if (this.users?.length) return;
+      if (this.users == null) {
+        await new Promise<void>((resolve) => {
+          this.finishHostLookup = resolve;
+        });
+      }
+      return;
     }
-    await this.loadUsers();
+    if (!this.users?.length) await this.loadUsers();
   }
 
   private async loadUsers(): Promise<void> {
@@ -2150,10 +2145,9 @@ export class ActivityFeed extends LitElement {
    * exactly the height that was added.
    */
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('users') && this.users?.length && this.hostUsersArrived) {
-      const arrived = this.hostUsersArrived;
-      this.hostUsersArrived = null;
-      arrived();
+    if (this.finishHostLookup && this.users != null) {
+      this.finishHostLookup();
+      this.finishHostLookup = null;
     }
     if (!changed.has('events')) return;
     const list = this.renderRoot?.querySelector<HTMLElement>('.rows');
@@ -2495,7 +2489,7 @@ export class ActivityFeed extends LitElement {
             >${formatRelativeTime(event.at)}</span
           >
         </div>
-        ${open ? this.renderRowBody(row, bodyId) : nothing}
+        ${disclose(open, () => this.renderRowBody(row, bodyId))}
       </div>
     `;
   }

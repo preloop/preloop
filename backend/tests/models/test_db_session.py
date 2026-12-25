@@ -10,9 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import preloop.models.db.session as session_module
+from preloop.models.db.request_pool import RequestQueuePool
 
 
 EXPECTED_POOL_KWARGS = {
+    "poolclass": RequestQueuePool,  # Never waits on the serving loop.
     "pool_size": 8,  # Two of the ten steady connections serve permission checks.
     "max_overflow": 20,
     "pool_pre_ping": True,
@@ -67,6 +69,38 @@ def mock_engine_dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
+def test_jit_disabled_on_reserved_sync_connections(
+    mock_engine_dependencies: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the deadline of each pool when disabling query compilation."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/test")
+    monkeypatch.setattr(session_module, "_permission_sync_factory", None)
+    monkeypatch.setattr(session_module, "_auth_session_factory", None)
+    monkeypatch.setattr(session_module, "_health_engine", None)
+    session_module._get_permission_sync_factory()
+    session_module.get_auth_session_factory()
+    session_module.get_health_engine()
+    calls = mock_engine_dependencies["create_engine"].call_args_list
+    assert [call.kwargs["connect_args"] for call in calls] == [
+        {"connect_timeout": 3, "options": f"-c statement_timeout={ms} -c jit=off"}
+        for ms in (5000, 5000, 3000)
+    ]
+
+
+def test_jit_disabled_on_async_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use asyncpg startup settings for both request and permission connections."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/test")
+    monkeypatch.setattr(session_module, "_permission_async_factory", None)
+    create = MagicMock()
+    monkeypatch.setattr(session_module, "create_async_engine", create)
+    session_module._create_async_engine(None, pooled=True)
+    session_module._get_permission_async_factory()
+    assert [call.kwargs["connect_args"] for call in create.call_args_list] == [
+        {"timeout": 10, "command_timeout": 30, "server_settings": {"jit": "off"}},
+        {"timeout": 3, "command_timeout": 5, "server_settings": {"jit": "off"}},
+    ]
+
+
 # Test cases now implicitly use the mocked dependencies via autouse fixture
 def test_get_engine_custom_url(mock_engine_dependencies):
     """Test get_engine with a custom URL."""
@@ -79,7 +113,7 @@ def test_get_engine_custom_url(mock_engine_dependencies):
         **EXPECTED_POOL_KWARGS,
         connect_args={
             "connect_timeout": 10,
-            "options": "-c statement_timeout=30000",
+            "options": "-c statement_timeout=30000 -c jit=off",
         },
         echo=False,
     )
@@ -113,7 +147,7 @@ def test_get_engine_from_env(mock_engine_dependencies):
             **EXPECTED_POOL_KWARGS,
             connect_args={
                 "connect_timeout": 10,
-                "options": "-c statement_timeout=30000",
+                "options": "-c statement_timeout=30000 -c jit=off",
             },
             echo=False,
         )
@@ -147,7 +181,7 @@ def test_get_engine_default(mock_engine_dependencies):
             **EXPECTED_POOL_KWARGS,
             connect_args={
                 "connect_timeout": 10,
-                "options": "-c statement_timeout=30000",
+                "options": "-c statement_timeout=30000 -c jit=off",
             },
             echo=False,
         )
@@ -204,6 +238,7 @@ def test_get_engine_uses_database_pool_env(mock_engine_dependencies):
 
     mock_engine_dependencies["create_engine"].assert_called_once_with(
         env_url,
+        poolclass=RequestQueuePool,
         pool_size=1,
         max_overflow=4,
         pool_pre_ping=True,
@@ -212,7 +247,7 @@ def test_get_engine_uses_database_pool_env(mock_engine_dependencies):
         pool_use_lifo=True,
         connect_args={
             "connect_timeout": 10,
-            "options": "-c statement_timeout=30000",
+            "options": "-c statement_timeout=30000 -c jit=off",
         },
         echo=False,
     )

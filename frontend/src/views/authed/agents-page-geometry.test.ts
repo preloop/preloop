@@ -4,7 +4,7 @@ import sinon from 'sinon';
 import '../../components/view-header.ts';
 import './agents-view.ts';
 import './flows-view.ts';
-import { invalidateApiCaches } from '../../api';
+import { invalidateApiCaches, type DiscoveryCandidatePage } from '../../api';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 
 /**
@@ -50,9 +50,16 @@ describe('Agents page geometry', () => {
     localStorage.setItem('refreshToken', 'test-refresh-token');
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      const path = new URL(url, window.location.origin).pathname;
       let body: unknown = [];
-      if (url.startsWith('/api/v1/agents')) {
+      if (path === '/api/v1/agents') {
         body = { items: [AGENT], total: 1, limit: 50, offset: 0 };
+      } else if (path === '/api/v1/agents/discovery-candidates') {
+        body = {
+          items: [],
+          total: 0,
+          truncated: false,
+        } satisfies DiscoveryCandidatePage;
       } else if (url.includes('/api/v1/flows/presets')) {
         body = [];
       } else if (url.includes('/api/v1/flows/executions')) {

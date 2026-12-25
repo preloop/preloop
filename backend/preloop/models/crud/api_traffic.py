@@ -38,8 +38,22 @@ class CRUDApiTraffic:
         Returns:
             Number of rows submitted.
         """
-        for start in range(0, len(rows), _INSERT_CHUNK):
-            chunk = list(rows[start : start + _INSERT_CHUNK])
+        # Concurrent ON CONFLICT writers hold row locks until commit. Acquire
+        # them in the same unique-key order across replicas, before chunking,
+        # even when requests reached the replicas in opposite orders.
+        ordered = sorted(
+            rows,
+            key=lambda row: (
+                str(row.get("account_id") or ""),
+                row["bucket_start"],
+                row["principal_kind"],
+                row["method"],
+                row["route_template"],
+                row["status_class"],
+            ),
+        )
+        for start in range(0, len(ordered), _INSERT_CHUNK):
+            chunk = ordered[start : start + _INSERT_CHUNK]
             stmt = insert(ApiTrafficRollup).values(chunk)
             stmt = stmt.on_conflict_do_update(
                 constraint="uq_api_traffic_rollup_key",

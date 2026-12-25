@@ -7,7 +7,7 @@ import {
   parseBootstrapFragment,
   parsePlanChoice,
   isFreePlanId,
-  validateRegisterFields,
+  registerFieldErrors,
 } from './register-view';
 import { invalidateApiCaches } from '../../api';
 import { Router } from '../../router';
@@ -65,6 +65,62 @@ describe('RegisterView', () => {
     expect(registerButton).to.exist;
   });
 
+  it('solves a local challenge only when required and resets after a rejected signup', async () => {
+    expect(element.shadowRoot!.querySelector('altcha-widget')).to.be.null;
+    // Small deterministic ALTCHA v2 challenge from the Python SDK.
+    const challenge = {
+      parameters: {
+        algorithm: 'PBKDF2/SHA-256',
+        cost: 20,
+        keyLength: 32,
+        keyPrefix: 'e4f4174b1a8013f1dde3fc596a987c64',
+        nonce: '076101cea59b9a626776c2e40efbcd25',
+        salt: '2209a9aa6bc79871f88c650ea5753aaa',
+        keySignature:
+          'ee4359d4055ab3640d88e994a3bf34d16892a1d54e74c406456aca1e615e35f7',
+      },
+      signature:
+        '39b7fa0bb61b8221842ff39a020f03095d6830a22939f8fb4472050cabb79eb3',
+    };
+    let submitted: string | undefined;
+    fetchStub.callsFake(async (input: string, init?: RequestInit) => {
+      if (String(input).endsWith('/auth/register/challenge')) {
+        return Response.json(challenge);
+      }
+      if (String(input).endsWith('/auth/register')) {
+        submitted = JSON.parse(String(init?.body)).altcha;
+        return Response.json(
+          { detail: 'Username already registered' },
+          { status: 400 }
+        );
+      }
+      return Response.json({ features: { registration_altcha: true } });
+    });
+    invalidateApiCaches();
+    const el = await fixture<RegisterView>(
+      html`<register-view></register-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () => root.querySelector('altcha-widget')?.getState?.() === 'unverified'
+    );
+    const widget = root.querySelector('altcha-widget')!;
+    await widget.verify();
+    expect(widget.getState()).to.equal('verified');
+    root.querySelector<any>('#username').value = 'jane123';
+    root.querySelector<any>('#email').value = 'jane@example.com';
+    root.querySelector<any>('#password').value = 'password123';
+    root
+      .querySelector('form')!
+      .dispatchEvent(
+        new SubmitEvent('submit', { bubbles: true, cancelable: true })
+      );
+    await waitUntil(() => !!submitted && widget.getState() === 'unverified');
+    const proof = JSON.parse(atob(submitted!));
+    expect(proof.challenge).to.deep.equal(challenge);
+    expect(proof.solution.counter).to.equal(2);
+  });
+
   it('explains the username rule and refuses a hyphen before contacting the server', async () => {
     const username = element.shadowRoot!.querySelector<any>('#username');
     expect(username.helpText).to.contain('3–50 letters or numbers');
@@ -80,9 +136,9 @@ describe('RegisterView', () => {
       );
     await element.updateComplete;
     expect(fetchStub).not.to.have.been.called;
-    expect(
-      element.shadowRoot!.querySelector('.error-message')!.textContent
-    ).to.contain('letters or numbers');
+    expect(username.querySelector('.field-error')!.textContent).to.contain(
+      'letters or numbers'
+    );
     username.value = 'Jane123';
     username.dispatchEvent(new Event('sl-input'));
     expect(username.validationMessage).to.equal('');
@@ -98,13 +154,13 @@ describe('RegisterView', () => {
       '𐐀'.repeat(50),
     ]) {
       expect(
-        validateRegisterFields({
+        registerFieldErrors({
           username,
           email: 'jane@example.com',
           password: 'password123',
         }),
         username
-      ).to.deep.equal([]);
+      ).to.deep.equal({});
     }
     for (const username of [
       'ab',
@@ -117,13 +173,13 @@ describe('RegisterView', () => {
       'abc\n',
     ]) {
       expect(
-        validateRegisterFields({
+        registerFieldErrors({
           username,
           email: 'jane@example.com',
           password: 'password123',
         }),
         username
-      ).to.have.length(1);
+      ).to.have.keys('username');
     }
     expect(
       humanizeRegisterError('Value error, Username must be alphanumeric')
@@ -326,18 +382,70 @@ describe('RegisterView', () => {
     fillAndSubmit({ username: '  ', email: 'not-an-email', password: 'short' });
     await element.updateComplete;
     expect(fetchStub).to.not.have.been.called;
-    const text =
-      element.shadowRoot?.querySelector('.error-message')?.textContent;
-    expect(text).to.contain('Choose a username.');
-    expect(text).to.contain('Enter a valid email address.');
-    expect(text).to.contain('Passwords need at least 8 characters.');
+    const under = (id: string) =>
+      element.shadowRoot
+        ?.querySelector(`#${id} .field-error`)
+        ?.textContent?.trim();
+    expect(under('username')).to.equal('Choose a username.');
+    expect(under('email')).to.equal('Enter a valid email address.');
+    expect(under('password')).to.equal('Passwords need at least 8 characters.');
+  });
+
+  it('checks the fields before the verification, so its message cannot cover them', async () => {
+    const root = element.shadowRoot!;
+    // Stands in for the verification checkbox: required and not ticked.
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.required = true;
+    root.querySelector('form')!.append(box);
+    root.querySelector<any>('#username').value = 'jane-doe';
+    root.querySelector<any>('sl-button[type="submit"]').click();
+    await waitUntil(
+      () => root.querySelector('#username .field-error'),
+      'the username message did not appear'
+    );
+    expect(root.querySelector('#email .field-error')).to.exist;
+    expect(fetchStub).to.not.have.been.called;
+    const username = root.querySelector<any>('#username');
+    username.dispatchEvent(new Event('sl-input'));
+    await element.updateComplete;
+    expect(username.querySelector('.field-error')).to.not.exist;
+  });
+
+  it('does not try to sign in when the server says the address must be verified first', async () => {
+    // The refused attempt used to be the first entry in a new account's
+    // sign-in record: a failed sign-in nobody made.
+    fetchStub.callsFake(
+      async () =>
+        new Response(
+          JSON.stringify({
+            email: 'new@example.com',
+            email_verification_required: true,
+          }),
+          { status: 200 }
+        )
+    );
+    fillAndSubmit({
+      username: 'newuser',
+      email: 'new@example.com',
+      password: 'password123',
+    });
+    await waitUntil(() =>
+      element.shadowRoot?.querySelector('#verify-email-pending')
+    );
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((c: any) => String(c.args[0]).includes('/auth/token'))
+    ).to.have.length(0);
   });
 
   it('does not say "deliverable" for an empty email', async () => {
     fillAndSubmit({ username: 'u', email: '', password: 'password123' });
     await element.updateComplete;
-    const text =
-      element.shadowRoot?.querySelector('.error-message')?.textContent;
+    const text = element.shadowRoot?.querySelector(
+      '#email .field-error'
+    )?.textContent;
     expect(text).to.contain('Enter your email address.');
     expect(text).to.not.contain('deliverable');
   });

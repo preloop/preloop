@@ -528,7 +528,15 @@ def test_serving_provider_and_generation_are_persisted_and_exported(
         "total_tokens",
         "estimated_cost",
         "upstream_parameters",
+        "gateway_request_id",
+        "transport_attempts",
+        "private_review",
+        "credential_reference",
     }
+    assert rows[0]["private_review"] is None
+    assert rows[0]["credential_reference"] == credential_reference(
+        configured.credentials_secret_id
+    )
 
 
 @pytest.mark.parametrize(

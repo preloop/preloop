@@ -468,9 +468,18 @@ def get(db: Session, *, caller: Caller, arguments: Mapping[str, Any]) -> ReadOut
     if artifact is None:
         return refuse(ERROR_NOT_FOUND)
     if not _owned(db, caller, artifact):
-        if not _granted(db, caller):
+        execution_id = _as_uuid(caller.flow_execution_id)
+        if execution_id and crud_artifact.shared_by_parent(
+            db,
+            account_id=caller.account_id,
+            execution_id=execution_id,
+            artifact=artifact,
+        ):
+            scope = "delegated"
+        elif _granted(db, caller):
+            scope = ARTIFACT_READ_SCOPE_ACCOUNT
+        else:
             return refuse(ERROR_NOT_FOUND)
-        scope = ARTIFACT_READ_SCOPE_ACCOUNT
     if artifact.availability != "available":
         return refuse(ERROR_UNAVAILABLE)
     try:

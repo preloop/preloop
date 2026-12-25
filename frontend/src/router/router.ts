@@ -31,6 +31,8 @@ export interface RouterLocation {
   route: Route;
   /** Every route from the root of the match down to `route`. */
   routes: Route[];
+  /** Document timeline time of the outlet's entrance, if already started. */
+  transitionStart?: number;
 }
 
 /** Result markers an action or guard can return. */
@@ -61,6 +63,10 @@ export interface Route {
   path: string;
   /** Custom element name to render when this route matches. */
   component?: string;
+  /** Keep a stateful host when its sibling aliases select different panels. */
+  reuseAcrossAliases?: boolean;
+  /** Disambiguate pages sharing a pathname before loading either module. */
+  matchesSearch?: (params: URLSearchParams) => boolean;
   /** Navigate here instead of rendering. Replaces the current history entry. */
   redirect?: string;
   children?: readonly Route[];
@@ -76,6 +82,8 @@ export interface Route {
 /** Element hooks a routed view may implement. */
 interface RoutedElement extends HTMLElement {
   location?: RouterLocation;
+  /** A parent may need to show its own error without connecting a hidden child. */
+  canRenderChildren?: () => boolean;
   onBeforeEnter?: (
     location: RouterLocation,
     commands: RouterCommands,
@@ -108,6 +116,15 @@ export interface LoadingSlot {
    * paint; without this, `replaceChildren` would clobber the current view.
    */
   isCurrent?: () => boolean;
+  /** The path being loaded, so a renderer can draw that page's skeleton. */
+  pathname?: string;
+  /** Destination parameters before the router commits history. */
+  search?: string;
+  hash?: string;
+  /** A previous load of this route has already succeeded. */
+  moduleReady?: boolean;
+  /** Let the arriving page continue this navigation's pending transition. */
+  onTransitionStart?: (time: number) => void;
 }
 
 /** How the router should render a pending or failed `Route.load()`. */
@@ -191,7 +208,7 @@ export function baseHrefPrefix(): string {
 }
 
 /** Compile `/console/agents/:agentId` (or `(.*)`) into a matcher. */
-function compilePath(path: string): { pattern: RegExp; keys: string[] } {
+export function compilePath(path: string): { pattern: RegExp; keys: string[] } {
   const keys: string[] = [];
   if (path.includes('(.*)')) {
     // The wildcard is relative to where it sits: `/(.*)` matches anything,
@@ -324,7 +341,7 @@ export class Router {
   #restoringHistoryUrl: string | null = null;
   #listening = false;
   #loading: LoadingRenderer | null = null;
-  #loaded = new WeakMap<Route, Promise<unknown>>();
+  #loaded = new WeakMap<Route, { pending: Promise<unknown>; ready: boolean }>();
   /** Teardown for the in-flight pending renderer, if one is armed. */
   #pendingStop: (() => void) | null = null;
 
@@ -410,10 +427,12 @@ export class Router {
    * route (a path that rendered not-found before its route existed).
    */
   async refreshRoutes(options: { render?: boolean } = {}): Promise<void> {
-    const before = this.match(window.location.pathname)?.chain ?? [];
+    const before =
+      this.match(window.location.pathname, window.location.search)?.chain ?? [];
     this.#flat = flattenRoutes(this.#routes);
     if (!options.render || !this.#outlet) return;
-    const after = this.match(window.location.pathname)?.chain ?? [];
+    const after =
+      this.match(window.location.pathname, window.location.search)?.chain ?? [];
     if (before[before.length - 1] === after[after.length - 1]) return;
     const { pathname, search, hash } = window.location;
     await this.render({ pathname, search, hash }, { history: 'replace' });
@@ -429,12 +448,17 @@ export class Router {
 
   /** Match a pathname without rendering. Exposed for tests. */
   match(
-    pathname: string
+    pathname: string,
+    search = ''
   ): { chain: Route[]; params: Record<string, string> } | null {
     const normalized = normalizePath(pathname);
     for (const candidate of this.#flat) {
       const found = candidate.pattern.exec(normalized);
       if (!found) continue;
+      const matchesSearch =
+        candidate.chain[candidate.chain.length - 1]?.matchesSearch;
+      if (matchesSearch && !matchesSearch(new URLSearchParams(search)))
+        continue;
       const params: Record<string, string> = {};
       let decoded = true;
       for (let index = 0; index < candidate.keys.length; index++) {
@@ -532,7 +556,7 @@ export class Router {
   }> {
     const outlet = this.#outlet;
     if (!outlet) return { stale: true };
-    const hit = this.match(target.pathname);
+    const hit = this.match(target.pathname, target.search);
     if (!hit) return { stale: true };
 
     const context: RouterLocation = {
@@ -590,7 +614,10 @@ export class Router {
       const reusable =
         !diverged &&
         !element &&
-        this.#chain[level] === route &&
+        (this.#chain[level] === route ||
+          (route.reuseAcrossAliases &&
+            this.#chain[level]?.reuseAcrossAliases &&
+            route.component === this.#chain[level]?.component)) &&
         this.#elements[level]?.parentElement === parent &&
         (!route.component ||
           this.#elements[level]?.localName === route.component);
@@ -608,6 +635,9 @@ export class Router {
           {
             parent: slotParent,
             atOutlet: slotParent === this.#outlet,
+            onTransitionStart: (time) => {
+              context.transitionStart = time;
+            },
           },
           renderId
         );
@@ -642,6 +672,7 @@ export class Router {
       }
       next.push(element);
       parent = element;
+      if (element.canRenderChildren?.() === false) break;
     }
 
     const rendered = deepestElement(next);
@@ -687,25 +718,31 @@ export class Router {
     renderId: number
   ): Promise<'ok' | 'failed'> {
     if (!route.load) return 'ok';
-    const pending = this.#loaded.get(route) ?? route.load();
-    this.#loaded.set(route, pending);
+    const chunk = this.#loaded.get(route) ?? {
+      pending: route.load(),
+      ready: false,
+    };
+    this.#loaded.set(route, chunk);
     const stopPending =
       renderId === this.#renderId
         ? this.#loading?.pending({
             ...slot,
+            ...target,
+            moduleReady: chunk.ready,
             isCurrent: () => renderId === this.#renderId,
           })
         : undefined;
     if (stopPending) this.#pendingStop = stopPending;
     try {
-      await pending;
+      await chunk.pending;
+      chunk.ready = true;
       return 'ok';
     } catch (error) {
       // A failed chunk is usually a stale asset hash against a build that has
       // since been redeployed. Offer the retry in place: a blank outlet reads
       // as a broken app. The rejected promise must not stay cached, or the
       // retry would replay the same failure without asking the network.
-      this.#loaded.delete(route);
+      if (this.#loaded.get(route) === chunk) this.#loaded.delete(route);
       console.error('Failed to load route module', target.pathname, error);
       // Without a renderer there is nothing to show, so the caller gets the
       // error instead of a silently empty outlet. A navigation that has
@@ -713,7 +750,7 @@ export class Router {
       if (renderId !== this.#renderId) return 'failed';
       if (!this.#loading) throw error;
       stopPending?.();
-      this.#loading.failed(slot, error);
+      this.#loading.failed({ ...slot, ...target }, error);
       return 'failed';
     } finally {
       stopPending?.();

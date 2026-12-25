@@ -2,15 +2,78 @@
 
 import re
 from typing import Any, Collection, Dict, List, Optional, Set, Union
-from uuid import UUID
+from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import func, or_
+from sqlalchemy import String, and_, cast, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.future import select
+
 
 from .. import models
 from ..schemas.tool_configuration import ApprovalWorkflowCreate, ApprovalWorkflowUpdate
 from .base import CRUDBase
+
+from preloop.route_fields import LEGACY_DEFAULT
+
+
+MEMBER_RULE = "member_rule"
+MEMBER_LABEL = "The member this rule applies to"
+
+
+def workflow_label(workflow: models.ApprovalWorkflow) -> str:
+    """Return a readable destination in request details and previews."""
+    return (
+        MEMBER_LABEL
+        if getattr(workflow, "workflow_type", None) == MEMBER_RULE
+        else workflow.name
+    )
+
+
+def member_route_id(account_id: UUID, member_id: UUID) -> UUID:
+    """Bind the internal delivery route to exactly one account membership."""
+    return uuid5(account_id, f"member-rule/{member_id}")
+
+
+def member_route(account_id: UUID, member_id: UUID) -> models.ApprovalWorkflow:
+    """Build the same single-recipient destination for preview and delivery."""
+    return models.ApprovalWorkflow(
+        id=member_route_id(account_id, member_id),
+        account_id=account_id,
+        name=MEMBER_LABEL,
+        workflow_type=MEMBER_RULE,
+        approval_type="standard",
+        approval_mode="standard",
+        approver_user_ids=[member_id],
+        approvals_required=1,
+        timeout_seconds=300,
+        timeout_decision="decline",
+        is_default=False,
+    )
+
+
+def stage_member_route(db: Session, account_id: UUID, member_id: UUID) -> None:
+    """Persist only on apply, under the rule writer's existing account lock.
+
+    Approval requests require a workflow foreign key. Keep it stable for past
+    decisions even after the last rule using this destination is removed.
+    """
+    route = member_route(account_id, member_id)
+    existing = db.get(models.ApprovalWorkflow, route.id)
+    if existing is None:
+        # The public label can also be the name of a user-created workflow.
+        # Use a unique storage name without exposing a membership identifier.
+        route.name = f"Member approval {uuid4()}"
+        db.add(route)
+        db.flush()
+    elif (
+        existing.account_id != account_id
+        or existing.workflow_type != MEMBER_RULE
+        or existing.approver_user_ids != [member_id]
+        or existing.approver_team_ids
+        or existing.is_default
+    ):
+        raise ValueError("The member approval destination changed.")
 
 
 class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
@@ -21,25 +84,44 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         super().__init__(model=models.ApprovalWorkflow)
 
     def get(
-        self, db: Session, id: UUID, account_id: str
+        self, db: Session, id: UUID, account_id: str, *, include_member: bool = False
     ) -> Optional[models.ApprovalWorkflow]:
-        """Retrieve an approval workflow by its ID.
+        """Retrieve a reusable workflow, or an existing request’s private route.
 
         Args:
             db: The database session.
             id: The ID of the approval workflow to retrieve.
             account_id: The ID of the account associated with the workflow.
+            include_member: Include internal destinations for delivery and status.
 
         Returns:
             The approval workflow object if found, otherwise None.
         """
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.id == id,
-                self.model.account_id == account_id,
+        query = db.query(self.model).filter(
+            self.model.id == id, self.model.account_id == account_id
+        )
+        if not include_member:
+            query = query.filter(self.model.workflow_type != MEMBER_RULE)
+        return query.first()
+
+    def preview_reference(
+        self, db: Session, account_id: str | UUID, *, name: str | None = None
+    ) -> Optional[models.ApprovalWorkflow]:
+        """Resolve the same default or named route without delivery credentials."""
+        from sqlalchemy.orm import load_only
+
+        flow = self.model
+        return db.scalar(
+            select(flow)
+            .options(load_only(flow.id, flow.name, raiseload=True))
+            .where(
+                flow.account_id == account_id,
+                flow.workflow_type != MEMBER_RULE,
+                flow.is_default
+                if name in (None, LEGACY_DEFAULT)
+                else flow.name == name,
             )
-            .first()
+            .limit(1)
         )
 
     def get_by_name(
@@ -59,7 +141,10 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
-                self.model.name == name,
+                self.model.is_default
+                if name == LEGACY_DEFAULT
+                else self.model.name == name,
+                self.model.workflow_type != MEMBER_RULE,
             )
             .first()
         )
@@ -84,7 +169,10 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         """
         return (
             db.query(self.model)
-            .filter(self.model.account_id == account_id)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.workflow_type != MEMBER_RULE,
+            )
             .offset(skip)
             .limit(limit)
             .all()
@@ -97,9 +185,17 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         ``get_multi_by_account`` caps results at its page size.
         """
         rows = (
-            db.query(self.model.name).filter(self.model.account_id == account_id).all()
+            db.query(self.model.name, self.model.is_default)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.workflow_type != MEMBER_RULE,
+            )
+            .all()
         )
-        return {row[0] for row in rows}
+        names = {name for name, _ in rows if name != LEGACY_DEFAULT}
+        if any(default for _, default in rows):
+            names.add(LEGACY_DEFAULT)
+        return names
 
     def get_default(
         self, db: Session, account_id: str
@@ -170,7 +266,11 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         """
         rows = (
             db.query(models.Account.id)
-            .outerjoin(self.model, self.model.account_id == models.Account.id)
+            .outerjoin(
+                self.model,
+                (self.model.account_id == models.Account.id)
+                & (self.model.workflow_type != MEMBER_RULE),
+            )
             .filter(
                 models.Account.is_active.is_(True),
                 self.model.id.is_(None),
@@ -212,7 +312,11 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                 literal("missing").label("kind"),
                 models.Account.id.label("account_id"),
             )
-            .outerjoin(self.model, self.model.account_id == models.Account.id)
+            .outerjoin(
+                self.model,
+                (self.model.account_id == models.Account.id)
+                & (self.model.workflow_type != MEMBER_RULE),
+            )
             .filter(
                 models.Account.is_active.is_(True),
                 self.model.id.is_(None),
@@ -278,9 +382,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                     str(account.primary_user_id) if account.primary_user_id else None
                 )
             if actor_id is None:
-                raise ValueError(
-                    "A human approval workflow requires an account approver"
-                )
+                raise ValueError("A human approval route requires an account approver")
             resolved["approver_user_ids"] = [str(actor_id)]
         self.validate_configuration_references(db, account_id=account_id, data=resolved)
         return resolved
@@ -324,7 +426,13 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         data: Dict[str, Any],
     ) -> models.ApprovalWorkflow:
         """Stage an imported workflow in the caller's transaction."""
-        workflow = self.get(db, id=workflow_id, account_id=account_id)
+        workflow = self.get(
+            db, id=workflow_id, account_id=account_id, include_member=True
+        )
+        if (workflow and workflow.workflow_type == MEMBER_RULE) or data.get(
+            "workflow_type"
+        ) == MEMBER_RULE:
+            raise ValueError("Member rule destinations cannot be imported.")
         if data.get("is_default"):
             self._unmark_default(db, account_id)
         if workflow is None:
@@ -380,6 +488,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         self, db: Session, *, account_id: str, data: Dict[str, Any]
     ) -> None:
         """Only account members and workflows may receive approval routing."""
+        if data.get("workflow_type") == MEMBER_RULE:
+            raise ValueError("Choose a supported approval route type.")
         destination = (data.get("channel_configs") or {}).get("slack_bot")
         if destination is not None:
             if not isinstance(destination, dict):
@@ -425,7 +535,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                 raise ValueError("Approval recipients must belong to this account")
         escalation = data.get("escalation_workflow_id")
         if escalation and self.get(db, id=escalation, account_id=account_id) is None:
-            raise ValueError("Escalation workflow must belong to this account")
+            raise ValueError("Escalation route must belong to this account")
 
     def create(
         self,
@@ -453,12 +563,20 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         else:
             obj_data = obj_in.copy()
 
+        if obj_data.get("workflow_type") == MEMBER_RULE:
+            raise ValueError("Choose a supported approval route type.")
+
         # Ensure account_id is set
         obj_data["account_id"] = account_id
 
         # Check if this is the first workflow for the account
         existing_count = (
-            db.query(self.model).filter(self.model.account_id == account_id).count()
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.workflow_type != MEMBER_RULE,
+            )
+            .count()
         )
 
         # If no policies exist, make this one default
@@ -502,6 +620,11 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         else:
             update_data = obj_in.copy()
 
+        if (
+            db_obj.workflow_type == MEMBER_RULE
+            or update_data.get("workflow_type") == MEMBER_RULE
+        ):
+            raise ValueError("Member rule destinations cannot be edited.")
         # If setting as default, unmark existing default
         if update_data.get("is_default", False) and not db_obj.is_default:
             self._unmark_default(db, db_obj.account_id)
@@ -556,6 +679,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             .order_by(self.model.created_at.desc())
             .first()
         )
+        if db_workflow and db_workflow.workflow_type == MEMBER_RULE:
+            raise ValueError("Member rule destinations cannot be removed.")
         if db_workflow:
             was_default = db_workflow.is_default
             db.delete(db_workflow)
@@ -565,7 +690,10 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             if was_default:
                 replacement = (
                     db.query(self.model)
-                    .filter(self.model.account_id == account_id)
+                    .filter(
+                        self.model.account_id == account_id,
+                        self.model.workflow_type != MEMBER_RULE,
+                    )
                     .order_by(self.model.created_at.desc())
                     .first()
                 )
@@ -575,6 +703,56 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
             db.commit()
         return db_workflow
+
+
+async def reusable_workflow_async(
+    db: AsyncSession,
+    account_id: UUID | str,
+    *,
+    name: str | None = None,
+    default_only: bool = False,
+    pin: Any = None,
+) -> models.ApprovalWorkflow | None:
+    """Resolve an account pin or fallback without borrowing a private route."""
+    flow = models.ApprovalWorkflow
+    query = select(flow).where(
+        flow.account_id == account_id, flow.workflow_type != MEMBER_RULE
+    )
+    if name is not None:
+        query = query.where(
+            flow.is_default if name == LEGACY_DEFAULT else flow.name == name
+        )
+    if default_only:
+        query = query.where(flow.is_default.is_(True))
+    if pin is not None:
+        query = query.join(models.Account, flow.account_id == models.Account.id).where(
+            cast(flow.id, String) == pin
+        )
+    result = await db.execute(query.limit(1))
+    return result.scalars().first()
+
+
+async def subject_workflow_async(
+    db: AsyncSession, account_id: UUID | str, pin: Any
+) -> tuple[models.Account, models.ApprovalWorkflow | None] | None:
+    """Read the account and its reusable subject workflow in one round trip."""
+    flow = models.ApprovalWorkflow
+    result = await db.execute(
+        select(models.Account, flow)
+        .select_from(models.Account)
+        .outerjoin(
+            flow,
+            and_(
+                flow.account_id == models.Account.id,
+                flow.workflow_type != MEMBER_RULE,
+                cast(flow.id, String) == pin,
+            ),
+        )
+        .where(models.Account.id == account_id)
+        .limit(1)
+    )
+    row = result.first()
+    return (row[0], row[1]) if row else None
 
 
 # Async helper functions

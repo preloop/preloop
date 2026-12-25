@@ -858,7 +858,7 @@ in the profile's `model_map`, and select the alias with `codex_model`,
 models fail closed instead of silently selecting another model.
 
 Onboard the CLI's Preloop governance hooks or plugin before enabling the
-profile. Native permissions and Preloop approval policy both apply; installing
+profile. Native permissions and Preloop approval rule both apply; installing
 a profile does not grant blanket approval.
 
 A command that matches a rule requiring approval does not run and does not
@@ -899,7 +899,7 @@ provider as `provider/model`; DeepSeek rejects managed gateway model settings
 on this path. For Codex, see the official
 [noninteractive protocol](https://developers.openai.com/codex/noninteractive)
 and [native Windows setup](https://developers.openai.com/codex/windows).
-The runner selects `workspace-write` sandboxing and an approval policy of
+The runner selects `workspace-write` sandboxing and an approval setting of
 `never` (escalation is denied). On Windows, complete the native sandbox setup
 under your operator policy; Windows 11 is recommended and recent Windows 10
 is best effort. This mode launches the Windows CLI directly, without WSL.

@@ -1,14 +1,25 @@
+import {
+  approvalRouteLabel,
+  approvalRouteSentence,
+} from '../utils/approval-route-label';
+import { callerIntent } from '../utils/caller-intent';
+import { openRuleEditor } from '../utils/rule-motion';
+import { currentConsoleSession } from '../console-session';
+import { consoleHref } from '../console-route-aliases';
+import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   fetchWithAuth,
-  generatePolicy,
-  generatePolicyFromAudit,
+  extractErrorMessage,
+  type GeneratedPolicy,
   PolicyReferenceError,
   type PolicyReferenceProblem,
   type PolicyExampleCheck,
   type PolicyToolChange,
+  type PolicyToolMatch,
 } from '../api';
 import { showToast } from './confirm-dialog';
 import { Router } from '../router';
@@ -47,6 +58,15 @@ import {
   type WorkflowLike,
 } from '../utils/approval-destinations';
 
+function policyFile(yaml: string): FormData {
+  const body = new FormData();
+  body.append(
+    'file',
+    new File([yaml], 'generated.yaml', { type: 'application/x-yaml' })
+  );
+  return body;
+}
+
 interface DraftTool {
   name: string;
   source?: string;
@@ -59,8 +79,14 @@ interface DraftTool {
 function readDraft(text: string) {
   const document = parseDocument(text);
   if (document.errors.length)
-    throw new Error('Cannot review invalid policy YAML.');
+    throw new Error('Cannot review invalid policy file.');
   const policy = document.toJS();
+  for (const entries of [policy?.tools, policy?.model_io]) {
+    if (!Array.isArray(entries)) continue;
+    for (const rule of entries) {
+      if (rule?.approval_route) rule.approval_workflow = rule.approval_route;
+    }
+  }
   const models: ModelIORule[] = Array.isArray(policy?.model_io)
     ? policy.model_io
     : [];
@@ -130,14 +156,43 @@ function withWorkflowRules(
 
 @customElement('policy-generate-dialog')
 export class PolicyGenerateDialog extends LitElement {
-  @property({ type: Boolean }) open = false;
+  private _open = false;
+  private releaseScope?: () => void;
+  private _identity: string | null = null;
+  @state() private _hiding = false;
+
+  @property({ type: Boolean })
+  get open(): boolean {
+    return this._open;
+  }
+
+  set open(value: boolean) {
+    if (value === this._open) return;
+    this._open = value;
+    this.releaseScope?.();
+    this.releaseScope = value
+      ? currentConsoleSession()?.cache.onDispose(() => this._handleClose())
+      : undefined;
+    this._identity = value ? getConsoleAuthIdentity() : null;
+    if (!value) {
+      this._discard();
+      this._prompt = '';
+      this._startDate = '';
+      this._endDate = '';
+      this._includeContext = true;
+      this._activeTab = 'prompt';
+    }
+  }
+
+  /** A reader can hand off a scoped proposal without exporting account policy. */
+  @property({ type: Boolean }) proposalOnly = false;
   @property({ type: String }) currentYaml = '';
   /** MCP server the request starts from (a server's "Describe a rule"). */
   @property({ type: String }) scopeServer = '';
   /** Tool the request starts from, the name agents see. Needs scopeServer. */
   @property({ type: String }) scopeTool = '';
   @property({ type: Boolean }) freeFormCode = false;
-  /** The account's approval workflows, to say where an approval goes. */
+  /** The account's approval routes, to say where an approval goes. */
   @property({ attribute: false }) workflows: WorkflowLike[] = [];
 
   @state() private _prompt = '';
@@ -152,6 +207,10 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _activeTab = 'prompt';
   @state() private _startDate = '';
   @state() private _endDate = '';
+  @state() private _deviations: string[] = [];
+  private _requestedDraft?: GeneratedPolicy | null;
+  @state() private _keptDraft = false;
+  @state() private _matches: PolicyToolMatch[] = [];
   @state() private _changes: PolicyToolChange[] = [];
   @state() private _modelChanges: ModelIORule[] = [];
   @state() private _confirmEvery = false;
@@ -178,10 +237,74 @@ export class PolicyGenerateDialog extends LitElement {
   /** Seconds since the request was sent, for the progress steps. */
   @state() private _elapsed = 0;
   private _timer: ReturnType<typeof setInterval> | null = null;
-  private _abort: AbortController | null = null;
+  // One controller owns a generation, its evidence and its eventual upload.
+  // Some transports still settle after abort, including response body reads.
+  private _review = new AbortController();
+  private _inputs?: readonly unknown[];
+
+  private _reviewInputs(): readonly unknown[] {
+    return [
+      this._prompt,
+      this._activeTab,
+      this._startDate,
+      this._endDate,
+      this._includeContext,
+      this.currentYaml,
+      this.scopeServer,
+      this.scopeTool,
+      this.freeFormCode,
+      this.workflows,
+    ];
+  }
+
+  private _checkIdentity = (): void => {
+    if (
+      this.open &&
+      (!this._identity || this._identity !== getConsoleAuthIdentity())
+    ) {
+      this._handleClose();
+    }
+  };
+
+  private _isCurrent(review: AbortController): boolean {
+    if (!this.isConnected || !this.open || review !== this._review)
+      return false;
+    this._checkIdentity();
+    // A second event can arrive before Lit updates the footer.
+    this._invalidateEditedReview();
+    return review === this._review && this.open;
+  }
+
+  private _invalidateEditedReview(): void {
+    if (!this._inputs) return;
+    const inputs = this._reviewInputs();
+    if (this._inputs.some((value, i) => value !== inputs[i])) this._discard();
+  }
+
+  protected willUpdate(): void {
+    this._invalidateEditedReview();
+  }
+
+  protected updated(changed: PropertyValues): void {
+    if (!this.open || this._loading || !this.isConnected) return;
+    if (changed.get('_loading') || (changed.has('_error') && this._error)) {
+      // The footer button that started generation is gone. Start the review
+      // at its first warning, including on narrow screens.
+      this._focusReview();
+    }
+  }
+
+  private _focusReview(): void {
+    this.renderRoot
+      .querySelector<HTMLElement>(
+        '[data-testid=generate-error], .warning-list, [data-testid=draft-deviations], .result, sl-alert[variant=primary]'
+      )
+      ?.focus();
+  }
 
   static styles = [
     consoleDialogStyles,
+    toolMatchStyles,
     css`
       :host {
         --dialog-width: 720px;
@@ -209,11 +332,12 @@ export class PolicyGenerateDialog extends LitElement {
 
       .form-row {
         display: flex;
+        flex-wrap: wrap;
         gap: 1rem;
       }
 
       .form-row > * {
-        flex: 1;
+        flex: 1 1 auto;
       }
 
       .options-row {
@@ -364,6 +488,22 @@ export class PolicyGenerateDialog extends LitElement {
         --track-width: 3px;
       }
 
+      /* Shoelace alerts use display: contents, which cannot receive focus. */
+      sl-alert[tabindex] {
+        display: block;
+      }
+
+      .draft-review {
+        overflow-wrap: anywhere;
+      }
+
+      .draft-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-top: 0.75rem;
+      }
+
       .warning-list {
         margin-top: 0.5rem;
       }
@@ -469,17 +609,32 @@ export class PolicyGenerateDialog extends LitElement {
     `,
   ];
 
+  private _editText(
+    field: '_prompt' | '_startDate' | '_endDate',
+    event: Event
+  ): void {
+    const value = (event.target as HTMLInputElement).value;
+    this[field] = value;
+    this._invalidateEditedReview();
+  }
+
+  private get _callerIntent() {
+    return this.scopeTool || this._activeTab === 'prompt'
+      ? callerIntent(this._prompt)
+      : undefined;
+  }
+
   private _renderPrompt() {
     return html`<div class="form-group">
       <sl-textarea
         label="What should happen?"
-        placeholder=${this.scopeTool ? 'e.g. Require approval for every call.' : 'e.g. Require approval for refunds.'}
+        placeholder=${this.proposalOnly ? 'Allow search for my user only' : this.scopeTool ? 'e.g. Require approval for every call.' : 'e.g. Require approval for refunds.'}
         rows="4"
         .value=${this._prompt}
-        @sl-input=${(e: Event) =>
-          (this._prompt = (e.target as HTMLTextAreaElement).value)}
-        ?disabled=${this._loading}
+        @sl-input=${(e: Event) => this._editText('_prompt', e)}
+        ?disabled=${this._loading || this._saving}
       ></sl-textarea>
+      ${this._callerIntent && !this.proposalOnly ? html`<p role="status">Open a scoped rule to confirm the caller, tools and conditions. A general rule would apply to everyone.</p>` : ''}
     </div>`;
   }
 
@@ -487,12 +642,14 @@ export class PolicyGenerateDialog extends LitElement {
     return html`
       <sl-dialog
         label=${this.scopeTool ? 'Write a rule for this tool' : this.scopeServer ? 'Describe a rule' : 'Describe a change'}
-        ?open=${this.open}
+        ?open=${this.open && !this._hiding}
         @sl-request-close=${this._handleClose}
+        @sl-after-show=${this._focusInput}
+        @sl-hide=${this._handleHide}
         @sl-after-hide=${this._handleAfterHide}
       >
         <p class="description ${this.freeFormCode ? 'code-guidance' : ''}">
-          ${this.freeFormCode ? CODE_RULE_GUIDANCE : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
+          ${this.proposalOnly ? 'Describe a tool and who the rule applies to. Include “for my user only” for a personal rule. Confirm the caller and conditions before sending the proposal for review.' : this.freeFormCode ? CODE_RULE_GUIDANCE : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
         </p>
         ${
           this.scopeServer
@@ -505,12 +662,13 @@ export class PolicyGenerateDialog extends LitElement {
             : ''
         }
         ${
-          this.scopeTool
+          this.scopeTool || this.proposalOnly
             ? this._renderPrompt()
             : html`<sl-tab-group @sl-tab-show=${this._handleTabChange}>
                 <sl-tab
                   slot="nav"
                   panel="prompt"
+                  ?disabled=${this._saving}
                   ?active=${this._activeTab === 'prompt'}
                 >
                   From Description
@@ -518,6 +676,7 @@ export class PolicyGenerateDialog extends LitElement {
                 <sl-tab
                   slot="nav"
                   panel="audit"
+                  ?disabled=${this._saving}
                   ?active=${this._activeTab === 'audit'}
                 >
                   From Audit Logs
@@ -528,9 +687,13 @@ export class PolicyGenerateDialog extends LitElement {
                   <div class="options-row">
                     <sl-switch
                       ?checked=${this._includeContext}
-                      @sl-change=${(e: Event) =>
-                        (this._includeContext = (e.target as any).checked)}
-                      ?disabled=${this._loading}
+                      @sl-change=${(e: Event) => {
+                        this._includeContext = (
+                          e.target as HTMLInputElement
+                        ).checked;
+                        this._invalidateEditedReview();
+                      }}
+                      ?disabled=${this._loading || this._saving}
                     >
                       ${
                         this.scopeServer
@@ -544,26 +707,22 @@ export class PolicyGenerateDialog extends LitElement {
                 <sl-tab-panel name="audit">
                   <p class="description">
                     Analyse your historical tool-call patterns and generate a
-                    policy that allows normal usage and flags outliers.
+                    policy file that allows normal usage and flags outliers.
                   </p>
                   <div class="form-row">
                     <sl-input
                       label="Start date (optional)"
                       type="date"
                       .value=${this._startDate}
-                      @sl-input=${(e: Event) =>
-                        (this._startDate = (
-                          e.target as HTMLInputElement
-                        ).value)}
-                      ?disabled=${this._loading}
+                      @sl-input=${(e: Event) => this._editText('_startDate', e)}
+                      ?disabled=${this._loading || this._saving}
                     ></sl-input>
                     <sl-input
                       label="End date (optional)"
                       type="date"
                       .value=${this._endDate}
-                      @sl-input=${(e: Event) =>
-                        (this._endDate = (e.target as HTMLInputElement).value)}
-                      ?disabled=${this._loading}
+                      @sl-input=${(e: Event) => this._editText('_endDate', e)}
+                      ?disabled=${this._loading || this._saving}
                     ></sl-input>
                   </div>
                 </sl-tab-panel>
@@ -573,7 +732,12 @@ export class PolicyGenerateDialog extends LitElement {
         ${
           this._error
             ? html`
-                <sl-alert variant="danger" open data-testid="generate-error">
+                <sl-alert
+                  variant="danger"
+                  open
+                  tabindex="-1"
+                  data-testid="generate-error"
+                >
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                   ${this._error}
                   ${
@@ -599,7 +763,9 @@ export class PolicyGenerateDialog extends LitElement {
                     this._isMissingModelError
                       ? html`
                           <div>
-                            <a class="models-link" href="/console/ai-models"
+                            <a
+                              class="models-link"
+                              href=${consoleHref('/console/ai-models')}
                               >Open Models settings</a
                             >
                           </div>
@@ -613,7 +779,7 @@ export class PolicyGenerateDialog extends LitElement {
         ${
           this._warnings.length > 0
             ? html`
-                <div class="warning-list">
+                <div class="warning-list" tabindex="-1">
                   ${this._warnings.map(
                     (w) => html`
                       <sl-alert variant="warning" open>
@@ -629,23 +795,32 @@ export class PolicyGenerateDialog extends LitElement {
               `
             : ''
         }
+        ${this._renderDeviations()}
         ${
           this._unchanged
             ? html`
-                <sl-alert variant="primary" open>
-                  The generated policy matches the current export. Nothing to
-                  save.
+                <sl-alert variant="primary" open tabindex="-1">
+                  The generated policy file matches the current export. Nothing
+                  to save.
                 </sl-alert>
+                ${toolMatchPreview(this._matches)}
               `
             : ''
         }
         ${
           this._already
             ? html`
-                <section class="result" data-testid="generate-already">
-                  <h4>This is already the case</h4>
+                <section
+                  class="result"
+                  tabindex="-1"
+                  data-testid="generate-already"
+                >
+                  <h4>
+                    ${this._deviations.length ? 'Current rules' : 'This is already the case'}
+                  </h4>
+                  ${toolMatchPreview(this._matches)}
                   <ul class="plain">
-                    ${this._already.map((s) => html`<li>${s}</li>`)}
+                    ${this._already.map((s) => html`<li>${approvalRouteSentence(s)}</li>`)}
                   </ul>
                   <p class="unchanged">Nothing to save.</p>
                 </section>
@@ -655,9 +830,13 @@ export class PolicyGenerateDialog extends LitElement {
         ${
           this._generatedYaml && !this._unchanged
             ? html`
-                <section class="result" data-testid="generate-result">
+                <section
+                  class="result"
+                  tabindex="-1"
+                  data-testid="generate-result"
+                >
                   <h4>What this will do</h4>
-                  ${this._renderPlainWords()}
+                  ${toolMatchPreview(this._matches)} ${this._renderPlainWords()}
                   ${this._changes.flatMap((change) =>
                     change.rules
                       .filter((rule) => rule.new)
@@ -687,6 +866,7 @@ export class PolicyGenerateDialog extends LitElement {
                       ? html` <sl-checkbox
                           data-testid="confirm-every"
                           .checked=${this._confirmEvery}
+                          ?disabled=${this._saving}
                           @sl-change=${(e: Event) => {
                             this._confirmEvery = (
                               e.target as HTMLInputElement
@@ -720,18 +900,22 @@ export class PolicyGenerateDialog extends LitElement {
               `
             : ''
         }
-
+        ${this._saving ? html`<p role="status">Saving the policy file. The save may finish after you close this dialog.</p>` : ''}
         <div slot="footer" class="footer-actions">
           ${
             this._generatedYaml
               ? html`
-                  <sl-button variant="default" @click=${this._discard}>
+                  <sl-button
+                    variant="default"
+                    ?disabled=${this._saving}
+                    @click=${this._discardAndFocus}
+                  >
                     Discard
                   </sl-button>
                   <sl-button
                     variant="primary"
                     @click=${this._applyPolicy}
-                    ?disabled=${this._unchanged || this._needsScopeConfirmation}
+                    ?disabled=${this._unchanged || this._needsScopeConfirmation || this._saving}
                     ?loading=${this._loading || this._saving}
                   >
                     Save
@@ -745,15 +929,17 @@ export class PolicyGenerateDialog extends LitElement {
                   >
                   <sl-button
                     variant="primary"
-                    @click=${this._generate}
+                    @click=${() => this._generate()}
                     ?loading=${this._loading}
                     ?disabled=${
-                      (this.scopeTool || this._activeTab === 'prompt') &&
-                      !this._prompt.trim()
+                      this.proposalOnly
+                        ? !this._callerIntent
+                        : (this.scopeTool || this._activeTab === 'prompt') &&
+                          !this._prompt.trim()
                     }
                   >
                     <sl-icon slot="prefix" name="magic"></sl-icon>
-                    Suggest a rule
+                    ${this.proposalOnly ? 'Open scoped proposal' : this._callerIntent ? 'Open scoped rule' : 'Suggest a rule'}
                   </sl-button>
                 `
           }
@@ -762,18 +948,82 @@ export class PolicyGenerateDialog extends LitElement {
     `;
   }
 
+  private async _chooseDraft(
+    review: AbortController,
+    revision?: GeneratedPolicy
+  ): Promise<void> {
+    if (
+      !this._isCurrent(review) ||
+      this._loading ||
+      this._saving ||
+      this._keptDraft
+    )
+      return;
+    if (revision) {
+      if (revision === this._requestedDraft) await this._generate(revision);
+      return;
+    }
+    this._keptDraft = true;
+    this._requestedDraft = null;
+    await this.updateComplete;
+    if (this._isCurrent(review)) this._focusReview();
+  }
+
+  private _renderDeviations() {
+    if (!this._deviations.length || this._keptDraft) return '';
+    const review = this._review;
+    const revision = this._requestedDraft;
+    return html`<div
+      class="draft-review"
+      role="region"
+      aria-labelledby="draft-review-heading"
+      tabindex="0"
+      data-testid="draft-deviations"
+    >
+      <sl-alert variant="warning" open>
+        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+        <strong id="draft-review-heading"
+          >Check this draft against your request</strong
+        >
+        <ul class="problems">
+          ${this._deviations.map((message) => html`<li>${message}</li>`)}
+        </ul>
+        <div class="draft-actions">
+          ${
+            revision
+              ? html`<sl-button
+                  size="small"
+                  data-testid="use-request"
+                  ?disabled=${this._loading || this._saving}
+                  @click=${() => this._chooseDraft(review, revision)}
+                  >Apply requested decisions</sl-button
+                >`
+              : ''
+          }
+          <sl-button
+            size="small"
+            data-testid="keep-draft"
+            ?disabled=${this._loading || this._saving}
+            @click=${() => this._chooseDraft(review)}
+            >Keep draft</sl-button
+          >
+        </div>
+      </sl-alert>
+    </div>`;
+  }
+
   /** The proposal in plain words, then "Everything else: unchanged." */
   private _renderPlainWords() {
     const sentences = this._changes.flatMap((change) => change.sentences);
     if (sentences.length === 0) {
       return html`<p class="unchanged" data-testid="generate-plain">
-        ${this._diffSummary || 'Changes to your policy settings.'} Open Exact
-        rule and YAML for the details.
+        ${this._diffSummary || 'Changes to your rules.'} Open Exact rule and
+        YAML for the details.
       </p>`;
     }
     return html`
       <ul class="plain" data-testid="generate-plain">
-        ${sentences.map((sentence) => html`<li>${sentence}</li>`)}
+        ${sentences.map((sentence) => html`<li>${approvalRouteSentence(sentence)}</li>`)}
       </ul>
       ${
         this._unchangedElsewhere
@@ -812,7 +1062,7 @@ export class PolicyGenerateDialog extends LitElement {
               href=${workflowEditHref(workflow)}
               target="_blank"
               rel="noopener"
-              title="Opens the workflow in a new tab, so this draft stays open"
+              title="Opens the route in a new tab, so this draft stays open"
               >Add Slack</a
             >`
       }
@@ -842,6 +1092,8 @@ export class PolicyGenerateDialog extends LitElement {
 
   /** Steps of the request, so a wait for the model does not look stuck. */
   private _renderProgress() {
+    if (!this._timer)
+      return html`<p role="status">Checking the revised draft.</p>`;
     const where = this.scopeServer ? `${this.scopeServer}'s` : 'your';
     const steps = [
       { after: 0, text: `Reading ${where} tools and current rules` },
@@ -878,14 +1130,42 @@ export class PolicyGenerateDialog extends LitElement {
     this._timer = null;
   }
 
-  private _cancelGenerate() {
-    this._abort?.abort();
+  private _focusInput(event?: Event): void {
+    if (
+      event &&
+      (event.target !== event.currentTarget ||
+        this.shadowRoot?.activeElement !== event.target)
+    )
+      return;
+    if (!this.open || this._loading || this._saving) return;
+    const field =
+      !this.scopeTool && this._activeTab === 'audit'
+        ? 'sl-input'
+        : 'sl-textarea';
+    this.renderRoot.querySelector<HTMLElement>(field)?.focus();
   }
 
-  disconnectedCallback() {
+  private async _discardAndFocus(): Promise<void> {
+    if (this._saving) return;
+    this._discard();
+    const review = this._review;
+    await this.updateComplete;
+    if (this._isCurrent(review)) this._focusInput();
+  }
+
+  private _cancelGenerate(): void {
+    if (this._loading) void this._discardAndFocus();
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('auth-change', this._checkIdentity);
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this._checkIdentity);
+    this.open = false;
     super.disconnectedCallback();
-    this._stopProgress();
-    this._abort?.abort();
   }
 
   /** The exact rules a person can check against the tool's arguments. */
@@ -914,7 +1194,9 @@ export class PolicyGenerateDialog extends LitElement {
               <div>
                 <span class="label">Then</span
                 >${actionLabel[rule.action] || rule.action}${
-                  rule.approval_workflow ? ` (${rule.approval_workflow})` : ''
+                  rule.approval_workflow
+                    ? ` (${approvalRouteLabel(rule.approval_workflow)})`
+                    : ''
                 }
               </div>
             </li>`
@@ -923,90 +1205,125 @@ export class PolicyGenerateDialog extends LitElement {
     `;
   }
 
-  private _handleTabChange(e: CustomEvent) {
+  private _handleTabChange(e: CustomEvent<{ name: string }>): void {
     this._activeTab = e.detail.name;
+    this._invalidateEditedReview();
   }
 
   private get _isMissingModelError(): boolean {
     return /no ai model/i.test(this._error);
   }
 
-  private async _loadCurrentYaml(): Promise<string> {
+  private async _loadCurrentYaml(signal: AbortSignal): Promise<string> {
     if (this.currentYaml.trim()) {
       return this.currentYaml;
     }
     const response = await fetchWithAuth(
-      REST_API_PREFIX + '/policies/export?format=yaml'
+      REST_API_PREFIX + '/policies/export?format=yaml',
+      { signal }
     );
-    if (!response.ok) {
-      return '';
+    const yaml = response.ok ? await response.text() : '';
+    if (!yaml.trim()) {
+      throw new Error('Could not load the current policy file. Try again.');
     }
-    return response.text();
+    return yaml;
   }
 
-  private async _loadDiffSummary(yamlText: string): Promise<string> {
-    try {
-      const formData = new FormData();
-      formData.append(
-        'file',
-        new File([yamlText], 'generated.yaml', { type: 'application/x-yaml' })
+  private async _loadDiffSummary(
+    yamlText: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    const response = await fetchWithAuth(REST_API_PREFIX + '/policies/diff', {
+      method: 'POST',
+      body: policyFile(yamlText),
+      signal,
+      retryAuth: false,
+    }).catch(() => null);
+    if (response?.status === 401 || response?.status === 403) {
+      throw new Error(
+        'Could not verify access to this policy file. Check your access and try again.'
       );
-      const response = await fetchWithAuth(REST_API_PREFIX + '/policies/diff', {
-        method: 'POST',
-        body: formData,
-      });
-      if (!response.ok) {
-        return '';
-      }
-      const data = await response.json();
-      return data.summary || '';
-    } catch {
-      return '';
     }
+    if (!response?.ok) return '';
+    const data = await response.json().catch(() => null);
+    return data?.summary || '';
   }
 
-  private async _generate() {
-    this._loading = true;
-    this._error = '';
-    this._generatedYaml = '';
-    this._unifiedDiff = '';
-    this._unchanged = false;
-    this._diffSummary = '';
-    this._warnings = [];
-    this._changes = [];
-    this._confirmEvery = false;
-    this._modelChanges = [];
-    this._problems = [];
-    this._checks = [];
-    this._already = null;
-    this._unchangedElsewhere = false;
-    this._abort = new AbortController();
-    this._startProgress();
-
-    try {
-      let result;
-      if (!this.scopeTool && this._activeTab === 'audit') {
-        result = await generatePolicyFromAudit({
-          startDate: this._startDate || undefined,
-          endDate: this._endDate || undefined,
-          signal: this._abort.signal,
-        });
-      } else {
-        result = await generatePolicy({
+  /** The general generation helpers retry on 401. Only a click may spend again. */
+  private async _requestPolicy(signal: AbortSignal): Promise<GeneratedPolicy> {
+    const audit = !this.scopeTool && this._activeTab === 'audit';
+    const body = audit
+      ? { start_date: this._startDate || null, end_date: this._endDate || null }
+      : {
           prompt: this.freeFormCode
             ? `${this._prompt}\nThis tool runs free-form code. Do not draft argument conditions to infer what the code does.`
             : this._prompt,
-          includeCurrentConfig: this.scopeTool ? true : this._includeContext,
-          scopeMcpServerName: this.scopeServer || undefined,
-          scopeToolName: this.scopeTool || undefined,
-          signal: this._abort.signal,
-        });
+          include_current_config: this.scopeTool ? true : this._includeContext,
+          scope_mcp_server_name: this.scopeServer || undefined,
+          scope_tool_name: (this.scopeServer && this.scopeTool) || undefined,
+        };
+    const response = await fetchWithAuth(
+      REST_API_PREFIX +
+        (audit ? '/policies/generate-from-audit' : '/policies/generate'),
+      {
+        method: 'POST',
+        signal,
+        retryAuth: false,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       }
+    );
+    if (response.ok) return response.json();
+    const data = await response.json().catch(() => null);
+    const message = extractErrorMessage(
+      data,
+      audit
+        ? 'Failed to generate a policy file from audit logs'
+        : 'Failed to generate a policy file'
+    );
+    if (data?.detail?.code === 'unknown_references') {
+      const problems = data.detail.problems;
+      throw new PolicyReferenceError(
+        message,
+        Array.isArray(problems) ? problems : []
+      );
+    }
+    throw new Error(message);
+  }
 
-      this._warnings = result.warnings || [];
-      this._checks = result.checks || [];
-      this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
+  private _publishPreview(result: GeneratedPolicy): void {
+    this._matches = result.tool_matches ?? [];
+    this._warnings = result.warnings || [];
+    this._deviations = result.deviations ?? [];
+    this._requestedDraft = result.requested_draft;
+  }
+
+  private async _generate(revision?: GeneratedPolicy): Promise<void> {
+    this._checkIdentity();
+    if (!this.isConnected || !this.open || this._loading || this._saving)
+      return;
+    this._discard();
+    const intent = this._callerIntent;
+    if (intent) {
+      openRuleEditor(this, undefined, undefined, {
+        editor: this.proposalOnly ? 'proposal' : 'advanced',
+        caller: intent.caller,
+        intent: { ...intent, server: this.scopeServer, tool: this.scopeTool },
+      });
+      this._handleClose();
+      return;
+    }
+    if (this.proposalOnly) return;
+    const review = this._review;
+    this._inputs = this._reviewInputs();
+    this._loading = true;
+    if (!revision) this._startProgress();
+
+    try {
+      const result = revision ?? (await this._requestPolicy(review.signal));
+      if (!this._isCurrent(review)) return;
       if (result.already) {
+        this._publishPreview(result);
         // The server compared the proposal with the current rules: nothing
         // changes, so there is nothing to save.
         this._already = result.already;
@@ -1024,9 +1341,21 @@ export class PolicyGenerateDialog extends LitElement {
           'The draft tried to match the contents of the code. Choose whether every call should require approval or every call should be allowed.';
         return;
       }
-      const current = await this._loadCurrentYaml();
+      if (!result.yaml?.trim())
+        throw new Error('No policy file was generated. Try again.');
+      const current = await this._loadCurrentYaml(review.signal);
+      if (!this._isCurrent(review)) return;
       const prior = readDraft(current);
       const draft = readDraft(result.yaml);
+      const unchanged = yamlDocumentsEqual(current, result.yaml);
+      const diff = unchanged ? '' : unifiedYamlDiff(current, result.yaml);
+      const summary = unchanged
+        ? ''
+        : await this._loadDiffSummary(result.yaml, review.signal);
+      if (!this._isCurrent(review)) return;
+      this._publishPreview(result);
+      this._checks = result.checks || [];
+      this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
       this._changes = withWorkflowRules(
         result.changes || [],
         prior.tools,
@@ -1039,23 +1368,20 @@ export class PolicyGenerateDialog extends LitElement {
           )
       );
       this._generatedYaml = result.yaml;
-      this._unchanged = yamlDocumentsEqual(current, result.yaml);
-      this._unifiedDiff = this._unchanged
-        ? ''
-        : unifiedYamlDiff(current, result.yaml);
-      this._diffSummary = this._unchanged
-        ? ''
-        : await this._loadDiffSummary(result.yaml);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return;
-      this._error = err.message || 'Generation failed';
+      this._unchanged = unchanged;
+      this._unifiedDiff = diff;
+      this._diffSummary = summary;
+    } catch (err) {
+      if (!this._isCurrent(review)) return;
+      this._error = err instanceof Error ? err.message : 'Generation failed';
       if (err instanceof PolicyReferenceError) {
         this._problems = err.problems;
       }
     } finally {
-      this._loading = false;
-      this._stopProgress();
-      this._abort = null;
+      if (this._isCurrent(review)) {
+        this._loading = false;
+        this._stopProgress();
+      }
     }
   }
 
@@ -1075,8 +1401,11 @@ export class PolicyGenerateDialog extends LitElement {
    * Save applies the proposal in one step and tells the page to reload.
    * The plain-words summary above is the review; there is no second diff.
    */
-  private async _applyPolicy() {
+  private async _applyPolicy(): Promise<void> {
+    const review = this._review;
     if (
+      this.proposalOnly ||
+      !this._isCurrent(review) ||
       !this._generatedYaml ||
       this._saving ||
       this._needsScopeConfirmation ||
@@ -1084,39 +1413,60 @@ export class PolicyGenerateDialog extends LitElement {
       this._unchanged
     )
       return;
+
+    const identity = this._identity;
+    const yaml = this._generatedYaml;
+    const workflow = this._approvalWorkflow;
+    const destination = workflow ? approvalDestinationSentence(workflow) : '';
+    const editHref =
+      workflow && !postsToSlack(workflow) ? workflowEditHref(workflow) : '';
     this._saving = true;
     this._error = '';
     try {
-      const formData = new FormData();
-      formData.append(
-        'file',
-        new File([this._generatedYaml], 'generated.yaml', {
-          type: 'application/x-yaml',
-        })
-      );
       const response = await fetchWithAuth(
         REST_API_PREFIX + '/policies/upload',
-        { method: 'POST', body: formData }
+        {
+          method: 'POST',
+          body: policyFile(yaml),
+          signal: review.signal,
+          retryAuth: false,
+        }
       );
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        const detail = data?.detail;
-        throw new Error(
-          (typeof detail === 'string' ? detail : detail?.message) ||
-            'The rule could not be saved.'
+      if (!this._isCurrent(review)) return;
+      const data = await response.json().catch(() => null);
+      if (!this._isCurrent(review)) return;
+      if ((!response.ok && response.status < 500) || data?.success === false) {
+        if ([401, 403, 409].includes(response.status)) this._discard();
+        this._error = extractErrorMessage(
+          data,
+          data?.errors?.join(' ') || 'The rule could not be saved.'
         );
+        const warnings = data?.detail?.warnings ?? data?.warnings;
+        if (Array.isArray(warnings)) {
+          this._warnings = [...new Set([...this._warnings, ...warnings])];
+        }
+        this._confirmEvery = false;
+        return;
       }
-      const yaml = this._generatedYaml;
-      const workflow = this._approvalWorkflow;
+      if (!response.ok || data?.success !== true) {
+        this._unconfirmedSave();
+        return;
+      }
+      const warnings = Array.isArray(data.warnings)
+        ? data.warnings.join(' ')
+        : '';
       showToast(
-        workflow
-          ? `Rule saved. It applies to the next call. ${approvalDestinationSentence(workflow)}`
-          : 'Rule saved. It applies to the next call.',
-        'success',
-        workflow && !postsToSlack(workflow)
+        warnings
+          ? `Policy file saved with warnings. ${warnings}`
+          : `Rule saved. ${destination}`.trim(),
+        warnings ? 'warning' : 'success',
+        editHref
           ? {
               label: 'Add Slack',
-              onClick: () => Router.go(workflowEditHref(workflow)),
+              onClick: () => {
+                if (!this.open && identity === getConsoleAuthIdentity())
+                  Router.go(editHref);
+              },
             }
           : undefined
       );
@@ -1127,16 +1477,34 @@ export class PolicyGenerateDialog extends LitElement {
           composed: true,
         })
       );
-      this._handleClose();
-    } catch (err: any) {
-      this._error = err.message || 'The rule could not be saved.';
+      if (this._isCurrent(review)) this._handleClose();
+    } catch {
+      if (this._isCurrent(review)) this._unconfirmedSave();
     } finally {
-      this._saving = false;
+      if (this._isCurrent(review)) this._saving = false;
     }
   }
 
-  private _discard() {
+  private _unconfirmedSave(): void {
+    this._discard();
+    this._error =
+      'We could not confirm the save. Check the current policy file before trying again.';
+  }
+
+  private _discard(): void {
+    this._review.abort();
+    this._review = new AbortController();
+    this._inputs = undefined;
+    this._stopProgress();
+    this._loading = false;
+    this._saving = false;
+    this._confirmEvery = false;
+    this._modelChanges = [];
     this._changes = [];
+    this._matches = [];
+    this._deviations = [];
+    this._requestedDraft = null;
+    this._keptDraft = false;
     this._checks = [];
     this._already = null;
     this._unchangedElsewhere = false;
@@ -1149,36 +1517,23 @@ export class PolicyGenerateDialog extends LitElement {
     this._error = '';
   }
 
-  private _handleClose() {
-    this._abort?.abort();
+  private _handleClose(): void {
+    if (!this.open) return;
     this.open = false;
-    this._resetGenerateState();
     this.dispatchEvent(new CustomEvent('closed'));
   }
 
-  private _handleAfterHide(event: Event) {
-    // Nested sl-details also fire sl-after-hide; only reset when the dialog
-    // itself hides (including a programmatic close that skips request-close).
+  private _handleHide(event: Event): void {
     if (event.target !== event.currentTarget) return;
-    this.open = false;
-    this._resetGenerateState();
+    // Let Shoelace finish hiding the old panel before showing it again.
+    this._hiding = true;
+    this._handleClose();
   }
 
-  private _resetGenerateState() {
-    this._changes = [];
-    this._checks = [];
-    this._already = null;
-    this._unchangedElsewhere = false;
-    this._problems = [];
-    this._saving = false;
-    this._prompt = '';
-    this._generatedYaml = '';
-    this._unifiedDiff = '';
-    this._unchanged = false;
-    this._diffSummary = '';
-    this._error = '';
-    this._warnings = [];
-    this._loading = false;
+  private _handleAfterHide(event: Event): void {
+    if (event.target !== event.currentTarget) return;
+    if (!this._hiding) this._handleClose();
+    this._hiding = false;
   }
 }
 

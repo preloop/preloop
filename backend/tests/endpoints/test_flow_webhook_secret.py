@@ -15,6 +15,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
 from preloop.api.endpoints import flows
 from preloop.models import schemas
+from preloop.utils import permissions
 
 BASE = "/api/v1/flows"
 SECRET = "synthetic-existing-webhook-secret"
@@ -24,7 +25,9 @@ SECRET = "synthetic-existing-webhook-secret"
 def hook(mocker: MockerFixture) -> Iterator[SimpleNamespace]:
     """Serve the real flow routes with an account-scoped CRUD boundary."""
     account_id = uuid4()
-    user = SimpleNamespace(id=uuid4(), account_id=account_id, is_superuser=False)
+    user = SimpleNamespace(
+        id=uuid4(), account_id=account_id, is_active=True, is_superuser=False
+    )
     row = SimpleNamespace(
         **schemas.FlowCreate(
             name="Inbound events",
@@ -40,6 +43,7 @@ def hook(mocker: MockerFixture) -> Iterator[SimpleNamespace]:
             },
         ).model_dump(),
         id=uuid4(),
+        created_by_user_id=user.id,
         webhook_secret_rotated_at=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
@@ -67,12 +71,18 @@ def hook(mocker: MockerFixture) -> Iterator[SimpleNamespace]:
     crud.get_multi.return_value = [row]
     crud.update.side_effect = update
     crud.get_by_name_and_account.return_value = None
-    mocker.patch.object(flows, "_attach_flow_stats")
-    mocker.patch.object(
+    stats = mocker.patch.object(
         flows.crud_flow_execution, "get_execution_stats_for_flows", return_value=[]
     )
+    mocker.patch.object(
+        flows.crud_flow_execution, "get_last_runs_for_flows", return_value={}
+    )
+    mocker.patch.object(flows.crud_flow_execution, "active_holds", return_value={})
+    mocker.patch.object(
+        flows.crud.crud_event, "recent_flow_commit_skips", return_value=[]
+    )
     audit = mocker.patch.object(flows, "log_config_change")
-    permission = mocker.patch.object(flows, "ensure_permission_in_oss")
+    permission = mocker.spy(flows, "ensure_permission_in_oss")
     service = mocker.patch(
         "preloop.services.flow_trigger_service.FlowTriggerService"
     ).return_value
@@ -92,6 +102,7 @@ def hook(mocker: MockerFixture) -> Iterator[SimpleNamespace]:
             row=row,
             user=user,
             crud=crud,
+            stats=stats,
             audit=audit,
             permission=permission,
             service=service,
@@ -99,9 +110,34 @@ def hook(mocker: MockerFixture) -> Iterator[SimpleNamespace]:
 
 
 @pytest.mark.parametrize("role", ["viewer", "editor", "owner", "superuser"])
-def test_read_and_list_never_contain_secret(hook: SimpleNamespace, role: str) -> None:
+def test_read_and_list_never_contain_secret(
+    hook: SimpleNamespace, role: str, mocker: MockerFixture
+) -> None:
     """Every reader gets metadata, including existing rows with no timestamp."""
     hook.user.is_superuser = role == "superuser"
+    cost_visible = role != "viewer"
+    grants = {"view_flows"}
+    if cost_visible:
+        grants.add("view_cost")
+    mocker.patch.object(
+        permissions,
+        "user_holds_permission",
+        side_effect=lambda db, user, action: user is hook.user and action in grants,
+    )
+    usage = {"total_tokens": 15, "prompt_tokens": 10, "completion_tokens": 5}
+    hook.stats.return_value = [
+        SimpleNamespace(
+            flow_id=hook.row.id,
+            total_execs=2,
+            running_execs=0,
+            last_seen_at=None,
+            estimated_cost=1.25,
+            unpriced_requests=1,
+            has_priced_usage=True,
+            lifetime_unpriced=1,
+            token_usage=usage,
+        )
+    ]
     for path in (f"{BASE}/{hook.row.id}", BASE):
         response = hook.client.get(path)
         assert response.status_code == 200, response.text
@@ -113,6 +149,26 @@ def test_read_and_list_never_contain_secret(hook: SimpleNamespace, role: str) ->
         assert flow["webhook_secret_set"] is True
         assert flow["webhook_secret_hint"] == SECRET[-4:]
         assert flow["webhook_secret_rotated_at"] is None
+        stats = flow["execution_stats"]
+        assert stats["total_execs"] == 2
+        assert stats["estimated_cost"] == (1.25 if cost_visible else None)
+        assert stats["unpriced_requests"] == (1 if cost_visible else None)
+        assert stats["token_usage"] == (usage if cost_visible else None)
+    assert hook.stats.call_args_list == [
+        mocker.call(
+            mocker.ANY,
+            [hook.row.id],
+            include_lifetime_usage=cost_visible,
+            recent_since=mocker.ANY,
+        ),
+        mocker.call(
+            mocker.ANY,
+            [hook.row.id],
+            start_date=None,
+            include_lifetime_usage=cost_visible,
+            include_window_usage=cost_visible,
+        ),
+    ]
     assert hook.row.webhook_config["webhook_secret"] == SECRET
 
 

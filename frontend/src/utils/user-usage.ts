@@ -16,6 +16,7 @@ export type UsageAgent = Pick<ManagedAgentSummary, 'id' | 'owner_user_id'>;
 
 /** Tokens and estimated spend, summed over some agents. */
 export interface UsageTotals {
+  deferredRequests?: number;
   tokens: number;
   tokenUsage: GatewayTokenUsage | null;
   cost: number;
@@ -50,6 +51,7 @@ export function usageForOwner(
 ): UsageTotals & { agents: number } {
   const perAgent = new Map(usage.map((row) => [row.agent_id, row]));
   const owned = agents.filter((agent) => agent.owner_user_id === userId);
+  let deferredRequests = 0;
   let tokens = 0;
   let cost = 0;
   let tokenUsage: GatewayTokenUsage | null = null;
@@ -57,6 +59,7 @@ export function usageForOwner(
   for (const agent of owned) {
     const row = perAgent.get(agent.id);
     if (!row) continue;
+    deferredRequests += row.deferred_subscription_requests ?? 0;
     tokens += row.token_usage?.total_tokens || 0;
     cost += row.estimated_cost || 0;
     tokenUsage = sumTokenUsage([tokenUsage, row.token_usage]);
@@ -65,6 +68,7 @@ export function usageForOwner(
   const subscription = combineSubscriptionUsage(blocks);
   return {
     agents: owned.length,
+    ...(deferredRequests ? { deferredRequests } : {}),
     tokens,
     tokenUsage,
     cost,

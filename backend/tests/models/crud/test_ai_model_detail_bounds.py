@@ -11,9 +11,14 @@ The assertion is the plan, not the wall clock.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
 
-from sqlalchemy import event, text
+import pytest
+from sqlalchemy import Engine, Select, event, text
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import (
@@ -31,6 +36,7 @@ OLD_ROWS = 400_000
 # stand-in for "this model's recent rows".
 OTHER_ROWS = 200_000
 SESSIONS = 40
+PAGE_SIZE = 10
 INDEX = "ix_api_usage_account_model_ts"
 
 
@@ -43,7 +49,7 @@ def test_omitted_model_detail_window_is_seven_days() -> None:
     assert model_detail_window(explicit, explicit) == (explicit, explicit)
 
 
-def _committed_seed(engine) -> dict:
+def _committed_seed(engine: Engine) -> dict[str, Any]:
     """Insert the busy model outside the test transaction and analyze it.
 
     ``ANALYZE`` only sees committed rows. A seed that stays inside the test's
@@ -53,6 +59,7 @@ def _committed_seed(engine) -> dict:
     side = Session(bind=engine)
     account_id = side.execute(text("SELECT gen_random_uuid()")).scalar()
     model_id = side.execute(text("SELECT gen_random_uuid()")).scalar()
+    assert isinstance(account_id, UUID) and isinstance(model_id, UUID)
     try:
         side.execute(
             text(
@@ -119,7 +126,7 @@ def _committed_seed(engine) -> dict:
     return {"account_id": account_id, "model_id": model_id, "engine": engine}
 
 
-def _delete_seed(side: Session, account_id) -> None:
+def _delete_seed(side: Session, account_id: UUID) -> None:
     side.execute(
         text(
             """
@@ -143,7 +150,7 @@ def _delete_seed(side: Session, account_id) -> None:
     side.execute(text("DELETE FROM account WHERE id = :id"), {"id": account_id})
 
 
-def _seed(db_session, account_id, model_id) -> None:
+def _seed(db_session: Session, account_id: UUID, model_id: UUID) -> None:
     db_session.execute(
         text(
             """
@@ -289,12 +296,33 @@ def _seed(db_session, account_id, model_id) -> None:
     db_session.flush()
 
 
-def _capture(db_session, call):
-    statements = []
+Statement = tuple[str, dict[str, Any], tuple[str, ...]]
+Plan = dict[str, Any]
+SessionWindow = tuple[str, str, datetime, datetime]
 
-    def _record(conn, cursor, statement, parameters, context, executemany):
-        if statement.lstrip().upper().startswith("SELECT"):
-            statements.append((statement, parameters))
+
+def _capture(
+    db_session: Session, call: Callable[[], dict[str, Any]]
+) -> tuple[dict[str, Any], list[Statement]]:
+    """Record the outer projection separately from any visibility CTEs."""
+    statements: list[Statement] = []
+
+    def _record(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: dict[str, Any],
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            query = context.compiled.statement if context.compiled else None
+            columns = (
+                tuple(query.selected_columns.keys())
+                if isinstance(query, Select)
+                else ()
+            )
+            statements.append((statement, parameters, columns))
 
     bind = db_session.get_bind()
     event.listen(bind, "before_cursor_execute", _record)
@@ -305,10 +333,32 @@ def _capture(db_session, call):
     return result, statements
 
 
-def _plans(db_session, statements):
-    connection = db_session.connection()
-    raw = connection.connection.driver_connection
-    plans = []
+def _nodes(plan: Plan) -> Iterator[Plan]:
+    """Visit every plan node, including subplans for access checks."""
+    yield plan
+    for child in plan.get("Plans", []):
+        yield from _nodes(child)
+
+
+def _assert_probes(
+    db_session: Session,
+    statements: list[Statement],
+    projection: tuple[str, ...],
+    *,
+    session_window: SessionWindow | None = None,
+) -> None:
+    """Check the page query itself, separately from later hydration."""
+    matched = []
+    for statement, parameters, columns in statements:
+        assert not re.search(r"\bselect\s+count\(", statement, re.I), (
+            "exact count still runs"
+        )
+        if columns == projection:
+            matched.append((statement, parameters))
+    assert matched, "page probe was not issued"
+    assert len(matched) == 1, "page probe was issued more than once"
+    raw = db_session.connection().connection.driver_connection
+    assert raw is not None
     with raw.cursor() as cursor:
         # The fixture is the whole table, so a single-column index can cost
         # less than ``ix_api_usage_account_model_ts`` even though it reads
@@ -325,41 +375,153 @@ def _plans(db_session, statements):
               AND i.indrelid = 'api_usage'::regclass
               AND c.relname <> 'ix_api_usage_account_model_ts'
               AND c.relname <> 'api_usage_pkey'
+              AND c.relname <> 'ix_api_usage_runtime_session_id'
             """
         )
-        for statement, parameters in statements:
-            cursor.execute("EXPLAIN " + statement, parameters)
-            plans.append(
-                (
-                    " ".join(statement.split()),
-                    "\n".join(row[0] for row in cursor.fetchall()),
-                )
+        for statement, parameters in matched:
+            # The recursive history check is gated on reserved flows. Verify
+            # that it does no work here, even if its plan contains a scan.
+            cursor.execute(
+                "EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, FORMAT JSON) " + statement,
+                parameters,
             )
-    return plans
+            plan = cursor.fetchone()[0][0]["Plan"]
+            _assert_page_plan(
+                plan,
+                statement,
+                interaction=projection == ("id",),
+                session_window=session_window,
+            )
 
 
-def _assert_probes(plans, probe) -> None:
-    """The page probe uses the model/time index and does not scan the table.
+def _assert_session_bitmap(
+    plan: Plan, heap: Plan, active: list[Plan], window: SessionWindow
+) -> Plan:
+    """Prove the session aggregate reads exactly the indexed window once."""
 
-    A later lookup that happens to touch the index must not hide a probe
-    that walked a different one.
-    """
-    matched = [(statement, plan) for statement, plan in plans if probe(statement)]
-    assert matched, "page probe was not issued"
-    for statement, _plan in plans:
-        if statement.lower().startswith("select count("):
-            raise AssertionError(f"exact count still runs:\n{statement[:400]}")
-    for _statement, plan in matched:
-        assert "Seq Scan on api_usage" not in plan, plan
-        assert "Seq Scan on gateway_usage_search_document" not in plan, plan
-        assert INDEX in plan, plan
-        assert "Limit" in plan, plan
+    def outer(parent: Plan, kind: str, rows: int) -> Plan:
+        """Follow the sole data input, keeping visibility checks separate."""
+        inputs: list[Plan] = []
+        for child in parent.get("Plans", []):
+            if child.get("Parent Relationship") in ("InitPlan", "SubPlan"):
+                assert child.get("Subplan Name"), child
+                if child["Parent Relationship"] == "SubPlan":
+                    assert child["Subplan Name"] in parent.get("Filter", ""), parent
+                    # The fixture has no private sessions to exclude.
+                    assert child["Actual Loops"] in (0, 1), child
+                    assert child["Actual Rows"] == 0, child
+            else:
+                inputs.append(child)
+        assert len(inputs) == 1, parent
+        node = inputs[0]
+        assert node.get("Parent Relationship") == "Outer", node
+        assert node["Node Type"] == kind, node
+        assert node["Actual Loops"] == 1 and node["Actual Rows"] == rows, node
+        # Both counters must be present on the filtered bitmap heap.
+        default = None if node is heap else 0
+        assert node.get("Rows Removed by Filter", default) == 0, node
+        assert node.get("Rows Removed by Index Recheck", default) == 0, node
+        return node
+
+    assert plan["Actual Loops"] == 1, plan
+    sort = outer(plan, "Sort", PAGE_SIZE + 1)
+    group = outer(sort, "Aggregate", SESSIONS)
+    alias = heap["Alias"]
+    assert group.get("Group Key") == [f"{alias}.runtime_session_id"], group
+    assert sort.get("Sort Key") == [
+        f'(max({alias}."timestamp")) DESC',
+        f"{alias}.runtime_session_id DESC",
+    ], sort
+    assert outer(group, "Bitmap Heap Scan", ROWS) is heap, group
+    assert heap.get("Index Name") is None, heap
+    assert heap.get("Lossy Heap Blocks") == 0, heap
+    assert 0 < heap.get("Exact Heap Blocks", 0) <= ROWS, heap
+    index = outer(heap, "Bitmap Index Scan", ROWS)
+    assert not index.get("Plans"), index
+    for node in active:
+        if node is not index:
+            assert node["Node Type"] != "Bitmap Index Scan", node
+            assert node.get("Index Name") != INDEX, node
+
+    def timestamp(value: datetime) -> str:
+        """Render a UTC timestamp literal without trailing fractional zeros."""
+        stamp = value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+        return f"'{stamp.rstrip('0').rstrip('.')}+00'::timestamp with time zone"
+
+    account, model, start, end = window
+    bounds = (
+        f"(account_id = '{account}'::uuid) AND (ai_model_id = '{model}'::uuid)"
+        f' AND ("timestamp" >= {timestamp(start)}) AND ("timestamp" < {timestamp(end)})'
+    )
+    assert index.get("Index Cond") == f"({bounds})", index
+    # The heap can also recheck the partial index's gateway predicate.
+    assert heap.get("Recheck Cond") in (
+        f"({bounds})",
+        f"({bounds} AND ((action_type)::text = 'model_gateway'::text))",
+    ), heap
+    return index
 
 
-def test_busy_model_lists_use_the_model_time_index(db_session):
+def _assert_page_plan(
+    plan: Plan,
+    statement: str,
+    *,
+    interaction: bool,
+    session_window: SessionWindow | None = None,
+) -> None:
+    """Require one bounded usage scan across the entire executed plan."""
+    lookahead = PAGE_SIZE + 1
+    assert plan["Node Type"] == "Limit" and plan["Actual Rows"] == lookahead, plan
+    active = [node for node in _nodes(plan) if node["Actual Loops"]]
+    usage = [node for node in active if node.get("Relation Name") == "api_usage"]
+    documents = [
+        node
+        for node in active
+        if node.get("Relation Name") == "gateway_usage_search_document"
+    ]
+    assert all(node["Node Type"] != "Seq Scan" for node in usage + documents), plan
+    # Resolving historical conflicts must be a keyed lookup for each
+    # candidate, never another pass over account or model history.
+    if interaction:
+        (history,) = [
+            row for row in usage if row.get("Parent Relationship") == "SubPlan"
+        ]
+        usage.remove(history)
+        (lookup,) = [
+            node
+            for node in _nodes(history)
+            if node.get("Index Name") == "ix_api_usage_runtime_session_id"
+        ]
+        assert "runtime_session_id =" in lookup["Index Cond"], lookup
+        assert history["Actual Loops"] == lookup["Actual Loops"] == lookahead
+        assert history["Actual Rows"] == 0
+        assert "account_id =" in history["Filter"]
+    (scan,) = usage
+    if not interaction and scan["Node Type"] == "Bitmap Heap Scan":
+        assert session_window is not None
+        scan = _assert_session_bitmap(plan, scan, active, session_window)
+    assert scan.get("Index Name") == INDEX and scan["Actual Loops"] == 1, plan
+    assert not scan.get("Rows Removed by Filter"), plan
+    for key in ("account_id =", "ai_model_id =", '"timestamp" >=', '"timestamp" <'):
+        assert key in scan["Index Cond"], plan
+    if interaction:
+        assert "ORDER BY api_usage.timestamp DESC, api_usage.id DESC" in statement
+        assert scan["Actual Rows"] == lookahead, plan
+        assert len(documents) == 1, plan
+        document = documents[0]
+        assert "api_usage_id = api_usage.id" in document.get("Index Cond", ""), plan
+        assert document["Actual Loops"] == lookahead, plan
+        assert document["Actual Rows"] == 1, plan
+    else:
+        assert "max(api_usage.timestamp)" in statement
+        assert scan["Actual Rows"] == ROWS, plan
+        assert not documents, plan
+        assert not any(node.get("Join Type") for node in active), plan
+
+
+def test_busy_model_lists_use_the_model_time_index(db_session: Session) -> None:
     """50k rows for one model: both lists are an index page, not a full scan."""
-    bind = db_session.get_bind()
-    engine = getattr(bind, "engine", bind)
+    engine = db_session.get_bind().engine
     seeded = _committed_seed(engine)
     account_id = str(seeded["account_id"])
     model_id = str(seeded["model_id"])
@@ -374,7 +536,9 @@ def test_busy_model_lists_use_the_model_time_index(db_session):
         side.close()
 
 
-def _assert_busy_model_lists(db_session, account_id, model_id, start, end) -> None:
+def _assert_busy_model_lists(
+    db_session: Session, account_id: str, model_id: str, start: datetime, end: datetime
+) -> None:
     interactions, interaction_sql = _capture(
         db_session,
         lambda: crud_gateway_usage_search_document.list_model_interaction_page(
@@ -383,20 +547,14 @@ def _assert_busy_model_lists(db_session, account_id, model_id, start, end) -> No
             ai_model_id=model_id,
             start_date=start,
             end_date=end,
-            limit=10,
+            limit=PAGE_SIZE,
             offset=0,
         ),
     )
-    assert len(interactions["items"]) == 10
+    assert len(interactions["items"]) == PAGE_SIZE
     assert interactions["has_more"] is True
     assert interactions["total"] is None
-    _assert_probes(
-        _plans(db_session, interaction_sql),
-        lambda statement: (
-            statement.lower().startswith("select api_usage.id ")
-            and "order by" in statement.lower()
-        ),
-    )
+    _assert_probes(db_session, interaction_sql, ("id",))
 
     sessions, session_sql = _capture(
         db_session,
@@ -406,17 +564,190 @@ def _assert_busy_model_lists(db_session, account_id, model_id, start, end) -> No
             start_date=start,
             end_date=end,
             ai_model_id=model_id,
-            limit=10,
+            limit=PAGE_SIZE,
             offset=0,
         ),
     )
-    assert len(sessions["items"]) == 10
+    assert len(sessions["items"]) == PAGE_SIZE
     assert sessions["has_more"] is True
     assert sessions["total"] is None
     _assert_probes(
-        _plans(db_session, session_sql),
-        lambda statement: (
-            "max(api_usage.timestamp)" in statement.lower()
-            and " join " not in statement.lower()
-        ),
+        db_session,
+        session_sql,
+        ("runtime_session_id", "last_request_at"),
+        session_window=(account_id, model_id, start, end),
     )
+
+
+def _session_bitmap_plan() -> tuple[Plan, SessionWindow]:
+    """Build an executed session ranking with a separate visibility subplan."""
+    account, model = str(UUID(int=1)), str(UUID(int=2))
+    start = datetime(2026, 1, 1, microsecond=123400, tzinfo=timezone.utc)
+    window = (account, model, start, start + timedelta(days=30))
+    bounds = (
+        f"(account_id = '{account}'::uuid) AND (ai_model_id = '{model}'::uuid)"
+        ' AND ("timestamp" >= '
+        "'2026-01-01 00:00:00.1234+00'::timestamp with time zone)"
+        ' AND ("timestamp" < '
+        "'2026-01-31 00:00:00.1234+00'::timestamp with time zone)"
+    )
+    outer = {"Parent Relationship": "Outer", "Actual Loops": 1}
+    index = {
+        **outer,
+        "Node Type": "Bitmap Index Scan",
+        "Actual Rows": ROWS,
+        "Index Name": INDEX,
+        "Index Cond": f"({bounds})",
+    }
+    visibility = {
+        "Node Type": "Result",
+        "Parent Relationship": "SubPlan",
+        "Subplan Name": "SubPlan 1",
+        "Actual Loops": 1,
+        "Actual Rows": 0,
+    }
+    heap = {
+        **outer,
+        "Node Type": "Bitmap Heap Scan",
+        "Relation Name": "api_usage",
+        "Alias": "api_usage",
+        "Actual Rows": ROWS,
+        "Recheck Cond": f"({bounds} AND ((action_type)::text = 'model_gateway'::text))",
+        "Filter": "((runtime_session_id IS NOT NULL) AND (NOT (hashed SubPlan 1)))",
+        "Rows Removed by Filter": 0,
+        "Rows Removed by Index Recheck": 0,
+        "Exact Heap Blocks": 1000,
+        "Lossy Heap Blocks": 0,
+        "Plans": [index, visibility],
+    }
+    group = {
+        **outer,
+        "Node Type": "Aggregate",
+        "Group Key": ["api_usage.runtime_session_id"],
+        "Actual Rows": SESSIONS,
+        "Plans": [heap],
+    }
+    sort = {
+        **outer,
+        "Node Type": "Sort",
+        "Sort Key": [
+            '(max(api_usage."timestamp")) DESC',
+            "api_usage.runtime_session_id DESC",
+        ],
+        "Actual Rows": PAGE_SIZE + 1,
+        "Plans": [group],
+    }
+    return {
+        "Node Type": "Limit",
+        "Actual Loops": 1,
+        "Actual Rows": PAGE_SIZE + 1,
+        "Plans": [sort],
+    }, window
+
+
+def _check_session_plan(plan: Plan, window: SessionWindow) -> None:
+    """Apply the same session checks as the captured page probe."""
+    _assert_page_plan(
+        plan, "max(api_usage.timestamp)", interaction=False, session_window=window
+    )
+
+
+def test_session_bitmap_uses_exact_model_window() -> None:
+    """An exact bitmap supplies the whole window before the session limit."""
+    plan, window = _session_bitmap_plan()
+    _check_session_plan(plan, window)
+    _, _, _, heap, index, _ = _nodes(plan)
+    heap["Recheck Cond"] = index["Index Cond"]
+    _check_session_plan(plan, window)
+
+
+def test_session_bitmap_rejects_unbounded_inputs() -> None:
+    """Only the sole Outer bitmap input can prove which index did the work."""
+    plan, window = _session_bitmap_plan()
+    _, _, _, heap, index, visibility = _nodes(plan)
+    sibling = {**index, **visibility, "Node Type": "Bitmap Index Scan"}
+    wrong = {**index, "Index Name": "ix_api_usage_runtime_session_id"}
+    for children in (
+        [],
+        [wrong],
+        [sibling],
+        [wrong, sibling],
+        [index, wrong],
+        [index, sibling],
+        [{**index, "Node Type": "BitmapAnd", "Plans": [index]}],
+        [{**index, "Plans": [wrong]}],
+        [index, {**visibility, "Plans": [wrong]}],
+    ):
+        heap["Plans"] = children
+        with pytest.raises(AssertionError):
+            _check_session_plan(plan, window)
+
+
+def test_session_bitmap_rejects_wrong_window() -> None:
+    """Neither node may drop or widen a bound, even if both agree."""
+    plan, window = _session_bitmap_plan()
+    _, _, _, heap, index, _ = _nodes(plan)
+    bounds = index["Index Cond"]
+    for old, new in (
+        (window[0], window[1]),
+        (window[1], window[0]),
+        ("2026-01-01", "2025-12-01"),
+        ("2026-01-31", "2026-02-01"),
+        (">=", ">"),
+        ("<", "<="),
+        (" AND ", " OR "),
+    ):
+        wrong = bounds.replace(old, new)
+        for child, recheck in ((wrong, bounds), (bounds, wrong), (wrong, wrong)):
+            index["Index Cond"] = child
+            heap["Recheck Cond"] = recheck
+            with pytest.raises(AssertionError):
+                _check_session_plan(plan, window)
+
+
+def test_session_bitmap_rejects_extra_work() -> None:
+    """Actual counts, loops and exact heap statistics must rule out extra work."""
+    plan, window = _session_bitmap_plan()
+    _, sort, group, heap, index, visibility = _nodes(plan)
+    for node, field, value in (
+        (plan, "Actual Rows", PAGE_SIZE),
+        (plan, "Actual Loops", 2),
+        (sort, "Actual Rows", SESSIONS),
+        (sort, "Sort Key", ["api_usage.runtime_session_id DESC"]),
+        (group, "Group Key", ["api_usage.ai_model_id"]),
+        (group, "Actual Rows", SESSIONS - 1),
+        (group, "Node Type", "Result"),
+        (heap, "Parent Relationship", "SubPlan"),
+        (heap, "Actual Loops", 2),
+        (heap, "Actual Rows", ROWS - 1),
+        (heap, "Lossy Heap Blocks", 1),
+        (heap, "Exact Heap Blocks", 0),
+        (heap, "Rows Removed by Filter", 1),
+        (heap, "Rows Removed by Index Recheck", 1),
+        (heap, "Recheck Cond", ""),
+        (index, "Index Cond", ""),
+        (index, "Actual Loops", 0),
+        (index, "Actual Loops", 2),
+        (index, "Actual Rows", ROWS + 1),
+        (visibility, "Actual Loops", ROWS),
+        (visibility, "Actual Rows", 1),
+        (visibility, "Join Type", "Inner"),
+        (visibility, "Relation Name", "gateway_usage_search_document"),
+    ):
+        original = node.copy()
+        node[field] = value
+        with pytest.raises(AssertionError):
+            _check_session_plan(plan, window)
+        node.clear()
+        node.update(original)
+
+    for field in (
+        "Lossy Heap Blocks",
+        "Exact Heap Blocks",
+        "Rows Removed by Filter",
+        "Rows Removed by Index Recheck",
+    ):
+        value = heap.pop(field)
+        with pytest.raises(AssertionError):
+            _check_session_plan(plan, window)
+        heap[field] = value

@@ -327,16 +327,26 @@ async def test_service_auto_approves_covered_request() -> None:
         )
 
 
+ARGUMENT_RULES = [
+    "args.command.contains('rm -rf')",
+    "!sql.strict_read_only",
+    "sql.writes",
+    "!code.writes",
+    '!(sql["read_only"])',
+    "false || (code.read_only)",
+]
+
+
+@pytest.mark.parametrize("expression", ARGUMENT_RULES)
 def test_scope_refused_for_a_request_raised_by_an_argument_rule(
-    client: TestClient, db_session: Any, test_user: Any, service: Any
+    expression: str, client: TestClient, db_session: Any, test_user: Any, service: Any
 ) -> None:
     """A rule on the arguments must not become a tool-wide remembered grant."""
     agent, session = _agent_and_session(db_session, test_user)
     row = _pending(db_session, test_user, agent=agent, session=session)
     row.rule_context = {
         "source": "approval_rule",
-        "expression": "args.command.contains('rm -rf')",
-        "referenced_args": ["command"],
+        "expression": expression,
     }
     db_session.commit()
     _approve_returns(row, service)
@@ -349,7 +359,10 @@ def test_scope_refused_for_a_request_raised_by_an_argument_rule(
 
 
 @pytest.mark.asyncio
-async def test_grant_is_not_applied_to_a_request_raised_by_an_argument_rule() -> None:
+@pytest.mark.parametrize("expression", ARGUMENT_RULES)
+async def test_grant_is_not_applied_to_a_request_raised_by_an_argument_rule(
+    expression: str,
+) -> None:
     """A tool-wide grant never waves through a call an argument rule flagged."""
     from preloop.services.approval_service import ApprovalService
 
@@ -357,7 +370,7 @@ async def test_grant_is_not_applied_to_a_request_raised_by_an_argument_rule() ->
     request = MagicMock(
         id=uuid4(),
         account_id=uuid4(),
-        rule_context={"expression": "args.command.contains('rm -rf')"},
+        rule_context={"expression": expression},
     )
     lookup = AsyncMock(return_value=MagicMock(id=uuid4(), scope="always"))
     with patch("preloop.services.approval_service.find_scope_grant_async", lookup):
@@ -376,3 +389,34 @@ def test_asked_by_argument_rule() -> None:
     assert not asked_by_argument_rule({"expression": "true"})
     assert not asked_by_argument_rule({"expression": "tool.name == 'Bash'"})
     assert not asked_by_argument_rule(None)
+
+
+@pytest.mark.asyncio
+async def test_every_call_refuses_grant_creation_and_reuse() -> None:
+    """A whole-tool rule can require one fresh approval per call."""
+    from fastapi import HTTPException
+    from preloop.api.endpoints.approval_requests import _require_scopable
+    from preloop.services.approval_service import ApprovalService
+
+    request = MagicMock(
+        rule_context={"expression": "true", "approval_behavior": "every_call"}
+    )
+    _require_scopable(request, "once")
+    for scope in ("session", "always"):
+        with pytest.raises(HTTPException) as error:
+            _require_scopable(request, scope)
+        assert error.value.status_code == 400
+    service = ApprovalService(AsyncMock(), "https://app.example.com")
+    with patch(
+        "preloop.services.approval_service.find_scope_grant_async", AsyncMock()
+    ) as lookup:
+        assert (
+            await service._auto_approve_via_scope_grant(
+                request,
+                managed_agent_id=uuid4(),
+                runtime_session_id=uuid4(),
+                tool_name="Bash",
+            )
+            is None
+        )
+        lookup.assert_not_awaited()

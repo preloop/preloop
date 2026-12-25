@@ -52,6 +52,7 @@ import {
   withCodeFlows,
 } from '../fleet-map-api';
 import { formatRelativeTime } from '../utils/date';
+import { onLiveReturn } from '../utils/live-return';
 import { formatCurrencyAmount } from '../utils/money';
 import {
   placeBubbles,
@@ -230,6 +231,8 @@ const knownWorkState = (node: FleetMapNode): string | null =>
 @customElement('fleet-map')
 export class FleetMap extends LitElement {
   @property({ attribute: false }) graph: FleetMapGraph | null = null;
+  /** Optional dialog heading before the first toolbar control. */
+  @property() heading = '';
   /** Covers the viewport. Toggled by the map's own button or by a host. */
   @property({ type: Boolean, reflect: true }) fullscreen = false;
   /**
@@ -321,6 +324,11 @@ export class FleetMap extends LitElement {
   private readonly story = new FleetStory();
   private storyTimer?: ReturnType<typeof setInterval>;
   private pendingMessages: FleetMessage[] = [];
+
+  /** Give a full-screen launcher a keyboard entry point once the canvas loads. */
+  focusHeading(): void {
+    this.renderRoot.querySelector('h2')?.focus();
+  }
 
   /** Whether a node or a gap is selected, which Esc would clear. */
   hasSelection(): boolean {
@@ -574,6 +582,8 @@ export class FleetMap extends LitElement {
   private frame = 0;
   private nextPip = 1;
   private codeController?: AbortController;
+  private usageController?: AbortController;
+  @state() private usageState: 'idle' | 'loading' | 'failed' = 'idle';
   private codeTimer?: ReturnType<typeof setTimeout>;
 
   /** True when nothing should travel or fade. */
@@ -816,21 +826,70 @@ export class FleetMap extends LitElement {
     } catch {
       // Code activity is a layer on the map; the map stands without it.
     }
+  }
+
+  private resetUsage(): void {
+    this.usageController?.abort();
+    this.usageController = undefined;
+    this.usageState = 'idle';
+    this.usage = null;
+  }
+
+  private hasUsage(node: FleetMapNode): boolean {
+    return !['runner', 'provider_account', 'cluster'].includes(node.type);
+  }
+
+  /** Only the detail panel needs these totals. One read covers all nodes. */
+  private async loadUsage(): Promise<void> {
+    if (
+      !this.isConnected ||
+      !this.live ||
+      !this.selected ||
+      this.usage ||
+      this.usageController
+    )
+      return;
+    const node = this.filtered().nodes.find(
+      (item) => item.id === this.selected
+    );
+    if (!node || !this.hasUsage(node)) return;
+    const controller = (this.usageController = new AbortController());
+    this.usageState = 'loading';
     try {
       const usage = await getFleetUsage(
         controller.signal,
         windowMinutes(this.activityWindow),
         this.userResourceIds
       );
-      if (!controller.signal.aborted) this.usage = usage;
+      if (controller.signal.aborted) return;
+      this.usage = usage;
+      this.usageState = 'idle';
     } catch {
-      // Totals are a detail of the side panel; an older server has none.
-      if (!controller.signal.aborted) this.usage = null;
+      if (!controller.signal.aborted) this.usageState = 'failed';
+    } finally {
+      if (this.usageController === controller) this.usageController = undefined;
     }
   }
 
   /** Window totals are server measurements; missing fields never become zero. */
   private renderUsage(node: FleetMapNode) {
+    if (this.hasUsage(node) && this.usageState !== 'idle') {
+      return html`<section class="usage" data-testid="fleet-map-usage">
+        <h4>In this window</h4>
+        ${
+          this.usageState === 'loading'
+            ? html`<p role="status">Loading usage…</p>`
+            : html`<p class="meta">Usage unavailable for this window.</p>
+                <button
+                  type="button"
+                  data-testid="fleet-usage-retry"
+                  @click=${this.loadUsage}
+                >
+                  Retry
+                </button>`
+        }
+      </section>`;
+    }
     const totals = nodeUsage(this.usage, node, this.codeActivity);
     if (!totals) {
       const legacyModel =
@@ -1087,20 +1146,22 @@ export class FleetMap extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    if (this.hasUpdated) void this.loadUsage();
     this.syncActivitySubscriptions();
     this.syncCodeSubscription();
   }
 
   private syncActivitySubscriptions(): void {
     const want = this.live && this.isConnected;
-    if (want && !this.unsubscribes.length)
+    if (want && !this.unsubscribes.length) {
       for (const topic of FLEET_ACTIVITY_TOPICS)
         this.unsubscribes.push(
           unifiedWebSocketManager.subscribe(topic, (message: unknown) =>
             this.recordActivity(topic, message)
           )
         );
-    else if (!want) {
+      this.unsubscribes.push(onLiveReturn(() => this.requestRefresh()));
+    } else if (!want) {
       this.unsubscribes.forEach((stop) => stop());
       this.unsubscribes = [];
     }
@@ -1174,7 +1235,7 @@ export class FleetMap extends LitElement {
       changed.get('activityWindow') !== undefined
     ) {
       this.codeController?.abort();
-      this.usage = null;
+      this.resetUsage();
       this.codeActivity = null;
       this.flowModels.clear();
       this.filterCache = undefined;
@@ -1224,14 +1285,33 @@ export class FleetMap extends LitElement {
       // Like a window change: the seeded history and totals belong to the
       // old scope. Kept, they showed other people's work in a scoped map.
       this.codeController?.abort();
-      this.usage = null;
+      this.resetUsage();
       this.codeActivity = null;
       this.story.clear();
       this.flowModels.clear();
       this.filterCache = undefined;
       this.askedFor.clear();
     }
+    if (
+      (changed.has('live') && !this.live && changed.get('live')) ||
+      (changed.has('userId') &&
+        changed.get('userId') !== undefined &&
+        this.live)
+    )
+      this.resetUsage();
+    // A refreshed graph invalidates cached totals. Keep any pending read.
+    const refreshTotals = this.live && changed.has('graph') && !!this.usage;
+    if (refreshTotals) this.resetUsage();
     this.dropHiddenSelection();
+    if (
+      refreshTotals ||
+      changed.has('selected') ||
+      changed.has('live') ||
+      changed.has('activityWindow') ||
+      changed.has('users') ||
+      changed.has('userId')
+    )
+      void this.loadUsage();
     // The window's history: every issue and PR active in it, not only those
     // that move while the map is open.
     if (changed.has('codeActivity') && this.story.seedWork(this.codeActivity))
@@ -1346,6 +1426,7 @@ export class FleetMap extends LitElement {
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.codeController?.abort();
+    if (this.live) this.resetUsage();
     if (this.codeTimer !== undefined) clearTimeout(this.codeTimer);
     this.codeTimer = undefined;
     if (this.refreshTimer !== undefined) clearInterval(this.refreshTimer);
@@ -1769,6 +1850,22 @@ export class FleetMap extends LitElement {
         display: block;
         flex: none;
         margin-bottom: 8px;
+      }
+      .map-header {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+        margin-bottom: var(--sl-spacing-x-small);
+      }
+      .map-header h2 {
+        margin: 0;
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+      }
+      .map-header .toolbar {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
       }
       .map-actions {
         display: flex;
@@ -3427,7 +3524,7 @@ export class FleetMap extends LitElement {
         Shows tool names, approval commands, PR titles and token counts. Never
         prompts or replies.
       </div>`;
-    return html`<list-toolbar
+    const toolbar = html`<list-toolbar
       class="toolbar"
       compact
       .condensed=${narrow}
@@ -3536,6 +3633,12 @@ export class FleetMap extends LitElement {
         ${narrow ? nothing : html`<sl-dropdown hoist placement="bottom-end"><sl-icon-button slot="trigger" name="three-dots-vertical" label="More map options"></sl-icon-button><sl-menu>${more}</sl-menu></sl-dropdown>`}
       </div>
     </list-toolbar>`;
+    return this.heading
+      ? html`<div class="map-header">
+          <h2 tabindex="-1">${this.heading}</h2>
+          ${toolbar}
+        </div>`
+      : toolbar;
   }
 
   private subtitle(
@@ -5046,6 +5149,7 @@ export class FleetMap extends LitElement {
           <button
             type="button"
             class="fullscreen-toggle"
+            part="fullscreen-toggle"
             data-testid="fleet-map-fullscreen"
             aria-pressed=${this.fullscreen ? 'true' : 'false'}
             aria-label=${this.fullscreen ? 'Exit full screen' : 'Full screen'}

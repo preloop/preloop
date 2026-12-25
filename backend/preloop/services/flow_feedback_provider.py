@@ -17,6 +17,7 @@ from preloop.models import models
 from preloop.models.crud import crud_tracker, crud_flow_feedback
 from preloop.models.crud.oauth_app_installation import crud_oauth_app_installation
 from preloop.services.managed_credentials import tracker_credential_source
+from preloop.services.review_publication import is_review_start_notice
 from preloop.sync.trackers import create_tracker_client
 from preloop.sync.exceptions import TrackerPermissionError, TrackerResponseError
 from sqlalchemy.orm import Session
@@ -165,6 +166,7 @@ class FeedbackState:
     # Forge merge time (ISO 8601) when merged; Bitbucket reports none, so its
     # ``closed_on`` or last ``updated_on`` stands in.
     merged_at: str | None = None
+    source_branch: str | None = None
     checks_pending: bool = False
     checks_passed: bool = False
     reviews_passed: bool = False
@@ -246,6 +248,24 @@ def receipt(
         "kind": kind,
         "payload": payload,
     }
+
+
+def _repairable_statuses(
+    failed: list[dict[str, Any]], sha: str
+) -> list[dict[str, Any]]:
+    """Exclude Preloop's own statuses after classifying readiness on all checks.
+
+    GitHub uses context. Bitbucket status keys are normalized into name.
+    An unrelated build called preloop still warrants a repair.
+    """
+    return [
+        receipt("ci", item, head_sha=sha)
+        for item in failed
+        if not (
+            (item.get("context") or item.get("name")) == "preloop"
+            and "/console/flows/executions/" in (item.get("target_url") or "")
+        )
+    ]
 
 
 def check_diagnostic(obj: dict[str, Any]) -> str | None:
@@ -677,10 +697,16 @@ class FeedbackProvider:
                 or PARK_NOTICE_MARKER in str(item.get("body") or item.get("note") or "")
             ):
                 continue
-            if (
-                actor.get("type") == "Bot" or actor.get("bot")
-            ) and not reviewer_is_trusted(self.thread.policy, actor):
-                continue
+            if actor.get("type") == "Bot" or actor.get("bot"):
+                if not reviewer_is_trusted(self.thread.policy, actor):
+                    continue
+                if kind in {"comment", "review"} and item.get("state") in (
+                    None,
+                    "COMMENTED",
+                ):
+                    body = item.get("body") or ""
+                    if is_review_start_notice(body) or self._automation_summary(body):
+                        continue
             # No marker can authorize a bot. Trusted sender identity is required.
             results.append(receipt(kind, item, head_sha=sha))
         return results
@@ -858,6 +884,7 @@ class FeedbackProvider:
             raise ValueError("provider repository identity mismatch")
         sha = pr["head"]["sha"]
         state = apply_terminal(FeedbackState(sha), github_terminal(pr))
+        state.source_branch = (pr.get("head") or {}).get("ref")
         if state.closed:
             return state
         checks = await request(
@@ -1011,7 +1038,7 @@ class FeedbackProvider:
             "review",
             sha,
         )
-        state.feedback += [receipt("ci", item, head_sha=sha) for item in failed]
+        state.feedback += _repairable_statuses(failed, sha)
         if requirements_unknown:
             state.checks_passed = False
             state.reviews_passed = False
@@ -1042,6 +1069,7 @@ class FeedbackProvider:
             raise ValueError("provider repository identity mismatch")
         sha = mr["sha"]
         state = apply_terminal(FeedbackState(sha), gitlab_terminal(mr))
+        state.source_branch = mr.get("source_branch")
         if state.closed:
             return state
         page = f"per_page={PROVIDER_PAGE_SIZE}"
@@ -1108,7 +1136,7 @@ class FeedbackProvider:
         }
 
     @staticmethod
-    def _bitbucket_summary(body: str) -> bool:
+    def _automation_summary(body: str) -> bool:
         """Recognize automation prose without dropping marked inline findings."""
         text = body.lower()
         if "preloop approves this pr" in text:
@@ -1166,6 +1194,7 @@ class FeedbackProvider:
         )
         pr_url = ((pr.get("links") or {}).get("html") or {}).get("href")
         state = apply_terminal(FeedbackState(sha), bitbucket_terminal(pr))
+        state.source_branch = ((pr.get("source") or {}).get("branch") or {}).get("name")
         if state.closed:
             return state
         page = {"pagelen": PROVIDER_PAGE_SIZE}
@@ -1253,11 +1282,11 @@ class FeedbackProvider:
                 item
                 for item in items
                 if item["user"]["id"] in requesting_ids
-                and not self._bitbucket_summary(item["body"])
+                and not self._automation_summary(item["body"])
             ]
             state.feedback.extend(self._comments(actionable_comments, kind, sha))
 
-        state.feedback += [receipt("ci", item, head_sha=sha) for item in failed]
+        state.feedback += _repairable_statuses(failed, sha)
         current = await get(base)
         apply_terminal(state, bitbucket_terminal(current))
         current_sha = await canonical_bitbucket_head(

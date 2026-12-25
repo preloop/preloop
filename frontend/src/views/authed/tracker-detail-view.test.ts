@@ -214,6 +214,23 @@ describe('TrackerDetailView', () => {
     expect(window.location.search).to.contain(`project=${projectB.id}`);
   });
 
+  it('keeps the tab in the URL on the Flows path of the same tracker', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      `/console/flows/trackers/${trackerId}?tab=issues`
+    );
+    fetchStub = stubFetch({
+      issues: [],
+      openCounts: { [projectA.id]: 0, [projectB.id]: 7 },
+    });
+    await mountView();
+    expect(window.location.pathname).to.equal(
+      `/console/flows/trackers/${trackerId}`
+    );
+    expect(window.location.search).to.contain(`project=${projectB.id}`);
+  });
+
   it('reopens on the project read last in this session', async () => {
     sessionStorage.setItem(`preloop.tracker.project.${trackerId}`, projectA.id);
     window.history.replaceState(

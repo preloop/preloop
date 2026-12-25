@@ -1,9 +1,11 @@
 """Tests for flow trigger service."""
 
 import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import yaml
 from sqlalchemy.orm import Session
 
 from preloop.services.flow_trigger_service import FlowTriggerService
@@ -189,6 +191,89 @@ class TestExtractResourceKey:
 
 class TestMatchesTriggerConfig:
     """Tests for _matches_trigger_config method."""
+
+    def test_gitlab_console_create_and_edit(
+        self, flow_trigger_service: FlowTriggerService, sample_flow: MagicMock
+    ) -> None:
+        """Match flat creation and reviewed edits with preserved sibling filters."""
+        matches = flow_trigger_service.matches_trigger_config
+        payload = {
+            "project": {"id": 456},
+            "labels": ["ready"],
+            "draft": False,
+            "extra": {"match": True},
+        }
+        event = {"source": "gitlab", "payload": payload}
+        sample_flow.trigger_config = {"gitlab_project_id": [123, 456]}
+        assert matches(sample_flow, event)
+        sample_flow.trigger_config = {
+            "labels_all": ["ready"],
+            "filter_conditions": {
+                "draft": False,
+                "extra": {"match": True},
+                "gitlab_project_id": [234, 567],
+            },
+        }
+        assert not matches(sample_flow, event)
+        payload["project"] = {"id": 567}
+        assert matches(sample_flow, event)
+        payload["draft"] = True
+        assert not matches(sample_flow, event)
+        sample_flow.trigger_config = {"gitlab_project_id": 456}
+        assert not matches(sample_flow, event)
+        payload["project"] = {"id": 456}
+        assert matches(sample_flow, event)
+        sample_flow.trigger_config = None
+        payload["project"] = {"id": 123}
+        assert matches(sample_flow, event)
+
+    @pytest.mark.parametrize("configured", [123, [456, 123]])
+    def test_gitlab_project_id(
+        self,
+        flow_trigger_service: FlowTriggerService,
+        sample_flow: MagicMock,
+        sample_gitlab_mr_event: dict,
+        configured: int | list[int],
+    ) -> None:
+        """Match a stable project ID alongside other filters after a rename."""
+        sample_flow.trigger_config = {
+            "filter_conditions": {"gitlab_project_id": configured, "draft": False}
+        }
+        payload = sample_gitlab_mr_event["payload"]
+        payload.update(project={"id": 123, "name": "Renamed"}, draft=False)
+        matches = flow_trigger_service.matches_trigger_config
+        assert matches(sample_flow, sample_gitlab_mr_event)
+        payload["draft"] = True
+        assert not matches(sample_flow, sample_gitlab_mr_event)
+
+    @pytest.mark.parametrize(
+        ("source", "project", "configured"),
+        [
+            ("gitlab", {"id": 456}, 123),
+            ("gitlab", {}, 123),
+            ("gitlab", None, 123),
+            ("gitlab", {"id": True}, 1),
+            ("gitlab", {"id": 1}, [True]),
+            ("gitlab", {"id": -1}, -1),
+            ("gitlab", {"id": "123"}, 123),
+            ("github", {"id": 123}, 123),
+        ],
+    )
+    def test_gitlab_project_id_requires_valid_gitlab_project(
+        self,
+        flow_trigger_service: FlowTriggerService,
+        sample_flow: MagicMock,
+        source: str,
+        project: dict | None,
+        configured: int | list[int],
+    ) -> None:
+        """A flat payload key cannot override or substitute for project.id."""
+        sample_flow.trigger_config = {"gitlab_project_id": configured}
+        event = {
+            "source": source,
+            "payload": {"project": project, "gitlab_project_id": configured},
+        }
+        assert not flow_trigger_service.matches_trigger_config(sample_flow, event)
 
     def test_no_trigger_config_always_matches(self, flow_trigger_service, sample_flow):
         """Test that no trigger config always matches."""
@@ -2136,6 +2221,92 @@ async def test_container_trigger_is_refused_before_execution_creation(
     with pytest.raises(RunnerCapabilityError, match="working Docker daemon"):
         await flow_trigger_service.trigger_flow(sample_flow.id)
     create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("already_reviewed", "customized"), [(True, False), (False, False), (True, True)]
+)
+async def test_github_unchanged_successful_head_is_not_reviewed_again(
+    flow_trigger_service: FlowTriggerService,
+    sample_flow: MagicMock,
+    already_reviewed: bool,
+    customized: bool,
+) -> None:
+    """Only stock reviewers skip metadata edits on a successfully reviewed head."""
+    from preloop.services.review_publication import managed_github_reviewer
+
+    preset = (
+        Path(__file__).resolve().parents[2] / "presets/002-pull-request-reviewer.yaml"
+    )
+    sample_flow.git_clone_config = {"review_publication": {"required": True}}
+    sample_flow.source_preset_id = uuid.uuid4()
+    sample_flow.prompt_template = yaml.safe_load(preset.read_text())["prompt_template"]
+    sample_flow.prompt_customized = customized
+    if customized:
+        sample_flow.prompt_template += "\nVerify the PR description against the diff."
+    event = {
+        "source": "github",
+        "type": "pull_request_updated",
+        "account_id": str(uuid.uuid4()),
+        "payload": {
+            "repository": {"full_name": "ws/repo"},
+            "action": "edited",
+            "changes": {"body": {"from": "old"}},
+            "pull_request": {
+                "number": 7,
+                "head": {"sha": "head"},
+                "base": {"ref": "main"},
+            },
+        },
+    }
+    with (
+        patch("preloop.services.flow_trigger_service.crud_flow") as flows,
+        patch(
+            "preloop.services.flow_trigger_service.crud_flow_execution"
+        ) as executions,
+        patch(
+            "preloop.services.flow_trigger_service.get_nats_client",
+            new_callable=AsyncMock,
+        ),
+        patch("preloop.services.flow_trigger_service.asyncio.create_task") as launch,
+        patch.object(
+            flow_trigger_service,
+            "_find_running_execution_for_commit",
+            return_value=None,
+        ),
+        patch.object(flow_trigger_service, "_is_out_of_order_head", return_value=False),
+        patch.object(
+            flow_trigger_service,
+            "_find_active_execution_for_tracker_object",
+            return_value=None,
+        ),
+        patch("preloop.models.crud.crud_event.log_event") as record,
+    ):
+        flows.get_by_trigger.return_value = [sample_flow]
+        executions.get_reviewed_github_head.return_value = (
+            MagicMock(status="SUCCEEDED") if already_reviewed else None
+        )
+        assert managed_github_reviewer(sample_flow, event)
+        await flow_trigger_service.process_event(event)
+        if customized:
+            executions.get_reviewed_github_head.assert_not_called()
+            launch.assert_called_once()
+            record.assert_not_called()
+            return
+        executions.get_reviewed_github_head.assert_called_once_with(
+            flow_trigger_service.db,
+            flow_id=sample_flow.id,
+            account_id=uuid.UUID(event["account_id"]),
+            tracker_object_key="github:ws/repo:pr:7",
+            head_sha="head",
+            base_ref="main",
+        )
+        assert launch.call_count == (0 if already_reviewed else 1)
+        assert record.call_count == int(already_reviewed)
+        if already_reviewed:
+            assert (
+                record.call_args.kwargs["event_data"]["existing_status"] == "SUCCEEDED"
+            )
 
 
 @pytest.mark.parametrize("already_reviewed", [True, False])

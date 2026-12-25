@@ -1,0 +1,126 @@
+[
+  {
+    "id": "person.invite",
+    "preview": {
+      "sentence": "Invite {email} as {role} with {scope} when they accept.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "email": "member@example.com",
+      "role": "Member",
+      "scope": "Support tools"
+    },
+    "sentence": "Invite member@example.com as Member with Support tools when they accept.",
+    "phrase": "invite a person",
+    "addable": true
+  },
+  {
+    "id": "access.give",
+    "preview": {
+      "sentence": "{principal} will use {tools} with {signIn} instead of {previous}.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "principal": "Support",
+      "tools": "Issue search",
+      "signIn": "personal sign-in",
+      "previous": "shared sign-in"
+    },
+    "sentence": "Support will use Issue search with personal sign-in instead of shared sign-in.",
+    "phrase": "give access",
+    "addable": false
+  },
+  {
+    "id": "agent.connect",
+    "preview": {
+      "sentence": "Connect {agent} to {scope} using {signIn}.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "agent": "Reviewer",
+      "scope": "project tools",
+      "signIn": "personal sign-in"
+    },
+    "sentence": "Connect Reviewer to project tools using personal sign-in.",
+    "phrase": "connect an agent",
+    "addable": true
+  },
+  {
+    "id": "server.connect",
+    "preview": {
+      "sentence": "Connect {name} at {host} with {signIn} for {scope}.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "name": "Issues",
+      "host": "example.com",
+      "signIn": "personal sign-in",
+      "scope": "Support"
+    },
+    "sentence": "Connect Issues at example.com with personal sign-in for Support.",
+    "phrase": "connect a server",
+    "addable": true
+  },
+  {
+    "id": "rule.create",
+    "preview": {
+      "sentence": "{match} will be {decision} under {name} with {reviewers}.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "match": "Writes",
+      "decision": "held",
+      "name": "Review writes",
+      "reviewers": "two reviewers"
+    },
+    "sentence": "Writes will be held under Review writes with two reviewers.",
+    "phrase": "write a rule",
+    "addable": true
+  },
+  {
+    "id": "flow.pause",
+    "preview": {
+      "sentence": "Pause new starts of {flow} while active runs finish.",
+      "what_this_allows": false
+    },
+    "resolved": {
+      "flow": "PR reviewer"
+    },
+    "sentence": "Pause new starts of PR reviewer while active runs finish.",
+    "phrase": "pause flow",
+    "addable": false
+  },
+  {
+    "id": "review.setup",
+    "preview": {
+      "sentence": "{reviewer} will request the diff and try to post comments on matching pull requests in {repositories} using {model} at {estimate}.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "reviewer": "Reviewer",
+      "repositories": "the project",
+      "model": "the default model",
+      "estimate": "USD 1 per run"
+    },
+    "sentence": "Reviewer will request the diff and try to post comments on matching pull requests in the project using the default model at USD 1 per run.",
+    "phrase": "set up review",
+    "addable": true
+  },
+  {
+    "id": "budget.set",
+    "preview": {
+      "sentence": "Set {limit} for {subject} per {period} with {warning} for {recipients}.",
+      "what_this_allows": true
+    },
+    "resolved": {
+      "limit": "USD 100",
+      "subject": "the account",
+      "period": "month",
+      "warning": "a warning at USD 80",
+      "recipients": "the owners"
+    },
+    "sentence": "Set USD 100 for the account per month with a warning at USD 80 for the owners.",
+    "phrase": "set a budget",
+    "addable": true
+  }
+]

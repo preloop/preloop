@@ -282,6 +282,14 @@ class ReviewPublication(BaseModel):
             "for the triggering pull request"
         ),
     )
+    preserve_success_on_retry: bool = Field(
+        default=False,
+        description=(
+            "On GitHub, keep this flow's successful status on the same PR head "
+            "while retrying and if only the delivery receipt is missing. "
+            "The execution still fails without required delivery proof."
+        ),
+    )
 
 
 class PlatformReviewStatus(BaseModel):
@@ -2152,6 +2160,7 @@ class FlowExecutionLimits(BaseModel):
 FLOW_LIMIT_FIELDS: Dict[str, str] = {
     "max_budget": "max_usd",
     "max_iterations": "max_turns",
+    "max_total_tokens": "max_total_tokens",
 }
 
 
@@ -2163,7 +2172,7 @@ def apply_flow_limit_fields(
     Args:
         agent_config: The agent configuration to merge onto (not mutated).
         values: Limit fields the caller set, by top-level name
-            (``max_budget``, ``max_iterations``). A ``None`` value clears that
+            (a key of ``FLOW_LIMIT_FIELDS``). A ``None`` value clears that
             limit; a field absent from ``values`` leaves it as stored.
 
     Returns:
@@ -2284,7 +2293,7 @@ class FlowBase(BaseModel):
         description=(
             "How long a human has to answer an approval or question raised by "
             "an execution of this flow, in seconds (60s to 30 days). Leave "
-            "unset to use the approval workflow's timeout, then the "
+            "unset to use the approval route's timeout, then the "
             "deployment default (300s). While the request is outstanding the "
             "execution is parked (WAITING_FOR_HUMAN): it holds no container "
             "and no runner, and the decision resumes it, so a window measured "
@@ -2355,6 +2364,18 @@ class FlowBase(BaseModel):
             "Stored as agent_config.limits.max_turns and enforced by the "
             "gateway; OpenHands also uses it for its own iteration cap. Null "
             "clears the limit; unset leaves it unchanged."
+        ),
+    )
+    max_total_tokens: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=2_000_000_000,
+        exclude=True,
+        description=(
+            "Maximum input and output tokens for one execution, cached input "
+            "included. Stored as agent_config.limits.max_total_tokens and "
+            "enforced by the gateway. Null clears the limit; unset leaves it "
+            "unchanged."
         ),
     )
 
@@ -2455,7 +2476,7 @@ class FlowBase(BaseModel):
 
     @model_validator(mode="after")
     def fold_limit_fields_into_agent_config(self):
-        """Store max_budget / max_iterations as agent_config.limits keys.
+        """Store the FLOW_LIMIT_FIELDS as agent_config.limits keys.
 
         Only for a payload that carries an agent_config: an update without
         one is merged onto the stored configuration by the endpoint, since
@@ -2593,6 +2614,8 @@ class FlowResponse(FlowBase):
     # User who created the flow (its owner for subscription opt-in checks).
     # Null when no owner was recorded.
     created_by_user_id: Optional[UUID] = None
+    #: Set when the flow is retired; every start path refuses it.
+    retired_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
     revision: int = Field(
@@ -2628,6 +2651,7 @@ class FlowResponse(FlowBase):
     # client edits and displays the same numbers the gateway checks.
     max_budget: Optional[float] = None
     max_iterations: Optional[int] = None
+    max_total_tokens: Optional[int] = None
     # The ceilings an execution of this flow runs under right now: the flow's
     # own agent_config.limits per key, otherwise the instance default
     # (PRELOOP_DEFAULT_*). There is no built-in default. {kind: {"value":
@@ -2653,7 +2677,7 @@ class FlowResponse(FlowBase):
     @computed_field
     @property
     def webhook_secret_hint(self) -> Optional[str]:
-        """The last four characters, matching approval workflow secret hints."""
+        """The last four characters, matching approval route secret hints."""
         secret = self.webhook_config.webhook_secret if self.webhook_config else None
         return secret[-4:] if secret and len(secret) > 4 else None
 
@@ -2674,7 +2698,7 @@ class FlowResponse(FlowBase):
 
     @model_validator(mode="after")
     def read_limit_fields_from_agent_config(self):
-        """Fill max_budget / max_iterations / effective_limits from limits."""
+        """Fill the FLOW_LIMIT_FIELDS and effective_limits from limits."""
         from preloop.services.flow_execution_limits import (
             resolve_execution_limits,
         )
@@ -2690,6 +2714,7 @@ class FlowResponse(FlowBase):
         limits = limits if isinstance(limits, dict) else {}
         self.max_budget = limits.get("max_usd")
         self.max_iterations = limits.get("max_turns")
+        self.max_total_tokens = limits.get("max_total_tokens")
         return self
 
     @field_serializer("webhook_config", return_type=Optional[WebhookConfigResponse])

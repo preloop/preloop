@@ -1,6 +1,8 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 
 import './tool-list-item';
 import type { ToolListItem } from './tool-list-item';
@@ -12,7 +14,7 @@ import type { ToolListItem } from './tool-list-item';
  *  - Opening the justification dialog populates current mode
  *  - Saving with an existing config_id calls updateToolConfiguration
  *  - Saving without config_id creates a new configuration first
- *  - Disabled mode sends null as justification_mode
+ *  - Inheritance sends null as justification_mode
  *  - tool-updated event fires after save
  */
 describe('ToolListItem – justification settings', () => {
@@ -40,6 +42,7 @@ describe('ToolListItem – justification settings', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     localStorage.clear();
   });
@@ -57,7 +60,10 @@ describe('ToolListItem – justification settings', () => {
         // Create tool configuration
         if (url.endsWith('/api/v1/tool-configurations') && method === 'POST') {
           return new Response(
-            JSON.stringify({ id: opts?.configId || 'new-cfg-1' }),
+            JSON.stringify({
+              id: opts?.configId || 'new-cfg-1',
+              ...JSON.parse(String(init?.body)),
+            }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
         }
@@ -65,7 +71,10 @@ describe('ToolListItem – justification settings', () => {
         // Update tool configuration
         if (url.includes('/api/v1/tool-configurations/') && method === 'PUT') {
           return new Response(
-            JSON.stringify({ id: opts?.configId || 'cfg-1' }),
+            JSON.stringify({
+              id: opts?.configId || 'cfg-1',
+              ...JSON.parse(String(init?.body)),
+            }),
             {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
@@ -110,14 +119,153 @@ describe('ToolListItem – justification settings', () => {
     expect((el as any)._justificationMode).to.equal('required');
   });
 
-  it('defaults justification mode to disabled when tool has no mode', async () => {
+  it('ignores a late confirmation after the profile changes', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'operator',
+      effectivePerson: 'operator',
+      account: 'workspace',
+      scope: 'account',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['manage_tools', 'manage_policies'],
+      cache,
+    });
+    const el = await createItem({ config_id: 'configured' });
+    const updated = sinon.spy();
+    el.addEventListener('tool-updated', updated);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchStub.callsFake(async () => {
+      await pending;
+      return Response.json({
+        id: 'configured',
+        justification_mode: 'required',
+      });
+    });
+    (el as any)._openJustificationDialog();
+    (el as any)._justificationMode = 'required';
+    const save = (el as any)._saveJustificationMode();
+    await waitUntil(() => fetchStub.calledOnce);
+    cache.dispose();
+    release();
+    await save;
+    await el.updateComplete;
+    expect(updated.called).to.equal(false);
+    expect(el.tool.justification_mode).to.equal(null);
+    expect(el.shadowRoot!.querySelector('sl-dialog')).not.to.exist;
+  });
+
+  it('keeps edits on failure, checks inheritance and prevents a duplicate save', async () => {
+    const el = await createItem({
+      config_id: 'configured',
+      justification_mode: 'required',
+    });
+    const updated = sinon.spy();
+    el.addEventListener('tool-updated', updated);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchStub.onFirstCall().callsFake(async () => {
+      await pending;
+      return Response.json({ detail: 'private failure' }, { status: 403 });
+    });
+    fetchStub
+      .onSecondCall()
+      .resolves(Response.json({ id: 'configured', justification_mode: 'off' }));
+    fetchStub
+      .onThirdCall()
+      .resolves(Response.json({ id: 'configured', justification_mode: null }));
+    (el as any)._openJustificationDialog();
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector('sl-dialog')!;
+    const group = dialog.querySelector('sl-radio-group')!;
+    group.value = 'inherit';
+    group.dispatchEvent(new Event('sl-change'));
+    const save = dialog.querySelector('sl-button[variant=primary]')!;
+    save.click();
+    save.click();
+    await waitUntil(() => fetchStub.called);
+    expect(fetchStub.callCount).to.equal(1);
+    expect(save.disabled).to.equal(true);
+    expect(
+      dialog.dispatchEvent(
+        new CustomEvent('sl-request-close', { cancelable: true })
+      )
+    ).to.equal(false);
+    release();
+    await waitUntil(() => !!dialog.querySelector('[role=alert]'));
+    expect(dialog.textContent).not.to.include('private failure');
+    expect(group.value).to.equal('inherit');
+    expect(el.tool.justification_mode).to.equal('required');
+    save.click();
+    await waitUntil(() => fetchStub.callCount === 2 && !save.disabled);
+    expect(updated.called).to.equal(false);
+    expect(dialog.open).to.equal(true);
+    expect(dialog.querySelector('[role=alert]')).to.exist;
+    save.click();
+    await waitUntil(() => updated.calledOnce);
+    expect(el.tool.justification_mode).to.equal(null);
+    expect(el.shadowRoot!.querySelector('sl-dialog')).not.to.exist;
+    for (const call of fetchStub.getCalls())
+      expect(JSON.parse(call.args[1].body)).to.deep.equal({
+        justification_mode: null,
+      });
+  });
+
+  it('requires an explicit retry when create returns a different saved mode', async () => {
+    const el = await createItem();
+    fetchStub
+      .onFirstCall()
+      .resolves(Response.json({ id: 'existing', justification_mode: 'off' }));
+    fetchStub
+      .onSecondCall()
+      .resolves(
+        Response.json({ id: 'existing', justification_mode: 'required' })
+      );
+    (el as any)._openJustificationDialog();
+    (el as any)._justificationMode = 'required';
+    await (el as any)._saveJustificationMode();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[role=alert]')).to.exist;
+    expect(fetchStub.callCount).to.equal(1);
+    await (el as any)._saveJustificationMode();
+    expect(String(fetchStub.secondCall.args[0])).to.include(
+      '/tool-configurations/existing'
+    );
+    expect(JSON.parse(fetchStub.secondCall.args[1].body)).to.deep.equal({
+      justification_mode: 'required',
+    });
+  });
+
+  it('does not save from a native, read-only or scoped item', async () => {
+    const el = await createItem();
+    for (const state of [
+      { readOnly: true },
+      { readOnly: false, mode: 'scoped' },
+      { mode: 'global', tool: { ...el.tool, source: 'agent' } },
+    ]) {
+      Object.assign(el, state);
+      (el as any)._openJustificationDialog();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('sl-dialog')).not.to.exist;
+      await (el as any)._saveJustificationMode();
+    }
+    expect(fetchStub.called).to.equal(false);
+  });
+
+  it('inherits the account setting when tool has no mode', async () => {
     stubApi();
     const el = await createItem({ justification_mode: null });
 
     (el as any)._openJustificationDialog();
     await el.updateComplete;
 
-    expect((el as any)._justificationMode).to.equal('disabled');
+    expect((el as any)._justificationMode).to.equal('inherit');
   });
 
   it('creates new config when saving justification on tool without config_id', async () => {
@@ -168,11 +316,11 @@ describe('ToolListItem – justification settings', () => {
     expect(body.justification_mode).to.equal('optional');
   });
 
-  it('sends null justification_mode when mode is disabled', async () => {
+  it('sends null justification_mode when inheriting', async () => {
     stubApi({ configId: 'cfg-1' });
     const el = await createItem({ config_id: 'cfg-1' });
 
-    (el as any)._justificationMode = 'disabled';
+    (el as any)._justificationMode = 'inherit';
     await (el as any)._saveJustificationMode();
 
     const updateCall = fetchStub.getCalls().find((c) => {
@@ -275,7 +423,7 @@ describe('ToolListItem – justification settings', () => {
     el.tool = { ...el.tool, approval_workflow_id: 'workflow' };
     el.mcpDefault = 'allow';
     await el.updateComplete;
-    expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
+    expect(ruleSummaryText(el)).to.contain('tool requires approval');
     el.tool = { ...el.tool, shadowed: true };
     await el.updateComplete;
     expect(ruleSummaryText(el)).to.contain('unavailable');
@@ -303,7 +451,7 @@ describe('ToolListItem – justification settings', () => {
     ).to.equal('/console/policies?defaults=1');
     el.tool = { ...el.tool, approval_workflow_id: 'workflow-1' };
     await el.updateComplete;
-    expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
+    expect(ruleSummaryText(el)).to.contain('tool requires approval');
   });
 
   it('says a ruleless native tool asks a human when the account default is on', async () => {

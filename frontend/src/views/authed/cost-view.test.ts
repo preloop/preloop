@@ -1,6 +1,13 @@
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import '../../components/view-header.ts';
 import './cost-view.ts';
 import { CostView, ceilToMinute, sortColumnsToList } from './cost-view';
@@ -351,6 +358,145 @@ describe('CostView', () => {
     invalidateApiCaches();
   });
 
+  it('gives pricing its own page without a spend chart', async () => {
+    history.replaceState({}, '', '/console/spend?panel=pricing');
+    featuresPayload = { billing: true, model_price_overrides: true };
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() =>
+        element.shadowRoot!.querySelector('#panel-pricing')
+      );
+      const root = element.shadowRoot!;
+      expect(location.pathname).to.equal('/console/spend/pricing');
+      expect(root.querySelector('spend-pricing-models') !== null).to.equal(
+        true
+      );
+      expect(root.querySelector('spend-chart') === null).to.equal(true);
+      expect(
+        [...root.querySelectorAll('sl-button')].some(
+          (b) => b.textContent!.trim() === 'Apply to past usage'
+        )
+      ).to.equal(true);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('shows prices before the totals answer', async () => {
+    history.replaceState({}, '', '/console/spend/pricing');
+    featuresPayload = { billing: true, model_price_overrides: true };
+    let release!: () => void;
+    holdSummary = new Promise<void>((resolve) => (release = resolve));
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() =>
+        element.shadowRoot!.querySelector('#panel-pricing')
+      );
+      expect(element['loading']).to.equal(true);
+    } finally {
+      release();
+      holdSummary = null;
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('puts the breakdown before the totals and leaves imports to their page', async () => {
+    history.replaceState({}, '', '/console/spend/breakdowns?tab=models');
+    featuresPayload = { billing: true, provider_billing_reconciliation: true };
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const root = element.shadowRoot!;
+      await waitUntil(() => root.querySelector('budget-health-card'));
+      const tabs = [...root.querySelectorAll('sl-tab')].map((t) => t.panel);
+      expect(tabs).to.eql([
+        'agents',
+        'models',
+        'tools',
+        'sessions',
+        'users',
+        'work-items',
+        'issues',
+      ]);
+      const order = root
+        .querySelector('sl-tab-group')!
+        .compareDocumentPosition(root.querySelector('spend-chart')!);
+      expect(Boolean(order & Node.DOCUMENT_POSITION_FOLLOWING)).to.equal(true);
+      expect(root.querySelector('#panel-pricing') === null).to.equal(true);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('gives imports and reconciliation their own page', async () => {
+    history.replaceState({}, '', '/console/spend/imports');
+    featuresPayload = { billing: true, provider_billing_reconciliation: true };
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const root = element.shadowRoot!;
+      await waitUntil(
+        () =>
+          root.querySelector('copilot-usage-panel') &&
+          root.textContent!.includes('Connect provider')
+      );
+      expect(root.querySelector('sl-tab-group') === null).to.equal(true);
+      expect(root.querySelector('spend-chart') === null).to.equal(true);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('opens only the selected run from Open Spend', async () => {
+    history.replaceState({}, '', '/console/spend?flow_execution_id=RUN-1');
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    setNewConsoleForTest(true);
+    try {
+      fetchStub.withArgs(sinon.match(/cases\/run\/RUN-1$/)).resolves(
+        new Response(
+          JSON.stringify({
+            id: 'run-1',
+            flow_name: 'Review',
+            status: 'FAILED',
+            cost: {
+              estimated_cost: 106.061393,
+              metered: true,
+              api_requests: 42,
+              total_tokens: 12000,
+            },
+            publications: [
+              { repository: 'example/project', pull_request: '42' },
+            ],
+          })
+        )
+      );
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() =>
+        element.shadowRoot!.textContent?.includes('$106.06')
+      );
+      expect(element.shadowRoot!.textContent).to.include('example/project');
+      expect(element.shadowRoot!.querySelector('spend-console')).to.equal(null);
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).endsWith('/cases/run/RUN-1'))
+      ).to.have.length(1);
+    } finally {
+      cache.dispose();
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('opens no upgrade dialog when the override list is gated', async () => {
     // This list decorates the page on load. Founder decision of 2026-09-16:
     // the paywall modal appears only on a user action.
@@ -411,6 +557,29 @@ describe('CostView', () => {
     expect(url.searchParams.get('model')).to.equal('gpt-test');
     expect(url.searchParams.get('provider')).to.equal('openai');
     expect(url.searchParams.get('as_of')).to.equal('2026-03-08T15:00:00.000Z');
+  });
+
+  it('puts every breakdown in one choice, without a second row of tabs', async () => {
+    setNewConsoleForTest(true);
+    history.replaceState({}, '', '/console/spend/breakdowns');
+    try {
+      const el = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const root = el.shadowRoot!;
+      await waitUntil(() => el['loadedTabs'].has('agents'));
+      const group = root.querySelector('sl-tab-group')!;
+      await group.updateComplete;
+      const nav = group.shadowRoot!.querySelector('[part~="nav"]')!;
+      expect(nav.getClientRects().length).to.equal(0);
+      const choices = [
+        ...root.querySelectorAll('[data-breakdown] sl-option'),
+      ].map((option) => option.getAttribute('value'));
+      const tabs = [...group.querySelectorAll('sl-tab')].map((tab) =>
+        tab.getAttribute('panel')
+      );
+      expect(choices).to.include.members(tabs);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('exports only the disjoint estimate fields and gates agent drilldown', async () => {
@@ -2359,6 +2528,88 @@ describe('CostView', () => {
 
     const writesOfKind = (method: string) =>
       overrideWrites.filter((write) => write.method === method);
+
+    it('keeps the active Spend period and fragment in the model pricing return link', async () => {
+      const previous = location.href;
+      history.replaceState(
+        {},
+        '',
+        '/console/spend?range=last-7&tab=models#panel-pricing'
+      );
+      setNewConsoleForTest(true);
+      try {
+        const element = await loadView();
+        const link = rows(element)[0]!.querySelector('a')!;
+        const url = new URL(link.href);
+        expect(url.pathname).to.equal('/console/models/model-1');
+        expect(url.searchParams.get('pricing')).to.equal('edit');
+        expect(url.searchParams.get('back')).to.equal(
+          '/console/spend/pricing?range=last-7&tab=models#panel-pricing'
+        );
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+
+    it('keeps one header gap above the budgets body in the new frame', async () => {
+      const previous = location.href;
+      await loadShoelaceTokens();
+      history.replaceState({}, '', '/console/spend/budgets');
+      setNewConsoleForTest(true);
+      try {
+        const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+        const header = element.shadowRoot!.querySelector('view-header')!;
+        await header.updateComplete;
+        const own = parseFloat(getComputedStyle(header).marginBottom) || 0;
+        const column =
+          parseFloat(getComputedStyle(header.parentElement!).rowGap) || 0;
+        // The header and the column must not both add a gap.
+        expect(own + column).to.be.greaterThan(0);
+        expect(own + column).to.be.at.most(24);
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+
+    it('mounts the existing budget editor for the requested subject', async () => {
+      const previous = location.href;
+      history.replaceState(
+        {},
+        '',
+        '/console/spend/budgets?subject_type=ai_model&subject_id=m%2F1#limits'
+      );
+      setNewConsoleForTest(true);
+      try {
+        const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+        const editor = element.shadowRoot!.querySelector(
+          'budget-policy-editor'
+        )!;
+        expect(editor.subjectType).to.equal('ai_model');
+        expect(editor.subjectId).to.equal('m/1');
+        expect(location.hash).to.equal('#limits');
+        history.replaceState(
+          {},
+          '',
+          '/console/spend/budgets?subject_type=managed_agent&subject_id=a'
+        );
+        element.onAfterEnter();
+        await element.updateComplete;
+        const next = element.shadowRoot!.querySelector('budget-policy-editor')!;
+        expect(next).not.to.equal(editor);
+        expect(next.subjectType).to.equal('managed_agent');
+        expect(next.subjectId).to.equal('a');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((call) => String(call.args[0]).includes('/cost/summary'))
+        ).to.be.false;
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
 
     it('renders one row per override with rates, dates and notes', async () => {
       const element = await loadView();

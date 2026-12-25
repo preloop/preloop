@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import { html, css } from 'lit';
 import type { DigestPeriod } from '../../utils/digest-period';
@@ -13,8 +14,11 @@ export type RequestScope = {
 
 const SCOPE_KEYS = ['model', 'provider', 'agent', 'flow'] as const;
 
-export function requestScope(): RequestScope {
-  const params = new URLSearchParams(location.search);
+export function requestScope(search = location.search): RequestScope {
+  const params = new URLSearchParams(search);
+  // Older links name the flow `flow_id`.
+  if (!params.get('flow') && params.get('flow_id'))
+    params.set('flow', params.get('flow_id')!);
   return Object.fromEntries(
     SCOPE_KEYS.filter((key) => params.get(key)).map((key) => [
       key,
@@ -61,7 +65,7 @@ export function investigationHref(
     const value = scope[key];
     if (value) params.set(key, value);
   }
-  return '/console/cost/' + view + '?' + params;
+  return consoleHref('/console/cost/' + view + '?' + params);
 }
 
 /** A plan can shorten an otherwise valid interval at the reporting boundary. */

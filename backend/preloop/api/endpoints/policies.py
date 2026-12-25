@@ -8,11 +8,18 @@ This module provides API endpoints for declarative policy-as-code management:
 - Version management (snapshots, rollback, tagging)
 """
 
+from preloop.services.policy.schema import policy_schema
+import hashlib
+import json
 import logging
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 from uuid import UUID
 
+import yaml
 from fastapi import (
     APIRouter,
     Depends,
@@ -25,6 +32,7 @@ from fastapi import (
 )
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -34,6 +42,7 @@ from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
 from preloop.models.schemas.mcp_server import redact_snapshot_credentials
+from preloop.route_fields import LEGACY_DEFAULT, RouteFields, policy_output
 from preloop.services.policy import (
     ModelIORule,
     PolicyApplier,
@@ -55,9 +64,11 @@ from preloop.services.model_content_policy import (
     serialize_model_io_rules,
     upsert_model_io_rule,
 )
+from preloop.services.policy.loader import policy_write_conflict
 from preloop.services.policy.schema import (
     PIIDetectorConfig,
     SensitiveDataDetectorsConfig,
+    SensitiveDataScope,
 )
 from preloop.services.policy_evaluator import is_simple_expression
 from preloop.services.policy_simulation import (
@@ -66,6 +77,8 @@ from preloop.services.policy_simulation import (
     simulate_policy,
 )
 from preloop.models import models
+from preloop.models.crud import rule_panels
+from preloop.schemas.access_rule import AccessRuleDefinition
 from preloop.services.policy_version_service import PolicyVersionService
 from preloop.services.sensitive_data.detectors import (
     DetectorConfig,
@@ -82,7 +95,11 @@ from preloop.services.sensitive_data.policy_store import (
 from preloop.services.sensitive_data.redact import redact_text
 from preloop.tools.utils import run_async
 from preloop.utils.audit import log_config_change
-from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
+)
 
 
 POLICY_AUDIT_CONFIG_TYPE = "policy"
@@ -296,6 +313,7 @@ class SensitiveDataHashCheckResponse(BaseModel):
 class StoredRowRedactionRequest(BaseModel):
     """Apply the current sensitive-data rules to rows already stored (#2133)."""
 
+    expected_baseline: str | None = None
     dry_run: bool = Field(
         True, description="Count only. Set false to rewrite rows; it cannot be undone."
     )
@@ -405,7 +423,7 @@ async def validate_policy(
         description=(
             "If true, validate that MCP server references resolve to a server "
             "defined in the file or configured in your account. If false, MCP "
-            "server references are not checked. Approval workflow references "
+            "server references are not checked. Approval route references "
             "are always resolved against the file and your account."
         ),
     ),
@@ -419,7 +437,7 @@ async def validate_policy(
     checking for:
     - Valid YAML/JSON syntax
     - Required fields
-    - Approval workflow references (tools, model_io rules, defaults and
+    - Approval route references (tools, model_io rules, defaults and
       escalation), resolved against the file and the account
     - Expression syntax
     - MCP server references, resolved against the file and the account
@@ -490,10 +508,11 @@ async def validate_policy(
             result.errors.append(
                 PolicyValidationError(
                     path=path,
+                    error_code="approval_route_not_found",
                     message=(
-                        f"{owner} references approval workflow '{name}' which "
-                        f"is not defined. Either add the workflow to your "
-                        f"policy file under 'approval_workflows', or configure "
+                        f"{owner} references approval route '{name}' which "
+                        f"is not defined. Either add the route to your "
+                        f"policy file under 'approval_routes', or configure "
                         f"it in the console first."
                     ),
                     value=name,
@@ -568,12 +587,13 @@ async def validate_policy(
             ):
                 field = (
                     "default_approval_workflow"
-                    if "default_approval_workflow" in error
+                    if "default_approval_route" in error
                     else "require_approval_for_new_tools"
                 )
                 result.errors.append(
                     PolicyValidationError(
                         path=f"$.defaults.{field}",
+                        error_code="approval_route_invalid",
                         message=error,
                         value=getattr(policy.defaults, field),
                     )
@@ -586,7 +606,7 @@ async def validate_policy(
             ):
                 _workflow_error(
                     f"$.approval_workflows[{idx}].escalation_workflow",
-                    f"Approval workflow '{wf.name}'",
+                    f"Approval route '{wf.name}'",
                     wf.escalation_workflow,
                 )
 
@@ -604,8 +624,8 @@ async def validate_policy(
             )
         if missing_workflow_seen and all_available_workflows:
             result.warnings.append(
-                "Available approval workflows: "
-                f"[{', '.join(sorted(all_available_workflows))}]"
+                "Available approval routes: "
+                f"[{', '.join(sorted(all_available_workflows - {LEGACY_DEFAULT}))}]"
             )
 
         if result.errors:
@@ -659,6 +679,21 @@ def _record_applied_version(
         return None
 
 
+@contextmanager
+def handle_policy_contention() -> Iterator[None]:
+    """Let request teardown roll back contention without consuming a proposal."""
+    try:
+        yield
+    except DBAPIError as exc:
+        if not policy_write_conflict(exc):
+            raise
+        raise HTTPException(
+            409,
+            "Another policy update is in progress. Try again.",
+            headers={"Retry-After": "1"},
+        ) from exc
+
+
 @router.post(
     "/policies/upload",
     response_model=PolicyImportResult,
@@ -698,7 +733,7 @@ async def upload_policy(
     This endpoint:
     1. Parses and validates the policy file
     2. Creates/updates MCP servers defined in the policy
-    3. Creates/updates approval workflows
+    3. Creates/updates approval routes
     4. Creates/updates tool configurations
     5. Applies default behavior settings
 
@@ -800,14 +835,15 @@ async def upload_policy(
 
     # Apply the policy
     applier = PolicyApplier(db, account_id=account.id, actor_id=current_user.id)
-    result = await run_in_threadpool(
-        applier.apply,
-        policy,
-        **({"prune": True} if prune else {}),
-        dry_run=dry_run,
-        resolve_env=False,
-        skip_missing_servers=skip_missing_servers,
-    )
+    with handle_policy_contention():
+        result = await run_in_threadpool(
+            applier.apply,
+            policy,
+            **({"prune": True} if prune else {}),
+            dry_run=dry_run,
+            resolve_env=False,
+            skip_missing_servers=skip_missing_servers,
+        )
     result.warnings = validation_result.warnings + result.warnings
 
     if not result.success:
@@ -1010,6 +1046,16 @@ def sensitive_data_apply_to_stored(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only account admins can apply rules to stored rows",
         )
+    if request.expected_baseline:
+        if not request.dry_run:
+            with handle_policy_contention():
+                rule_panels.lock_review(db, account.id)
+        active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
+        if (
+            _baseline(export_current_policy(db, account.id), active)
+            != request.expected_baseline
+        ):
+            raise HTTPException(409, "The rules changed. Count matches again.")
     try:
         report = apply_to_stored_rows(
             db,
@@ -1233,12 +1279,12 @@ def remove_model_io_rule(
         }
     },
     description=(
-        "Export your current MCP servers, approval workflows, and tool "
+        "Export your current MCP servers, approval routes, and tool "
         "configurations as a YAML or JSON policy file."
     ),
 )
 @require_permission("view_policies")
-async def export_policy(
+def export_policy(
     format: Literal["yaml", "json"] = "yaml",
     policy_name: str = "Exported Policy",
     include_mcp_servers: bool = True,
@@ -1251,7 +1297,7 @@ async def export_policy(
 
     This endpoint exports:
     - MCP server configurations (without auth credentials) - optional
-    - Approval policies
+    - Approval routes
     - Tool configurations with approval conditions
 
     Args:
@@ -1411,14 +1457,14 @@ async def get_policy_schema() -> dict:
     Returns:
         JSON schema for PolicyDocument.
     """
-    schema = PolicyDocument.model_json_schema()
+    schema = policy_schema(include_deprecated=True)
 
     # Add helpful metadata
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
     schema["title"] = "Preloop Policy Schema"
     schema["description"] = (
         "Schema for Preloop policy-as-code YAML/JSON files. "
-        "Define MCP servers, approval workflows, tool configurations, "
+        "Define MCP servers, approval routes, tool configurations, "
         "model I/O content rules, and defaults."
     )
 
@@ -1459,8 +1505,684 @@ def _snapshot_to_full(snapshot) -> PolicyVersionFull:
         tools_count=snapshot.tools_count,
         created_at=snapshot.created_at.isoformat(),
         created_by_user_id=snapshot.created_by_user_id,
-        snapshot_data=redact_snapshot_credentials(snapshot.snapshot_data),
+        snapshot_data=policy_output(
+            redact_snapshot_credentials(snapshot.snapshot_data)
+        ),
     )
+
+
+def _digest(value: Any) -> str:
+    """Fingerprint a canonical value without returning its contents."""
+    return hashlib.sha256(
+        json.dumps(value, default=str, sort_keys=True).encode()
+    ).hexdigest()
+
+
+def _baseline(policy: PolicyDocument, active: Any) -> str:
+    """Export timestamps are generated on every read and are not revisions."""
+    return _digest(
+        [
+            policy.model_dump(mode="json", exclude={"metadata"}),
+            active.id if active else None,
+        ]
+    )
+
+
+@router.get("/policies/current")
+@require_permission("view_policies")
+def current_file(
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    defaults_only: bool = False,
+) -> dict[str, Any]:
+    """Read the redacted export and its baseline together."""
+    policy = export_current_policy(db, account.id)
+    active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
+    if defaults_only:
+        from preloop.api.endpoints.console_rules import may
+
+        # Review checks the whole baseline, but editing defaults must not
+        # resubmit every tool, workflow and server in the account.
+        visible = may(db, current_user, "view_approvals")
+        document = policy.model_dump(
+            context="policy_export",
+            mode="json",
+            include={"version", "metadata", "defaults"},
+            exclude=None if visible else {"defaults": {"default_approval_workflow"}},
+            exclude_none=True,
+        )
+        return {
+            "text": yaml.safe_dump(document, sort_keys=False, allow_unicode=True),
+            "baseline": _baseline(policy, active),
+            "can_view_routes": visible,
+            "can_view_workflows": visible,
+            "version": {"id": active.id, "version_number": active.version_number}
+            if active
+            else None,
+        }
+    return {
+        "text": export_policy_to_yaml(policy),
+        "baseline": _baseline(policy, active),
+        "data_revisions": {
+            row["id"]: row["revision"]
+            for row in _data_rows(
+                policy.sensitive_data.model_dump(mode="json")
+                if policy.sensitive_data
+                else {}
+            )
+        },
+        "version": _snapshot_to_metadata(active) if active else None,
+    }
+
+
+@router.get("/policies/history")
+@require_permission("view_policies")
+def history_directory(
+    q: str = "",
+    state: str = "",
+    sort: str = "-name",
+    item: str = "",
+    count: bool = False,
+    cursor: UUID | None = None,
+    limit: int = Query(50, ge=1, le=50),
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Page metadata independently of version bodies and aggregates."""
+    result = rule_panels.directory(
+        db,
+        account,
+        "history",
+        q=q,
+        state=state,
+        sort=sort,
+        item=item,
+        count=count,
+        cursor=cursor,
+        limit=limit,
+    )
+    if not count:
+        result["items"] = [_snapshot_to_metadata(row) for row in result["items"]]
+    return result
+
+
+@router.get("/policies/access-directory")
+@require_permission("view_policies")
+def access_directory(
+    q: str = "",
+    state: str = "",
+    sort: str = "name",
+    item: str = "",
+    count: bool = False,
+    resource_type: str = "",
+    resource_id: str = "",
+    cursor: UUID | None = None,
+    limit: int = Query(50, ge=1, le=50),
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Read local and applicable ancestor constraints only where enabled."""
+    from preloop.plugins.base import get_plugin_manager
+
+    if (
+        get_plugin_manager().get_enabled_features()["features"].get("abac_rules")
+        is not True
+    ):
+        raise HTTPException(404, "Access rules are unavailable.")
+    return rule_panels.directory(
+        db,
+        account,
+        "access",
+        q=q,
+        state=state,
+        sort=sort,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        item=item,
+        count=count,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.post("/policies/access-preview")
+@require_permission("manage_policies")
+def preview_access_rule(
+    draft: AccessRuleDefinition,
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Describe possible limits without promising an effective permission."""
+    from preloop.plugins.base import get_plugin_manager
+
+    if (
+        get_plugin_manager().get_enabled_features()["features"].get("abac_rules")
+        is not True
+    ):
+        raise HTTPException(404, "Access rules are unavailable.")
+    try:
+        context = rule_panels.access_context(db, account, draft)
+    except ValueError as exc:
+        raise HTTPException(422, "Choose a visible resource and subject.") from exc
+    revision = _digest(
+        [
+            context,
+            draft.model_dump(mode="json"),
+            rule_panels.principal_scope(db, account.id),
+        ]
+    )
+    return {
+        "forbids": context["forbids"],
+        "inherited": context["inherited"],
+        "revision": revision,
+    }
+
+
+def _data_rows(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project rule scope without returning patterns, samples or conditions."""
+    rows = []
+    for group in ("rules", "reference_only"):
+        for rule in block.get(group, []):
+            scope = rule.get("scope", {})
+            rows.append(
+                {
+                    "id": group + ":" + rule["id"],
+                    "name": rule["id"],
+                    "group": group,
+                    "revision": _digest(rule),
+                    "enabled": rule.get("enabled", True),
+                    "state": rule.get("action", "reference"),
+                    "types": rule.get("types") or [],
+                    "classifiers": rule.get("classifiers") or [],
+                    "targets": rule.get("on", ["tool.args", "tool.result"]),
+                    "source": scope.get("agents", [])
+                    + scope.get("tools", [])
+                    + scope.get("servers", []),
+                    "scope": scope,
+                    "upstream": rule.get("redact_upstream", False),
+                    "conditional": bool(rule.get("condition")),
+                    "route": rule.get("approval_workflow"),
+                    "workflow": rule.get("approval_workflow"),
+                }
+            )
+    return rows
+
+
+@router.get("/policies/sensitive-data/directory")
+@require_permission("view_policies")
+def data_directory(
+    q: str = "",
+    state: str = "",
+    sort: str = "name",
+    item: str = "",
+    count: bool = False,
+    cursor: str | None = None,
+    limit: int = Query(50, ge=1, le=50),
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Page the single account policy block, keeping detector definitions private."""
+    block = load_sensitive_data_config(db, account.id, strict=True).model_dump(
+        mode="json"
+    )
+    rows = _data_rows(block)
+    filtered = [
+        row
+        for row in rows
+        if (not item or row["id"] == item)
+        and (
+            not state
+            or state in row["targets"]
+            or (
+                state == "model" and any(t.startswith("model.") for t in row["targets"])
+            )
+        )
+        and q.casefold()
+        in " ".join(
+            [
+                row["name"],
+                row["state"],
+                *row["source"],
+                *row["types"],
+                *row["classifiers"],
+            ]
+        ).casefold()
+    ]
+    if count:
+        return {"matched": len(filtered), "total": len(rows)}
+    key = sort.removeprefix("-")
+    if key not in {"name", "state", "types", "source"}:
+        key = "name"
+    filtered.sort(
+        key=lambda r: (str(r[key]).casefold(), r["id"]), reverse=sort.startswith("-")
+    )
+    if cursor:
+        start = next((i + 1 for i, r in enumerate(filtered) if r["id"] == cursor), None)
+        if start is None:
+            raise HTTPException(409, "The rules changed. Refresh this list.")
+        filtered = filtered[start:]
+    return {
+        "items": filtered[:limit],
+        "nextCursor": filtered[limit - 1]["id"] if len(filtered) > limit else None,
+    }
+
+
+class PrunePlan(BaseModel):
+    """Retention choices, with explicit version numbers required to delete."""
+
+    older_than_days: int = Field(90, ge=1, le=36500)
+    keep_count: int = Field(10, ge=1)
+    keep_tagged: bool = True
+    expected: list[int] | None = None
+
+
+@router.post("/policies/prune-plan")
+@require_permission("manage_policies")
+def preview_pruning(
+    plan: PrunePlan,
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> list[int]:
+    """Preview or prune exactly the versions the operator reviewed."""
+    ensure_permission_in_oss(db, current_user, "manage_policies")
+    try:
+        versions = rule_panels.prune_plan(
+            db,
+            account.id,
+            plan.older_than_days,
+            plan.keep_count,
+            plan.keep_tagged,
+            plan.expected,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, "Versions changed. Preview again.") from exc
+    if plan.expected is not None:
+        db.commit()
+        _audit_policy_change(
+            db,
+            current_user,
+            "versions_pruned",
+            lambda: {
+                "new_value": {"deleted_count": len(versions), "versions": versions}
+            },
+        )
+    return versions
+
+
+def _changes(current: PolicyDocument, draft: PolicyDocument) -> list[dict[str, Any]]:
+    """Return labels and selectors only. Raw diff values can contain secrets."""
+    result = []
+    diff = compute_policy_diff(current, draft, include_tool_removals=False)
+    for change in sorted(diff.changes, key=lambda c: c.path):
+        section = change.path.split("[")[0].removeprefix("$.")
+        if section == "metadata":
+            continue
+        if section == "sensitive_data":
+            old, new = change.old_value or {}, change.new_value or {}
+            before = {r["id"]: r for r in _data_rows(old)}
+            after = {r["id"]: r for r in _data_rows(new)}
+            for key in sorted(before.keys() | after.keys()):
+                if before.get(key) == after.get(key):
+                    continue
+                row = after.get(key) or before[key]
+                result.append(
+                    {
+                        "section": section,
+                        "name": row["name"],
+                        "operation": "remove"
+                        if key not in after
+                        else "add"
+                        if key not in before
+                        else "modify",
+                        "enabled": row["enabled"],
+                        "types": row["types"] + row["classifiers"],
+                        "route": row["workflow"],
+                        "workflow": row["workflow"],
+                        "targets": row["targets"],
+                        "scope": row["scope"],
+                        "effect": row["state"],
+                        "upstream": row["upstream"],
+                        "conditional": row["conditional"],
+                    }
+                )
+            if old.get("detectors") != new.get("detectors"):
+                result.append(
+                    {"section": section, "operation": "modify", "name": "Detectors"}
+                )
+            continue
+        if section == "resource_access":
+
+            def requirements(entries: list[dict[str, Any]] | None) -> dict[str, Any]:
+                return {
+                    f"{entry['resource_type']} · {entry['resource_id']}": entry
+                    for entry in entries or []
+                }
+
+            previous = requirements(change.old_value)
+            proposed = requirements(change.new_value)
+            for name in sorted(previous.keys() | proposed.keys()):
+                if proposed.get(name) != previous.get(name):
+                    result.append(
+                        {
+                            "name": name,
+                            "section": section,
+                            "operation": "remove"
+                            if name not in proposed
+                            else "modify"
+                            if name in previous
+                            else "add",
+                            "subjects": proposed.get(name, {}).get("requirements"),
+                        }
+                    )
+            continue
+        value = change.new_value or change.old_value
+        data = value if isinstance(value, dict) else {}
+        result.append(
+            {
+                "section": section,
+                "operation": change.operation,
+                "name": data.get("name") or data.get("id") or section.replace("_", " "),
+                "source": data.get("source"),
+                "fields": sorted(
+                    key
+                    for key in data
+                    if (change.old_value or {}).get(key)
+                    != (change.new_value or {}).get(key)
+                )
+                if change.operation == "modify" and section != "access_rule_mode"
+                else [],
+                "effect": data.get("effect"),
+                "subjects": data.get("subject_selector")
+                or data.get("selected_account_ids"),
+                "route": data.get("approval_workflow"),
+                "workflow": data.get("approval_workflow"),
+            }
+        )
+    return result
+
+
+def _review_scope(
+    db: Session,
+    account: models.Account,
+    user: models.User,
+    draft: PolicyDocument,
+    baseline: str | None,
+    version_id: UUID | None,
+    locked: bool,
+) -> dict[str, Any]:
+    """Recompute the live baseline and principal bindings before every write."""
+    if locked:
+        rule_panels.lock_review(db, account.id)
+    current = export_current_policy(db, account.id)
+    active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
+    actual = _baseline(current, active)
+    if baseline and actual != baseline:
+        raise HTTPException(
+            409, "The current policy changed. Refresh and compare again."
+        )
+    scope = rule_panels.principal_scope(db, account.id)
+    changes = _changes(current, draft)
+    routes = []
+    if (
+        any(change.get("targets") for change in changes)
+        and user_holds_permission(db, user, "view_tools")
+        and user_holds_permission(db, user, "view_mcp_servers")
+    ):
+        routes = rule_panels.visible_routes(db, user)
+        for change in changes:
+            if not any(
+                t in ("tool.args", "tool.result") for t in change.get("targets", [])
+            ):
+                continue
+            selector = SensitiveDataScope.model_validate(change["scope"])
+            matched: list[str] = []
+            excluded: list[str] = []
+            for _, server, name in routes:
+                group = (
+                    matched
+                    if selector.matches(
+                        server_name=server,
+                        tool_name=name,
+                        managed_agent_id=selector.agents[0]
+                        if selector.agents
+                        else None,
+                    )
+                    else excluded
+                )
+                group.append(f"{server} / {name}")
+            change["routes"] = {
+                "matched": len(matched),
+                "excluded": len(excluded),
+                "examples": matched[:3],
+                "exceptions": excluded[:2],
+            }
+    permissions = ["manage_policies"]
+    if draft.approval_workflows:
+        permissions.append("manage_approval_routes")
+    if draft.tools or draft.tool_sets:
+        permissions.append("manage_tools")
+    if draft.mcp_servers:
+        permissions.append("manage_mcp_servers")
+    slugs = {s.slug for s in draft.tool_sets or []}
+    bindings = {
+        k: sum(slug in slugs for _, slug, _ in items)
+        for k, items in scope.items()
+        if k != "memberships"
+    }
+    return {
+        "baseline": actual,
+        "changes": changes,
+        "requires": permissions,
+        "principals": {
+            key: len(rows) for key, rows in scope.items() if key != "memberships"
+        },
+        "bindings": bindings,
+        "revision": _digest(
+            [
+                account.id,
+                user.id,
+                actual,
+                version_id,
+                scope,
+                routes,
+                draft.model_dump(mode="json"),
+            ]
+        ),
+    }
+
+
+async def _review_draft(
+    db: Session,
+    account: models.Account,
+    user: models.User,
+    file: UploadFile | None,
+    version_id: UUID | None,
+    baseline: str | None,
+    locked: bool = False,
+) -> dict[str, Any]:
+    """Use existing validation and snapshot readers, returning safe diagnostics."""
+    if version_id and not file:
+        snapshot = await run_db_off_loop(
+            lambda: PolicyVersionService(db, str(account.id)).get_snapshot(version_id)
+        )
+        if not snapshot:
+            raise HTTPException(404, "That version is no longer available.")
+        try:
+            draft = PolicyDocument.model_validate(snapshot.snapshot_data)
+        except ValueError as exc:
+            raise HTTPException(422, "This version has unsupported settings.") from exc
+    elif file and not version_id:
+        raw = await file.read()
+        await file.seek(0)
+        validation = await validate_policy(
+            file=file,
+            check_server_references=True,
+            account=account,
+            current_user=user,
+            db=db,
+        )
+        if not validation.is_valid:
+            error = validation.errors[0]
+            line = re.search(r"line [0-9]+", error.message)
+            field = error.path.split(".")[1:2]
+            where = (
+                line.group()
+                if line
+                else field[0]
+                if field and field[0] in PolicyDocument.model_fields
+                else "the file"
+            )
+            raise HTTPException(
+                422, f"Check {where}. Correct the syntax, field types and references."
+            )
+        try:
+            data = await run_db_off_loop(lambda: yaml.safe_load(raw))
+            draft = PolicyDocument.model_validate(data)
+        except (ValueError, yaml.YAMLError) as exc:
+            raise HTTPException(422, "Check the file syntax and fields.") from exc
+        if not isinstance(data, dict) or set(data) - PolicyDocument.model_fields.keys():
+            # Point to unsupported keys without echoing any user-provided text.
+            root = await run_db_off_loop(
+                lambda: yaml.compose(raw, Loader=yaml.SafeLoader)
+            )
+            lines = (
+                [
+                    str(key.start_mark.line + 1)
+                    for key, _ in root.value
+                    if key.value not in PolicyDocument.model_fields
+                ]
+                if isinstance(root, yaml.MappingNode)
+                else []
+            )
+            location = (
+                (" on line " if len(lines) == 1 else " on lines ") + ", ".join(lines)
+                if lines
+                else ""
+            )
+            raise HTTPException(
+                422,
+                f"Remove unsupported top-level sections{location}. Extension overlays use another format.",
+            )
+        await file.seek(0)
+    else:
+        raise HTTPException(422, "Choose one file or stored version.")
+    return await run_db_off_loop(
+        lambda: _review_scope(db, account, user, draft, baseline, version_id, locked)
+    )
+
+
+@router.post("/policies/review")
+@require_permission("view_policies")
+def review_policy(
+    file: Annotated[UploadFile | None, File()] = None,
+    version_id: Annotated[UUID | None, Form()] = None,
+    baseline: Annotated[str | None, Form()] = None,
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Validate a local draft or review a stored version without writing."""
+    result: dict[str, Any] = run_async(
+        _review_draft(db, account, current_user, file, version_id, baseline)
+    )
+    return result
+
+
+@require_permission("manage_tools")
+async def _require_tools(*, current_user: models.User, db: Session) -> None:
+    """Enforce tool rights in both editions."""
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
+    )
+
+
+@require_permission("manage_mcp_servers")
+async def _require_servers(*, current_user: models.User, db: Session) -> None:
+    """Enforce server rights in both editions."""
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "manage_mcp_servers")
+    )
+
+
+@router.post("/policies/apply-reviewed")
+@require_permission("manage_policies")
+def apply_reviewed(
+    expected_revision: Annotated[str, Form()],
+    file: Annotated[UploadFile | None, File()] = None,
+    version_id: Annotated[UUID | None, Form()] = None,
+    account: models.Account = Depends(get_account_for_user),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Verify the exact reviewed impact before delegating to upload or restore."""
+    with handle_policy_contention():
+        result: dict[str, Any] = run_async(
+            _apply_reviewed(
+                db, account, current_user, file, version_id, expected_revision
+            )
+        )
+        return result
+
+
+async def _apply_reviewed(
+    db: Session,
+    account: models.Account,
+    current_user: models.User,
+    file: UploadFile | None,
+    version_id: UUID | None,
+    expected_revision: str,
+) -> dict[str, Any]:
+    """Reuse the upload and restore checks inside the account write lock."""
+    review = await _review_draft(
+        db, account, current_user, file, version_id, None, True
+    )
+    if review["revision"] != expected_revision:
+        raise HTTPException(
+            409, "The file, rules or affected people changed. Compare again."
+        )
+    for permission, check in (
+        ("manage_approval_routes", _require_timeout_workflow_permission),
+        ("manage_tools", _require_tools),
+        ("manage_mcp_servers", _require_servers),
+    ):
+        if permission in review["requires"]:
+            await check(current_user=current_user, db=db)
+    try:
+        if version_id:
+            restored = await rollback_to_version(
+                version_id=version_id,
+                request=RollbackRequest(preview_only=False),
+                account=account,
+                current_user=current_user,
+                db=db,
+            )
+            if not restored.success:
+                raise HTTPException(422, "Could not restore this version.")
+            return {"version_id": version_id}
+        assert file
+        result = await upload_policy(
+            file=file,
+            dry_run=False,
+            resolve_env=False,
+            prune=False,
+            skip_missing_servers=False,
+            account=account,
+            current_user=current_user,
+            db=db,
+        )
+        return {"version": result.policy_version, "warnings": len(result.warnings)}
+    except HTTPException as exc:
+        if exc.status_code in (400, 422):
+            raise HTTPException(
+                422, "Could not apply this policy. Check the rules and references."
+            ) from exc
+        raise
 
 
 @router.get(
@@ -1563,7 +2285,7 @@ async def create_policy_version(
 ) -> PolicyVersionFull:
     """Create a new policy version snapshot.
 
-    Takes a snapshot of the current MCP servers, approval workflows,
+    Takes a snapshot of the current MCP servers, approval routes,
     tool configurations, and defaults.
 
     Args:
@@ -1692,13 +2414,13 @@ async def remove_version_tag(
     return _snapshot_to_metadata(snapshot)
 
 
-@require_permission("manage_approval_workflows")
+@require_permission("manage_approval_routes")
 async def _require_timeout_workflow_permission(
     *, current_user: User, db: Session
 ) -> None:
     """Apply the workflow write permission to policy-as-code changes."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_approval_routes")
     )
 
 
@@ -1719,7 +2441,7 @@ async def rollback_to_version(
     """Rollback to a previous policy version.
 
     This endpoint applies the snapshot from a previous version, restoring
-    MCP servers, approval workflows, and tool configurations to that state.
+    MCP servers, approval routes, and tool configurations to that state.
 
     If preview_only is True, returns the diff without making changes.
 
@@ -1947,7 +2669,7 @@ class GeneratePolicyFromAuditRequest(BaseModel):
     )
 
 
-class PolicyRuleChange(BaseModel):
+class PolicyRuleChange(RouteFields):
     """One rule of a tool a proposal adds or edits."""
 
     expression: str
@@ -1980,13 +2702,28 @@ class PolicyExampleCheck(BaseModel):
     ok: bool = Field(..., description="True when outcome equals expected")
 
 
-class GeneratePolicyResponse(BaseModel):
-    """Response from a policy generation endpoint."""
+class PolicyToolMatch(BaseModel):
+    """One preview outcome, or unmatched when no explicit rule covers the tool."""
+
+    server: str
+    tool: str
+    action: str
+    enabled: bool = True
+    shadowed: bool = False
+    conditional: bool = False
+    write_warning: str | None = None
+    allow_warning: str | None = None
+
+
+class PolicyDraft(BaseModel):
+    """A policy and its review before saving."""
 
     yaml: str = Field(..., description="Generated policy YAML")
     warnings: List[str] = Field(
         default_factory=list, description="Non-fatal warnings from validation"
     )
+    tool_matches: list[PolicyToolMatch] = Field(default_factory=list)
+    deviations: list[str] = Field(default_factory=list)
     changes: List[PolicyToolChange] = Field(
         default_factory=list,
         description="MCP tools the proposal adds or edits, in plain words",
@@ -2016,6 +2753,12 @@ class GeneratePolicyResponse(BaseModel):
         default_factory=list,
         description="Unrelated rules the model rewrote that were put back",
     )
+
+
+class GeneratePolicyResponse(PolicyDraft):
+    """Generated draft and optional alternative for explicit tool decisions."""
+
+    requested_draft: PolicyDraft | None = None
 
 
 @router.post(
@@ -2187,9 +2930,8 @@ async def generate_policy_from_audit(
             )
 
         import json
-        from preloop.services.policy.schema import PolicyDocument
 
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        schema_json = json.dumps(policy_schema(), indent=2)
         from preloop.services.policy_references import render_inventory_block
 
         inventory = service.inventory()
@@ -2213,6 +2955,7 @@ async def generate_policy_from_audit(
             "yaml": yaml_output,
             "warnings": warnings,
             "changes": service.describe(yaml_output, inventory, current),
+            "tool_matches": service.tool_matches(yaml_output, inventory, current, ""),
         }
     except PolicyReferenceError as exc:
         raise HTTPException(
@@ -2241,4 +2984,4 @@ async def generate_policy_from_audit(
         )
 
     logger.info("Generated policy from audit logs for account %s", account.id)
-    return GeneratePolicyResponse(**result)
+    return GeneratePolicyResponse.model_validate(result)

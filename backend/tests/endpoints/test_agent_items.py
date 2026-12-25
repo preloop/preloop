@@ -29,6 +29,7 @@ from preloop.models.crud import human_items as crud_items
 from preloop.models.models.agent_control_command import AgentControlCommand
 from preloop.services import human_items as hi
 from preloop.services.approval_service import ApprovalService
+from tests.permission_helpers import grant_permission
 
 pytestmark = pytest.mark.asyncio
 
@@ -83,6 +84,8 @@ class World:
             self.user_id = user.id
             self.approver_id = approver.id
             self.approver_email = approver.email
+            # Workflow routing alone does not authorize the named approver.
+            grant_permission(db, approver, "decide_approvals")
             key, _ = crud_api_key.create_runtime_key(
                 db,
                 name="Bridge",
@@ -1037,6 +1040,7 @@ async def test_a_sensitive_data_rule_that_wants_a_person_is_recorded(
     assert world.row(filed["id"]).rule_context == {
         "source": "sensitive_data_rule",
         "rule_id": "pii-1",
+        "tool_source": "builtin",
     }
 
 

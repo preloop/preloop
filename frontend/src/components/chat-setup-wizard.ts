@@ -36,7 +36,7 @@ class SlackReplacementRequired extends Error {
 
 @customElement('chat-setup-wizard')
 export class ChatSetupWizard extends LitElement {
-  @state() private provider: ChatProvider | '' = '';
+  @state() provider: ChatProvider | '' = '';
   @state() private draft?: SetupDraft;
   @state() private manual?: SetupDraft;
   @state() private workspaceId = '';
@@ -399,10 +399,10 @@ export class ChatSetupWizard extends LitElement {
                   ? html`
                       <p role="alert">${this.slackReplacement.message}</p>
                       <p>
-                        Replacing it moves saved Slack workflows to the new
-                        connection. Members will need to link their accounts to
-                        the new app.
-                        ${this.slackReplacement.sameWorkspace ? '' : 'Choose new Slack channels in the affected workflows after switching workspaces.'}
+                        Replacing it moves saved Slack approval routes to the
+                        new connection. Members will need to link their accounts
+                        to the new app.
+                        ${this.slackReplacement.sameWorkspace ? '' : 'Choose new Slack channels in the affected routes after switching workspaces.'}
                       </p>
                       <sl-button
                         variant="primary"

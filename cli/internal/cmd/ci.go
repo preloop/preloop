@@ -31,7 +31,7 @@ var ciSafeFields = map[string]bool{
 	"runner_pool": true, "url": true, "enabled": true, "event_types": true,
 	"max_retries": true, "retry_backoff_seconds": true, "timeout_seconds": true,
 	"binding_mode": true, "flow_name": true, "binding_modes": true, "read_only": true,
-	"projects": true, "identities": true,
+	"projects": true, "identities": true, "trigger_selected": true,
 }
 
 func ciSafeMetadata(value interface{}) interface{} {

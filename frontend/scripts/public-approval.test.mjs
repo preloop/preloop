@@ -42,7 +42,8 @@ for (const handoff of [
     const data = {
       id: 'request-example',
       tool_name: 'read_record',
-      tool_args: {},
+      tool_args: { sample: 'argument-value' },
+      rule_draft_eligible: true,
       status: 'pending',
       requested_at: '2026-11-16T12:00:00Z',
       history: [],
@@ -65,6 +66,20 @@ for (const handoff of [
       'https://preloop.example.com/approval/request-example?token=test-token'
     );
     await page.locator('#content').waitFor({ state: 'visible' });
+
+    const rule = page.getByRole('link', {
+      name: 'Create a rule from this call',
+    });
+    assert.equal(await rule.isVisible(), true);
+    assert.equal(
+      await rule.getAttribute('href'),
+      '/console/rule-editor?from_approval=request-example'
+    );
+    assert.equal(await rule.getAttribute('referrerpolicy'), 'no-referrer');
+    assert.doesNotMatch(
+      await page.locator('#content').textContent(),
+      /argument-value/
+    );
 
     if (handoff.timeout_approval_notice) {
       assert.equal(
@@ -118,9 +133,55 @@ for (const handoff of [
         .filter({ hasText: data.execution_notice })
         .waitFor();
       assert.equal(decisions.length, 1);
+      assert.equal(await rule.isVisible(), true);
     }
   });
 }
+
+test('owner consent links to signed-in details without offering a rule', async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/data')) {
+      await route.fulfill({
+        json: {
+          id: 'request-example',
+          tool_name: 'owner_consent',
+          tool_args: { workspace: 'private-workspace' },
+          rule_draft_eligible: false,
+          status: 'pending',
+          requested_at: '2035-01-01T12:00:00Z',
+          history: [],
+        },
+      });
+    } else if (path === '/approval/request-example') {
+      await route.fulfill({ contentType: 'text/html', body: template });
+    } else {
+      await route.abort();
+    }
+  });
+  await page.goto(
+    'https://preloop.example.com/approval/request-example?token=test-token'
+  );
+  await page.locator('#content').waitFor({ state: 'visible' });
+  const review = page.getByRole('link', {
+    name: 'View consent in the console',
+  });
+  assert.equal(await review.isVisible(), true);
+  assert.equal(
+    await review.getAttribute('href'),
+    '/console/approval/request-example'
+  );
+  assert.equal(await review.getAttribute('referrerpolicy'), 'no-referrer');
+  const content = await page.locator('#content').innerText();
+  assert.match(content, /Owner consent can’t be used to create a tool rule/);
+  assert.doesNotMatch(
+    content,
+    /private-workspace|Create a rule from this call/
+  );
+  assert.equal(await page.locator('[href*="from_approval"]').count(), 0);
+});
 
 test('policy hold links to signed-in review without displaying tool arguments', async (t) => {
   const page = await browser.newPage();
@@ -135,7 +196,7 @@ test('policy hold links to signed-in review without displaying tool arguments', 
         json: {
           id: 'request-example',
           tool_name: 'model.request',
-          tool_args: {},
+          tool_args: { prompt: 'held-argument-value' },
           status: 'pending',
           requested_at: '2035-01-01T12:00:00Z',
           summary: question,
@@ -172,7 +233,11 @@ test('policy hold links to signed-in review without displaying tool arguments', 
     await page.locator('#policy-rule').textContent(),
     'Review sensitive text'
   );
-  assert.equal(await page.locator('#tool-args').isVisible(), false);
+  assert.doesNotMatch(
+    await page.locator('#content').textContent(),
+    /held-argument-value/
+  );
+  assert.equal(await page.locator('[href*="from_approval"]').count(), 0);
   assert.equal(await page.locator('#approve-btn').isVisible(), false);
   await page.locator('#approve-btn').dispatchEvent('click');
   assert.deepEqual(decisions, []);

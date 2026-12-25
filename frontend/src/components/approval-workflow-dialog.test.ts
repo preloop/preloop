@@ -18,6 +18,71 @@ describe('ApprovalWorkflowDialog', () => {
     localStorage.clear();
   });
 
+  for (const denied of ['users', 'teams']) {
+    it(
+      'keeps the other approvers available without view_' + denied,
+      async () => {
+        fetchStub.callsFake(async (url: string) => {
+          if (String(url).includes('/' + denied + '?'))
+            return Response.json({}, { status: 403 });
+          return Response.json({
+            advanced_approvals: true,
+            users: [{ id: 'person', username: 'Me' }],
+            teams: [{ id: 'team', name: 'Review' }],
+          });
+        });
+        const el = await fixture<ApprovalWorkflowDialog>(
+          html`<approval-workflow-dialog open></approval-workflow-dialog>`
+        );
+        await waitUntil(() =>
+          el.shadowRoot!.textContent!.includes('view_' + denied)
+        );
+        const other = denied === 'users' ? 'teams' : 'users';
+        const field = el.shadowRoot!.querySelector('notify-recipients-field')!;
+        expect(field[other]).to.have.length(1);
+        expect(field[denied]).to.be.empty;
+      }
+    );
+  }
+
+  it('saves only the account intent field from the route', async () => {
+    fetchStub.callsFake(
+      async (url: string, init?: RequestInit) =>
+        new Response(
+          JSON.stringify(
+            url.toString().includes('governance-defaults')
+              ? {
+                  defaults: init?.body
+                    ? JSON.parse(String(init.body))
+                    : { justification_mode: 'optional' },
+                }
+              : []
+          )
+        )
+    );
+    const el = await fixture(
+      html`<approval-workflow-dialog
+        open
+        .viewer=${{
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_policies', 'manage_policies'],
+        }}
+      ></approval-workflow-dialog>`
+    );
+    const field = el.shadowRoot!.querySelector('approval-intent-setting');
+    expect(field).to.exist;
+    await waitUntil(() => !!field!.shadowRoot?.querySelector('sl-select'));
+    const select = field!.shadowRoot!.querySelector('sl-select')!;
+    expect(select.value).to.equal('optional');
+    select.value = 'required';
+    select.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((c) => c.args[1]?.body === '{"justification_mode":"required"}')
+    );
+  });
   it('explains the inclusive threshold and preserves the zero endpoint', async () => {
     fetchStub.resolves(new Response('{}'));
     const el = await fixture<ApprovalWorkflowDialog>(
@@ -86,6 +151,7 @@ describe('ApprovalWorkflowDialog', () => {
     )) as ApprovalWorkflowDialog;
     await el.updateComplete;
 
+    expect((el as any)._name).to.equal('Default Approval Workflow');
     // The dialog dropdown only knows "standard" / "slack" / "mattermost" /
     // "webhook" / "ai_driven", so the legacy "manual" value (the older
     // synonym for in-UI human approval) must be coerced to "standard" or
@@ -147,7 +213,7 @@ describe('ApprovalWorkflowDialog', () => {
     expect((el as any)._approverTeamIds).to.deep.equal(['team-1']);
   });
 
-  it('loads connected Slack destinations only when the workflow dialog opens', async () => {
+  it('loads connected Slack destinations only when the route dialog opens', async () => {
     fetchStub.callsFake(
       async () => new Response(JSON.stringify({ connections: [] }))
     );
@@ -183,7 +249,7 @@ describe('ApprovalWorkflowDialog', () => {
       .getCalls()
       .find(
         ({ args }) =>
-          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          String(args[0]).endsWith('/api/v1/approval-routes') &&
           args[1]?.method === 'POST'
       );
     expect(call).to.exist;
@@ -268,7 +334,7 @@ describe('ApprovalWorkflowDialog', () => {
       .getCalls()
       .find(
         ({ args }) =>
-          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          String(args[0]).endsWith('/api/v1/approval-routes') &&
           args[1]?.method === 'POST'
       );
     expect(call).to.exist;
@@ -281,13 +347,13 @@ describe('ApprovalWorkflowDialog', () => {
       dms: true,
     });
   });
-  it('submits webhook_url for Slack workflows', async () => {
+  it('submits webhook_url for Slack approval routes', async () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'POST') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'POST') {
           return new Response(
             JSON.stringify({
               id: 'workflow-1',
@@ -332,7 +398,7 @@ describe('ApprovalWorkflowDialog', () => {
       const method = String(
         (call.args[1] as RequestInit | undefined)?.method || 'GET'
       ).toUpperCase();
-      return url.endsWith('/api/v1/approval-workflows') && method === 'POST';
+      return url.endsWith('/api/v1/approval-routes') && method === 'POST';
     });
 
     expect(createCall).to.exist;
@@ -365,7 +431,7 @@ describe('ApprovalWorkflowDialog', () => {
     await waitUntil(() => fetchStub.called);
     await el.updateComplete;
     expect(el.shadowRoot!.textContent).to.include(
-      'One person approves this workflow'
+      'One person decides each request.'
     );
     expect(el.shadowRoot!.querySelector('notify-recipients-field')).to.not
       .exist;

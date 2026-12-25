@@ -5,9 +5,16 @@ from .sso_break_glass_notice import SsoBreakGlassNotice
 
 from .oauth_connection import OAuthProviderConfiguration, OAuthConnectionTransaction
 from .account import Account
+from .compliance_check import ComplianceCheck, DeliverySchedule, DeliveryReceipt
 from .account_halt import AccountHalt, HALT_SCOPES
 from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
+from .action_plan import ActionPlan
+from .contribution import Contribution
+from .contribution_quota import ContributionQuota
+from .agent_hold import AgentHold
+from .agent_settings import AgentSettings
+from .agent_reservation import AgentReservation
 from .api_key import ApiKey
 from .gateway_subject import GatewaySubject
 from .telemetry_ingest import TelemetryIngestDedup, TelemetryMetricSeries
@@ -30,6 +37,7 @@ from .claude_org_connection import ClaudeOrgConnection
 from .claude_org_device import ClaudeOrgDevice
 from .claude_org_plugin_install import ClaudeOrgPluginInstallFailure
 from .extension_load_evidence import ExtensionLoadEvidence
+from .extension_load_link import ExtensionLoadLink
 from .ci_principal import CiPrincipal
 from .execution_result_grant import ExecutionResultGrant
 from .review_publication_receipt import ReviewPublicationReceipt
@@ -37,6 +45,7 @@ from .platform_review_publication import PlatformReviewPublication
 from .api_usage import ApiUsage
 from .api_traffic import ApiTrafficEvent, ApiTrafficRollup
 from .audit_log import AuditLog
+from .evidence_job import EvidenceJob
 from .base import Base
 from .desktop import DESKTOP_VIEW_OPEN_STATES, DesktopEndpoint, DesktopView
 from .chat import ChatConnection, ChatIdentity, ChatLinkCode, ChatWork
@@ -48,6 +57,7 @@ from .project import Project
 from .tracker import Tracker, TrackerType
 from .client_version_log import ClientVersionLog
 from .ai_model import AIModel
+from .policy_proposal import PolicyProposal
 from .flow_change_proposal import FlowChangeProposal
 from .flow_state import FlowState
 from .flow_artifact import FlowArtifact
@@ -82,6 +92,11 @@ from .gateway_usage_search_document import GatewayUsageSearchDocument
 from .webauthn_credential import WebAuthnCredential
 from .webhook import Webhook
 from .webhook_endpoint import WebhookDelivery, WebhookEndpoint
+from .tracker_hook_receipt import TrackerHookReceipt
+from .review_scope import ReviewScope
+from .flow_creation import FlowCreation
+from .agent_access import AgentAccess
+from .run_repair import RunRepair
 from .tracker_scope_rule import TrackerScopeRule
 from .issue_compliance_result import IssueComplianceResult
 from .plan import Plan, Subscription, MonthlyUsage
@@ -150,12 +165,19 @@ from .approval_request import (
 from .approval_event import ApprovalEvent
 from .tool_access_rule import ToolAccessRule
 from .notification_preferences import NotificationPreferences
+from .briefing_snapshot import BriefingSnapshot
+from .console_preference import ConsoleAccountPreference, ConsolePreference
+from .work_selection import WorkSelection, WorkSelectionItem
+from .console_outcome import OUTCOME_CHOICES, ConsoleOutcome
+from .console_plan import PLAN_STEP_KEYS, ConsolePlanStep
 from .user_guide_preference import UserGuidePreference
 from .registration_token import RegistrationToken
 from .team import Team, TeamMembership
 from .user import User, UserSource
 from .person import Person
 from .account_access_grant import AccountAccessGrant, account_access_grant_target
+from .access_request import AccessNotice, AccessRequest
+from .server_request import ServerRequest
 from .access_rule import AccessRule
 from .resource_share import ResourceShare, ResourceShareRecipient
 from .runner_share import RunnerShareGrant, RunnerSharingPolicy
@@ -169,6 +191,7 @@ from .identity_link import IdentityLink
 from .policy_notice_hit import PolicyNoticeHit
 from .account_milestone import AccountMilestone
 from .attention_dismissal import AttentionDismissal
+from .price_gap_dismissal import PriceGapDismissal
 from .classifier_verdict import ClassifierSegmentState, ClassifierVerdict
 from .local_model_keep_warm import LocalModelKeepWarm
 from .spend_outlier import SpendOutlierFinding, SpendOutlierSettings
@@ -203,6 +226,7 @@ from .provider_subscription import (
 )
 from .subscription_quota import SubscriptionQuota
 from .session_embedding_setting import SessionEmbeddingSetting
+from .delivery_definition import DeliveryDefinition
 from .delivery_report_policy import DeliveryReportPolicySetting
 from .session_search_backfill_state import SessionSearchBackfillState
 from .session_saved_search import SessionSavedSearch
@@ -212,12 +236,14 @@ from .tool_output_filter import ToolOutputFilter
 from .oauth_mcp_client import OAuthMCPClient
 from .tool_set import ToolSet, ToolSetMember, ToolSetRule
 from .oauth_mcp_usage import OAuthMCPUsage
+from .browser_observation import BrowserObservation
 from .cli_session import CliSession
 from .oauth_mcp_token import (
     OAuthMCPAuthorizationCode,
     OAuthMCPAccessToken,
     OAuthMCPRefreshToken,
 )
+from .budget_notice import BudgetNotice
 from .budget import BudgetPolicy, BudgetSpendActivity, BudgetPeriod
 from .billing_operation import BillingOperation
 from .hosted_spend import HostedSpendAccount, HostedSpendMonth, HostedSpendReservation
@@ -326,6 +352,9 @@ __all__ = [
     "SecurityMaintenanceSweep",
     "Base",
     "Account",
+    "ComplianceCheck",
+    "DeliverySchedule",
+    "DeliveryReceipt",
     "AccountHalt",
     "FlowGovernorPolicy",
     "ProviderSubscription",
@@ -336,6 +365,12 @@ __all__ = [
     "SubscriptionQuota",
     "HALT_SCOPES",
     "AgentControlCommand",
+    "AgentHold",
+    "ActionPlan",
+    "Contribution",
+    "ContributionQuota",
+    "AgentSettings",
+    "AgentReservation",
     "Tracker",
     "TrackerType",
     "Organization",
@@ -365,16 +400,19 @@ __all__ = [
     "ClaudeOrgDevice",
     "ClaudeOrgPluginInstallFailure",
     "ExtensionLoadEvidence",
+    "ExtensionLoadLink",
     "CiPrincipal",
     "ApiUsage",
     "ApiTrafficEvent",
     "ApiTrafficRollup",
     "AuditLog",
+    "EvidenceJob",
     "ClientVersionLog",
     "Comment",
     "AIModel",
     "DefaultBranchCiTransition",
     "Flow",
+    "PolicyProposal",
     "FlowChangeProposal",
     "FlowState",
     "FlowDefinitionSnapshot",
@@ -396,11 +434,17 @@ __all__ = [
     "FlowExecutionLog",
     "FlowConversation",
     "FlowConversationMessage",
+    "SessionBinding",
     "GatewayUsageSearchDocument",
     "WebAuthnCredential",
     "Webhook",
     "WebhookDelivery",
     "WebhookEndpoint",
+    "TrackerHookReceipt",
+    "ReviewScope",
+    "FlowCreation",
+    "AgentAccess",
+    "RunRepair",
     "TrackerScopeRule",
     "IssueComplianceResult",
     "Plan",
@@ -454,6 +498,11 @@ __all__ = [
     "ApprovalEvent",
     "ToolAccessRule",
     "NotificationPreferences",
+    "BriefingSnapshot",
+    "ConsoleAccountPreference",
+    "ConsolePreference",
+    "WorkSelection",
+    "WorkSelectionItem",
     "UserGuidePreference",
     "RegistrationToken",
     "Team",
@@ -463,6 +512,9 @@ __all__ = [
     "AccountAccessGrant",
     "account_access_grant_target",
     "AccessRule",
+    "AccessNotice",
+    "AccessRequest",
+    "ServerRequest",
     "ResourceShare",
     "ResourceShareRecipient",
     "RunnerShareGrant",
@@ -483,6 +535,7 @@ __all__ = [
     "PolicyNoticeHit",
     "AccountMilestone",
     "AttentionDismissal",
+    "PriceGapDismissal",
     "ClassifierSegmentState",
     "ClassifierVerdict",
     "LocalModelKeepWarm",
@@ -515,10 +568,12 @@ __all__ = [
     "SessionSearchDocument",
     "ToolCostFlag",
     "ToolOutputFilter",
+    "BudgetNotice",
     "BudgetPolicy",
     "BudgetSpendActivity",
     "BudgetPeriod",
     "OAuthMCPClient",
+    "BrowserObservation",
     "CliSession",
     "OAuthMCPAuthorizationCode",
     "OAuthMCPUsage",
@@ -533,6 +588,7 @@ __all__ = [
     "ReadinessPolicyRecord",
     "ReadinessSeries",
     "TicketCreationRecord",
+    "DeliveryDefinition",
     "DeliveryReportPolicySetting",
     "EntitlementEnforcementSetting",
     "DiscoveredExtension",
@@ -541,10 +597,15 @@ __all__ = [
     "ExtensionDecisionEvent",
     "AgentApproval",
     "DiscoveryDevice",
+    "DiscoveryRule",
+    "DiscoveryReview",
+    "DiscoveryNotice",
+    "DiscoveryReceipt",
     "AgentDecisionEvent",
     "ExtensionContent",
     "ExtensionEnforcementPolicy",
     "ExtensionPolicyDelivery",
+    "ExtensionReceipt",
 ]
 
 from .readiness import (
@@ -595,13 +656,22 @@ from .extension_approval_pin import ExtensionApprovalPin
 from .extension_decision_event import ExtensionDecisionEvent
 from .agent_approval import AgentApproval, AgentDecisionEvent
 from .discovery_device import DiscoveryDevice
+from .discovery_rule import DiscoveryRule
+from .discovery_review import DiscoveryReview, DiscoveryNotice, DiscoveryReceipt
 from .extension_content import ExtensionContent
 from .tool_registry_entry import ToolRegistryEntry
-from .flow_conversation import FlowConversation, FlowConversationMessage
+from .flow_conversation import FlowConversation, FlowConversationMessage, SessionBinding
 
 from .extension_enforcement_policy import ExtensionEnforcementPolicy
 from .extension_policy_delivery import ExtensionPolicyDelivery
+from .extension_receipt import ExtensionReceipt
 
 from .session_supervision import SessionOutcome, SessionSpawn
 
 __all__ += ["SessionOutcome", "SessionSpawn"]
+__all__ += [
+    "ConsoleOutcome",
+    "ConsolePlanStep",
+    "OUTCOME_CHOICES",
+    "PLAN_STEP_KEYS",
+]

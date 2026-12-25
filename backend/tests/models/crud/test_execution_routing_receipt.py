@@ -75,6 +75,7 @@ def test_routing_receipt(
             "requested_model": "example/model",
             "upstream_parameters": {
                 "model": "model-2",
+                "store": False,
                 "provider": {
                     "zdr": True,
                     "order": ["example"],
@@ -85,6 +86,8 @@ def test_routing_receipt(
             "error_detail": "hidden",
             "upstream_retries": 2,
             "gateway_attempt": 3,
+            "gateway_request_id": "b" * 32,
+            "transport_attempts": 3,
         },
         direct=run.id,
         retry=True,
@@ -110,6 +113,9 @@ def test_routing_receipt(
     assert result["client_retries"] == 1 and result["upstream_retries"] == 2
     (request,) = result["requests"]
     assert request["credential_reference"] == "cred-" + "a" * 20
+    assert request["gateway_request_id"] == "b" * 32
+    assert request["transport_attempts"] == 3
+    assert request["store"] is False
     assert request["endpoint_host"] == "openrouter.ai"
     assert request["strict"] is True and request["managed"] is False
     assert (
@@ -154,9 +160,32 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
         "preferences": {"only": ["private"]},
     }
     legacy = public_request(row)
+    assert legacy["transport_attempts"] is None and legacy["gateway_request_id"] is None
+    assert legacy["store"] is None
+    assert public_request({**row, "store": "false"})["store"] is None
+    assert public_request({**row, "store": True})["store"] is True
     assert legacy["strict"] is None and legacy["managed"] is None
     assert legacy["gateway_attempt"] is None and legacy["preferences"] is None
     assert "private" not in str(legacy)
+    strict = {**row, "snapshot": {"strict": True}}
+    assert public_request(strict)["transport_attempts"] is None
+    assert (
+        public_request({**strict, "transport_attempts": 0})["transport_attempts"] == 0
+    )
+    for invalid in (False, True, -1, "0", 1.0, 10**9):
+        assert (
+            public_request({**strict, "transport_attempts": invalid})[
+                "transport_attempts"
+            ]
+            is None
+        )
+    assert (
+        public_request({**row, "transport_attempts": 1})["transport_attempts"] is None
+    )
+    assert (
+        public_request({**row, "gateway_request_id": "invalid"})["gateway_request_id"]
+        is None
+    )
     account = public_request(
         {
             **row,
@@ -170,3 +199,130 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
     )
     assert account["strict"] is None and account["preferences"] is None
     assert "private" not in str(account)
+
+
+def test_strict_dispatches_reach_receipt(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Exercise the gateway usage writer through to the public receipt."""
+    from preloop.models.crud import crud_ai_model, crud_api_key
+    from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+    from preloop.services.openai_gateway import OpenAIGatewayService
+    from preloop.services.review_privacy import StrictDispatches
+
+    run = _create_execution(db_session, _create_flow(db_session, test_user))
+    model = crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Dispatch test",
+            "provider_name": "openrouter",
+            "model_identifier": "example/model",
+            "api_key": "synthetic",
+        },
+        account_id=test_user.account_id,
+    )
+    key, _ = crud_api_key.create_runtime_key(
+        db_session,
+        name="Dispatch test",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        context_data={"flow_execution_id": str(run.id), "zdr_route": "synthetic"},
+    )
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="test", user=test_user, api_key=key)
+    )
+    service._begin_request_accounting()
+    service._strict_dispatches = StrictDispatches(run.id, service._gateway_request_id)
+    service._strict_dispatches.record()
+    service._strict_dispatches.record()
+    service._record_gateway_request_inner(
+        endpoint="/openai/v1/responses",
+        method="POST",
+        status_code=502,
+        duration=0.5,
+        ai_model=model,
+        requested_model="example/model",
+        response_payload=None,
+        upstream_response=None,
+        endpoint_kind="responses",
+    )
+    response = client.get(f"/api/v1/flows/executions/{run.id}/routing-receipt")
+    assert response.status_code == 200
+    (request,) = response.json()["requests"]
+    assert request["gateway_request_id"] == service._gateway_request_id
+    assert request["transport_attempts"] == 2
+
+
+def test_gateway_export_correlates_private_review(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A local reviewer without a flow can use the existing account export."""
+    import csv
+    import io
+    import json
+    from datetime import timedelta
+
+    from preloop.services.gateway_usage_export import gateway_usage_csv
+
+    start = datetime.now(UTC) - timedelta(minutes=1)
+    crud_api_usage.log_gateway_request(
+        db_session,
+        endpoint="/openai/v1/private-review/responses",
+        method="POST",
+        account_id=str(test_user.account_id),
+        model_alias="example/model",
+        provider_name="openai-codex",
+        duration=1,
+        status_code=200,
+        meta_data={
+            "route_snapshot": {
+                "credential_ref": "cred-" + "a" * 20,
+                "private_review": True,
+            },
+            "gateway_request_id": "b" * 32,
+            "transport_attempts": 2,
+            "upstream_parameters": {"store": False, "input": "hidden"},
+        },
+    )
+    rows = crud_api_usage.export_gateway_rows(
+        db_session,
+        account_id=test_user.account_id,
+        start=start,
+        end=datetime.now(UTC) + timedelta(seconds=1),
+        limit=10,
+    )
+    content = gateway_usage_csv(rows)
+    assert "hidden" not in content
+    (request,) = csv.DictReader(io.StringIO(content))
+    assert request["private_review"] == "True"
+    assert request["transport_attempts"] == "2"
+    assert request["credential_reference"] == "cred-" + "a" * 20
+    assert request["gateway_request_id"] == "b" * 32
+    assert json.loads(request["upstream_parameters"])["store"] is False
+
+
+def test_private_refusal_usage(db_session: Session, test_user: models.User) -> None:
+    """An authenticated refusal has a receipt without an inferred destination."""
+    from datetime import timedelta
+
+    from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+    from preloop.services.openai_gateway import OpenAIGatewayService
+
+    start = datetime.now(UTC) - timedelta(minutes=1)
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="fixture", user=test_user)
+    )
+    request_id = service.record_private_review_refusal()
+    (row,) = crud_api_usage.export_gateway_rows(
+        db_session,
+        account_id=test_user.account_id,
+        start=start,
+        end=datetime.now(UTC) + timedelta(seconds=1),
+        limit=10,
+    )
+    assert row["gateway_request_id"] == request_id
+    assert row["status_code"] == 403
+    assert row["private_review"] is True
+    assert row["transport_attempts"] == 0
+    assert row["credential_reference"] is None
+    assert row["upstream_parameters"] is None

@@ -30,7 +30,12 @@ from preloop.services.approval_review import (
     pending_original,
     policy_review,
 )
-from preloop.services.chat_approval_context import approval_context_for_request, shorten
+from preloop.services.chat_approval_context import (
+    approval_context_for_request,
+    shorten,
+    approval_arguments,
+)
+from preloop.services.approval_attribution import visible_requester
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import (
     ChatProviderConfig,
@@ -71,6 +76,154 @@ def excerpt_block(excerpt: Excerpt) -> dict[str, Any]:
     }
 
 
+def ordinary_call(request: models.ApprovalRequest) -> bool:
+    """Keep specialized questions, external workflows and reviews unchanged."""
+    question = approval_question_context(request.tool_name, request.tool_args or {})
+    return not (
+        question["is_question"]
+        or question["question_schema"]
+        or (request.rule_context or {}).get("runner_flow")
+        or policy_review(request)
+        or uses_external_link(request.approval_workflow)
+    )
+
+
+def call_blocks(
+    request: models.ApprovalRequest,
+    api_key_name: str | None,
+    requester: str | None,
+    *,
+    full: bool = False,
+) -> tuple[list[dict[str, Any]], str, str, str, bool]:
+    """Render the same permitted facts in the message and review form."""
+    headline, rows = approval_context_for_request(
+        request, api_key_name=api_key_name, requester=requester
+    )
+    facts = dict(rows)
+    # The stored client label already identifies the signed-in member.
+    # Only a separate, authorized requester may add another name.
+    agent = facts.get("Agent") or "API key " + facts.get("API key", "")
+    if requester and (
+        agent == requester or ", signed in as " in facts.get("Agent", "")
+    ):
+        requester = None
+    who = "Asked by " + (" · ".join(filter(None, [requester, agent])))
+    tool = facts.get("Tool", "")
+    blocks: list[dict[str, Any]] = [
+        {"type": "header", "text": plain(shorten(headline, 150))}
+    ]
+
+    def section(text: str) -> None:
+        if not full:
+            text = shorten(text, 2900)
+        while text and len(blocks) <= 90:
+            piece = text[:2900]
+            if len(piece.encode("utf-16-le")) > 5800:
+                piece = piece[:1450]
+            blocks.append({"type": "section", "text": plain(piece)})
+            text = text[len(piece) :]
+
+    if shorten(headline, 150) != headline:
+        section(headline)
+    section(who + "\nTool " + " · ".join(filter(None, [tool, facts.get("Server")])))
+    args = approval_arguments(request)
+    review = len(args) > 8 or any(a.withheld or a.shortened for a in args)
+    for arg in args if full else args[:8]:
+        if arg.withheld and not arg.value and not full:
+            continue
+        label = (arg.name if full else shorten(arg.name, 300)) + (
+            " · compared by the rule" if arg.compared else ""
+        )
+        value = arg.value
+        if arg.withheld and not value:
+            value = "Not shown in Slack. Open case to read it."
+        elif arg.withheld:
+            value += " · Content not shown in Slack. Open case to read it."
+        if not full and len(value) > 300:
+            value = f"{value[:300]}… ({len(value):,} characters)"
+        if len(arg.name) <= 30 and len(value) <= 40 and "\n" not in value:
+            if "fields" not in blocks[-1] or len(blocks[-1]["fields"]) == 10:
+                blocks.append({"type": "section", "fields": []})
+            blocks[-1]["fields"].append(plain(label + ": " + value))
+        else:
+            section(label + ": " + value)
+        if len(blocks) > 90:
+            break
+    if not full:
+        if len(args) > 8:
+            section(f"{len(args) - 8} more arguments.")
+        hidden = [a.name for a in args if a.withheld]
+        if hidden:
+            section("Arguments not shown in Slack: " + ", ".join(hidden))
+    for label in ("Statements", "Requests"):
+        if facts.get(label):
+            section(label + "\n" + facts[label])
+    context = request.rule_context or {}
+    why = context.get("explanation") or context.get("expression")
+    if why and not context.get("explanation"):
+        compared = ", ".join(
+            f"{a.name} is {a.value}"
+            for a in args
+            if a.compared and not a.withheld and len(a.value) <= 40
+        )
+        if compared:
+            why = f"{why} matched: {compared}."
+    if facts.get("Rule") or why:
+        section(
+            ("Rule\n" + facts.get("Rule", "Access rule"))
+            + ("\nWhy\n" + str(why) if why else "")
+        )
+    if facts.get("Agent reason"):
+        section("Agent reason\n" + facts["Agent reason"])
+    consequence = f"Approving lets {agent} run {tool} once. Denying prevents this call."
+    return blocks, headline, who, consequence, review
+
+
+def review_modal(
+    request: models.ApprovalRequest,
+    receipt: str,
+    api_key_name: str | None,
+    requester: str | None,
+) -> dict[str, Any]:
+    """Allow submission only when all permitted arguments fit Slack's modal."""
+    blocks, _, _, consequence, _ = call_blocks(
+        request, api_key_name, requester, full=True
+    )
+    blocks.append({"type": "section", "text": plain(consequence)})
+    modal: dict[str, Any] = {
+        "type": "modal",
+        "callback_id": "approve",
+        "private_metadata": receipt,
+        "title": plain("Approve request"),
+        "close": plain("Cancel"),
+        "blocks": [],
+    }
+    remaining = 40000
+    for i, block in enumerate(blocks):
+        size = sum(
+            len(item["text"].encode("utf-16-le")) // 2
+            for item in block.get("fields", [block.get("text")])
+        )
+        if i >= 90 or size > remaining:
+            if i >= 90 or remaining < 200:
+                modal["blocks"].pop()
+            url = console_url(f"/console/approval/{request.id}")
+            modal["blocks"].append(
+                {
+                    "type": "section",
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": f"The rest is too long for Slack. <{url}|Open case to decide>.",
+                    },
+                }
+            )
+            return modal
+        remaining -= size
+        modal["blocks"].append(block)
+    modal["submit"] = plain("Approve")
+    return modal
+
+
 def approval_message(
     request: models.ApprovalRequest,
     receipt: UUID,
@@ -78,6 +231,8 @@ def approval_message(
     *,
     asked: str = "",
     frozen: bool = False,
+    requester: str | None = None,
+    pressed: str = "",
     recipient_voted: bool = False,
     api_key_name: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -104,7 +259,9 @@ def approval_message(
     )
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
-    headline, rows = approval_context_for_request(request, api_key_name=api_key_name)
+    headline, rows = approval_context_for_request(
+        request, api_key_name=api_key_name, requester=requester
+    )
     question = approval_question_context(request.tool_name, args)
     can_answer = False
     interactive_question = question["is_question"] and not uses_external_link(workflow)
@@ -216,12 +373,27 @@ def approval_message(
             "url": console_url(f"/console/approval/{request.id}"),
         }
     )
-    if contextual:
+    ordinary = ordinary_call(request)
+    if ordinary:
+        blocks, headline, who, consequence, review = call_blocks(
+            request, api_key_name, requester
+        )
+        buttons[-1]["text"] = plain("Open case")
+        if active:
+            buttons[1]["text"] = plain("Deny")
+            if review:
+                buttons[0].update(action_id="review", text=plain("Review and approve"))
+                consequence = "Some values are shortened or not shown. Review them in full before approving."
+        if status == "pending" and not frozen:
+            timing.append(plain(notice or "If nobody answers, the call is refused."))
+    elif contextual:
         blocks = [{"type": "header", "text": plain(shorten(headline, 150))}]
         if shorten(headline, 150) != headline:
             blocks.append({"type": "section", "text": plain(headline)})
         metadata = [
-            f"{label}: {value}" for label, value in rows if label in {"Server", "Rule"}
+            f"{label}: {value}"
+            for label, value in rows
+            if label in {"Server", "Rule", "Asked by"}
         ]
         if metadata:
             blocks.append(
@@ -229,7 +401,7 @@ def approval_message(
             )
         fields = []
         for label, value in rows:
-            if label in {"Agent", "API key", "Tool", "Server", "Rule"}:
+            if label in {"Agent", "API key", "Tool", "Server", "Rule", "Asked by"}:
                 continue
             if label == "Requests":
                 blocks.append({"type": "section", "text": plain(shorten(value, 3000))})
@@ -245,17 +417,36 @@ def approval_message(
         blocks = [{"type": "section", "text": plain(shorten("\n".join(lines), 3000))}]
     if timing:
         blocks.append({"type": "context", "elements": timing})
+    if ordinary:
+        if timed_out:
+            summary = "Approved automatically at the deadline"
+        elif status == "expired":
+            summary += (
+                " · Quorum was not reached, so the call was refused."
+                if votes
+                else " · Nobody answered, so the call was refused."
+            )
+        elif status == "declined":
+            summary = summary.replace("Declined", "Denied", 1)
+        elif recipient_voted:
+            summary = summary.removeprefix("Pending · ")
+    if ordinary and active:
+        if summary != "Pending":
+            blocks.append({"type": "context", "elements": [plain(summary)]})
+        summary = pressed or consequence
     blocks.append({"type": "context", "elements": [plain(shorten(summary, 2000))]})
-    if status == "pending":
-        blocks.append({"type": "actions", "elements": buttons})
+    if status == "pending" and not (ordinary and recipient_voted):
+        if not (pressed and ordinary):
+            blocks.append({"type": "actions", "elements": buttons})
     else:
         from html import escape
 
         url = escape(buttons[-1]["url"], quote=False)
+        link_label = "Open case" if ordinary else "Open in Preloop"
         blocks.append(
             {
                 "type": "context",
-                "elements": [{"type": "mrkdwn", "text": f"<{url}|Open in Preloop>"}],
+                "elements": [{"type": "mrkdwn", "text": f"<{url}|{link_label}>"}],
             }
         )
     fallback = "\n".join(
@@ -269,6 +460,10 @@ def approval_message(
             ),
         )
     )
+    if ordinary:
+        fallback = "\n".join(
+            filter(None, [headline, who, deadline_text, buttons[-1]["url"]])
+        )
     return {
         "text": shorten(fallback, 4000),
         "mrkdwn": False,
@@ -278,14 +473,14 @@ def approval_message(
     }, status == "pending"
 
 
-def decline_modal(receipt: str) -> dict[str, Any]:
+def decline_modal(receipt: str, ordinary: bool = True) -> dict[str, Any]:
     """Keep the original delivery reference in Slack's signed modal state."""
     return {
         "type": "modal",
         "callback_id": "decline",
         "private_metadata": receipt,
-        "title": plain("Decline request"),
-        "submit": plain("Decline"),
+        "title": plain("Deny request" if ordinary else "Decline request"),
+        "submit": plain("Deny" if ordinary else "Decline"),
         "close": plain("Cancel"),
         "blocks": [
             {
@@ -429,6 +624,10 @@ async def deliver_approval(
         asked=payload.get("chat_recipient_context", "") if actor is not None else "",
         frozen=frozen,
         recipient_voted=recipient_voted,
+        requester=visible_requester(db, request, actor)
+        if ordinary_call(request)
+        or ", signed in as " in (request.managed_agent_name or "")
+        else None,
         api_key_name=api_key.name if api_key else None,
     )
     excerpt = None
@@ -534,7 +733,7 @@ async def _acknowledge_decision(
     ts: str,
     receipt_id: UUID,
     decision_id: UUID,
-    status: str,
+    message: dict[str, Any],
 ) -> None:
     """Replace the buttons as soon as the signed callback has been acknowledged."""
     from preloop.models.db.session import get_session_factory
@@ -545,12 +744,20 @@ async def _acknowledge_decision(
             "chat.update",
             channel=channel,
             ts=ts,
-            text=status,
-            blocks=[{"type": "section", "text": plain(status)}],
+            **message,
         )
     finally:
         with get_session_factory()() as db:
             crud_chat.finish_slack_ack(db, receipt_id, decision_id)
+
+
+def _deadline_paused(db: Session, request: models.ApprovalRequest) -> bool:
+    """Respect account holds when checking a late press."""
+    from preloop.models.crud import crud_account_halt
+
+    return bool(
+        crud_account_halt.approval_frozen(db, request.account_id, request.expires_at)
+    )
 
 
 def handle_interaction(
@@ -569,8 +776,10 @@ def handle_interaction(
             view = interaction["view"]
             action = view["callback_id"]
             receipt = UUID(view["private_metadata"])
-            values = view["state"]["values"]
-            if action == "answer":
+            values = view.get("state", {}).get("values", {})
+            if action == "approve":
+                reason = ""
+            elif action == "answer":
                 answer = values["answer"]["answer"]["value"]
                 if not isinstance(answer, str) or not 1 <= len(answer) <= 1000:
                     raise ValueError()
@@ -585,7 +794,7 @@ def handle_interaction(
             action = button["action_id"]
             if action == "open":
                 return {}
-            if action not in {"approve", "decline", "answer"}:
+            if action not in {"approve", "review", "decline", "answer"}:
                 raise ValueError()
             receipt = UUID(button["value"])
             event = interaction["trigger_id"]
@@ -611,8 +820,26 @@ def handle_interaction(
         raise ChatProviderError("Invalid Slack action") from exc
     actor = crud_chat.principal(db, connection, user_id)
     request_id = UUID(row.payload["slack_approval"])
-    if actor is None:
-        proof = crud_chat.offer_slack_link(db, connection, user_id)
+    request = crud_approval_request.get(
+        db, id=request_id, account_id=str(connection.account_id)
+    )
+    username = interaction["user"].get("username")
+    handle = (
+        "@" + username
+        if isinstance(username, str) and username and len(username) <= 80
+        else None
+    )
+    identity = crud_chat.identity(db, connection.id, external_user_id=user_id)
+    if identity and handle and (identity.provider_state or {}).get("handle") != handle:
+        crud_chat.identities.update(
+            db,
+            db_obj=identity,
+            obj_in={
+                "provider_state": {**(identity.provider_state or {}), "handle": handle}
+            },
+        )
+    if identity is None:
+        proof = crud_chat.offer_slack_link(db, connection, user_id, handle)
         link = console_url(
             f"/console/settings/chat#slack-link={connection.id}.{user_id}.{proof}"
         )
@@ -622,10 +849,21 @@ def handle_interaction(
             "chat.postEphemeral",
             channel=channel,
             user=user_id,
-            text=f"<{link}|Link your Preloop account> and click the button again.",
+            text=f"<{link}|Link your Preloop user> and press the button again.",
         )
-    elif not crud_chat.eligible_approver(db, actor, request_id) or not has_permission(
-        actor, "decide_approvals", db
+        return {}
+    elif (
+        actor is None
+        or request is None
+        or (
+            request.expires_at
+            and request.expires_at <= datetime.utcnow()
+            and not _deadline_paused(db, request)
+        )
+        or not has_permission(actor, "view_approvals", db)
+        or (row.payload.get("actor_id") and row.payload["actor_id"] != str(actor.id))
+        or not crud_chat.eligible_approver(db, actor, request_id)
+        or not has_permission(actor, "decide_approvals", db)
     ):
         background.add_task(
             _interaction_response,
@@ -635,15 +873,51 @@ def handle_interaction(
             user=user_id,
             text="This request is closed or you are not an eligible approver.",
         )
+        return {}
+    name = None
+    requester = None
+    if ordinary_call(request):
+        api_key = (
+            crud_api_key.get(
+                db, id=request.api_key_id, account_id=str(request.account_id)
+            )
+            if request.api_key_id and not request.managed_agent_name
+            else None
+        )
+        name = api_key.name if api_key else None
+        requester = visible_requester(
+            db, request, actor if row.payload.get("actor_id") else None
+        )
+    if action == "review" or (action == "approve" and ordinary_call(request)):
+        if not ordinary_call(request):
+            raise ChatProviderError("Invalid Slack action")
+        if not submission and (
+            action == "review" or call_blocks(request, name, requester)[-1]
+        ):
+            background.add_task(
+                _interaction_response,
+                config,
+                "views.open",
+                trigger_id=event,
+                view=review_modal(request, str(receipt), name, requester),
+            )
+            return {}
+        if submission and "submit" not in review_modal(
+            request, str(receipt), name, requester
+        ):
+            raise ChatProviderError("Invalid Slack action")
     elif not submission and action in {"decline", "answer"}:
         background.add_task(
             _interaction_response,
             config,
             "views.open",
             trigger_id=event,
-            view=(answer_modal if action == "answer" else decline_modal)(str(receipt)),
+            view=answer_modal(str(receipt))
+            if action == "answer"
+            else decline_modal(str(receipt), ordinary_call(request)),
         )
-    else:
+        return {}
+    if submission or action == "approve":
         nonce = str(uuid4())
         decision = crud_chat.receive(
             db,
@@ -665,6 +939,23 @@ def handle_interaction(
             },
         )
         if action != "answer" and decision.payload.get("ack_nonce") == nonce:
+            progress = "Approving…" if action == "approve" else "Denying…"
+            if ordinary_call(request):
+                message, _ = approval_message(
+                    request,
+                    receipt,
+                    [],
+                    asked=row.payload.get("chat_recipient_context", ""),
+                    requester=requester,
+                    api_key_name=name,
+                    pressed=progress,
+                )
+            else:
+                status = "Approving..." if action == "approve" else "Declining..."
+                message = {
+                    "text": status,
+                    "blocks": [{"type": "section", "text": plain(status)}],
+                }
             background.add_task(
                 _acknowledge_decision,
                 config,
@@ -672,7 +963,7 @@ def handle_interaction(
                 row.provider_message_id,
                 receipt,
                 decision.id,
-                "Approving..." if action == "approve" else "Declining...",
+                message,
             )
     return {}
 
@@ -706,6 +997,7 @@ async def decide(
                 },
             )
     except HTTPException as exc:
+        crud_chat.wake_slack_approval(db, UUID(row.payload["receipt_id"]))
         end_read_transaction(db)
         await slack_post(
             config,

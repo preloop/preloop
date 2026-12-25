@@ -14,7 +14,11 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.endpoints import account, approval_requests, fleet_map
 from preloop.models import models
-from preloop.models.crud import crud_account
+from preloop.models.crud import (
+    crud_account,
+    crud_approval_request,
+    crud_approval_workflow,
+)
 from preloop.models.db.session import get_db_session
 from preloop.plugins import account_hooks
 from preloop.schemas.approval_readiness import ApprovalReadiness
@@ -116,19 +120,103 @@ def test_agent_mode_overrides_account_default(
     )
     assert response.status_code == 200, response.text
     assert response.json()["enforced"] is expected
+    # Claude Code's own prompts do not depend on this setting.
+    assert response.json()["claude_code_prompts"] == "ask"
+    assert response.json()["claude_code_prompts_source"] == "default"
+
+
+@pytest.mark.parametrize(
+    "own,default,expected",
+    [
+        (None, "terminal", ("terminal", "account")),
+        ("ask", "terminal", ("ask", "agent")),
+        ("terminal", "ask", ("terminal", "agent")),
+        (None, "rules", ("rules", "account")),
+        ("auto", "ask", ("auto", "agent")),
+    ],
+)
+def test_claude_code_prompts_say_what_decides(
+    readiness_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    own: str | None,
+    default: str,
+    expected: tuple[str, str],
+) -> None:
+    """The agent's own choice wins over the account default."""
+    agent = make_agent(db_session, test_user.account_id)
+    row = crud_account.get(db_session, id=test_user.account_id)
+    row.meta_data = {
+        "subject_governance": {
+            "account_defaults": {"claude_code_prompts": default},
+            "managed_agents": {str(agent.id): {"claude_code_prompts": own}},
+        }
+    }
+    db_session.flush()
+    body = readiness_client.get(
+        "/api/v1/account/approval-readiness", params={"agent_id": str(agent.id)}
+    ).json()
+    assert (body["claude_code_prompts"], body["claude_code_prompts_source"]) == expected
 
 
 def test_foreign_pending_request_returns_404(
     readiness_client: TestClient,
+    db_session: Session,
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The request lookup always receives the authenticated account boundary."""
-    get = MagicMock(return_value=None)
-    monkeypatch.setattr(approval_requests.crud_approval_request, "get", get)
-    response = readiness_client.get(f"/api/v1/approval-requests/{uuid4()}/readiness")
+    """A real foreign request stays hidden within the authenticated membership."""
+    foreign = crud_account.create(
+        db_session, obj_in={"organization_name": "Other example"}
+    )
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(foreign.id),
+        obj_in={"name": uuid4().hex, "approval_type": "manual"},
+    )
+    row = crud_approval_request.create(
+        db_session,
+        obj_in={
+            "account_id": foreign.id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "example_write",
+            "tool_args": {},
+        },
+    )
+    get = MagicMock(wraps=crud_approval_request.get_visible)
+    monkeypatch.setattr(crud_approval_request, "get_visible", get)
+    response = readiness_client.get(f"/api/v1/approval-requests/{row.id}/readiness")
     assert response.status_code == 404
-    assert get.call_args.kwargs["account_id"] == test_user.account_id
+    get.assert_called_once_with(
+        db_session,
+        request_id=row.id,
+        account_id=test_user.account_id,
+        viewer_id=test_user.id,
+    )
+
+
+def test_request_readiness_does_not_claim_the_prompt_setting(
+    readiness_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """One request's route view does not evaluate the agent's prompt setting."""
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in={"name": uuid4().hex, "approval_type": "manual"},
+    )
+    row = crud_approval_request.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "example_write",
+            "tool_args": {},
+        },
+    )
+    response = readiness_client.get(f"/api/v1/approval-requests/{row.id}/readiness")
+    assert response.status_code == 200, response.text
+    assert response.json()["claude_code_prompts"] is None
+    assert response.json()["claude_code_prompts_source"] is None
 
 
 @pytest.mark.parametrize(

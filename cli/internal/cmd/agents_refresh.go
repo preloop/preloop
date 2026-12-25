@@ -50,8 +50,7 @@ Per agent kind:
                 subscription OAuth, stock families normally use Claude Code's
                 built-in defaults. With subscription OAuth
                 and family autoregistration enabled, new ids register on
-                first use after a Claude Code update. Run preloop models sync
-                to discover new models for API-key routes. On Claude Code
+                first use after a Claude Code update. On Claude Code
                 2.1.321+ with subscription OAuth the Fable pair (and a
                 Fable custom model option) is dropped too, because those
                 builds ship a built-in fable default. Older builds and
@@ -60,8 +59,8 @@ Per agent kind:
                 when a newer release is not yet admitted. A non-family pin
                 is preserved verbatim while it stays authorized. When the
                 agent's allowed models name an older release of a family,
-                the newer bound release is added to them (allowed models
-                that do not name the family are never widened). Newly released Anthropic
+                newer releases are automatically allowed without refresh.
+                Other families stay restricted. Newly released Anthropic
                 family models are still imported into the account catalog and
                 bound to this agent. Pass --pin-model-families to pin
                 subscription routes when gateway autoregistration is disabled.
@@ -338,11 +337,6 @@ func refreshAgentManagedModels(
 	// before writing them: a catalog row that Anthropic 404s must not become
 	// the pin. executeAgentsRefresh fetches that list once per run.
 	outcome, err := refreshManagedModelDocumentWithOptions(agent, doc, accountModels, bindings, options)
-	if len(options.AllowlistAdded) > 0 {
-		outcome.Notes = append(outcome.Notes, fmt.Sprintf(
-			"allowed models: added %s", strings.Join(options.AllowlistAdded, ", "),
-		))
-	}
 	if err != nil || outcome.SkipReason != "" || outcome.Doc == nil {
 		return outcome, err
 	}
@@ -391,16 +385,11 @@ type claudeRefreshOptions struct {
 	// Allowed is the agent's governance allowed_models (empty means
 	// unrestricted or unknown). Family pins never point at a model it denies.
 	Allowed []string
-	// AllowlistAdded lists aliases this refresh appended to Allowed.
-	AllowlistAdded []string
 	// FableBuiltinDefault drops the Fable pair like the stock families.
 	FableBuiltinDefault bool
 }
 
-// claudeRefreshGovernance extends the agent's allowlist with newer releases of
-// families it already allows, records the resulting allowlist, and decides
-// whether Fable follows Claude Code's built-in default. Best effort: a
-// governance read failure leaves the allowlist unknown (no filtering).
+// claudeRefreshGovernance reads the agent policy without modifying it.
 func claudeRefreshGovernance(
 	client *api.Client,
 	agent AgentConfig,
@@ -422,20 +411,12 @@ func claudeRefreshGovernance(
 	if err != nil || managedAgent == nil {
 		return options
 	}
-	authorized := authorizedGatewayModelAliases(accountModels, bindings)
-	candidates := make([]string, 0, len(claudeModelFamilies))
-	for _, family := range claudeModelFamilies {
-		if alias := newestAuthorizedFamilyAlias(family, authorized); alias != "" {
-			candidates = append(candidates, alias)
-		}
-	}
-	added, allowed, err := extendAllowlistWithFamilySiblings(client, managedAgent.ID, candidates)
+	governance, err := fetchManagedAgentGovernance(client, managedAgent.ID)
 	if err != nil {
-		fmt.Fprintf(output, "  Note: could not read or update this agent's allowed models: %s\n", firstErrorLine(err)) //nolint:errcheck
+		fmt.Fprintf(output, "  Note: could not read this agent's allowed models: %s\n", firstErrorLine(err)) //nolint:errcheck
+	} else {
+		options.Allowed = governanceAllowedModels(governance.Config)
 	}
-	printAllowlistAdditions(output, added)
-	options.Allowed = allowed
-	options.AllowlistAdded = added
 	return options
 }
 
@@ -993,7 +974,7 @@ func refreshClaudeManagedModelDocumentWithOptions(
 	removedStockPins = actualRemovedPins
 	if len(removedStockPins) > 0 {
 		notices = append(notices, fmt.Sprintf(
-			"Removed the managed stock Claude Code family pins (%s); Claude Code now follows its own defaults. Automatic registration of new ids requires subscription OAuth and enabled family autoregistration. API-key accounts should pass --pin-model-families or run preloop models sync before selecting new ids; pass --pin-model-families if family autoregistration is disabled.",
+			"Removed the managed stock Claude Code family pins (%s); Claude Code now follows its own defaults. With gateway autoregistration enabled, newer releases of allowed Claude families work on first use.",
 			strings.Join(removedStockPins, ", "),
 		))
 	}

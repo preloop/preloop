@@ -2,16 +2,20 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from preloop.route_fields import RouteFields
 
 
-class ToolSummaryResponse(BaseModel):
+class ToolSummaryResponse(RouteFields):
     """Tool metadata and policy state without its potentially large schema.
 
     Schema token estimates still describe the full tool definition served to
     agents. Access rules remain available for list filtering and policy editing.
     """
 
+    code_inspection: bool = False
+    in_tool_sets: bool | None = None
     missing_tool: bool = False
     free_form_code: bool = False
     read_only_hint: bool | None = None
@@ -31,6 +35,7 @@ class ToolSummaryResponse(BaseModel):
     config_id: str | None
     has_approval_condition: bool
     access_rules: list[dict[str, Any]]
+    caller_rules: list[dict[str, Any]] = Field(default_factory=list)
     justification_mode: str | None
     enabled_for_agents: list[str]
     schema_tokens_estimate: int = Field(ge=0)
@@ -46,7 +51,7 @@ class ToolSummaryResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-class ToolRuleIndexRow(BaseModel):
+class ToolRuleIndexRow(RouteFields):
     """The policy state of one tool, for building the Policies rules list.
 
     Carries no description, schema or token estimate: the rules list and the
@@ -68,3 +73,4 @@ class ToolRuleIndexRow(BaseModel):
     config_id: str | None
     has_approval_condition: bool
     access_rules: list[dict[str, Any]]
+    caller_rules: list[dict[str, Any]] = Field(default_factory=list)

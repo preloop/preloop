@@ -28,13 +28,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
 from preloop.api.common import get_account_for_user
 from preloop.models import crud, models
+from preloop.models.crud import settings_lists
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.ci_subscription import is_ci_endpoint, is_github_dispatch
 from preloop.models.db.session import get_db_session
@@ -152,8 +153,12 @@ def _to_read(endpoint: models.WebhookEndpoint) -> WebhookEndpointRead:
         created_at=getattr(endpoint, "created_at", None),
         delivery_kind=getattr(endpoint, "delivery_kind", None) or "http",
         dispatch_event_type=getattr(endpoint, "dispatch_event_type", None),
-        dispatch_credential_configured=bool(
-            getattr(endpoint, "dispatch_token_encrypted", None)
+        # For projected reads, ck_webhook_endpoint_dispatch_settings guarantees
+        # that exactly the GitHub dispatch rows have a stored credential.
+        dispatch_credential_configured=(
+            is_github_dispatch(endpoint)
+            if "dispatch_token_encrypted" in inspect(endpoint).unloaded
+            else bool(endpoint.dispatch_token_encrypted)
         ),
     )
 
@@ -187,12 +192,12 @@ def _reject_blocked_target(url: str) -> None:
 
 
 def _reject_shim_edit(endpoint: models.WebhookEndpoint, verb: str) -> None:
-    """Shim rows mirror an approval workflow; they are edited over there."""
+    """Shim rows mirror an approval route; they are edited over there."""
     if endpoint.source != SOURCE_ACCOUNT:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "This endpoint is managed by an approval workflow. "
+                "This endpoint is managed by an approval route. "
                 f"{verb} the workflow's webhook_url instead."
             ),
         )
@@ -228,14 +233,18 @@ def get_webhook_catalogue(
     )
 
 
-@router.get("/endpoints", response_model=List[WebhookEndpointRead])
+@router.get("/endpoints", response_model=List[WebhookEndpointRead] | dict[str, int])
 @require_permission(VIEW_PERMISSION, ci_action=CiAction.READ_SUBSCRIPTION)
 def list_webhook_endpoints(
     account: Annotated[models.Account, Depends(_account_for_actor)],
     current_user: models.User | CiAuthorizationContext = Depends(get_current_actor),
     db: Session = Depends(get_db_session),
     raw_body: Any = Depends(_raw_ci_body),
-):
+    limit: Annotated[int | None, Query(ge=1, le=50)] = None,
+    cursor: UUID | None = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    count_only: bool = False,
+) -> list[WebhookEndpointRead] | dict[str, int]:
     """List this account's webhook endpoints, newest first.
 
     Includes the read-only rows the approval-workflow shim owns, so an
@@ -249,15 +258,16 @@ def list_webhook_endpoints(
             )
         ]
 
-    rows = (
-        db.execute(
-            select(models.WebhookEndpoint)
-            .where(models.WebhookEndpoint.account_id == account.id)
-            .order_by(models.WebhookEndpoint.created_at.desc())
-        )
-        .scalars()
-        .all()
+    rows = settings_lists.webhook_endpoints(
+        db,
+        account.id,
+        search=q,
+        cursor=cursor,
+        limit=limit,
+        count_only=count_only,
     )
+    if isinstance(rows, dict):
+        return rows
     return [_to_read(row) for row in rows]
 
 
@@ -559,7 +569,7 @@ def list_dead_letter_deliveries(
     return [WebhookDeliveryRead.model_validate(row) for row in rows]
 
 
-@router.get("/deliveries", response_model=List[WebhookDeliveryRead])
+@router.get("/deliveries", response_model=List[WebhookDeliveryRead] | dict[str, int])
 @require_permission(VIEW_PERMISSION)
 def list_webhook_deliveries(
     account: Annotated[models.Account, Depends(get_account_for_user)],
@@ -570,26 +580,25 @@ def list_webhook_deliveries(
     limit: int = Query(50, ge=1, le=200),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+    cursor: UUID | None = None,
+    count_only: bool = False,
+) -> list[WebhookDeliveryRead] | dict[str, int]:
     """List recent deliveries, newest first.
 
     Dead-lettered rows are visible here rather than only in a server log:
     they are the ones an operator needs to find and replay.
     """
-    query = select(models.WebhookDelivery).where(
-        models.WebhookDelivery.account_id == account.id
+    rows = settings_lists.webhook_deliveries(
+        db,
+        account.id,
+        endpoint_id=endpoint_id,
+        status=delivery_status,
+        cursor=cursor,
+        limit=limit,
+        count_only=count_only,
     )
-    if endpoint_id is not None:
-        query = query.where(models.WebhookDelivery.endpoint_id == endpoint_id)
-    if delivery_status:
-        query = query.where(models.WebhookDelivery.status == delivery_status)
-    rows = (
-        db.execute(
-            query.order_by(models.WebhookDelivery.created_at.desc()).limit(limit)
-        )
-        .scalars()
-        .all()
-    )
+    if isinstance(rows, dict):
+        return rows
     return [WebhookDeliveryRead.model_validate(row) for row in rows]
 
 

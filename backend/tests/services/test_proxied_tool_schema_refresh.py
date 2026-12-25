@@ -7,7 +7,6 @@ from typing import Any, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastmcp import FastMCP
 from fastmcp.tools import Tool
 
 from preloop.services.dynamic_fastmcp import DynamicFastMCP, _stale_schema_error
@@ -78,13 +77,25 @@ def _row(schema: dict[str, Any]) -> list[tuple[Any, Any]]:
     return [(server, tool)]
 
 
-async def _list(mcp: DynamicFastMCP, schema: dict[str, Any]) -> None:
+async def _list(
+    mcp: DynamicFastMCP,
+    schema: dict[str, Any],
+    count: int = 1,
+    rows: list[tuple[Any, Any]] | None = None,
+) -> list[Tool]:
     """Run ``list_tools`` with the DB returning *schema* for the tool.
 
     Args:
         mcp: Server under test.
         schema: Stored input schema the scan wrote.
+        count: Number of distinct tools returned from discovery.
+        rows: Discovery rows to use instead of *schema*.
     """
+    rows = rows or _row(schema)
+    for i in range(1, count):
+        server, tool = _row(schema)[0]
+        tool.name = f"publish_release_{i}"
+        rows.append((server, tool))
     db = MagicMock()
 
     def _db() -> Iterator[MagicMock]:
@@ -96,7 +107,7 @@ async def _list(mcp: DynamicFastMCP, schema: dict[str, Any]) -> None:
         patch("preloop.services.dynamic_fastmcp.get_db", side_effect=_db),
         patch(
             "preloop.services.mcp_tool_discovery._get_proxied_tools_sync",
-            return_value=_row(schema),
+            return_value=rows,
         ),
         patch(
             "preloop.services.dynamic_fastmcp.crud_tool_configuration."
@@ -108,7 +119,18 @@ async def _list(mcp: DynamicFastMCP, schema: dict[str, Any]) -> None:
             return_value=MagicMock(meta_data={}),
         ),
     ):
-        await mcp.list_tools()
+        return await mcp.list_tools()
+
+
+def _dispatchable(mcp: DynamicFastMCP) -> None:
+    """Prepare the listed tool for a call, as ``call_tool`` does.
+
+    Args:
+        mcp: Server under test, after a listing.
+    """
+    caller = mcp._get_current_user_context()
+    assert caller is not None and caller.mcp_proxied_tools is not None
+    mcp._ensure_proxied_wrapper(ACCOUNT_ID, caller.mcp_proxied_tools["publish_release"])
 
 
 async def _registered_params(mcp: DynamicFastMCP) -> set[str]:
@@ -120,9 +142,49 @@ async def _registered_params(mcp: DynamicFastMCP) -> set[str]:
     Returns:
         Property names of the registered wrapper's argument model.
     """
-    tools = await FastMCP.list_tools(mcp, run_middleware=False)
-    wrapper = next(t for t in tools if t.name == INTERNAL)
+    wrapper = await mcp.get_tool(INTERNAL)
+    assert wrapper is not None
     return set(wrapper.parameters.get("properties", {})) - {"ctx"}
+
+
+async def test_catalogue_logging_is_bounded() -> None:
+    """Fresh and reused wrappers emit summaries independent of inventory size."""
+    mcp = DynamicFastMCP(name="test")
+    for count in (1, 24, 24):
+        with patch("preloop.services.dynamic_fastmcp.logger.info") as info:
+            tools = await _list(mcp, SCHEMA_V1, count)
+        assert [tool.name for tool in tools] == [
+            "publish_release",
+            *(f"publish_release_{i}" for i in range(1, count)),
+        ]
+        messages = [
+            call.args[0] % call.args[1:]
+            for call in info.call_args_list
+            if call.args[0] != "User context provider registered"
+        ]
+        assert len(messages) == 1
+        assert f"proxied={count}" in messages[0]
+        assert "publish_release" not in messages[0]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "object", "properties": {"__debug__": {}}},
+        {"type": "object", "properties": ["version"]},
+        ["not a schema"],
+    ],
+)
+async def test_uncallable_tools_stay_hidden(schema: Any) -> None:
+    """A tool no wrapper can be generated for is not listed; its sibling is."""
+    mcp = DynamicFastMCP(name="test")
+    broken, good = _row(schema)[0], _row(SCHEMA_V1)[0]
+    good[1].name = "good"
+    with patch("preloop.services.dynamic_fastmcp.logger.warning") as warning:
+        listed = await _list(mcp, SCHEMA_V1, rows=[broken, good])
+    assert [tool.name for tool in listed] == ["good"]
+    summaries = [c for c in warning.call_args_list if "left out" in c.args[0]]
+    assert [c.args[1:] for c in summaries] == [(0, 1)]
 
 
 async def test_rescanned_schema_rebuilds_registered_wrapper() -> None:
@@ -130,9 +192,11 @@ async def test_rescanned_schema_rebuilds_registered_wrapper() -> None:
     mcp = DynamicFastMCP(name="test")
 
     await _list(mcp, SCHEMA_V1)
+    _dispatchable(mcp)
     assert await _registered_params(mcp) == set(SCHEMA_V1["properties"])
 
     await _list(mcp, SCHEMA_V2)
+    _dispatchable(mcp)
     assert await _registered_params(mcp) == set(SCHEMA_V2["properties"])
 
 
@@ -140,10 +204,12 @@ async def test_unchanged_schema_keeps_registered_wrapper() -> None:
     """Listing again with the same schema does not rebuild the wrapper."""
     mcp = DynamicFastMCP(name="test")
     await _list(mcp, SCHEMA_V1)
+    _dispatchable(mcp)
     with patch.object(
         mcp, "_create_proxied_tool_wrapper", wraps=mcp._create_proxied_tool_wrapper
     ) as factory:
         await _list(mcp, dict(SCHEMA_V1))
+        _dispatchable(mcp)
     factory.assert_not_called()
 
 
@@ -191,6 +257,7 @@ async def test_replay_after_schema_change_explains_instead_of_failing() -> None:
     """Approved arguments that no longer fit get an explicit refusal."""
     mcp = DynamicFastMCP(name="test")
     await _list(mcp, SCHEMA_V1)
+    _dispatchable(mcp)
     await _list(mcp, SCHEMA_V2)  # rescan while an approval was pending
     approved = {
         "version": "1",
@@ -217,6 +284,7 @@ async def test_replay_with_fitting_arguments_dispatches() -> None:
     """Arguments that fit the current schema are not refused."""
     mcp = DynamicFastMCP(name="test")
     await _list(mcp, SCHEMA_V2)
+    _dispatchable(mcp)
     assert (
         mcp._replay_schema_error(
             INTERNAL,
@@ -249,6 +317,7 @@ async def test_replay_after_type_only_schema_change_explains() -> None:
     mcp = DynamicFastMCP(name="test")
     await _list(mcp, SCHEMA_V2)
     await _list(mcp, schema_v3)  # same names, new type
+    _dispatchable(mcp)
     approved = {"version_number": "two", "version_date": "d", "description": "x"}
     assert mcp._replay_schema_error(INTERNAL, approved) is None
     with (

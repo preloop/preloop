@@ -226,7 +226,7 @@ Rotating a credential (`POST /api/v1/ai-models/{model_id}/credentials/rotate`) r
 
 A managed agent's credential is offered exactly the models that belong to it, on `GET /openai/v1/models`, `GET /anthropic/v1/models` and in the enumeration of a `model_not_authorized` error:
 
-1. **Explicit allowlist first.** When the agent (or its API key, flow or gateway subject) has `allowed_models` set (the checked models under **Models & spend** on the agent page), that list is what the agent sees and may call.
+1. **Explicit allowlist first.** When the agent (or its API key, flow or gateway subject) has `allowed_models` set (the checked models under **Models & spend** on the agent page), each scope must permit the model. A managed-agent Claude release alias such as `anthropic/claude-opus-5-5` also permits newer releases of the same family. Claude Code can request one before it appears in the catalog. Use the AI model UUID for an exact version pin. API key, flow and gateway subject lists stay exact.
 2. **Otherwise its configured models.** With no allowlist, an agent that has configured models (the models `preloop agents onboard` bound for it, plus any sibling the gateway registered when the agent picked a model in its own picker) sees those and nothing else. Account-wide BYOK and Preloop-hosted models are not offered to it just because they exist in the account.
 3. **Agents with no configured models** (custom runtimes enrolled through a runtime session token, MCP-only enrollments), plain API keys and console user tokens keep seeing every BYOK, API-key and hosted model in the account.
 

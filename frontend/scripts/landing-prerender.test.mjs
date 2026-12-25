@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'vite';
 
 let server;
@@ -123,8 +126,60 @@ test('the landing prerender carries every new piece of text as crawlable markup'
   assert.match(html, /data-bullets="\[&quot;First bullet&quot;/);
 });
 
+test('every FAQ stays in the crawlable markup, with its topic when it has one', async () => {
+  const html = await landingHtml({
+    faqs: [
+      { q: 'What is it?', a: 'A control plane.', group: 'Cost & budgets' },
+      { q: 'Is it open source?', a: 'Yes.' },
+    ],
+  });
+  assert.match(html, /slot="faq-0"[^>]*data-group="Cost &amp; budgets"/);
+  assert.match(html, /<h3>What is it\?<\/h3>\s*<p>A control plane\.<\/p>/);
+  assert.match(html, /<h3>Is it open source\?<\/h3>/);
+  assert.equal(html.match(/data-group=/g).length, 1);
+});
+
 test('the self-hosted landing still prerenders nothing', async () => {
   const config = brand({ hero: { title: 'Hero', eyebrow: 'Eyebrow' } });
   config.edition = 'selfhosted';
   assert.equal(await render('/', config, 'example', '/nonexistent'), '');
+});
+
+test('the public MCP logo serves the instance brand as a square PNG', async () => {
+  const { brandPlugin } = await server.ssrLoadModule('/vite-plugin-brand.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'public-brand-'));
+  const configPath = join(dir, 'brands.yaml');
+  try {
+    for (const override of [undefined, '/assets/preloop-badge-black2.png']) {
+      const branding = { mcp_client_logo: override };
+      const brands = { example: { ...brand({}), branding } };
+      await writeFile(configPath, JSON.stringify({ brands }));
+      const site = await createServer({
+        configFile: false,
+        plugins: [
+          brandPlugin('example', { configPath, outDir: dir, contentPath: dir }),
+        ],
+        server: { host: '127.0.0.1', port: 0, watch: null },
+        optimizeDeps: { noDiscovery: true },
+      });
+      try {
+        await site.listen();
+        const url = new URL('/images/mcp-client.png', site.resolvedUrls.local[0]);
+        const response = await fetch(url, { redirect: 'error' });
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('content-type'), 'image/png');
+        const png = Buffer.from(await response.arrayBuffer());
+        const mark = override || '/images/favicon.png';
+        assert.deepEqual(png, await readFile('public' + mark));
+        assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+        assert.ok(png.length < 100000);
+        assert.equal(png.readUInt32BE(16), png.readUInt32BE(20));
+        assert.ok(png.readUInt32BE(16) >= 256);
+      } finally {
+        await site.close();
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

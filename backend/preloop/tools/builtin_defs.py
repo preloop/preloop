@@ -8,6 +8,51 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+# Management tools are never implicit flow grants.
+FIND_OPERATIONS = "preloop_find_operations"
+CALL_OPERATION = "preloop_call"
+CODE_MODE = "preloop_code_mode"
+_NONEMPTY = {"type": "string", "minLength": 1, "pattern": r"\S"}
+BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
+    FIND_OPERATIONS: {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "query": _NONEMPTY,
+            "operation_id": _NONEMPTY,
+            "schema": {"type": "boolean", "default": False},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+            "cursor": _NONEMPTY,
+        },
+        "oneOf": [
+            {"required": ["query"]},
+            {"required": ["operation_id"]},
+            {"required": ["cursor"]},
+        ],
+        "if": {"properties": {"schema": {"const": True}}, "required": ["schema"]},
+        "then": {"required": ["operation_id"]},
+    },
+    CALL_OPERATION: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["operation_id"],
+        "properties": {
+            "operation_id": _NONEMPTY,
+            "path": {"type": "object"},
+            "query": {"type": "object"},
+            "body": {},
+            "request_id": {"type": "string", "format": "uuid"},
+            "dry_run": {"type": "boolean", "default": False},
+        },
+    },
+    CODE_MODE: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["source"],
+        "properties": {"source": {**_NONEMPTY, "maxLength": 16384}},
+    },
+}
+
 #: The form vocabulary, described once and shared by ask_user and
 #: request_approval. Both tools render the same console form, so their tool
 #: definitions must document the same subset (see
@@ -117,7 +162,12 @@ REQUEST_APPROVAL_TOOL: Dict[str, Any] = {
             },
             "approval_workflow": {
                 "type": "string",
-                "description": "Optional name of the approval workflow to use",
+                "deprecated": True,
+                "description": "Deprecated alias for approval_route",
+            },
+            "approval_route": {
+                "type": "string",
+                "description": "Optional name of the approval route to use",
             },
             "items": QUESTION_ITEMS_SCHEMA,
             "input_schema": QUESTION_INPUT_SCHEMA_SCHEMA,
@@ -212,8 +262,13 @@ ASK_USER_TOOL: Dict[str, Any] = {
             },
             "approval_workflow": {
                 "type": "string",
+                "deprecated": True,
+                "description": "Deprecated alias for approval_route",
+            },
+            "approval_route": {
+                "type": "string",
                 "description": (
-                    "Optional name of the approval workflow to route the question to"
+                    "Optional name of the approval route for this question"
                 ),
             },
             "timeout_seconds": {
@@ -237,7 +292,7 @@ PERMISSION_PROMPT_TOOL: Dict[str, Any] = {
     "description": (
         "Claude Code --permission-prompt-tool adapter. Decides whether a "
         "native tool call may proceed by routing it through Preloop's "
-        "approval workflows, and returns Claude's required behavior schema "
+        "approval routes, and returns Claude's required behavior schema "
         'as a JSON string: {"behavior": "allow", "updatedInput": {...}} '
         'or {"behavior": "deny", "message": "..."}. A deny message '
         "starting with PRELOOP_APPROVAL_PENDING means the human has not "
@@ -487,6 +542,16 @@ RUN_FLOW_TOOL: Dict[str, Any] = {
                 "description": (
                     "Optional window for the child, clamped to the calling "
                     "execution's own remaining time. Recorded on the child."
+                ),
+            },
+            "shared_artifact_ids": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {"type": "string", "format": "uuid"},
+                "description": (
+                    "Share selected screenshots or documents from this execution "
+                    "or earlier executions in its park/resume chain with this "
+                    "direct child via get_artifact. No search access."
                 ),
             },
             "wait": {
@@ -1120,12 +1185,13 @@ SEARCH_ARTIFACTS_TOOL: Dict[str, Any] = {
 GET_ARTIFACT_TOOL: Dict[str, Any] = {
     "name": "get_artifact",
     "description": (
-        "Read one artifact found with search_artifacts. Text kinds come back "
+        "Read one artifact by ID. Text kinds come back "
         "as an embedded resource with the first max_bytes (default 64 KiB; "
         "_meta['preloop.dev/artifact'].truncated says when it was cut); "
-        "binaries up to 1 MiB inline, larger ones as a resource_link. Same "
-        "scope as search_artifacts: an artifact outside it is "
-        "artifact_not_found."
+        "binaries up to 1 MiB inline, larger ones as a resource_link. "
+        "In addition to search_artifacts scope, a direct parent may share "
+        "screenshots or documents via run_flow shared_artifact_ids. This "
+        "grant does not make them searchable. Other IDs return artifact_not_found."
     ),
     "source": "builtin",
     "default_enabled": False,
@@ -1189,8 +1255,25 @@ def _annotations(
 #: used by clients and the read-only tool set shortcut. Proxied tools keep
 #: their upstream annotations.
 BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
+    FIND_OPERATIONS: _annotations("Find operations", read_only=True, open_world=False),
+    CALL_OPERATION: _annotations(
+        "Call an operation", read_only=False, open_world=True, destructive=True
+    ),
+    CODE_MODE: _annotations("Dry run", read_only=False, open_world=False),
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False
+    ),
+    "propose_policy_change": _annotations(
+        "Propose policy change", read_only=False, open_world=True
+    ),
+    "simulate_policy": _annotations(
+        "Simulate policy", read_only=True, open_world=False
+    ),
+    "get_policy_proposal": _annotations(
+        "Get policy proposal", read_only=True, open_world=False
+    ),
+    "list_policy_proposals": _annotations(
+        "List policy proposals", read_only=True, open_world=False
     ),
     "export_policy": _annotations("Export policy", read_only=True, open_world=False),
     # Issue trackers (external systems).

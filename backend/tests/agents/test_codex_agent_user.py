@@ -72,6 +72,61 @@ def test_every_codex_launch_goes_through_the_launcher():
     assert "$_pl_as_agent codex exec resume --last" in agent.live_nudge_command
 
 
+def test_checkpoint_umask_does_not_hide_cli_or_native_schema(tmp_path: Path) -> None:
+    context = _context(native_result=True)
+    context["result_schema"] = {
+        "type": "object",
+        "properties": {"status": {"type": "string"}},
+        "required": ["status"],
+        "additionalProperties": False,
+    }
+    script = CodexAgent({})._build_codex_script(context)
+    install = next(
+        line for line in script.splitlines() if "npm install -g @openai/codex@" in line
+    )
+    setup, _ = CodexAgent._native_result_output(context)
+    schema = tmp_path / "schema"
+    setup = setup.replace("/tmp/preloop-native-result-schema.json", str(schema))
+    setup = setup.split("rm -f -- /workspace/result.json")[0]
+    subprocess.run(
+        [
+            "bash",
+            "-ec",
+            """
+umask 077
+npm() { touch cli; }
+chgrp() { test "$1" = preloop-agent; }
+PRELOOP_AS_AGENT=launcher
+"""
+            + install
+            + "\ntouch private\n"
+            + setup,
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    assert stat.S_IMODE((tmp_path / "cli").stat().st_mode) == 0o644
+    assert stat.S_IMODE((tmp_path / "private").stat().st_mode) == 0o600
+    assert stat.S_IMODE(schema.stat().st_mode) == 0o640
+
+
+def test_failed_user_switch_stops_before_launch(tmp_path: Path) -> None:
+    block = codex_agent_user_block()
+    start = block.index(f"    if {AGENT_LAUNCHER_PATH} true; then")
+    probe = block[start:].replace(AGENT_LAUNCHER_PATH, str(tmp_path / "launcher"))
+    _exe(tmp_path / "launcher", "#!/bin/sh\nexit 1\n")
+    proc = subprocess.run(
+        ["bash", "-c", "if true; then\n" + probe + "\necho launched"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 78
+    assert "PRELOOP_SETUP_FAILED agent_user_switch_failed" in proc.stdout
+    assert AGENT_USER_LINE not in proc.stdout
+    assert "launched" not in proc.stdout
+
+
 def test_read_only_sandbox_also_runs_as_the_agent_user():
     script = CodexAgent({})._build_codex_script(_context(sandbox_type="read-only"))
     assert "Run Codex as the unprivileged agent user" in script
@@ -88,7 +143,9 @@ def test_block_locks_the_hook_files_and_cli():
     assert 'chmod 0711 "$_pl_bin"' in block
     assert "${_pl_cli:-}" in block
     assert "--no-new-privs" in _LAUNCHER
-    assert "--bounding-set=-all" in _LAUNCHER
+    assert "--bounding-set" not in _LAUNCHER
+    assert "--ambient-caps=-all" in _LAUNCHER
+    assert "PRELOOP_SETUP_FAILED agent_user_switch_failed" in block
     assert "--inh-caps=-all" in _LAUNCHER
 
 
@@ -210,7 +267,7 @@ def test_root_takes_the_workspace_back_before_its_own_git_steps():
     assert last_round < reclaim_at
     assert reclaim_at < script.index("# Exit with codex's exit code")
     block = codex_reclaim_workspace_block()
-    assert f"pkill -KILL -u {AGENT_USER}" in block
+    assert f'"$PRELOOP_AS_AGENT" /usr/bin/pkill -KILL -u {AGENT_USER}' in block
     assert "chown -R root:root /workspace" in block
     assert 'rm -rf "$_pl_gitdir/config" "$_pl_gitdir/hooks"' in block
     assert "GIT_CONFIG_VALUE_0=/dev/null" in block

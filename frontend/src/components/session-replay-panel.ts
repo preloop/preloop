@@ -6,7 +6,7 @@ import {
   recordingToolActivity,
 } from '../utils/recording-cue';
 import {
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   normalizeApprovalRequest,
 } from '../utils/approvals';
 import { parseUTCDate } from '../utils/date';
@@ -57,6 +57,8 @@ import type {
 import {
   SESSION_EVENTS_PAGE_REQUESTED_EVENT,
   formatCost,
+  sessionCost,
+  sessionCostWithheld,
   formatNumber,
   getGatewayEventPreviewMessages,
   getGatewayEventUserRequest,
@@ -191,7 +193,7 @@ type ChatTurn = {
   // Prompt-cache hits read off the usage details (OpenAI cached_tokens /
   // Anthropic cache_read_input_tokens). null when the payload doesn't carry it.
   cachedTokens: number | null;
-  estimatedCost: number;
+  estimatedCost: number | null;
   toolCallCount: number;
   failed: boolean;
   // Activity (operator/talk) turns are NOT gateway requests: they carry no real
@@ -264,22 +266,32 @@ export class SessionReplayPanel extends LitElement {
   }
   private renderActivity() {
     if (this.replayMode === 'conversation') return nothing;
-    return renderSessionActivity(
-      this,
-      this.session?.id || '',
-      this.events,
-      this.activity,
-      Boolean(this.session?.endedAt) || paneClosesActivity(this.session),
-      this.approvalState,
-      (state) => {
-        this.approvalState = state;
-      }
-    );
+    // An ended case says so in its header. The strip stays mounted because it
+    // also reads the held calls, and shows while one waits.
+    const silent =
+      this.headerTransport &&
+      Boolean(this.session?.endedAt) &&
+      !this.approvalState.requests.some((r) => r.status === 'pending');
+    return html`<div ?hidden=${silent}>
+      ${renderSessionActivity(
+        this,
+        this.session?.id || '',
+        this.events,
+        this.activity,
+        Boolean(this.session?.endedAt) || paneClosesActivity(this.session),
+        this.approvalState,
+        (state) => {
+          this.approvalState = state;
+        }
+      )}
+    </div>`;
   }
   @property({ attribute: false }) recordingSync: RecordingSync | undefined;
   @property({ type: Boolean }) recordingEnabled = false;
   @property({ attribute: false }) recordingActivityId: string | null = null;
   @property({ type: Boolean }) syncedRecordingPlayer = false;
+  /** The session case header owns Play; the bar's button becomes secondary. */
+  @property({ type: Boolean }) headerTransport = false;
 
   @property({ type: Object })
   session: ObservedSession | null = null;
@@ -510,6 +522,8 @@ export class SessionReplayPanel extends LitElement {
   private replayDetailObserver: IntersectionObserver | null = null;
   private replayScrollSyncTimer: number | null = null;
   private autoScrollingReplay = false;
+  private replayGestureAt = -Infinity;
+  private replayPressed = false;
   private suppressNextReplayAutoScroll = false;
   private userScrollingReplay = false;
   private resumeReplayAfterScroll = false;
@@ -1726,7 +1740,20 @@ export class SessionReplayPanel extends LitElement {
     }
   }
 
+  private get hideCost(): boolean {
+    return sessionCostWithheld(this.session?.raw);
+  }
+
   willUpdate(changed: Map<string | number | symbol, unknown>): void {
+    if (this.hideCost) {
+      if (this.transcriptFilter === 'costly') this.transcriptFilter = 'all';
+      if (this.chatSort === 'costliest' || this.chatSort === 'cheapest')
+        this.chatSort = 'oldest';
+      if (this.chatThresholdMode === 'cost') {
+        this.chatThresholdMode = 'tokens';
+        this.chatThreshold = 0;
+      }
+    }
     this.chatFocusToKeep = null;
     if (
       [
@@ -1787,7 +1814,25 @@ export class SessionReplayPanel extends LitElement {
         now: Date.now(),
       };
   }
+  private announcedReplayable?: boolean;
+  /** The case header offers Play only for something that can play. */
+  private announceReplayable(): void {
+    if (!this.headerTransport || this.loading || !this.session) return;
+    const replayable =
+      this.transcriptFilterActive || this.getVisibleReplayMessages().length > 0;
+    if (replayable === this.announcedReplayable) return;
+    this.announcedReplayable = replayable;
+    this.dispatchEvent(
+      new CustomEvent('replay-available', {
+        detail: { replayable },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   updated(changed: Map<string | number | symbol, unknown>): void {
+    this.announceReplayable();
     if (changed.has('availableModels') && !this.optimizeModelId) {
       // Preselect the account default so the optimization model dropdown shows
       // a concrete selection instead of an empty/first-option state.
@@ -2411,6 +2456,23 @@ export class SessionReplayPanel extends LitElement {
     }
   }
 
+  /** Play or pause from a host's header. Returns whether it now plays. */
+  public togglePlayback(): boolean {
+    if (this.replayActive) this.pauseReplay();
+    else this.startReplay();
+    return this.replayActive;
+  }
+
+  private announcePlayback(): void {
+    this.dispatchEvent(
+      new CustomEvent('replay-playback', {
+        detail: { playing: this.replayActive },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   private startReplay(): void {
     this.requestReplayMetadata();
     const messages = this.getVisibleReplayMessages();
@@ -2427,6 +2489,7 @@ export class SessionReplayPanel extends LitElement {
       if (this.replayIndex >= messages.length - 1) {
         this.stopReplay();
         this.replayActive = false;
+        this.announcePlayback();
         return;
       }
       const nextIndex = this.replayIndex + 1;
@@ -2444,12 +2507,14 @@ export class SessionReplayPanel extends LitElement {
         }
       }
     }, this.replaySpeedMs);
+    this.announcePlayback();
   }
 
   private pauseReplay(): void {
     this.stopReplay();
     this.replayActive = false;
     this.resumeReplayAfterScroll = false;
+    this.announcePlayback();
   }
 
   private initializeReplayView(): void {
@@ -2861,8 +2926,28 @@ export class SessionReplayPanel extends LitElement {
     });
   }
 
+  /** Wheel, touch, keys or a press: the scroll that follows is a person's. */
+  private readonly markReplayGesture = (event: Event): void => {
+    this.replayGestureAt = performance.now();
+    if (event.type !== 'mousedown') return;
+    this.replayPressed = true;
+    window.addEventListener(
+      'mouseup',
+      () => {
+        this.replayPressed = false;
+        this.replayGestureAt = performance.now();
+      },
+      { once: true, capture: true }
+    );
+  };
+
   private syncReplayTimeFromScroll(): void {
     if (!this.replayViewActive || this.autoScrollingReplay) return;
+    // Late layout and earlier pages also scroll the box. Only a person's
+    // scroll may stop the playback; a fling keeps itself alive.
+    const now = performance.now();
+    if (!this.replayPressed && now - this.replayGestureAt > 1000) return;
+    this.replayGestureAt = now;
     this.userScrollingReplay = true;
     if (this.replayActive) {
       this.resumeReplayAfterScroll = true;
@@ -2961,8 +3046,8 @@ export class SessionReplayPanel extends LitElement {
             <div class="event-title">${this.getEventTitle(event)}</div>
             <div class="event-meta">
               ${this.formatTime(event.timestamp)} ·
-              ${formatNumber(event.payload?.total_tokens as number)} tokens ·
-              ${formatCost(event.payload?.estimated_cost as number)}
+              ${formatNumber(event.payload?.total_tokens as number)} tokens
+              ${this.hideCost ? nothing : html` · ${formatCost(this.getEventEstimatedCost(event))}`}
             </div>
           </div>
           <sl-badge variant=${this.getOutcomeVariant(event)} pill>
@@ -3267,9 +3352,8 @@ export class SessionReplayPanel extends LitElement {
     return Number(event.payload?.total_tokens || 0);
   }
 
-  private getEventEstimatedCost(event: FlowGatewayEvent | null): number {
-    if (!event) return 0;
-    return Number(event.payload?.estimated_cost || 0);
+  private getEventEstimatedCost(event: FlowGatewayEvent | null): number | null {
+    return this.hideCost ? null : sessionCost(event?.payload);
   }
 
   // Read prompt-cache hits robustly across providers. Checks, in order:
@@ -3355,7 +3439,7 @@ export class SessionReplayPanel extends LitElement {
           ${statusCode ? `${statusCode} ` : ''}${outcomeLabel(outcome)}
         </span>
         <span class="metric-pill">${formatNumber(totalTokens)} tokens</span>
-        <span class="metric-pill">${formatCost(estimatedCost)}</span>
+        ${this.hideCost ? nothing : html`<span class="metric-pill">${formatCost(estimatedCost)}</span>`}
         ${
           isRetry || gatewayAttempt > 1
             ? html`<span
@@ -3712,6 +3796,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Jump to start"
               title="Jump to start"
               ?disabled=${!messages.length || this.replayIndex <= 0}
               @click=${() => this.jumpReplayToBoundary('start')}
@@ -3724,6 +3809,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Previous event"
               title="Previous event"
               ?disabled=${
                 !messages.length ||
@@ -3736,7 +3822,8 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
-              variant="primary"
+              variant=${this.headerTransport ? 'default' : 'primary'}
+              aria-label=${this.replayActive ? 'Pause' : 'Play'}
               title=${this.replayActive ? 'Pause' : 'Play'}
               ?disabled=${messages.length === 0}
               @click=${() =>
@@ -3750,6 +3837,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Next event"
               title="Next event"
               ?disabled=${
                 !messages.length || this.replayIndex >= messages.length - 1
@@ -3761,6 +3849,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Jump to end"
               title="Jump to end"
               ?disabled=${
                 !messages.length || this.replayIndex >= messages.length - 1
@@ -4060,7 +4149,7 @@ export class SessionReplayPanel extends LitElement {
       !selectableModels.length && this.availableModels.length > 0;
     const optimizationTokenUsage = this.optimizationResult?.token_usage;
     const optimizationCost =
-      this.optimizationResult?.estimated_optimization_cost || 0;
+      this.optimizationResult?.estimated_optimization_cost;
     return html`
       <div class="optimize-drawer">
         <div class="event-meta-row">
@@ -4080,8 +4169,8 @@ export class SessionReplayPanel extends LitElement {
                           ? html`
                               ·
                               ${formatNumber(optimizationTokenUsage.total_tokens)}
-                              generation tokens ·
-                              ${formatCost(optimizationCost)}
+                              generation tokens
+                              ${this.hideCost ? nothing : html` · ${formatCost(optimizationCost)}`}
                             `
                           : nothing
                       }
@@ -4327,7 +4416,7 @@ export class SessionReplayPanel extends LitElement {
         </div>`;
       }
       return html`<div class="empty">
-        No replayable messages captured for this session.
+        ${this.headerTransport ? 'No messages to replay.' : 'No replayable messages captured for this session.'}
       </div>`;
     }
     return html`
@@ -4336,6 +4425,10 @@ export class SessionReplayPanel extends LitElement {
         <div
           class="replay-scrollport"
           @scroll=${() => this.syncReplayTimeFromScroll()}
+          @wheel=${this.markReplayGesture}
+          @touchmove=${this.markReplayGesture}
+          @mousedown=${this.markReplayGesture}
+          @keydown=${this.markReplayGesture}
         >
           <div class="replay-transcript">
             ${this.renderTranscriptHeader()}${this.renderReplaySession()}
@@ -4541,9 +4634,9 @@ export class SessionReplayPanel extends LitElement {
 
   private getTranscriptRowCost(row: TranscriptRow): number {
     if (row.kind === 'event') {
-      return Number(row.event.payload?.estimated_cost || 0);
+      return this.getEventEstimatedCost(row.event) ?? 0;
     }
-    return Number(row.item.estimated_cost || 0);
+    return sessionCost(row.item) ?? 0;
   }
 
   private getTranscriptRows(): TranscriptRow[] {
@@ -4895,7 +4988,9 @@ export class SessionReplayPanel extends LitElement {
       const max = Math.max(...requestTurns.map((turn) => turn.totalTokens));
       return Math.max(Math.ceil(max), 100);
     }
-    const max = Math.max(...requestTurns.map((turn) => turn.estimatedCost));
+    const max = Math.max(
+      ...requestTurns.map((turn) => turn.estimatedCost ?? 0)
+    );
     return Math.max(Number(max.toFixed(4)), 0.01);
   }
 
@@ -4905,7 +5000,7 @@ export class SessionReplayPanel extends LitElement {
       this.chatThresholdMode === 'tokens'
         ? turn.totalTokens
         : turn.estimatedCost;
-    return value >= this.chatThreshold;
+    return value !== null && value >= this.chatThreshold;
   }
 
   // Apply filters then sort in place. Oldest-first is natural chat order.
@@ -4920,10 +5015,16 @@ export class SessionReplayPanel extends LitElement {
         sorted.sort((left, right) => right.index - left.index);
         break;
       case 'costliest':
-        sorted.sort((left, right) => right.estimatedCost - left.estimatedCost);
+        sorted.sort(
+          (left, right) =>
+            (right.estimatedCost ?? -1) - (left.estimatedCost ?? -1)
+        );
         break;
       case 'cheapest':
-        sorted.sort((left, right) => left.estimatedCost - right.estimatedCost);
+        sorted.sort(
+          (left, right) =>
+            (left.estimatedCost ?? Infinity) - (right.estimatedCost ?? Infinity)
+        );
         break;
       case 'type':
         sorted.sort((left, right) => {
@@ -4946,7 +5047,7 @@ export class SessionReplayPanel extends LitElement {
   // tokens/cost/tools; activity turns are excluded from the numeric totals but
   // do not affect the request/outcome counts either.
   private getChatSummary(): {
-    totalCost: number;
+    totalCost: number | null;
     totalTokens: number;
     promptTokens: number;
     cachedTokens: number;
@@ -4957,7 +5058,7 @@ export class SessionReplayPanel extends LitElement {
     failedCount: number;
   } {
     const requestTurns = this.getChatTurns().filter((turn) => !turn.isActivity);
-    let totalCost = 0;
+    let totalCost: number | null = 0;
     let totalTokens = 0;
     let promptTokens = 0;
     let cachedTokens = 0;
@@ -4965,7 +5066,10 @@ export class SessionReplayPanel extends LitElement {
     let okCount = 0;
     let failedCount = 0;
     for (const turn of requestTurns) {
-      totalCost += turn.estimatedCost;
+      totalCost =
+        totalCost === null || turn.estimatedCost === null
+          ? null
+          : totalCost + turn.estimatedCost;
       totalTokens += turn.totalTokens;
       promptTokens += turn.promptTokens;
       cachedTokens += turn.cachedTokens ?? 0;
@@ -5014,12 +5118,14 @@ export class SessionReplayPanel extends LitElement {
     if (requestTurns.length < 2) return null;
     let topTurn: ChatTurn | null = null;
     for (const turn of requestTurns) {
-      if (!topTurn || turn.estimatedCost > topTurn.estimatedCost) {
+      if (
+        turn.estimatedCost !== null &&
+        turn.estimatedCost > (topTurn?.estimatedCost ?? 0)
+      ) {
         topTurn = turn;
       }
     }
-    if (!topTurn || topTurn.estimatedCost <= 0) return null;
-    return topTurn.id;
+    return topTurn?.id ?? null;
   }
 
   private prefersReducedMotion(): boolean {
@@ -5397,8 +5503,9 @@ export class SessionReplayPanel extends LitElement {
 
   private renderChatTurnHeader(turn: ChatTurn, isMostExpensive = false) {
     const idle = turn.idleExpiry;
-    const idleCostLabel =
-      idle && idle.extraCostUsd != null && idle.extraCostUsd > 0
+    const idleCostLabel = this.hideCost
+      ? 'cache expired'
+      : idle && idle.extraCostUsd != null && idle.extraCostUsd > 0
         ? `this turn cost ${formatCost(idle.extraCostUsd)} extra`
         : 'cache expired (write premium unpriced)';
     return html`
@@ -5435,9 +5542,13 @@ export class SessionReplayPanel extends LitElement {
                         : nothing
                     }
                   </span>
-                  <span class="chat-turn-stat"
-                    >${formatCost(turn.estimatedCost)}</span
-                  >
+                  ${
+                    this.hideCost
+                      ? nothing
+                      : html`<span class="chat-turn-stat"
+                          >${formatCost(turn.estimatedCost)}</span
+                        >`
+                  }
                   <span
                     class="chat-turn-stat ${
                       turn.toolCallCount ? 'has-tools' : ''
@@ -5891,23 +6002,25 @@ export class SessionReplayPanel extends LitElement {
         aria-label="Session cost summary"
       >
         ${
-          mostExpensiveTurnId
-            ? html`<button
-                class="chat-summary-item chat-summary-link"
-                title="Jump to most expensive turn"
-                @click=${() => this.jumpToTurn(mostExpensiveTurnId)}
-              >
-                <span class="chat-summary-label">Cost</span>
-                <span class="chat-summary-value"
-                  >${formatCost(summary.totalCost)}</span
+          this.hideCost || this.headerTransport
+            ? nothing
+            : mostExpensiveTurnId
+              ? html`<button
+                  class="chat-summary-item chat-summary-link"
+                  title="Jump to most expensive turn"
+                  @click=${() => this.jumpToTurn(mostExpensiveTurnId)}
                 >
-              </button>`
-            : html`<span class="chat-summary-item">
-                <span class="chat-summary-label">Cost</span>
-                <span class="chat-summary-value"
-                  >${formatCost(summary.totalCost)}</span
-                >
-              </span>`
+                  <span class="chat-summary-label">Cost</span>
+                  <span class="chat-summary-value"
+                    >${formatCost(summary.totalCost)}</span
+                  >
+                </button>`
+              : html`<span class="chat-summary-item">
+                  <span class="chat-summary-label">Cost</span>
+                  <span class="chat-summary-value"
+                    >${formatCost(summary.totalCost)}</span
+                  >
+                </span>`
         }
         <span class="chat-summary-item">
           <span
@@ -6003,7 +6116,10 @@ export class SessionReplayPanel extends LitElement {
                 .value as ChatSort;
             }}
           >
-            ${CHAT_SORTS.map(
+            ${CHAT_SORTS.filter(
+              ({ id }) =>
+                !this.hideCost || (id !== 'costliest' && id !== 'cheapest')
+            ).map(
               (option) => html`
                 <option
                   value=${option.id}
@@ -6083,9 +6199,16 @@ export class SessionReplayPanel extends LitElement {
             >
               tokens
             </option>
-            <option value="cost" ?selected=${this.chatThresholdMode === 'cost'}>
-              $
-            </option>
+            ${
+              this.hideCost
+                ? nothing
+                : html`<option
+                    value="cost"
+                    ?selected=${this.chatThresholdMode === 'cost'}
+                  >
+                    $
+                  </option>`
+            }
           </select>
           <span class="event-meta">
             ${formatNumber(turnCount)} turn${turnCount === 1 ? '' : 's'}
@@ -6172,8 +6295,8 @@ export class SessionReplayPanel extends LitElement {
       // The label the approval card shows ("Denied", "Timed out"), not the
       // raw API status.
       body: [
-        approvalStatusLabel(
-          normalizeApprovalRequest(request, this.approvalState.now).status
+        approvalOutcomeLabel(
+          normalizeApprovalRequest(request, this.approvalState.now)
         ),
       ].filter(Boolean),
     };
@@ -6427,7 +6550,9 @@ export class SessionReplayPanel extends LitElement {
     return html`
       <div class="transcript-filter-bar">
         <sl-button-group>
-          ${TRANSCRIPT_FILTERS.map(
+          ${TRANSCRIPT_FILTERS.filter(
+            ({ id }) => !this.hideCost || id !== 'costly'
+          ).map(
             (filter) => html`
               <sl-button
                 size="small"
@@ -6483,7 +6608,7 @@ export class SessionReplayPanel extends LitElement {
               : nothing
           }
           ${
-            item.estimated_cost
+            !this.hideCost && sessionCost(item) !== null
               ? html`<span class="metric-pill">
                   ${formatCost(item.estimated_cost)}
                 </span>`
@@ -6593,7 +6718,7 @@ export class SessionReplayPanel extends LitElement {
       !this.approvalState.requests.length
     ) {
       return html` <div class="empty">
-        No interactions captured for this session.
+        ${this.headerTransport ? 'No messages to replay.' : 'No interactions captured for this session.'}
       </div>`;
     }
 

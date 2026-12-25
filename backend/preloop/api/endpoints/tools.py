@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import console_rules
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.common import get_account_for_user
 from preloop.models.models.user import User
@@ -33,6 +34,7 @@ from preloop.models.crud import (
     crud_tracker,
     tool_sets,
 )
+from preloop.route_fields import RouteFields, tool_output
 from preloop.schemas.management_tools import MANAGEMENT_NAMES, MANAGEMENT_TOOLS
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
@@ -51,6 +53,7 @@ from preloop.schemas.tool_approval_condition import (
     ConditionTestResponse,
 )
 from preloop.services.mcp_tool_discovery import takes_free_form_code
+from preloop.services.code_call_profiles import resolve_profile
 from preloop.services.mcp_tool_collisions import (
     warnings_from_loaded,
     exposed_tool_name,
@@ -503,7 +506,7 @@ BUILTIN_TOOLS = [
     },
     {
         "name": "get_approval_status",
-        "description": "Check the status of a pending approval request. Returns a detailed event log of the approval workflow.",
+        "description": "Check the status of a pending approval request. Returns a detailed event log of the approval route.",
         "source": "builtin",
         "requires_tracker": False,
         "required_tracker_types": [],
@@ -512,7 +515,7 @@ BUILTIN_TOOLS = [
             "properties": {
                 "request_id": {
                     "type": "string",
-                    "description": "The approval request ID returned by a tool that triggered an approval workflow",
+                    "description": "The approval request ID returned by a tool that triggered an approval route",
                 },
             },
             "required": ["request_id"],
@@ -711,12 +714,87 @@ def list_all_tools(
     db: Session = Depends(get_db_session),
 ) -> List[Dict]:
     """Return full tool definitions, preserving the existing API contract."""
-    return _list_tools(account=account, db=db)
+    tools = _list_tools(account=account, db=db, current_user=current_user)
+    return [tool_output(tool) for tool in tools]
+
+
+def _filter_tools(
+    rows: List[Dict], *, query: str, sources: Optional[List[str]]
+) -> List[Dict]:
+    """Keep the catalogue rows a list asked for.
+
+    Args:
+        rows: Catalogue rows from ``_list_tools``.
+        query: Text to find in the name, description or server name. Case and
+            surrounding spaces are ignored, and an empty query matches all.
+        sources: Tool sources to keep, or None for every source.
+
+    Returns:
+        The matching rows, in their original order.
+    """
+    needle = query.strip().lower()
+    return [
+        row
+        for row in rows
+        if (not sources or row["source"] in sources)
+        and (
+            not needle
+            or needle
+            in f"{row['name']} {row['description']} {row['source_name']}".lower()
+        )
+    ]
+
+
+def _page_tools(rows: List[Dict], *, limit: int, offset: int) -> List[Dict]:
+    """Cut one page in an order that is the same for every request.
+
+    Servers and built-in tools already have a fixed order, but the tools of
+    one server come back in whatever order the database reads them. Without a
+    sort, a tool could appear on two pages or on none.
+
+    Args:
+        rows: Filtered catalogue rows.
+        limit: Page size.
+        offset: Rows to skip.
+
+    Returns:
+        The rows of the page.
+    """
+    groups: Dict[tuple, int] = {}
+    for row in rows:
+        groups.setdefault((row["source"], row["source_id"]), len(groups))
+
+    def position(row: Dict) -> tuple[int, str, str]:
+        group = groups[(row["source"], row["source_id"])]
+        if row["source"] == "builtin":
+            return group, "", ""
+        return group, row["name"], row["config_id"] or ""
+
+    return sorted(rows, key=position)[offset : offset + limit]
 
 
 @router.get("/tools/summary", response_model=List[ToolSummaryResponse])
 @require_permission("view_tools")
 def list_tool_summaries(
+    response: Response,
+    limit: Annotated[
+        Optional[int],
+        Query(ge=1, le=200, description="Page size. Omit to list every tool."),
+    ] = None,
+    offset: Annotated[
+        int, Query(ge=0, description="Rows to skip. Applies only with limit.")
+    ] = 0,
+    q: Annotated[
+        str,
+        Query(
+            max_length=200,
+            description="Case-insensitive name, description or server search.",
+        ),
+    ] = "",
+    source: Annotated[
+        Optional[List[Literal["builtin", "mcp", "agent"]]],
+        Query(description="Repeatable tool source. Omit to list every source."),
+    ] = None,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -725,11 +803,52 @@ def list_tool_summaries(
 
     The full ``/tools`` catalogue remains available for editors that need the
     input definitions. Estimates are calculated from those same full definitions.
+
+    With ``limit`` the list is paged and the ``X-Total-Count`` header carries
+    how many tools matched the filters. Without it every match is returned.
+
+    Args:
+        response: Receives the ``X-Total-Count`` header.
+        limit: Page size, or None for every match.
+        offset: Rows to skip, when paging.
+        q: Name, description or server search.
+        source: Tool sources to list, or None for all of them.
+        account: Current user's account.
+        current_user: The authenticated user.
+        db: Database session.
+
+    Returns:
+        One row per matching tool.
     """
-    return [ToolSummaryResponse.model_validate(row) for row in _list_tools(account, db)]
+    from uuid import UUID
+    from preloop.models.crud import tool_sets
+
+    surface = tool_sets.resolve(db, account.id, None, None, user_id=current_user.id)
+    matches = _filter_tools(
+        _list_tools(account, db, current_user), query=q, sources=source
+    )
+    if limit is not None:
+        response.headers["X-Total-Count"] = str(len(matches))
+        matches = _page_tools(matches, limit=limit, offset=offset)
+    rows = [ToolSummaryResponse.model_validate(tool_output(row)) for row in matches]
+    if surface:
+        for tool in rows:
+            if tool.source == "agent":
+                continue
+            tool.in_tool_sets = (
+                tool.is_enabled
+                and tool.is_supported
+                and not tool.missing_tool
+                and not tool.shadowed
+                and surface.allows(
+                    UUID(tool.source_id) if tool.source_id else None,
+                    tool.upstream_name or tool.name,
+                )
+            )
+    return rows
 
 
-class NativeShellPresetInstall(BaseModel):
+class NativeShellPresetInstall(RouteFields):
     """Workflow that should handle the preset's approvals."""
 
     approval_workflow_id: UUID
@@ -754,6 +873,12 @@ def get_destructive_shell_preset(
     return DESTRUCTIVE_SHELL_PRESET
 
 
+def _ensure_rule_write(db: Session, current_user: User) -> None:
+    """Mirror the RBAC overlay when core performs the permission checks."""
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
+
+
 @router.post("/tools/presets/destructive-shell", response_model=NativeShellPresetResult)
 @require_permission("manage_tools")
 def apply_destructive_shell_preset(
@@ -762,7 +887,7 @@ def apply_destructive_shell_preset(
     db: Session = Depends(get_db_session),
 ) -> NativeShellPresetResult:
     """Install the catalog's destructive shell rule set."""
-    ensure_permission_in_oss(db, current_user, "manage_tools")
+    _ensure_rule_write(db, current_user)
     try:
         counts = install_destructive_shell_rules(
             db,
@@ -807,12 +932,16 @@ def list_tool_rules(
     """
     fields = ToolRuleIndexRow.model_fields
     return [
-        ToolRuleIndexRow.model_validate({key: row[key] for key in fields if key in row})
-        for row in _list_tools(account, db)
+        ToolRuleIndexRow.model_validate(
+            tool_output({key: row[key] for key in fields if key in row})
+        )
+        for row in _list_tools(account, db, current_user)
     ]
 
 
-def _list_tools(account: Account, db: Session) -> List[Dict]:
+def _list_tools(
+    account: Account, db: Session, current_user: User | None = None
+) -> List[Dict]:
     """List all available tools (builtin + external) with their configuration status.
 
     Returns a comprehensive list of:
@@ -825,6 +954,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
     Args:
         account: Current user's account (from dependency)
         db: Database session
+        current_user: Viewer whose caller restrictions may be shown.
 
     Returns:
         List of tool dictionaries with metadata and configuration
@@ -880,6 +1010,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                 "priority": rule.priority,
                 "description": rule.description,
                 "is_enabled": rule.is_enabled,
+                "approval_behavior": rule.approval_behavior,
                 "approval_workflow_id": str(rule.approval_workflow_id)
                 if rule.approval_workflow_id
                 else None,
@@ -1021,8 +1152,21 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                     "destructive_hint": destructive
                     if isinstance(destructive, bool)
                     else None,
+                    "code_inspection": resolve_profile(
+                        server.url,
+                        mcp_tool.name,
+                        mcp_tool.input_schema,
+                        (getattr(config, "custom_config", None) or {}).get(
+                            "code_inspection"
+                        ),
+                    )
+                    is not None,
                     "free_form_code": takes_free_form_code(
-                        mcp_tool.name, mcp_tool.input_schema
+                        mcp_tool.name,
+                        mcp_tool.input_schema,
+                        (getattr(config, "custom_config", None) or {}).get(
+                            "sql_inspection"
+                        ),
                     ),
                     "is_enabled": config.is_enabled if config else True,
                     "requires_tracker": False,
@@ -1147,6 +1291,22 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
         f"{native_count} native)"
     )
 
+    if current_user is None:
+        return tools
+    overrides = console_rules.caller_rules(db, current_user, account)
+    shared_ids = {
+        str(server.id)
+        for server in mcp_servers
+        if has_shared_servers and str(server.account_id) != str(account.id)
+    }
+    for item in tools:
+        item["caller_rules"] = (
+            []
+            if item.get("shadowed")
+            or item.get("missing_tool")
+            or item.get("source_id") in shared_ids
+            else overrides.get((item["source"], item["name"]), [])
+        )
     return tools
 
 
@@ -1159,7 +1319,7 @@ def _validate_tool_references(
 ) -> None:
     """Require each supplied tool reference to belong to the caller's account."""
     for reference_id, crud, detail in (
-        (approval_workflow_id, crud_approval_workflow, "Approval workflow not found"),
+        (approval_workflow_id, crud_approval_workflow, "Approval route not found"),
         (mcp_server_id, crud_mcp_server, "MCP server not found"),
     ):
         if reference_id is None:
@@ -1194,9 +1354,7 @@ async def create_tool_configuration(
     Raises:
         HTTPException: If a reference is invalid or creation fails.
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     if (
         config_data.tool_source == "builtin"
         and config_data.tool_name in MANAGEMENT_NAMES
@@ -1294,7 +1452,7 @@ async def create_tool_configuration(
     "/tool-configurations/{config_id}", response_model=ToolConfigurationResponse
 )
 @require_permission("view_tools")
-async def get_tool_configuration(
+def get_tool_configuration(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -1351,9 +1509,7 @@ async def update_tool_configuration(
     Raises:
         HTTPException: If configuration not found or update fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
@@ -1452,9 +1608,7 @@ async def update_tool_approval_condition(
     Raises:
         HTTPException: If configuration not found or update fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
@@ -1549,9 +1703,7 @@ async def delete_tool_configuration(
     Raises:
         HTTPException: If configuration not found or deletion fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
@@ -1605,7 +1757,7 @@ class SlackTestRequest(BaseModel):
     webhook_url: str = Field(..., max_length=2048)
 
 
-class SavedSlackTestRequest(BaseModel):
+class SavedSlackTestRequest(RouteFields):
     """Test the existing destination without disclosing its credential."""
 
     workflow_id: UUID
@@ -1621,15 +1773,15 @@ def _slack_test_target(
 
     if isinstance(payload, SlackTestRequest):
         return payload
-    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+    ensure_permission_in_oss(db, current_user, "manage_approval_routes")
     workflow = crud_approval_workflow.get(
         db, id=payload.workflow_id, account_id=str(current_user.account_id)
     )
     if workflow is None:
-        raise HTTPException(404, "Approval workflow not found")
+        raise HTTPException(404, "Approval route not found")
     target = resolve_webhook_target(workflow)
     if not target or target[0] != "slack":
-        raise HTTPException(422, "This workflow has no active Slack webhook")
+        raise HTTPException(422, "This route has no active Slack webhook")
     return SlackTestRequest(webhook_url=target[1])
 
 
@@ -1658,8 +1810,16 @@ def _is_slack_webhook_url(url: str) -> bool:
     )
 
 
-@router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
-@require_permission("manage_approval_workflows")
+@router.post(
+    "/approval-routes/slack-test",
+    response_model=SlackTestResponse,
+    tags=["Approval routes"],
+    operation_id="send_slack_test_message_api_v1_approval_routes_slack_test_post",
+)
+@router.post(
+    "/approval-workflows/slack-test", response_model=SlackTestResponse, deprecated=True
+)
+@require_permission("manage_approval_routes")
 def send_slack_test_message(
     request: SlackTestRequest = Depends(_slack_test_target),
     current_user: User = Depends(get_current_active_user),
@@ -1671,7 +1831,7 @@ def send_slack_test_message(
     another address. Redirects are not followed.
 
     Args:
-        request: The webhook URL from the approval workflow form.
+        request: The webhook URL from the approval route form.
         current_user: The signed-in user.
         db: Database session for the permission check.
 
@@ -1688,7 +1848,7 @@ def send_slack_test_message(
         )
     payload = {
         "text": (
-            "Preloop test message. Approval requests from this workflow will "
+            "Preloop test message. Approval requests from this route will "
             "appear in this channel with a Review button."
         )
     }
@@ -1721,17 +1881,27 @@ def send_slack_test_message(
     )
 
 
-@router.get("/approval-workflows", response_model=List[ApprovalWorkflowResponse])
+@router.get(
+    "/approval-routes",
+    response_model=List[ApprovalWorkflowResponse],
+    tags=["Approval routes"],
+    operation_id="list_approval_routes_api_v1_approval_routes_get",
+)
+@router.get(
+    "/approval-workflows",
+    response_model=List[ApprovalWorkflowResponse],
+    deprecated=True,
+)
 @require_permission("view_approvals")
-async def list_approval_workflows(
+def list_approval_workflows(
     response: Response,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> List[ApprovalWorkflowResponse]:
-    """List all approval workflows for the current user's account.
+    """List all approval routes for the current user's account.
 
-    The route has no paging, so every workflow is returned and the
+    The endpoint returns every approval route without pagination. The
     ``X-Total-Count`` header carries how many.
 
     Args:
@@ -1741,7 +1911,7 @@ async def list_approval_workflows(
         db: Database session
 
     Returns:
-        List of approval workflows
+        List of approval routes
     """
     policies = crud_approval_workflow.get_multi_by_account(
         db, account_id=str(account.id), limit=None
@@ -1819,26 +1989,69 @@ def _empty_human_approver_default(
     return None
 
 
-@router.post("/approval-workflows", status_code=status.HTTP_201_CREATED)
-@require_permission("manage_approval_workflows")
+def _require_active_new_approvers(
+    db: Session,
+    account_id: UUID,
+    approver_user_ids: Optional[List[UUID]],
+    existing: Optional[List[UUID]] = None,
+) -> None:
+    """Refuse adding an approver who is not an active member of the account.
+
+    Approvers already on the workflow are left alone so an unrelated edit
+    does not fail because one of them was deactivated later.
+
+    Args:
+        db: Database session.
+        account_id: Account that owns the workflow.
+        approver_user_ids: Requested approvers.
+        existing: Approvers currently on the workflow.
+
+    Raises:
+        HTTPException: 400 when a newly added approver is not an active
+            member of this account.
+    """
+    from preloop.models.crud import crud_user
+
+    current = {str(user_id) for user_id in existing or []}
+    for user_id in approver_user_ids or []:
+        if str(user_id) in current:
+            continue
+        user = crud_user.get(db, id=user_id)
+        if user is None or user.account_id != account_id or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Approval recipients must belong to this account",
+            )
+
+
+@router.post(
+    "/approval-routes",
+    status_code=status.HTTP_201_CREATED,
+    tags=["Approval routes"],
+    operation_id="create_approval_route_api_v1_approval_routes_post",
+)
+@router.post(
+    "/approval-workflows", status_code=status.HTTP_201_CREATED, deprecated=True
+)
+@require_permission("manage_approval_routes")
 async def create_approval_workflow(
     workflow_data: ApprovalWorkflowCreate,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ApprovalWorkflowResponse:
-    """Create a reusable approval workflow.
+    """Create a reusable approval route.
 
     Args:
-        workflow_data: Approval workflow data
+        workflow_data: Approval route data
         account: Current user's account (from dependency)
         db: Database session
 
     Returns:
-        Created approval workflow
+        Created approval route
 
     Raises:
-        HTTPException: If workflow with same name already exists or creation fails
+        HTTPException: If a route with the same name already exists or creation fails
     """
     from starlette.concurrency import run_in_threadpool
     from preloop.services.configuration_gating import (
@@ -1848,7 +2061,7 @@ async def create_approval_workflow(
     from preloop.utils.permissions import ensure_permission_in_oss
 
     await run_in_threadpool(
-        ensure_permission_in_oss, db, current_user, "manage_approval_workflows"
+        ensure_permission_in_oss, db, current_user, "manage_approval_routes"
     )
     default_approvers = _empty_human_approver_default(
         approval_mode=workflow_data.approval_mode,
@@ -1861,6 +2074,12 @@ async def create_approval_workflow(
         workflow_data = workflow_data.model_copy(
             update={"approver_user_ids": default_approvers}
         )
+    await run_in_threadpool(
+        _require_active_new_approvers,
+        db,
+        account.id,
+        workflow_data.approver_user_ids,
+    )
     await run_in_threadpool(
         authorize_team_approval_configuration,
         db,
@@ -1891,7 +2110,7 @@ async def create_approval_workflow(
     if existing_workflow:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Approval workflow with name '{workflow_data.name}' already exists",
+            detail=f"Approval route with name '{workflow_data.name}' already exists",
         )
 
     try:
@@ -1924,32 +2143,40 @@ async def create_approval_workflow(
         logger.error(f"Error creating approval workflow: {type(e).__name__}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error creating approval workflow: {str(e)}",
+            detail=f"Error creating approval route: {str(e)}",
         )
 
 
 @router.get(
-    "/approval-workflows/{workflow_id}", response_model=ApprovalWorkflowResponse
+    "/approval-routes/{workflow_id}",
+    response_model=ApprovalWorkflowResponse,
+    tags=["Approval routes"],
+    operation_id="get_approval_route_api_v1_approval_routes__route_id__get",
+)
+@router.get(
+    "/approval-workflows/{workflow_id}",
+    response_model=ApprovalWorkflowResponse,
+    deprecated=True,
 )
 @require_permission("view_approvals")
-async def get_approval_workflow(
+def get_approval_workflow(
     workflow_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ApprovalWorkflowResponse:
-    """Get an approval workflow by ID.
+    """Get an approval route by ID.
 
     Args:
-        workflow_id: Approval workflow ID
+        workflow_id: Approval route ID
         account: Current user's account (from dependency)
         db: Database session
 
     Returns:
-        Approval workflow details
+        Approval route details
 
     Raises:
-        HTTPException: If workflow not found or access denied
+        HTTPException: If the route is not found or access denied
     """
     workflow = crud_approval_workflow.get(
         db, id=workflow_id, account_id=str(account.id)
@@ -1958,16 +2185,24 @@ async def get_approval_workflow(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval workflow not found or access denied",
+            detail="Approval route not found or access denied",
         )
 
     return ApprovalWorkflowResponse.model_validate(workflow)
 
 
 @router.put(
-    "/approval-workflows/{workflow_id}", response_model=ApprovalWorkflowResponse
+    "/approval-routes/{workflow_id}",
+    response_model=ApprovalWorkflowResponse,
+    tags=["Approval routes"],
+    operation_id="update_approval_route_api_v1_approval_routes__route_id__put",
 )
-@require_permission("manage_approval_workflows")
+@router.put(
+    "/approval-workflows/{workflow_id}",
+    response_model=ApprovalWorkflowResponse,
+    deprecated=True,
+)
+@require_permission("manage_approval_routes")
 async def update_approval_workflow(
     workflow_id: UUID,
     workflow_update: ApprovalWorkflowUpdate,
@@ -1975,19 +2210,19 @@ async def update_approval_workflow(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ApprovalWorkflowResponse:
-    """Update an approval workflow.
+    """Update an approval route.
 
     Args:
-        workflow_id: Approval workflow ID
-        workflow_update: Updated workflow data
+        workflow_id: Approval route ID
+        workflow_update: Updated route data
         account: Current user's account (from dependency)
         db: Database session
 
     Returns:
-        Updated approval workflow
+        Updated approval route
 
     Raises:
-        HTTPException: If workflow not found or update fails
+        HTTPException: If the route is not found or update fails
     """
     workflow = crud_approval_workflow.get(
         db, id=workflow_id, account_id=str(account.id)
@@ -1996,7 +2231,7 @@ async def update_approval_workflow(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval workflow not found or access denied",
+            detail="Approval route not found or access denied",
         )
 
     # Update fields
@@ -2005,7 +2240,7 @@ async def update_approval_workflow(
     from preloop.utils.permissions import ensure_permission_in_oss
 
     await run_in_threadpool(
-        ensure_permission_in_oss, db, current_user, "manage_approval_workflows"
+        ensure_permission_in_oss, db, current_user, "manage_approval_routes"
     )
     default_approvers = _empty_human_approver_default(
         approval_mode=update_data.get("approval_mode", workflow.approval_mode),
@@ -2020,6 +2255,14 @@ async def update_approval_workflow(
     )
     if default_approvers is not None:
         update_data["approver_user_ids"] = default_approvers
+    if "approver_user_ids" in update_data:
+        await run_in_threadpool(
+            _require_active_new_approvers,
+            db,
+            account.id,
+            update_data["approver_user_ids"],
+            workflow.approver_user_ids,
+        )
     try:
         await run_in_threadpool(
             crud_approval_workflow.validate_configuration_references,
@@ -2050,7 +2293,7 @@ async def update_approval_workflow(
             if existing_workflow and existing_workflow.id != workflow_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Approval workflow with name '{update_data['name']}' already exists",
+                    detail=f"Approval route with name '{update_data['name']}' already exists",
                 )
 
         _restore_workflow_urls(update_data, workflow)
@@ -2128,32 +2371,39 @@ async def update_approval_workflow(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error updating approval workflow: {str(e)}",
+            detail=f"Error updating approval route: {str(e)}",
         )
 
 
 @router.post(
+    "/approval-routes/{workflow_id}/webhook-secret/rotate",
+    response_model=ApprovalWorkflowResponse,
+    tags=["Approval routes"],
+    operation_id="rotate_approval_route_webhook_secret_api_v1_approval_routes__route_id__webhook_secret_rotate_post",
+)
+@router.post(
     "/approval-workflows/{workflow_id}/webhook-secret/rotate",
     response_model=ApprovalWorkflowResponse,
+    deprecated=True,
 )
-@require_permission("manage_approval_workflows")
+@require_permission("manage_approval_routes")
 def rotate_approval_workflow_webhook_secret(
     workflow_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ApprovalWorkflowResponse:
-    """Replace the workflow's webhook signing secret and return it once.
+    """Replace the route's webhook signing secret and return it once.
 
     Deliveries are signed with the new secret from the next one on. Use this
-    to obtain a secret for a workflow created by policy apply, or one whose
+    to obtain a secret for a route created by policy apply, or one whose
     secret was not kept.
 
     Sync handler on purpose: FastAPI runs it in the threadpool, so the sync
     session never blocks the event loop.
 
     Raises:
-        HTTPException: 404 if the workflow is not found, 400 if it has no
+        HTTPException: 404 if the route is not found, 400 if it has no
             webhook configured.
     """
     from preloop.services.event_webhooks.approval_shim import (
@@ -2163,19 +2413,19 @@ def rotate_approval_workflow_webhook_secret(
     )
     from preloop.utils.permissions import ensure_permission_in_oss
 
-    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+    ensure_permission_in_oss(db, current_user, "manage_approval_routes")
     workflow = crud_approval_workflow.get(
         db, id=workflow_id, account_id=str(account.id)
     )
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval workflow not found or access denied",
+            detail="Approval route not found or access denied",
         )
     if resolve_webhook_target(workflow) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Approval workflow has no webhook configured",
+            detail="Approval route has no webhook configured",
         )
 
     secret = rotate_webhook_secret(workflow)
@@ -2195,21 +2445,29 @@ def rotate_approval_workflow_webhook_secret(
     return response
 
 
-@router.delete("/approval-workflows/{workflow_id}", status_code=status.HTTP_200_OK)
-@require_permission("manage_approval_workflows")
+@router.delete(
+    "/approval-routes/{workflow_id}",
+    status_code=status.HTTP_200_OK,
+    tags=["Approval routes"],
+    operation_id="delete_approval_route_api_v1_approval_routes__route_id__delete",
+)
+@router.delete(
+    "/approval-workflows/{workflow_id}", status_code=status.HTTP_200_OK, deprecated=True
+)
+@require_permission("manage_approval_routes")
 async def delete_approval_workflow(
     workflow_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> Dict[str, str]:
-    """Delete an approval workflow.
+    """Delete an approval route.
 
-    Note: This will set approval_workflow_id to NULL for any tool configurations
-    using this workflow (due to ondelete="SET NULL").
+    Note: This will set approval_route_id to NULL for any tool configurations
+    using this route (due to ondelete="SET NULL").
 
     Args:
-        workflow_id: Approval workflow ID
+        workflow_id: Approval route ID
         account: Current user's account (from dependency)
         db: Database session
 
@@ -2217,13 +2475,13 @@ async def delete_approval_workflow(
         Success message
 
     Raises:
-        HTTPException: If workflow not found or deletion fails
+        HTTPException: If the route is not found or deletion fails
     """
     from starlette.concurrency import run_in_threadpool
     from preloop.utils.permissions import ensure_permission_in_oss
 
     await run_in_threadpool(
-        ensure_permission_in_oss, db, current_user, "manage_approval_workflows"
+        ensure_permission_in_oss, db, current_user, "manage_approval_routes"
     )
 
     workflow = crud_approval_workflow.get(
@@ -2233,7 +2491,7 @@ async def delete_approval_workflow(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval workflow not found or access denied",
+            detail="Approval route not found or access denied",
         )
 
     try:
@@ -2250,7 +2508,7 @@ async def delete_approval_workflow(
         if not deleted_workflow:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Approval workflow not found or already deleted",
+                detail="Approval route not found or already deleted",
             )
 
         log_config_change(
@@ -2267,7 +2525,7 @@ async def delete_approval_workflow(
         )
 
         return {
-            "message": f"Approval workflow deleted successfully. {tool_count} tool(s) were using this workflow."
+            "message": f"Approval route deleted successfully. {tool_count} tool(s) were using this route."
         }
 
     except HTTPException:
@@ -2280,7 +2538,7 @@ async def delete_approval_workflow(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error deleting approval workflow: {str(e)}",
+            detail=f"Error deleting approval route: {str(e)}",
         )
 
 
@@ -2292,7 +2550,7 @@ async def delete_approval_workflow(
     response_model=ToolApprovalConditionResponse,
 )
 @require_permission("view_tools")
-async def get_tool_approval_condition(
+def get_tool_approval_condition(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2381,9 +2639,7 @@ async def create_or_update_tool_approval_condition(
     Raises:
         HTTPException: If tool configuration not found or creation fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     # Verify tool configuration exists and belongs to account
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
@@ -2498,9 +2754,7 @@ async def delete_tool_approval_condition(
     Raises:
         HTTPException: If tool configuration not found or no rules found
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     # Verify tool configuration exists and belongs to account
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
@@ -2623,7 +2877,7 @@ async def test_approval_condition(
 # ============================================================================
 
 
-class AccessRuleCreate(BaseModel):
+class AccessRuleCreate(RouteFields):
     """Schema for creating an access rule."""
 
     action: str = Field(..., description="Action: 'allow', 'deny', 'require_approval'")
@@ -2645,12 +2899,13 @@ class AccessRuleCreate(BaseModel):
         None, description="Description or denial message"
     )
     is_enabled: bool = Field(True, description="Whether the rule is active")
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = Field(
-        None, description="Approval workflow ID (for 'require_approval' action)"
+        None, description="Approval route ID (for 'require_approval' action)"
     )
 
 
-class AccessRuleUpdate(BaseModel):
+class AccessRuleUpdate(RouteFields):
     """Schema for updating an access rule."""
 
     action: Optional[str] = None
@@ -2659,6 +2914,7 @@ class AccessRuleUpdate(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
     is_enabled: Optional[bool] = None
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = None
 
 
@@ -2676,18 +2932,20 @@ class AccessRuleConflict(BaseModel):
     detail: DuplicateAccessRuleDetail | str
 
 
-class AccessRuleResponse(BaseModel):
+class AccessRuleResponse(RouteFields):
     """Schema for access rule response."""
 
     id: str
     account_id: str
-    tool_configuration_id: str
+    tool_configuration_id: str | None
+    caller: dict[str, str] | None = None
     action: str
     condition_expression: Optional[str]
     condition_type: str
     priority: int
     description: Optional[str]
     is_enabled: bool
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -2698,7 +2956,7 @@ class AccessRuleResponse(BaseModel):
     response_model=List[AccessRuleResponse],
 )
 @require_permission("view_tools")
-async def list_access_rules(
+def list_access_rules(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2718,7 +2976,15 @@ async def list_access_rules(
         db, config_id=str(config_id), account_id=str(account.id)
     )
 
+    scoped = console_rules.caller_rules(db, current_user, account).get(
+        (config.tool_source, config.tool_name), []
+    )
     return [
+        AccessRuleResponse(
+            account_id=str(account.id), tool_configuration_id=str(config_id), **row
+        )
+        for row in scoped
+    ] + [
         AccessRuleResponse(
             id=str(r.id),
             account_id=str(r.account_id),
@@ -2729,6 +2995,7 @@ async def list_access_rules(
             priority=r.priority,
             description=r.description,
             is_enabled=r.is_enabled,
+            approval_behavior=r.approval_behavior,
             approval_workflow_id=str(r.approval_workflow_id)
             if r.approval_workflow_id
             else None,
@@ -2754,7 +3021,7 @@ def reorder_access_rules(
     db: Session = Depends(get_db_session),
 ) -> None:
     """Reorder a tool's access rules together or report a stale ladder."""
-    ensure_permission_in_oss(db, current_user, "manage_tools")
+    _ensure_rule_write(db, current_user)
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id), for_update=True
     )
@@ -2840,9 +3107,7 @@ async def create_access_rule(
     db: Session = Depends(get_db_session),
 ) -> AccessRuleResponse:
     """Create a new access rule for a tool configuration."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     # Serialize rule creation requests for the same configuration.
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id), for_update=True
@@ -2908,6 +3173,7 @@ async def create_access_rule(
                 "priority": priority,
                 "description": rule_in.description,
                 "is_enabled": rule_in.is_enabled,
+                "approval_behavior": rule_in.approval_behavior,
                 "approval_workflow_id": rule_in.approval_workflow_id,
             },
         )
@@ -2940,6 +3206,7 @@ async def create_access_rule(
             priority=rule.priority,
             description=rule.description,
             is_enabled=rule.is_enabled,
+            approval_behavior=rule.approval_behavior,
             approval_workflow_id=str(rule.approval_workflow_id)
             if rule.approval_workflow_id
             else None,
@@ -2969,11 +3236,17 @@ async def update_access_rule(
     db: Session = Depends(get_db_session),
 ) -> AccessRuleResponse:
     """Update an access rule."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     account_id = str(account.id)
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
+    if not rule:
+        return AccessRuleResponse.model_validate(
+            await run_db_off_loop(
+                lambda: console_rules.change_caller_rule(
+                    db, current_user, rule_id, rule_in.model_dump(exclude_unset=True)
+                )
+            )
+        )
     config = (
         crud_tool_configuration.get(
             db,
@@ -3070,6 +3343,7 @@ async def update_access_rule(
             priority=rule.priority,
             description=rule.description,
             is_enabled=rule.is_enabled,
+            approval_behavior=rule.approval_behavior,
             approval_workflow_id=str(rule.approval_workflow_id)
             if rule.approval_workflow_id
             else None,
@@ -3095,16 +3369,14 @@ async def delete_access_rule(
     db: Session = Depends(get_db_session),
 ) -> None:
     """Delete an access rule."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=str(account.id))
 
     if not rule:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Access rule not found",
+        await run_db_off_loop(
+            lambda: console_rules.change_caller_rule(db, current_user, rule_id, None)
         )
+        return
 
     try:
         rule_snapshot = {
@@ -3131,3 +3403,7 @@ async def delete_access_rule(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to delete access rule: {str(e)}",
         )
+
+
+router.include_router(console_rules.router)
+router.include_router(console_rules.scoped_router)

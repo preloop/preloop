@@ -94,6 +94,10 @@ class AgentUsageTotal(Base):
     sub_equivalent: Mapped[Decimal] = mapped_column(
         Numeric, nullable=False, server_default="0"
     )
+    #: Requests with tokens and no resolved price (``estimated_cost`` sums them
+    #: as zero). NULL until counted: coverage unknown, never zero. Revision
+    #: ``agent_usage_unpriced``; filled by the ``agents_unpriced`` backfill.
+    unpriced_requests: Mapped[Optional[int]] = mapped_column(BigInteger)
     last_request_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     last_usage_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     latest_model_alias: Mapped[Optional[str]] = mapped_column(String(255))

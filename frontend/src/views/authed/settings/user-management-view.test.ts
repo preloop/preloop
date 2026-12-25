@@ -28,11 +28,13 @@ describe('UserManagementView', () => {
     opts: {
       featureEnabled?: boolean;
       users?: unknown[];
+      pending?: boolean;
       usersFail?: boolean;
       createFails?: boolean;
       advancedRoles?: boolean;
       revokeFails?: boolean;
       permissions?: string[];
+      customRole?: boolean;
     } = {}
   ) {
     const featureEnabled = opts.featureEnabled !== false;
@@ -42,7 +44,11 @@ describe('UserManagementView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/auth/users/me')) {
           return new Response(
-            JSON.stringify({ permissions: opts.permissions ?? null }),
+            JSON.stringify({
+              id: 'member',
+              account_id: 'account',
+              permissions: opts.permissions ?? null,
+            }),
             {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
@@ -59,6 +65,30 @@ describe('UserManagementView', () => {
               rbac: opts.advancedRoles === true,
             },
           });
+        }
+
+        if (opts.customRole && url.endsWith('/users/user-1/roles'))
+          return json([]);
+
+        if (url.includes('/api/v1/invitations')) {
+          if (method === 'DELETE') {
+            opts.pending = false;
+            return new Response(null, { status: 204 });
+          }
+          if (method === 'POST') return json({ email_sent: true });
+          const invitations = opts.pending
+            ? [
+                {
+                  id: 'invite-1',
+                  email: 'pending@example.com',
+                  status: 'pending',
+                  role_ids: 'role-1',
+                  invited_by: 'user-1',
+                  created_at: '2026-01-03T10:00:00Z',
+                },
+              ]
+            : [];
+          return json({ invitations, total: invitations.length });
         }
 
         if (url.includes('/api/v1/users') && method === 'GET') {
@@ -90,7 +120,16 @@ describe('UserManagementView', () => {
 
         if (url.includes('/api/v1/roles')) {
           return json({
-            roles: [{ id: 'role-1', name: 'admin', description: 'Admin role' }],
+            roles: opts.customRole
+              ? [
+                  {
+                    id: 'custom',
+                    name: 'Tool reader',
+                    is_system_role: false,
+                    permissions: ['view_tools'],
+                  },
+                ]
+              : [{ id: 'role-1', name: 'admin', description: 'Admin role' }],
           });
         }
 
@@ -122,6 +161,56 @@ describe('UserManagementView', () => {
     document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
   });
 
+  it('does not request users or roles when a Roles link is denied', async () => {
+    fetchStub = createFetchStub({ advancedRoles: true, permissions: [] });
+    const el = await fixture<UserManagementView>(
+      html`<user-management-view
+        .location=${{ pathname: '/console/people/roles' }}
+      ></user-management-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.loading p'));
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => /\/api\/v1\/(users|roles)\b/.test(String(call.args[0])))
+    ).to.be.false;
+  });
+
+  for (const rbac of [true, false]) {
+    it(`opens the existing role disclosure only when available (rbac=${rbac})`, async () => {
+      fetchStub = createFetchStub({
+        advancedRoles: rbac,
+        permissions: ['view_users'],
+        users: Array.from({ length: 30 }, (_, i) => ({
+          ...sampleUser,
+          id: 'member-' + i,
+        })),
+      });
+      const el = await fixture<UserManagementView>(
+        html`<user-management-view
+          .location=${{ pathname: '/console/people/roles' }}
+        ></user-management-view>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('.users-table'));
+      expect(
+        !!el.shadowRoot!.querySelector('details.people-options[open]')
+      ).to.equal(rbac);
+      if (rbac) {
+        const summary = el.shadowRoot!.querySelector(
+          '.people-options summary'
+        )!;
+        await waitUntil(
+          () => summary.getBoundingClientRect().bottom <= innerHeight
+        );
+      }
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).endsWith('/roles'))
+      ).to.equal(rbac);
+    });
+  }
+
   it('leads with users and shows grant guidance below the inventory for managers', async () => {
     fetchStub = createFetchStub({
       users: [sampleUser],
@@ -147,12 +236,19 @@ describe('UserManagementView', () => {
       users: [sampleUser],
       advancedRoles: true,
       permissions: ['view_users'],
+      pending: true,
     });
     const el = await fixture<UserManagementView>(
       html`<user-management-view></user-management-view>`
     );
     await waitUntil(() => el.shadowRoot!.querySelector('tbody tr'));
     expect(el.shadowRoot!.querySelector('.artifact-policy')).to.equal(null);
+    const pending = () =>
+      el.shadowRoot!.querySelector('invitation-management-view')?.shadowRoot;
+    await waitUntil(() => pending()?.querySelector('tbody tr'));
+    expect(pending()!.querySelectorAll('sl-button[disabled]')).to.have.length(
+      2
+    );
   });
 
   it('shows the not-available message when feature is disabled', async () => {
@@ -189,6 +285,36 @@ describe('UserManagementView', () => {
     }
   });
 
+  it('hands off one invitation without saving and clears it on a scope change', async () => {
+    fetchStub = createFetchStub();
+    const host = await fixture<UserManagementView>(
+      html`<user-management-view></user-management-view>`
+    );
+    const form = () => host.shadowRoot!.querySelector('preloop-invite-dialog')!;
+    await waitUntil(form);
+    const request = new AbortController();
+    await host.openConsoleForm({
+      id: 'person.invite',
+      email: 'one@example.com',
+      signal: request.signal,
+    });
+    const dialog = form().shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(
+      () => dialog.shadowRoot!.activeElement?.getAttribute('part') === 'title'
+    );
+    const field = () => form().shadowRoot!.querySelector('sl-textarea')!;
+    await waitUntil(() => !!field());
+    expect(field().value).to.equal('one@example.com');
+    expect(location.href).not.to.contain('example.com');
+    request.abort();
+    await host.updateComplete;
+    await dialog.updateComplete;
+    expect(dialog.open).to.be.false;
+    expect(form().hasAttribute('open')).to.be.false;
+    expect(fetchStub.getCalls().some((call) => call.args[1]?.method === 'POST'))
+      .to.be.false;
+  });
+
   it('offers email invitations independently of direct creation', async () => {
     fetchStub = createFetchStub({
       users: [sampleUser],
@@ -210,6 +336,51 @@ describe('UserManagementView', () => {
     expect(root.querySelector('preloop-invite-dialog[open]')).to.exist;
     expect(root.querySelector('sl-dialog[label="Create user"][open]')).not.to
       .exist;
+  });
+
+  it('shows pending recipients next to members, resends and confirms revocation', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      pending: true,
+    });
+    const element = await mountWithUser();
+    const pending = () =>
+      element.shadowRoot!.querySelector('invitation-management-view')
+        ?.shadowRoot;
+    await waitUntil(() => pending()?.querySelector('tbody tr'));
+    const row = pending()!.querySelector('tbody tr')!;
+    for (const value of [
+      'pending@example.com',
+      'Admin',
+      sampleUser.full_name,
+      'Pending',
+      'Resend',
+      'Revoke',
+    ]) {
+      expect(row.textContent).to.contain(value);
+    }
+    expect(row.querySelector('time')?.dateTime).to.contain('2026-01-03');
+    const calls = () =>
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).includes('/invitations'));
+    expect(String(calls()[0].args[0])).to.include('status_filter=pending');
+    row.querySelector<HTMLElement>('[data-action=resend]')!.click();
+    await waitUntil(() =>
+      calls().some((c) => String(c.args[0]).endsWith('/invite-1/resend'))
+    );
+    row.querySelector<HTMLElement>('[data-action=cancel]')!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() => calls().some((c) => c.args[1]?.method === 'DELETE'));
+    await waitUntil(() => !pending()?.querySelector('tbody tr'));
+    const before = calls().length;
+    element
+      .shadowRoot!.querySelector('preloop-invite-dialog')!
+      .dispatchEvent(
+        new CustomEvent('invitations-sent', { detail: { partial: true } })
+      );
+    await waitUntil(() => calls().length > before);
   });
 
   it('renders the user list when users exist', async () => {
@@ -497,7 +668,10 @@ describe('UserManagementView', () => {
   });
 
   it('disables member sign-out when manage_users is denied', async () => {
-    fetchStub = createFetchStub({ users: [sampleUser], permissions: [] });
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      permissions: ['view_users'],
+    });
     const element = await mountWithUser();
     const action = element.shadowRoot!.querySelector(
       '[data-action="revoke-sessions"]'
@@ -656,6 +830,80 @@ describe('UserManagementView', () => {
     );
     await element.updateComplete;
     expect(box.checked).to.equal(true);
+  });
+
+  it('refuses changed permissions under the same custom role ID', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      customRole: true,
+    });
+    const element = await mountWithUser();
+    await element.openRoleModal(
+      sampleUser as Parameters<typeof element.openRoleModal>[0]
+    );
+    await element.updateComplete;
+    fetchStub.withArgs('/api/v1/roles').callsFake(async () =>
+      json({
+        roles: [
+          {
+            id: 'custom',
+            name: 'Tool reader',
+            is_system_role: false,
+            permissions: ['manage_tools'],
+          },
+        ],
+      })
+    );
+    const box = element.shadowRoot!.querySelector<HTMLInputElement>(
+      'sl-dialog[label="Manage roles"] sl-checkbox'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      element.shadowRoot!.textContent!.includes('Role changed')
+    );
+    expect(box.checked).to.be.false;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+  });
+
+  it('assigns the selected account role by ID', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      customRole: true,
+    });
+    const element = await mountWithUser();
+    await waitUntil(
+      () =>
+        !!element.shadowRoot!.querySelector(
+          'sl-dialog[label="Manage roles"] sl-checkbox'
+        )
+    );
+    let saved = false;
+    fetchStub
+      .withArgs('/api/v1/users/user-1/roles')
+      .callsFake(async (_, init) => {
+        if (init?.method === 'POST') saved = true;
+        return json(saved ? [{ id: 'custom' }] : []);
+      });
+    await element.openRoleModal(
+      sampleUser as Parameters<typeof element.openRoleModal>[0]
+    );
+    const box = element.shadowRoot!.querySelector<HTMLInputElement>(
+      'sl-dialog[label="Manage roles"] sl-checkbox'
+    )!;
+    expect(box.textContent).to.contain('Tool reader');
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      fetchStub.getCalls().some((c) => c.args[1]?.method === 'POST')
+    );
+    const req = fetchStub.getCalls().find((c) => c.args[1]?.method === 'POST')!;
+    expect(req.args[0]).to.contain('/users/user-1/roles');
+    expect(JSON.parse(req.args[1].body)).to.deep.equal({ role_id: 'custom' });
+    await waitUntil(() => !box.disabled && box.checked);
   });
 
   it('lists roles by their display names in the roles dialog', async () => {

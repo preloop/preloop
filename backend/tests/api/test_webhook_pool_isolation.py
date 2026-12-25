@@ -159,6 +159,62 @@ async def test_event_forwarding_and_timestamp_require_ack(
     engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_receipt_failure_preserves_acknowledged_timestamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed project receipt must release its checkout before the timestamp."""
+    from sqlalchemy.exc import OperationalError
+
+    engine = create_engine(
+        "sqlite://",
+        poolclass=QueuePool,
+        pool_size=1,
+        max_overflow=0,
+        connect_args={"check_same_thread": False},
+    )
+    org = SimpleNamespace(
+        id="organization",
+        tracker=SimpleNamespace(
+            id="tracker", is_active=True, subscribed_events=["Job Hook"]
+        ),
+        webhook_secret="synthetic",
+    )
+    monkeypatch.setattr(
+        webhooks.crud_organization, "get_with_tracker", MagicMock(return_value=org)
+    )
+    events: list[str] = []
+
+    async def publish(name: str, **kwargs: Any) -> object:
+        events.append(name)
+        return object()
+
+    def receipt(db: Session, task: dict[str, Any]) -> None:
+        db.connection()
+        events.append("receipt")
+        raise OperationalError("receipt", {}, RuntimeError("unavailable"))
+
+    def touch(db: Session, **kwargs: Any) -> None:
+        assert not db.in_transaction()
+        assert kwargs["organization_id"] == org.id
+        events.append("timestamp")
+
+    monkeypatch.setattr(webhooks, "record_task_delivery", receipt)
+    monkeypatch.setattr(webhooks.crud_organization, "touch_webhook", touch)
+    request = MagicMock(
+        body=AsyncMock(return_value=b"{}"),
+        headers={"X-Gitlab-Token": "synthetic", "X-Gitlab-Event": "Job Hook"},
+    )
+    with Session(engine) as db:
+        result = await webhooks.receive_webhook(
+            "gitlab", "organization", request, db, MagicMock(publish_task=publish)
+        )
+        assert result["status"] == "success"
+    assert events == ["process_webhook_event", "receipt", "timestamp"]
+    assert engine.pool.checkedout() == 0
+    engine.dispose()
+
+
 @pytest.mark.parametrize("provider", ["gitlab", "jira", "github"])
 def test_payload_transform_client_never_authenticates(
     provider: str, monkeypatch: Any

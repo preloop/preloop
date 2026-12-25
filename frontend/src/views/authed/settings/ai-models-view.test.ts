@@ -1,4 +1,9 @@
 import { invalidateApiCaches } from '../../../api';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../../../utils/console-snapshot';
 import { formatUsd } from '../../../utils/money';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -11,8 +16,13 @@ import {
   type AIModelsView,
 } from './ai-models-view';
 import type { AIModel } from '../../../types';
+import type { AddAIModelModal } from '../../../components/add-ai-model-modal';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../../utils/test-bulk-bar';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 
 describe('AIModelsView', () => {
   let fetchStub: sinon.SinonStub;
@@ -21,10 +31,18 @@ describe('AIModelsView', () => {
   let overviewGate: Promise<void> | null;
   let catalogueGate: Promise<void> | null;
   let accountId: string;
+  let permissions: string[] | null;
+  let spend: number | null;
+  let unpricedRequests: number;
+  let withheld: boolean | undefined;
 
   beforeEach(() => {
     overviewGate = catalogueGate = null;
     accountId = 'models-account';
+    permissions = null;
+    spend = 12.34;
+    unpricedRequests = 0;
+    withheld = undefined;
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -37,7 +55,7 @@ describe('AIModelsView', () => {
           JSON.stringify({
             id: 'models-reader',
             account_id: accountId,
-            permissions: null,
+            permissions,
           }),
           {
             status: 200,
@@ -80,6 +98,7 @@ describe('AIModelsView', () => {
           JSON.stringify({
             period_start: '2026-02-09T00:00:00Z',
             period_end: '2026-03-09T23:59:59Z',
+            cost_withheld: withheld,
             prior_period_estimated_cost: url.includes(
               'include_prior_period=true'
             )
@@ -101,8 +120,8 @@ describe('AIModelsView', () => {
                   completion_tokens: 800,
                   total_tokens: 2000,
                 },
-                estimated_cost: 12.34,
-                unpriced_request_count: 0,
+                estimated_cost: spend,
+                unpriced_request_count: unpricedRequests,
                 active_session_count: 3,
                 last_request_at: '2026-03-09T18:30:00Z',
                 pricing_source: 'override',
@@ -139,6 +158,116 @@ describe('AIModelsView', () => {
     localStorage.clear();
   });
 
+  for (const choice of ['off', 'unset']) {
+    it(`respects the current profile on an old ${choice} reply`, async () => {
+      if (choice === 'off') setNewConsoleForTest(false);
+      try {
+        permissions = ['view_ai_models'];
+        const el = await fixture<AIModelsView>(
+          html`<ai-models-view></ai-models-view>`
+        );
+        await waitUntil(() => el['usageReady']);
+        await el.updateComplete;
+        expect(el['fleetRequestCount']).to.equal(42);
+        expect(el['fleetSpend']).to.equal(null);
+        expect(el['priorFleetSpend']).to.equal(null);
+        expect(el.shadowRoot!.textContent).to.contain('Spend withheld');
+        expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
+        expect(el.shadowRoot!.innerHTML).not.to.contain('$0.00');
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
+  it('omits legacy spend totals and deltas for partially priced traffic', async () => {
+    unpricedRequests = 1;
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['usageReady']);
+    await el.updateComplete;
+    expect(el['fleetRequestCount']).to.equal(42);
+    expect(el['fleetSpend']).to.equal(null);
+    expect(el['fleetSpendDelta']).to.equal(null);
+    expect(el.shadowRoot!.textContent).to.contain('Spend unavailable');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
+  });
+
+  it('imports counters only and retires both usage formats on denial', async () => {
+    const scope = await getConsoleSnapshotScope(['view_ai_models']);
+    const old = 'models:v1:usage:30d';
+    const current = 'models:v2:usage:30d';
+    const previous = [
+      { ai_model_id: 'model-1', estimated_cost: 9, total_requests: 7 },
+    ];
+    writeConsoleSnapshot(scope, old, previous);
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    let refuse!: () => void;
+    const denied = new Promise<void>((resolve) => (refuse = resolve));
+    fetchStub.withArgs(sinon.match(/ai-models\?/)).callsFake(async () => {
+      await denied;
+      return Response.json({}, { status: 403 });
+    });
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['usageFromSnapshot']);
+    try {
+      expect(el['fleetRequestCount']).to.equal(7);
+      expect(el['fleetSpend']).to.be.null;
+      expect(readConsoleSnapshot(scope, old)).to.be.null;
+      expect(readConsoleSnapshot(scope, current)).to.deep.equal([
+        { ...previous[0], estimated_cost: null },
+      ]);
+      writeConsoleSnapshot(scope, old, previous);
+      refuse();
+      await waitUntil(() => !!el['error']);
+      expect(el['modelOverview'].size).to.equal(0);
+    } finally {
+      refuse();
+      release();
+    }
+    await waitUntil(() => !el['refreshInFlight']);
+    expect(el['modelOverview'].size).to.equal(0);
+    for (const key of [old, current, 'models:v1:catalogue'])
+      expect(readConsoleSnapshot(scope, key)).to.be.null;
+  });
+
+  it('forgets saved spend and the prior window after an independent veto', async () => {
+    permissions = ['view_ai_models', 'view_cost'];
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['priorFleetSpend'] === 1.25);
+    expect(el['fleetSpend']).to.equal(12.34);
+    const key = Object.keys(localStorage).find((key) =>
+      key.endsWith('models:v2:usage:30d')
+    )!;
+    expect(localStorage.getItem(key)).not.to.contain('12.34');
+    withheld = true;
+    await el.fetchModels({ preserveLoadingState: true });
+    await el.updateComplete;
+    expect(el['priorFleetSpend']).to.equal(null);
+    expect(el['fleetSpendDelta']).to.equal(null);
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
+    withheld = false;
+    spend = null;
+    await el.fetchModels();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('Spend unavailable');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.00');
+    spend = 0;
+    await el.fetchModels();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('$0.00');
+    permissions = ['view_ai_models'];
+    invalidateApiCaches('refresh');
+    await waitUntil(() => !el['refreshInFlight']);
+    expect(el['fleetSpend']).to.equal(null);
+  });
+
   it('shows catalogue rows before analytics on the first visit', async () => {
     let release!: () => void;
     overviewGate = new Promise((resolve) => (release = resolve));
@@ -167,7 +296,7 @@ describe('AIModelsView', () => {
     );
     await waitUntil(() =>
       Object.keys(localStorage).some((key) =>
-        key.endsWith('models:v1:usage:30d')
+        key.endsWith('models:v2:usage:30d')
       )
     );
     first.remove();
@@ -204,11 +333,94 @@ describe('AIModelsView', () => {
     }
   });
 
+  it('keeps the list stationary while realtime data is in flight', async () => {
+    const element = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => !element['refreshInFlight']);
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    const rowTop = () =>
+      root.querySelector('a.model-link')!.getBoundingClientRect().top;
+    const before = rowTop();
+    let release!: () => void;
+    catalogueGate = overviewGate = new Promise(
+      (resolve) => (release = resolve)
+    );
+    const refresh = element.fetchModels({ preserveLoadingState: true });
+    try {
+      await element.updateComplete;
+      expect(element['refreshInFlight']).to.be.true;
+      expect(rowTop()).to.equal(before);
+      expect(root.querySelector('sl-spinner, [data-testid="models-refresh"]'))
+        .to.be.null;
+    } finally {
+      release();
+      await refresh;
+    }
+  });
+
+  it('suggests a distinct route when adding the same Claude model with an API key', async () => {
+    const element = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => !element['refreshInFlight']);
+    const subscription = {
+      ...element.modelTable.rows[0],
+      credential_type: 'oauth_anthropic_claude_code',
+      meta_data: { gateway: { enabled: true } },
+    };
+    element['models'] = [subscription, secondModel];
+    element.openAddModelModal();
+    await element.updateComplete;
+    const modal =
+      element.shadowRoot!.querySelector<AddAIModelModal>('add-ai-model-modal')!;
+    await modal.updateComplete;
+    expect([...modal.takenGatewayAliases]).to.deep.equal([
+      'anthropic/claude-sonnet-4',
+    ]);
+    modal['_currentModel'] = {
+      name: 'Claude API',
+      provider_name: 'anthropic',
+      model_kind: 'llm',
+      api_endpoint: 'https://api.anthropic.com',
+      api_key: 'test-key',
+    };
+    modal['_isOtherModel'] = true;
+    await modal.updateComplete;
+    const id = modal.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-field="model_identifier"]'
+    )!;
+    id.value = subscription.model_identifier;
+    id.dispatchEvent(new CustomEvent('sl-input'));
+    await modal.updateComplete;
+    const alias = modal.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-field="model_alias"]'
+    )!;
+    expect(alias.value).to.equal('anthropic/claude-sonnet-4-api');
+    fetchStub
+      .withArgs('/api/v1/ai-models', sinon.match({ method: 'POST' }))
+      .resolves(
+        new Response(JSON.stringify({ id: 'api-route' }), { status: 201 })
+      );
+    await modal['_handleFormSubmit'](new Event('submit'));
+    const post = fetchStub
+      .getCalls()
+      .find((call) => call.args[1]?.method === 'POST')!;
+    const payload = JSON.parse(post.args[1].body);
+    expect(payload.model_identifier).to.equal(subscription.model_identifier);
+    expect(payload.meta_data.gateway.model_alias).to.equal(
+      'anthropic/claude-sonnet-4-api'
+    );
+    expect(payload.meta_data.gateway.enabled).to.be.true;
+    expect(payload.api_key).to.equal('test-key');
+  });
+
   it('keeps an open edit and its rows across a same-identity token refresh', async () => {
     const element = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
     );
-    await waitUntil(() => !element['refreshing']);
+    await waitUntil(() => !element['refreshInFlight']);
     const model = element.modelTable.rows[0];
     element.openEditModal(model);
     expect(element['isModalOpen']).to.be.true;
@@ -396,7 +608,7 @@ describe('AIModelsView', () => {
     )) as AIModelsView;
 
     await waitUntil(
-      () => !element['refreshing'],
+      () => !element['refreshInFlight'],
       'AI models view did not finish loading'
     );
     await element.updateComplete;
@@ -448,6 +660,53 @@ describe('AIModelsView', () => {
     ).to.deep.equal(['model-1', 'model-2']);
     expect(filterModels(models, '', '', 'enabled')).to.deep.equal([]);
   });
+
+  for (const choice of ['unset', 'off']) {
+    it(`keeps Classic rows, actions and local search with q and the switch ${choice}`, async () => {
+      const original = location.href;
+      if (choice === 'off') setNewConsoleForTest(false);
+      try {
+        history.replaceState(null, '', '/console/ai-models?q=absent#models');
+        const element = await fixture<AIModelsView>(
+          html`<ai-models-view></ai-models-view>`
+        );
+        element.onAfterEnter();
+        await waitUntil(() => !element['isLoading']);
+        await element.updateComplete;
+        const root = element.shadowRoot!;
+        expect(
+          root.querySelector('.model-link')?.getAttribute('href')
+        ).to.equal('/console/ai-models/model-1');
+        const menu = root.querySelector('.model-row resource-actions');
+        expect(
+          Array.from(
+            menu!.shadowRoot!.querySelectorAll('sl-menu-item'),
+            (item) => item.textContent?.trim()
+          )
+        ).to.deep.equal(['View', 'Edit', 'Delete']);
+
+        const search = async (value: string): Promise<void> => {
+          root
+            .querySelector('list-toolbar')!
+            .dispatchEvent(
+              new CustomEvent('search-change', { detail: { value } })
+            );
+          await element.updateComplete;
+        };
+        await search('absent');
+        expect(root.textContent).to.include('No models match');
+        await search('Primary');
+        element.onAfterEnter();
+        await element.updateComplete;
+        expect(root.querySelectorAll('.model-row')).to.have.length(1);
+        expect(element['search']).to.equal('Primary');
+        expect(location.search + location.hash).to.equal('?q=absent#models');
+      } finally {
+        history.replaceState(null, '', original);
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
 
   it('narrows list rows when search matches one model', async () => {
     fetchStub.restore();
@@ -899,10 +1158,14 @@ describe('AIModelsView attention dismissals', () => {
   let subscribeStub: sinon.SinonStub;
   let dismissalsResponse: any[];
   let dismissalsSupported: boolean;
+  let overviewGate: Promise<void> | undefined;
   let dismissalWrites: { url: string; method: string; body: any }[];
   let overviewRequests: string[];
+  let fallbackRefused = false;
+  let countsDenied = false;
   let lastFailureAt: string;
   let failedRequestsSince: number;
+  let countsGate: Promise<void> | null;
   /** #848: what the window says this model served with no price at all. */
   let unpricedRequestCount: number;
   /** Off for the rows that are only unpriced, not failing. */
@@ -962,11 +1225,15 @@ describe('AIModelsView attention dismissals', () => {
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     dismissalsResponse = [];
+    overviewGate = undefined;
     dismissalsSupported = true;
     dismissalWrites = [];
     overviewRequests = [];
+    fallbackRefused = false;
+    countsDenied = false;
     lastFailureAt = '2026-09-14T09:00:00Z';
     failedRequestsSince = 2;
+    countsGate = null;
     unpricedRequestCount = 0;
     failuresEnabled = true;
     extraAliasFailures = [];
@@ -1032,16 +1299,23 @@ describe('AIModelsView attention dismissals', () => {
           ]);
         }
 
+        if (url.endsWith('/auth/users/me')) return json({ permissions: null });
         if (url.startsWith('/api/v1/ai-models/overview/failure-counts')) {
           overviewRequests.push(url);
-          return json({ 'model-1': 2 });
+          if (fallbackRefused) return new Response(null, { status: 404 });
+          if (countsGate) await countsGate;
+          if (countsDenied) return new Response(null, { status: 403 });
+          return json({ 'model-1': failedRequestsSince });
         }
 
         if (url.startsWith('/api/v1/ai-models/overview')) {
           overviewRequests.push(url);
+          if (overviewGate) await overviewGate;
           return json({
             period_start: '2026-08-15T00:00:00Z',
             period_end: '2026-09-14T23:59:59Z',
+            prior_period_estimated_cost: 3,
+            cost_withheld: fallbackRefused && url.includes('failed_since'),
             models: [overviewRow(url.includes('failed_since'))],
           });
         }
@@ -1065,13 +1339,19 @@ describe('AIModelsView attention dismissals', () => {
     localStorage.clear();
   });
 
-  const mount = async (): Promise<AIModelsView> => {
-    const element = (await fixture(
+  const mount = async (
+    onCatalogue?: (view: AIModelsView) => void
+  ): Promise<AIModelsView> => {
+    const element = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
-    )) as AIModelsView;
+    );
+    if (onCatalogue) {
+      await waitUntil(() => element.modelTable.rows.length > 0);
+      onCatalogue(element);
+    }
     await waitUntil(
-      () => !(element as any).isLoading,
-      'AI models view did not finish loading'
+      () => !element['isLoading'] && !element['refreshInFlight'],
+      'Model catalogue, usage and dismissals did not finish loading'
     );
     await element.updateComplete;
     return element;
@@ -1106,7 +1386,14 @@ describe('AIModelsView attention dismissals', () => {
       },
     ];
 
-    const element = await mount();
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    const element = await mount((view) => {
+      // The catalogue can finish before the usage facts needed by the badge.
+      expect(view.modelTable.rows).to.have.length(1);
+      expect(healthBadge(view)).to.be.null;
+      release();
+    });
 
     expect((element as any).modelsNeedingAttentionCount).to.equal(0);
     const badge = healthBadge(element);
@@ -1216,6 +1503,27 @@ describe('AIModelsView attention dismissals', () => {
     expect((element as any).modelsNeedingAttentionCount).to.equal(1);
   });
 
+  it('keeps new failure counts but honors a refusal on the fallback overview', async () => {
+    fallbackRefused = true;
+    dismissalsResponse = [
+      {
+        id: 'dismissal-1',
+        item_id: 'model:example/reviewer',
+        fingerprint: 'last:2026-09-13T08:00:00Z',
+        reason: 'fixed',
+        snooze_until: null,
+        dismissed_by_user_id: 'user-1',
+        dismissed_by_username: 'Jane Doe',
+        created_at: '2026-09-13T08:30:00Z',
+      },
+    ];
+    const element = await mount();
+    await waitUntil(() => !element['refreshInFlight']);
+    expect(sinceText(element)).to.equal('2 failed since fix');
+    expect(element['fleetSpend']).to.equal(null);
+    expect(element['priorFleetSpend']).to.equal(null);
+  });
+
   it('flags the model again after a newer failure and counts only the new ones', async () => {
     dismissalsResponse = [
       {
@@ -1260,6 +1568,109 @@ describe('AIModelsView attention dismissals', () => {
     expect(decodeURIComponent(splitRequest)).to.contain(
       'failed_since=model-1:2026-09-13T08:00:00Z'
     );
+  });
+
+  const sinceText = (element: AIModelsView) =>
+    element
+      .shadowRoot!.querySelector('[data-testid="since-marker-model-1"]')
+      ?.textContent?.replace(/\s+/g, ' ')
+      .trim();
+
+  const refreshWithPendingCounts = async (
+    element: AIModelsView,
+    whilePending: () => void
+  ) => {
+    let release!: () => void;
+    countsGate = new Promise((resolve) => (release = resolve));
+    const countRequests = () =>
+      overviewRequests.filter((url) => url.includes('failure-counts')).length;
+    const before = countRequests();
+    const refresh = element.fetchModels({ preserveLoadingState: true });
+    try {
+      await waitUntil(() => countRequests() > before);
+      await element.updateComplete;
+      whilePending();
+    } finally {
+      release();
+      await refresh;
+      await element.updateComplete;
+    }
+  };
+
+  it('drops the confirmed count and both spend periods on a denied refresh', async () => {
+    dismissalsResponse = [fixedMarker()];
+    lastFailureAt = '2026-09-14T10:00:00Z';
+    const element = await mount();
+    await waitUntil(() => !element['refreshInFlight']);
+    expect(element['fleetSpend']).to.equal(1.5);
+    expect(element['priorFleetSpend']).to.equal(3);
+
+    countsDenied = true;
+    await refreshWithPendingCounts(element, () => {
+      expect(sinceText(element)).to.equal('2 failed since fix');
+    });
+    expect(sinceText(element)).to.be.undefined;
+    expect(healthBadge(element).textContent!.trim()).to.equal('Attention');
+    expect(element['fleetSpend']).to.equal(null);
+    expect(element['priorFleetSpend']).to.equal(null);
+  });
+
+  it('keeps the Fleet health row steady until the new count arrives for the same marker', async () => {
+    dismissalsResponse = [{ ...fixedMarker(), reason: 'expected' }];
+    lastFailureAt = '2026-09-14T10:00:00Z';
+    const element = await mount();
+    await waitUntil(() => !element['refreshInFlight']);
+    const height = () =>
+      healthBadge(element).closest('tr')!.getBoundingClientRect().height;
+    expect(sinceText(element)).to.equal('2 failed since marked expected');
+    const before = height();
+
+    failedRequestsSince = 3;
+    lastFailureAt = '2026-09-14T11:00:00Z';
+    await refreshWithPendingCounts(element, () => {
+      expect(height()).to.equal(before);
+      expect(sinceText(element)).to.equal('2 failed since marked expected');
+    });
+    expect(sinceText(element)).to.equal('3 failed since marked expected');
+    expect(height()).to.equal(before);
+
+    dismissalsResponse = [fixedMarker()];
+    await element.fetchModels({ preserveLoadingState: true });
+    await element.updateComplete;
+    expect(sinceText(element)).to.be.undefined;
+  });
+
+  it('never shows the previous count for a different acknowledgement or alias', async () => {
+    dismissalsResponse = [fixedMarker()];
+    lastFailureAt = '2026-09-14T10:00:00Z';
+    const element = await mount();
+    await waitUntil(() => !element['refreshInFlight']);
+    expect(sinceText(element)).to.equal('2 failed since fix');
+
+    dismissalsResponse = [fixedMarker()];
+    lastFailureAt = '2026-09-14T11:00:00Z';
+    failedRequestsSince = 1;
+    await refreshWithPendingCounts(element, () => {
+      expect(sinceText(element)).to.be.undefined;
+    });
+    expect(sinceText(element)).to.equal('1 failed since fix');
+
+    extraAliasFailures = [
+      {
+        alias: 'example/other',
+        last_failure_at: '2026-09-14T12:00:00Z',
+        failed_requests: 4,
+        failed_requests_since: null,
+      },
+    ];
+    dismissalsResponse = [
+      { ...dismissalsResponse[0], item_id: 'model:example/other' },
+    ];
+    failedRequestsSince = 4;
+    await refreshWithPendingCounts(element, () => {
+      expect(sinceText(element)).to.be.undefined;
+    });
+    expect(sinceText(element)).to.equal('4 failed since fix');
   });
 
   it('keeps a two-alias row flagged after only the newest alias is dismissed', async () => {

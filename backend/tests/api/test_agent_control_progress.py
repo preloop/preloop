@@ -200,17 +200,24 @@ async def test_session_progress_target_is_resolved_once_per_session() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reply_delta_published_only_to_owning_account_with_runtime_session_id() -> (
-    None
-):
+@pytest.mark.usefixtures("realtime_reads")
+async def test_reply_delta_published_only_to_owning_account_with_runtime_session_id(
+    db_session: Session, test_user: models.User
+) -> None:
     """A reply delta reaches the owning account's sockets, never another's."""
     from unittest.mock import AsyncMock
 
     from preloop.services.websocket_manager import WebSocketManager
 
-    owner_account, other_account = str(uuid4()), str(uuid4())
+    owner_account, other_account = str(test_user.account_id), str(uuid4())
     agent_id = str(uuid4())
-    session = SimpleNamespace(id=uuid4())
+    session = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="codex",
+        session_source_id="thread-tui",
+        started_at=datetime.now(UTC),
+    )
     emit = await _emit(
         _connection(owner_account, agent_id),
         _delta("thread-tui", seq=7),
@@ -232,7 +239,21 @@ async def test_reply_delta_published_only_to_owning_account_with_runtime_session
     manager.subscribe(mine_id, ACCOUNT_TOPIC_SESSION_PROGRESS)
     manager.subscribe(theirs_id, ACCOUNT_TOPIC_SESSION_PROGRESS)
     # What the NATS consumer does with every ``account-updates.*`` message.
-    await manager.broadcast_json(event, account_id=str(event["account_id"]))
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "session_source_type": "managed_agent"
+    }
+    with patch("preloop.services.db_executor.get_db_session", lambda: iter([db])):
+        await manager.broadcast_json(event, account_id=str(event["account_id"]))
+    mine.send_text.assert_awaited_once()
+    theirs.send_text.assert_not_awaited()
+
+    await manager.broadcast_json(
+        {**event, "account_id": other_account}, account_id=other_account
+    )
+    await manager.broadcast_json(
+        {**event, "runtime_session_id": str(uuid4())}, account_id=owner_account
+    )
     mine.send_text.assert_awaited_once()
     theirs.send_text.assert_not_awaited()
 

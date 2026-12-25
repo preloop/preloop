@@ -1,11 +1,15 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
+import type { ClaudeCodePrompts } from '../types';
 import { formatLocalDateTime } from '../utils/date';
 
 interface Readiness {
   enforced?: boolean;
+  claude_code_prompts?: ClaudeCodePrompts | null;
   workflow_id: string | null;
   workflow_name: string | null;
   recipients: string[];
@@ -28,6 +32,8 @@ export class ApprovalReadiness extends LitElement {
   @property() expiresAt = '';
   @property({ attribute: false }) revision: unknown = null;
   @property({ type: Boolean }) enforced = true;
+  /** Claude Code's own prompts use the route even with native approvals off. */
+  @property({ type: Boolean }) claudePrompts = false;
   @state() private data: Readiness | null = null;
   @state() private failed = false;
   private generation = 0;
@@ -129,25 +135,35 @@ export class ApprovalReadiness extends LitElement {
       </p>`;
     const data = this.data;
     if (!data) return html`<p role="status">Checking approval readiness…</p>`;
-    if (data.enforced === false && !this.workflowPreview) return nothing;
+    // A rule can still send a prompt to a person, so the route matters.
+    const prompts =
+      this.claudePrompts &&
+      ['ask', 'rules', 'auto'].includes(data.claude_code_prompts ?? '');
+    if (data.enforced === false && !this.workflowPreview && !prompts)
+      return nothing;
     if (
       this.workflowPreview &&
       data.workflow_id !== this.workflowId &&
       !data.ai_fallback
     )
       return html`<p role="status">
-        This workflow is no longer available. Refresh the rules to see its
-        current assignment.
+        This route is no longer available. Refresh the rules to see its current
+        assignment.
       </p>`;
     const details = html`
       ${data.issues?.map((issue) => html`<p class="issue" role="status">${issue}</p>`)}
-      <p>
-        <strong
-          >${this.requestId ? 'Waiting in' : 'Requests that need review go to'}</strong
-        >
-        ${data.external ? 'the external approval service' : html`<a href="/console/approvals">Approvals</a>`}
-        ${data.workflow_name ? html` via ${data.workflow_name}.` : '.'}
-      </p>
+      ${
+        // Without an id there is no route yet, so nothing goes anywhere.
+        data.workflow_id || data.external || this.requestId
+          ? html`<p>
+              <strong
+                >${this.requestId ? 'Waiting in' : 'Requests that need review go to'}</strong
+              >
+              ${data.external ? 'the external approval service' : html`<a href=${consoleHref('/console/approvals')}>Approvals</a>`}
+              ${data.workflow_name ? html` via ${approvalRouteLabel(data.workflow_name)}.` : '.'}
+            </p>`
+          : nothing
+      }
       ${data.ai_fallback && !this.requestId ? html`<p>AI approval is enabled. When uncertain: ${data.ai_fallback === 'escalate' ? 'send for human review' : data.ai_fallback}.</p>` : nothing}
       ${
         data.external
@@ -159,13 +175,13 @@ export class ApprovalReadiness extends LitElement {
                   ${data.deciders?.join(', ') || 'No active member with approval permission'}.
                 </p>
                 <p>
-                  Workflow recipients: ${data.recipients?.join(', ') || 'None'}.
+                  Route recipients: ${data.recipients?.join(', ') || 'None'}.
                   Notification destinations:
                   ${data.destinations?.join(', ') || 'None'}.
                 </p>`
       }
       ${this.requestId ? html`<p>Deadline: ${this.expiresAt ? formatLocalDateTime(this.expiresAt) : 'Not provided by the server'}. The request's stored expiry controls this wait.</p>` : data.timeout_seconds ? html`<p>Default approval window: ${data.timeout_seconds} seconds. A specific rule or client deadline can change the wait; each request shows its actual expiry.</p>` : nothing}
-      ${data.issues?.length ? html`<p><a href=${`/console/tools?tab=mcp&edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`}>Configure approval workflow</a> · <a href="/console/settings/notification-preferences">My notifications</a> · <a href="/console/settings/users">Manage members</a></p>` : nothing}
+      ${data.issues?.length ? html`<p><a href=${consoleHref(`/console/inbox/approval-routes?edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`)}>Configure approval route</a> · <a href=${consoleHref('/console/settings/notification-preferences')}>My notifications</a> · <a href=${consoleHref('/console/settings/users')}>Manage members</a></p>` : nothing}
       <p>
         Configured destinations do not confirm delivery or that someone is
         online.

@@ -1,5 +1,9 @@
 import { expect } from '@open-wc/testing';
-import { approvalRuleHref, classifierTiming } from './approval-question';
+import {
+  approvalRuleAction,
+  approvalRuleHref,
+  classifierTiming,
+} from './approval-question';
 import type { ApprovalRequest } from '../types';
 
 describe('approval rule drafts', () => {
@@ -10,6 +14,9 @@ describe('approval rule drafts', () => {
     } as unknown as ApprovalRequest;
     expect(approvalRuleHref(request)).to.equal(
       '/console/rule-editor?from_approval=sample%2Fcall'
+    );
+    expect(approvalRuleHref(request, 'none')).to.equal(
+      '/console/rule-editor?from_approval=sample%2Fcall&select_arguments=none'
     );
   });
 
@@ -36,12 +43,27 @@ describe('approval rule drafts', () => {
     ).to.equal(null);
   });
 
+  it('explains why owner consent cannot seed a tool rule', () => {
+    const consent = {
+      tool_name: 'owner_consent',
+      tool_args: {},
+    } as ApprovalRequest;
+    expect(approvalRuleHref(consent)).to.equal(null);
+    expect(approvalRuleAction(consent)?.reason).to.include('Owner consent');
+  });
+
+  it('offers neither a draft nor a rule prompt for a question', () => {
+    const question = { is_question: true, tool_args: {} } as ApprovalRequest;
+    expect(approvalRuleHref(question)).to.equal(null);
+    expect(approvalRuleAction(question)).to.equal(null);
+  });
+
   it('excludes rewritten and reference-only arguments, including older records', () => {
     for (const payload of [
       { tool_args: { limit: 5 }, rule_context: { tool_args_redacted: true } },
       { tool_args: { nested: [{ text: 'recipient [REDACTED:email]' }] } },
       { tool_args: {}, rule_context: { source: 'rule_evaluation_error' } },
-      { is_question: true, tool_args: {} },
+      { tool_args: { value: '***REDACTED***' } },
       { tool_args: null },
       { tool_args: { _preloop_sealed_args: 'fixture' } },
       { tool_args: { _preloop_policy_held_args: true } },
@@ -49,18 +71,18 @@ describe('approval rule drafts', () => {
       { tool_args: {}, rule_context: { has_held_content: true } },
       ...[
         'subject_scoped_rule',
+        'registry',
+        'future_source',
         'agent_permission_hook',
         'model_io_rule',
         'sensitive_data_rule',
       ].map((source) => ({ tool_args: {}, rule_context: { source } })),
       { tool_args: { _preloop_reference: true } },
     ]) {
-      expect(
-        approvalRuleHref({
-          id: 'call',
-          ...payload,
-        } as unknown as ApprovalRequest)
-      ).to.equal(null);
+      const request = { id: 'call', ...payload } as unknown as ApprovalRequest;
+      expect(approvalRuleHref(request)).to.equal(null);
+      expect(approvalRuleAction(request)?.reason).to.be.a('string').and.not
+        .empty;
     }
   });
 });

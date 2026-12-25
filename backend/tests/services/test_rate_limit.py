@@ -1,6 +1,8 @@
 """Unit tests for the shared request rate limiter (EE #66)."""
 
+import secrets
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Iterator
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -178,6 +180,37 @@ def pg_factory(db_engine: Any) -> Iterator[Any]:
     with factory() as db:
         db.execute(delete(RateLimitBucket).where(RateLimitBucket.key.like("pgtest:%")))
         db.commit()
+
+
+def test_single_registration_proof_across_concurrent_sessions(
+    pg_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from altcha import Challenge, Payload, solve_challenge
+    from fastapi import HTTPException
+
+    from preloop.api.auth import registration_altcha as guard
+    from preloop.config import settings
+
+    monkeypatch.setattr(guard, "NONCE_PREFIX", "pgtest:altcha:")
+    monkeypatch.setattr(settings.security, "secret_key", secrets.token_hex(32))
+    challenge = Challenge.from_dict(guard.issue())
+    solution = solve_challenge(challenge)
+    assert solution is not None
+    proof = Payload(challenge, solution).to_base64()
+    gate = threading.Barrier(4, timeout=15)
+
+    def spend() -> int:
+        with pg_factory() as db:
+            gate.wait()
+            try:
+                guard.require_proof(db, proof)
+            except HTTPException as exc:
+                return exc.status_code
+            return 200
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(spend) for _ in range(4)]
+        assert sorted(f.result(timeout=30) for f in futures) == [200, 403, 403, 403]
 
 
 def test_postgres_store_shares_budget_across_replicas(pg_factory: Any) -> None:

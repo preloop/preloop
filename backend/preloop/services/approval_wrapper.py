@@ -147,7 +147,9 @@ def with_approval(tool_func: Callable) -> Callable:
                         logger.warning(
                             f"Tool {tool_name} requires approval but no workflow configured - failing closed"
                         )
-                        return "Tool requires approval but no approval workflow is configured"
+                        return (
+                            "Tool requires approval but no approval route is configured"
+                        )
 
                     # Get approval workflow using CRUD
                     workflow = await get_approval_workflow_async(
@@ -158,9 +160,7 @@ def with_approval(tool_func: Callable) -> Callable:
                         logger.error(
                             f"Approval workflow {workflow_id} not found for tool {tool_name}"
                         )
-                        return (
-                            f"Error: Approval workflow not found for tool '{tool_name}'"
-                        )
+                        return f"Error: Approval route not found for tool '{tool_name}'"
 
                     # Tool requires approval - handle it with streaming
                     logger.info(
@@ -199,7 +199,12 @@ def with_approval(tool_func: Callable) -> Callable:
                             # getattr: a patched evaluator may return a plain
                             # tuple, and a missing snapshot must read as
                             # "not recorded" rather than raise here.
-                            rule_context=getattr(policy_decision, "rule_context", None),
+                            rule_context={
+                                **(
+                                    getattr(policy_decision, "rule_context", None) or {}
+                                ),
+                                "tool_source": "builtin",
+                            },
                         )
                     except Exception as e:
                         logger.error(

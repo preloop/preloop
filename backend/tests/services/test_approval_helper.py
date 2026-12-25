@@ -199,7 +199,7 @@ class TestRequireApprovalWorkflowErrors:
             )
 
         assert approved is False
-        assert "Approval workflow not found" in error
+        assert "Approval route not found" in error
 
 
 class TestRequireApprovalSuccess:
@@ -207,7 +207,16 @@ class TestRequireApprovalSuccess:
 
     @pytest.mark.parametrize(
         "hold",
-        ["none", "sensitive", "gateway", "read_only", "async", "hidden", "registry"],
+        [
+            "none",
+            "sensitive",
+            "gateway",
+            "read_only",
+            "disabled_poll",
+            "async",
+            "hidden",
+            "registry",
+        ],
     )
     async def test_approval_granted_returns_true(
         self,
@@ -226,9 +235,9 @@ class TestRequireApprovalSuccess:
         from types import SimpleNamespace
         import json
 
-        inline = hold not in {"none", "async"}
+        inline = hold in {"disabled_poll", "sensitive", "hidden", "registry"}
         caller = UserContext("member", "account_123", "Member")
-        if hold in {"gateway", "read_only"}:
+        if hold in {"gateway", "read_only", "disabled_poll"}:
             caller.tool_surface = ToolSurface(
                 True,
                 hold == "read_only",
@@ -250,6 +259,7 @@ class TestRequireApprovalSuccess:
             "account_123", "test_tool", "fixture", "read", {"server_id": "server"}
         )
         mock_db = create_mock_db_session()
+        mock_db.run_sync.side_effect = lambda operation: operation(MagicMock())
         # Set up mock responses
         mock_config_result = AsyncMock()
         mock_config_result.scalars = MagicMock(
@@ -264,7 +274,9 @@ class TestRequireApprovalSuccess:
             return_value=approval_workflow
         )
 
-        approval_request.status = "pending" if hold == "async" else "approved"
+        approval_request.status = (
+            "pending" if hold in {"async", "gateway", "read_only"} else "approved"
+        )
         approval_request.approver_comment = "Looks good"
 
         mock_approval_result = AsyncMock()
@@ -290,6 +302,14 @@ class TestRequireApprovalSuccess:
         )
 
         with (
+            patch(
+                "preloop.services.tool_set_access.builtin_enabled_for_replay",
+                return_value=hold != "disabled_poll",
+            ) as poll_enabled,
+            patch(
+                "preloop.models.crud.crud_account_halt.active_scopes",
+                return_value=set(),
+            ),
             patch(
                 "preloop.services.dynamic_fastmcp._grant_dispatch_var",
                 return_value=None,
@@ -332,6 +352,13 @@ class TestRequireApprovalSuccess:
                 ),
             )
 
+        if hold == "disabled_poll":
+            poll_enabled.assert_called_once()
+            assert poll_enabled.call_args.args[1:] == (
+                "account_123",
+                "get_approval_status",
+                caller,
+            )
         park.assert_not_awaited()
         if hold == "registry":
             mock_approval_service.create_and_notify.assert_not_awaited()
@@ -340,7 +367,14 @@ class TestRequireApprovalSuccess:
         context = mock_approval_service.create_and_notify.call_args.kwargs[
             "rule_context"
         ]
+        assert context["tool_source"] == "mcp"
         assert context.get("original_call_only", False) is inline
+        if hold in {"gateway", "read_only"}:
+            assert not approved
+            assert context["tool_set_caller"] == caller.set_approval_caller()
+            assert context["mcp_execution"] == "poll"
+            assert "get_approval_status" in json.loads(error)["message"]
+            return
         if hold == "async":
             assert not approved
             payload = json.loads(error)

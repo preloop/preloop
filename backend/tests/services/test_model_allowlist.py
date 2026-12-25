@@ -98,9 +98,8 @@ def test_format_model_not_allowed_detail_lists_at_most_five_entries():
     )
     assert detail == (
         "Model 'vendor/alpha-chat' is not in this agent's allowed models "
-        "(Beta Flash, Alpha Chat). Edit the agent's governance in the Preloop "
-        "console or pick an allowed model, then run `preloop agents refresh` "
-        "to update the local model pins."
+        "(Beta Flash, Alpha Chat). Pick an allowed model or edit the applicable governance "
+        "policy in the Preloop console."
     )
     assert is_model_not_allowed_detail(detail)
     assert not is_model_not_allowed_detail("Model gateway budget exceeded")
@@ -110,7 +109,7 @@ def test_format_model_not_allowed_detail_lists_at_most_five_entries():
     assert "m5" not in long_detail
 
 
-def test_format_model_not_allowed_detail_names_newer_claude_family_release():
+def test_exact_scope_denial_does_not_suggest_refresh() -> None:
     detail = format_model_not_allowed_detail(
         "anthropic/claude-fable-5-2",
         [
@@ -120,8 +119,8 @@ def test_format_model_not_allowed_detail_names_newer_claude_family_release():
         ],
     )
     assert is_model_not_allowed_detail(detail)
-    assert "newer release of 'anthropic/claude-fable-5-1'" in detail
-    assert "preloop agents refresh <agent>" in detail
+    assert "governance" in detail
+    assert "refresh" not in detail
 
 
 def test_format_model_not_allowed_detail_generic_when_family_not_allowed():
@@ -129,7 +128,7 @@ def test_format_model_not_allowed_detail_generic_when_family_not_allowed():
         "anthropic/claude-fable-5-2", ["anthropic/claude-opus-5-5"]
     )
     assert "newer release" not in detail
-    assert "preloop agents refresh" in detail
+    assert "refresh" not in detail
 
 
 def test_older_claude_family_sibling_rules():

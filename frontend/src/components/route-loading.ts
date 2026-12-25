@@ -1,6 +1,11 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer, LoadingSlot } from '../router';
+import {
+  isNewConsole,
+  preparedConsoleFrame,
+  isNewHomePage,
+} from '../utils/console-preferences';
 
 /**
  * How long a route's chunk may take before the wait is worth mentioning.
@@ -65,16 +70,14 @@ export class RouteLoading extends LitElement {
  * What a route that never arrived looks like.
  *
  * The usual cause is a deploy that replaced the hashed chunk this tab was
- * still pointing at. The one recovery offered is a reload, because a reload is
- * the only thing that works: once an ES module URL fails, the browser records
- * the failure in the module map and a second import() of the same specifier is
- * rejected from memory without touching the network. A "try again" button next
- * to it would replay the same error every time it was pressed, so this panel
- * does not offer one. A blank outlet would explain none of it.
+ * still pointing at. Retrying this page requires a reload. The browser caches
+ * a failed import in the module map, so another import of the same URL would
+ * fail again without touching the network.
  */
 @customElement('route-load-error')
 export class RouteLoadError extends LitElement {
   @property({ type: Boolean, reflect: true }) standalone = false;
+  @property({ attribute: false }) offerSettings = false;
 
   /**
    * How the page is fetched again. A seam for tests, which cannot let a real
@@ -117,7 +120,20 @@ export class RouteLoadError extends LitElement {
 
     .actions {
       display: flex;
+      align-items: center;
+      flex-wrap: wrap;
       gap: 0.5rem;
+    }
+
+    .actions:has(a) > * {
+      min-height: 44px;
+    }
+
+    a {
+      display: inline-flex;
+      align-items: center;
+      color: var(--console-link-color);
+      font-size: 0.8125rem;
     }
 
     button {
@@ -162,10 +178,23 @@ export class RouteLoadError extends LitElement {
           dropped, or a new version of the console was deployed while this tab
           was open. Reloading picks up the current version.
         </p>
+        ${
+          this.offerSettings
+            ? html`<p>
+                You can also return to Classic from your person menu in
+                Settings.
+              </p>`
+            : nothing
+        }
         <div class="actions">
           <button class="primary" @click=${() => this.recover()}>
             Reload the page
           </button>
+          ${
+            this.offerSettings
+              ? html`<a href="/console/settings/appearance">Open Settings</a>`
+              : nothing
+          }
         </div>
       </div>
     `;
@@ -191,11 +220,20 @@ export const routeLoadingRenderer: LoadingRenderer = {
     };
   },
 
-  failed({ parent, atOutlet }: LoadingSlot) {
+  failed({ parent, atOutlet, pathname }: LoadingSlot) {
     const element = document.createElement(
       'route-load-error'
     ) as RouteLoadError;
     element.standalone = atOutlet;
+    // On direct entry the verified shell is still detached when a child
+    // fails. Use its ordinary guarded settings route and single person menu.
+    element.offerSettings =
+      atOutlet &&
+      !!customElements.get('console-shell') &&
+      isNewConsole() &&
+      !!preparedConsoleFrame()?.profile &&
+      !!pathname &&
+      (/^\/console\/?$/.test(pathname) || isNewHomePage(pathname));
     parent.replaceChildren(element);
   },
 };

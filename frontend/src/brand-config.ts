@@ -15,6 +15,8 @@ export interface BrandBranding {
   logo_light: string;
   logo_dark: string;
   favicon: string;
+  /** Public square PNG used on upstream provider consent pages. */
+  mcp_client_logo?: string;
   primary_color: string;
   gradient_product: string;
   gradient_ai: string;
@@ -118,6 +120,11 @@ export interface BrandFinalCta {
 export interface BrandFAQ {
   q: string;
   a: string;
+  /**
+   * Optional topic. Questions that share one are shown together. Topics appear
+   * in the order they are first used; with fewer than two the FAQ is one list.
+   */
+  group?: string;
 }
 
 export interface BrandGetStartedFeature {

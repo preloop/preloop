@@ -87,6 +87,9 @@ class AuthUserCreate(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=72)
     full_name: Optional[str] = None
+    altcha: Optional[str] = Field(
+        None, max_length=4096, description="Single-use ALTCHA proof when required."
+    )
     bootstrap_token: Optional[str] = Field(
         None,
         description=(
@@ -216,7 +219,7 @@ class AuthUserResponse(BaseModel):
         ...,
         description=(
             "The caller's user id. Clients compare it against an approval "
-            "workflow's approver_user_ids to tell whether a pending approval "
+            "route's approver_user_ids to tell whether a pending approval "
             "is waiting for this person."
         ),
     )
@@ -229,8 +232,17 @@ class AuthUserResponse(BaseModel):
     email: EmailStr
     full_name: Optional[str] = None
     email_verified: bool
+    email_verification_required: bool = Field(
+        False,
+        description=(
+            "True in the registration response when this address must be "
+            "verified before the first sign-in. A client that would sign in "
+            "right after registering should ask for the verification instead."
+        ),
+    )
     is_superuser: bool = False
     is_account_owner: bool = False
+    prefix_builtin_tools: bool = False
     permissions: Optional[List[str]] = None
     avatar_url: Optional[str] = None
     avatar_source: Optional[str] = None
@@ -249,7 +261,7 @@ class AuthUserResponse(BaseModel):
         ...,
         description=(
             "Ids of the teams the caller belongs to inside account_id. "
-            "Clients intersect these with an approval workflow's "
+            "Clients intersect these with an approval route's "
             "approver_team_ids to tell whether a pending approval is waiting "
             "for this person. Empty when the user is in no team."
         ),

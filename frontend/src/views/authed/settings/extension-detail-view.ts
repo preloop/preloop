@@ -8,6 +8,13 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '../../../components/view-header';
 import '../../../components/extension-content';
+import '../../../components/extension-definition';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+} from '../../../console-session';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { diffHunks } from '../../../components/extension-content';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import { approveDialog } from '../../../components/extension-approve-dialog';
@@ -239,6 +246,12 @@ export class ExtensionDetailView extends LitElement {
     `,
   ];
 
+  @state() private address = '';
+
+  onAfterEnter(): void {
+    this.address = location.href;
+  }
+
   onBeforeEnter(location: { params?: Params }): void {
     this.setKey(location.params);
   }
@@ -271,6 +284,12 @@ export class ExtensionDetailView extends LitElement {
 
   private async load(): Promise<void> {
     const generation = ++this.generation;
+    if (consoleSessionResolving()) {
+      await consoleSessionReady();
+      if (!this.isConnected || generation !== this.generation) return;
+      this.requestUpdate();
+    }
+    if (isNewConsole() && currentConsoleSession()?.enabled) return;
     const key = this.key;
     this.diff = null;
     this.reading = '';
@@ -506,7 +525,11 @@ export class ExtensionDetailView extends LitElement {
   private renderHeader(): TemplateResult {
     const key = this.key;
     const row = this.data?.row;
-    return html`<view-header headerText=${this.name()} width="wide">
+    return html`<view-header
+      headerText=${this.name()}
+      width="wide"
+      .crumbs=${[{ label: 'Compliance', href: complianceHref() }]}
+    >
       <a slot="top" class="back" href=${complianceHref()}>← Compliance</a>
       ${
         key
@@ -1014,6 +1037,14 @@ export class ExtensionDetailView extends LitElement {
   }
 
   render() {
+    const session = currentConsoleSession();
+    if (isNewConsole() && session?.enabled && this.key) {
+      return html`<extension-definition
+        .identity=${this.key}
+        .session=${session}
+        .address=${this.address}
+      ></extension-definition>`;
+    }
     if (!this.canView)
       return html`${this.renderHeader()}
         <div class="content">

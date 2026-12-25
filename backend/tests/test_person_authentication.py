@@ -199,9 +199,11 @@ async def test_one_provisional_person_one_mail_one_verification(
             )
         assert gate.authorize.call_args.kwargs["claims"]["amr"] == ["email_link"]
         return
+    verification_request = request()
     result = await verify_email(
-        EmailVerificationRequest(token=mail["token"]), db_session
+        EmailVerificationRequest(token=mail["token"]), db_session, verification_request
     )
+    _assert_observation(verification_request, result["access_token"])
     assert result["access_token"]
     assert decode_token(result["access_token"]).claims["amr"] == ["email_link"]
     assert decode_token(result["refresh_token"]).claims["amr"] == ["email_link"]
@@ -561,7 +563,9 @@ async def test_onboarding_claim_consumption_and_canonical_password_are_atomic(
             person.auth_generation,
         ) == before
         gate.authorize.side_effect = None
-    result = await complete_onboarding(body, db_session)
+    request = Request({"type": "http"})
+    result = await complete_onboarding(body, db_session, request)
+    _assert_observation(request, result["access_token"])
     assert result["access_token"] and result["refresh_token"]
     assert decode_token(result["access_token"]).claims["amr"] == ["password"]
     assert decode_token(result["refresh_token"]).claims["amr"] == ["password"]
@@ -575,3 +579,11 @@ async def test_onboarding_claim_consumption_and_canonical_password_are_atomic(
     with pytest.raises(HTTPException) as replay:
         await complete_onboarding(body, db_session)
     assert replay.value.status_code == 400
+
+
+def _assert_observation(request: Request, access_token: str) -> None:
+    token = decode_token(access_token)
+    observation = request.state.auth_observation
+    assert str(observation.user_id) == token.sub
+    assert str(observation.login_session_id) == token.claims["login_session_id"]
+    assert not observation.registration

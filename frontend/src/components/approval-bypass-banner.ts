@@ -1,3 +1,4 @@
+import { tabPoll } from '../services/tab-poll';
 import { parseUTCDate } from '../utils/date';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -137,7 +138,9 @@ export class ApprovalBypassBanner extends LitElement {
     this.refreshVisible();
     document.addEventListener('visibilitychange', this.refreshVisible);
     // Poll so a bypass opened from the phone shows up in an open console tab.
-    this.pollTimer = window.setInterval(this.refreshVisible, 30000);
+    this.pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void this.refresh(true);
+    }, 30000);
     this.tickTimer = window.setInterval(() => {
       if (this.status?.active && document.visibilityState === 'visible')
         this.now = Date.now();
@@ -153,13 +156,15 @@ export class ApprovalBypassBanner extends LitElement {
   }
 
   /** Reload bypass status, failing silently (the banner is advisory chrome). */
-  private async refresh() {
+  private async refresh(poll = false) {
     const generation = ++this.generation;
     try {
-      const status = await getApprovalBypassStatus();
+      const status = await (poll
+        ? tabPoll('bypass', () => getApprovalBypassStatus(true))
+        : getApprovalBypassStatus());
       if (generation === this.generation) this.status = status;
     } catch {
-      if (generation === this.generation) this.status = null;
+      // A failed check says nothing new: an active bypass stays on screen.
     }
   }
 
@@ -167,6 +172,7 @@ export class ApprovalBypassBanner extends LitElement {
     this.revoking = true;
     try {
       await revokeAllApprovalBypasses();
+      this.status = null;
       await this.refresh();
       this.dispatchEvent(
         new CustomEvent('bypasses-revoked', {
@@ -227,7 +233,7 @@ export class ApprovalBypassBanner extends LitElement {
           </div>
         </div>
         <div class="actions">
-          <a class="policies-link" href="/console/tools">Review policies</a>
+          <a class="policies-link" href="/console/tools">Review rules</a>
           <button
             @click=${this.handleRestore}
             ?disabled=${this.revoking}

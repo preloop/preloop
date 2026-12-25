@@ -40,6 +40,8 @@ CONFIG = {
 
 @pytest.fixture
 def storage():
+    from preloop.models import crud
+
     engine = create_engine(os.environ["DATABASE_URL"])
     factory = sessionmaker(engine)
     with factory() as db:
@@ -55,6 +57,18 @@ def storage():
         )
         db.add(user)
         db.flush()
+        edit = crud.crud_permission.get_by_name(db, name="edit_mcp_servers")
+        assert edit is not None and edit.is_active
+        crud.crud_role.create(
+            db,
+            obj_in={
+                "account_id": account.id,
+                "name": "MCP server editor",
+                "role_permissions": [models.RolePermission(permission_id=edit.id)],
+                "user_roles": [models.UserRole(user_id=user.id)],
+            },
+            commit=False,
+        )
         server = crud_mcp_server.create(
             db,
             obj_in=dict(
@@ -130,6 +144,9 @@ def test_batch_states_preserve_handshake_and_owner_checks(
         elif change == "non_oauth":
             server.auth_type = "none"
         assert store.states_for_servers(db, [server]) == {server_id: expected}
+        if change in {"none", "expired"}:
+            assert server.status == "error"
+            assert server.last_error == "Sign-in not completed. Saved client ID."
         db.rollback()
 
 
@@ -184,6 +201,36 @@ def test_cross_worker_authorization_is_encrypted_and_single_use(storage):
         assert CRUDUpstreamMCPOAuth().state(db, stored) == "connected"
     with factory() as db, pytest.raises(OAuthContextError):
         consume(CRUDUpstreamMCPOAuth(), db)
+
+
+def test_pre_document_transaction_finishes_without_registration(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pending legacy browser grant has no proof for dynamic registration."""
+    import json
+
+    from preloop.models.crud import upstream_mcp_oauth
+
+    encrypt = upstream_mcp_oauth.encrypt_value
+
+    def legacy_context(value: str) -> str:
+        """Encode the earlier transaction layout without new optional fields."""
+        context = json.loads(value)
+        if "verifier" in context:
+            context.pop("fallback_metadata")
+            context.pop("connection_mode")
+        return encrypt(json.dumps(context))
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(upstream_mcp_oauth, "encrypt_value", legacy_context)
+        store = begin(storage)
+    factory, (_, user_id, _) = storage
+    with factory() as db:
+        attempt = consume(store, db)
+        assert attempt.initiator_id == user_id and attempt.fallback_metadata is None
+        assert store.complete(db, attempt, {**CONFIG, "access_token": "fixture"})
+        with pytest.raises(OAuthContextError):
+            consume(store, db)
 
 
 def test_concurrent_consumption_has_one_winner(storage):
@@ -256,6 +303,10 @@ def test_configuration_change_invalidates_pending_state(storage, action):
             crud_mcp_server.remove(db, id=server, account_id=str(account))
         else:
             store.disconnect(db, server, account)
+        if action != "remove":
+            saved = crud_mcp_server.get(db, id=server, account_id=str(account))
+            assert saved.last_error is None
+            assert saved.status == "active"
     with factory() as db, pytest.raises(OAuthContextError):
         consume(store, db)
 
@@ -840,7 +891,7 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
                 "name": "Example service",
                 "account_id": account_id,
                 "user_id": user_id,
-                "scopes": ["mcp:read"],
+                "scopes": ["mcp:read", "mcp:write"],
             },
         )
         connections.assign(
@@ -870,17 +921,98 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
         callback = store.consume(
             db, state="service", browser_nonce="browser", redirect_uri=CALLBACK
         )
+        exchanging = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert exchanging["state"] == "connecting"
+        assert exchanging["sign_in_error"] is None
+        store.fail(db, callback, provider_error="invalid_scope")
+        failed = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert failed["state"] == "reconnect_required"
+        assert failed["sign_in_error"] == "invalid_scope"
+        assert (
+            connections.member_metadata(db, server, user_id)["state"] == "disconnected"
+        )
+        retry = store.member_setup(
+            db, server_id, account_id, user_id, service_id=service.id
+        )
+        store.begin(
+            db,
+            retry,
+            user_id=user_id,
+            state="retry",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        store.fail(db, callback, provider_error="access_denied")
+        pending = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert pending["state"] == "connecting"
+        assert pending["sign_in_error"] is None
+        callback = store.consume(
+            db, state="retry", browser_nonce="browser", redirect_uri=CALLBACK
+        )
         assert store.complete(
             db,
             callback,
-            {**CONFIG, "access_token": "service", "expires_at": time.time() + 3600},
+            {
+                **CONFIG,
+                "access_token": "service",
+                "provider_identity": "Operator",
+                "expires_at": time.time() + 3600,
+            },
         )
+        from fastapi import HTTPException
+        from preloop.api.endpoints.upstream_connections import (
+            Confirmation,
+            confirm_service,
+        )
+
+        assert service is not None and server is not None
+        assert service.state == "confirmation_required"
+        assert service.provider_identity == "Operator"
+        with pytest.raises(OAuthContextError):
+            store.prepare(db, server_id, connection_id=service.id)
+        admin = crud.crud_user.get(db, id=user_id)
+        assert admin is not None
+        with pytest.raises(HTTPException):
+            confirm_service(
+                Confirmation(authorization_id=uuid4()), "key", key.id, server, admin, db
+            )
+        confirm_service(
+            Confirmation(authorization_id=service.authorization_id),
+            "key",
+            key.id,
+            server,
+            admin,
+            db,
+        )
+        assert service.state == "connected"
         assert (
             store.prepare(db, server_id, connection_id=service.id).config[
                 "access_token"
             ]
             == "service"
         )
+        # Replacing a sign-in removes its authority, including pending refreshes.
+        previous_id = service.id
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=key.id,
+            mode="service",
+            user_id=None,
+            token="restricted",
+        )
+        db.commit()
+        replacement = connections.owned(db, server, {"api_key_id": key.id})
+        assert replacement and replacement.id != previous_id
+        for connection_id in (previous_id, replacement.id):
+            with pytest.raises(OAuthContextError):
+                store.prepare(db, server_id, connection_id=connection_id)
+            with pytest.raises(OAuthContextError):
+                store.member_setup(
+                    db, server_id, account_id, user_id, service_id=connection_id
+                )
         member = store.member_setup(db, server_id, account_id, user_id)
         store.begin(
             db,
@@ -903,6 +1035,20 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             connections.member_metadata(db, server, user_id)["state"]
             == "reconnect_required"
         )
+        store.cleanup(db)
+        assert (
+            connections.member_metadata(db, server, user_id)["sign_in_error"]
+            == "expired"
+        )
+        user = crud.crud_user.get(db, id=user_id)
+        assert user is not None
+        assert (
+            connections.member_states(db, user, [server.id])[server.id].sign_in_error
+            == "expired"
+        )
+        assigned = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert assigned["state"] == "connected"
+        assert assigned["sign_in_error"] is None
         assert store.prepare(db, server_id).config["access_token"] == "discovery"
 
 
@@ -941,6 +1087,29 @@ async def test_connected_member_uses_current_introspection_on_every_call(
             callback,
             {**CONFIG, "access_token": "member", "expires_at": time.time() + 3600},
         )
+        from preloop.models import crud
+        from preloop.models.crud import upstream_connections as connections
+
+        machine, _ = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "name": "Example service",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:read", "mcp:write"],
+            },
+        )
+        machine_id = machine.id
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=machine_id,
+            mode="service",
+            user_id=None,
+            token="restricted",
+        )
+        db.commit()
     monkeypatch.setattr(
         gateway,
         "_resolve_proxied_tool_server",
@@ -951,7 +1120,10 @@ async def test_connected_member_uses_current_introspection_on_every_call(
     check = AsyncMock(return_value=GrantResult({"active": False}, "grant_inactive"))
     monkeypatch.setattr(gateway.grant_introspector, "evaluate", check)
     caller = UserContext(str(user_id), str(account_id), "Member")
-    for revision in ("first", "second"):
+    worker = UserContext(
+        str(user_id), str(account_id), "Worker", api_key_id=str(machine_id)
+    )
+    for revision, header in (("first", "Authorization"), ("second", "X-API-Key")):
         with factory() as db:
             server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
             current = store.config_for_edit(db, server)
@@ -963,17 +1135,23 @@ async def test_connected_member_uses_current_introspection_on_every_call(
             crud_mcp_server.update(
                 db,
                 db_obj=server,
-                obj_in={"auth_config": {**current, "introspection": verifier}},
+                obj_in={
+                    "auth_config": {**current, "introspection": verifier},
+                    "agent_key_header": header,
+                },
             )
-        snapshot, result = await gateway._prepare_grant_dispatch(
-            str(account_id), "read", caller=caller
-        )
-        assert snapshot.identity["connection_id"] == str(member.connection_id)
-        assert result.deny_reason == "grant_inactive"
-        bearer, applied = check.await_args.args
-        assert bearer == "member"
-        assert str(applied.endpoint) == verifier["endpoint"]
-        assert applied.client_secret.get_secret_value() == verifier["client_secret"]
+        for principal, expected in [(caller, "member"), (worker, "restricted")]:
+            snapshot, result = await gateway._prepare_grant_dispatch(
+                str(account_id), "read", caller=principal
+            )
+            assert snapshot and result
+            if principal is caller:
+                assert snapshot.identity["connection_id"] == str(member.connection_id)
+            assert result.deny_reason == "grant_inactive"
+            bearer, applied = check.await_args.args
+            assert bearer == expected
+            assert str(applied.endpoint) == verifier["endpoint"]
+            assert applied.client_secret.get_secret_value() == verifier["client_secret"]
 
 
 @pytest.mark.parametrize("registration", [{}, CONFIG], ids=["token", "registration"])
@@ -1026,3 +1204,326 @@ def test_raw_shared_switch_preserves_oauth_grants(
         assert store.prepare(db, server_id).config["access_token"] == "discovery"
         current = store.prepare(db, server_id, connection_id=member.connection_id)
         assert current.config["access_token"] == "personal"
+
+
+def test_member_cannot_change_shared_transport(storage: tuple) -> None:
+    """Only account discovery can bind a corrected transport to the server."""
+    factory, (account_id, user_id, server_id) = storage
+    store = CRUDUpstreamMCPOAuth()
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db,
+            db_obj=server,
+            obj_in={"connection_mode": "per_member", "url": RESOURCE + "/"},
+        )
+        snapshot = store.member_setup(db, server_id, account_id, user_id)
+        with pytest.raises(OAuthContextError, match="administrator"):
+            store.begin(
+                db,
+                snapshot,
+                user_id=user_id,
+                state="state",
+                browser_nonce="nonce",
+                verifier="verifier",
+                config=CONFIG,
+                server_url=RESOURCE,
+            )
+
+
+@pytest.mark.parametrize(
+    "change", ["assignment", "role", "visibility", "scope", "unbound"]
+)
+def test_dedicated_sign_in_rechecks_binding_after_exchange(
+    storage: tuple, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dedicated callback requires the same visible grant and current authority."""
+    from preloop.models import crud
+    from preloop.models.crud import upstream_connections as connections
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        account = crud.crud_account.get(db, id=account_id)
+        crud.crud_account.update(
+            db, db_obj=account, obj_in={"primary_user_id": user_id}
+        )
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        key = crud.crud_api_key.create(
+            db,
+            obj_in={
+                "name": "Example service",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:read", "mcp:write"],
+            },
+        )
+
+        def assign(mode: str) -> None:
+            connections.assign(
+                db,
+                server,
+                agent_id=None,
+                key_id=key.id,
+                mode=mode,
+                user_id=None,
+                token=None,
+            )
+            db.commit()
+
+        assign("service")
+        row = connections.owned(db, server, {"api_key_id": key.id})
+        assert row is not None
+        snapshot = store.member_setup(
+            db, server_id, account_id, user_id, service_id=row.id
+        )
+        assert snapshot.assignment_id
+        with monkeypatch.context() as legacy:
+            if change == "unbound":
+                import json
+                from preloop.models.crud import upstream_mcp_oauth
+
+                encrypt = upstream_mcp_oauth.encrypt_value
+
+                def unbound(value: str) -> str:
+                    """Emulate an older dedicated start lacking assignment proof."""
+                    context = json.loads(value)
+                    context.pop("assignment_id", None)
+                    return encrypt(json.dumps(context))
+
+                legacy.setattr(upstream_mcp_oauth, "encrypt_value", unbound)
+            store.begin(
+                db,
+                snapshot,
+                user_id=user_id,
+                state="pending",
+                browser_nonce="browser",
+                verifier="verifier",
+                config=CONFIG,
+            )
+        if change == "unbound":
+            with pytest.raises(OAuthContextError, match="assignment missing"):
+                store.consume(
+                    db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+                )
+            return
+        callback = store.consume(
+            db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+        )
+        assert callback.api_key_id == key.id
+        assert callback.assignment_id == snapshot.assignment_id
+        if change == "assignment":
+            previous_id = row.id
+            assign("unassigned")
+            assert connections.owned(db, server, {"api_key_id": key.id}) is None
+            assign("service")
+            row = connections.owned(db, server, {"api_key_id": key.id})
+            assert row is not None and row.id != previous_id
+            binding = connections.service_assignment_id(db, server, row)
+            assert binding and str(binding) != snapshot.assignment_id
+            with pytest.raises(OAuthContextError):
+                store.member_setup(
+                    db,
+                    server_id,
+                    account_id,
+                    user_id,
+                    service_id=row.id,
+                    assignment_id=snapshot.assignment_id,
+                )
+        elif change == "scope":
+            crud.crud_api_key.update(db, db_obj=key, obj_in={"scopes": ["mcp:read"]})
+            assert connections.service_assignment_id(db, server, row) is None
+        elif change == "visibility":
+            monkeypatch.setattr(
+                "preloop.plugins.account_hooks.filter_viewable", lambda *_: []
+            )
+        else:
+            crud.crud_account.update(
+                db, db_obj=account, obj_in={"primary_user_id": None}
+            )
+        with pytest.raises(OAuthContextError):
+            store.complete(db, callback, {**CONFIG, "access_token": "fixture"})
+        assert row.state == ("disconnected" if change == "assignment" else "connecting")
+
+
+def test_creator_loses_server_edit_during_sign_in(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old sign-in cannot reattach credentials after the owner loses access."""
+    from preloop.utils import permissions
+
+    factory, (account_id, user_id, server_id) = storage
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(db, db_obj=server, obj_in={"owner_user_id": user_id})
+    grants: set[str] = set()
+    monkeypatch.setattr(
+        permissions, "user_holds_permission", lambda db, user, action: action in grants
+    )
+    with pytest.raises(OAuthContextError):
+        begin(storage)
+    grants.add("manage_own_mcp_servers")
+    store = begin(storage)
+    grants.clear()
+    with factory() as db:
+        with pytest.raises(OAuthContextError):
+            consume(store, db)
+        db.rollback()
+        grants.add("manage_own_mcp_servers")
+        callback = consume(store, db)
+        grants.clear()
+        with pytest.raises(OAuthContextError):
+            store.complete(db, callback, {**CONFIG, "access_token": "fixture"})
+        db.rollback()
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        assert not store.config_for_edit(db, server).get("access_token")
+
+
+def test_policy_header_preserves_grants_and_pending_sign_in(storage: tuple) -> None:
+    """Policy round trip keeps the transport without exporting any caller grant."""
+    from preloop.models import crud
+    from preloop.models.crud import upstream_connections as connections
+    from preloop.services.policy.loader import PolicyApplier, export_current_policy
+    from preloop.services.policy.schema import MCPServerDefinition
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        account = crud.crud_account.get(db, id=account_id)
+        crud.crud_account.update(
+            db, db_obj=account, obj_in={"primary_user_id": user_id}
+        )
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        key, _ = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "name": "Example",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:write"],
+            },
+        )
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=key.id,
+            mode="service",
+            user_id=None,
+            token="restricted-service",
+        )
+        db.commit()
+        snapshot = store.member_setup(db, server_id, account_id, user_id)
+        store.begin(
+            db,
+            snapshot,
+            user_id=user_id,
+            state="pending",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        revision = server.grant_revision
+        applier = PolicyApplier(db, account_id, actor_id=user_id)
+        definition = MCPServerDefinition(
+            name=server.name,
+            url=server.url,
+            auth_type="oauth",
+            transport=server.transport,
+            agent_key_header="X-Example",
+        )
+        with pytest.raises(ValueError, match="administrator"):
+            PolicyApplier(db, account_id)._apply_mcp_servers(
+                [definition], dry_run=False
+            )
+        applier._apply_mcp_servers([definition], dry_run=False)
+        db.commit()
+        assert server.grant_revision != revision
+        assert server.agent_key_header == "X-Example"
+        omitted = MCPServerDefinition.model_validate(
+            definition.model_dump(exclude={"agent_key_header"}, exclude_unset=True)
+        )
+        applier._apply_mcp_servers([omitted], dry_run=False)
+        db.commit()
+        assert server.agent_key_header == "X-Example"
+        policy = export_current_policy(
+            db, account_id=str(account_id), include_credentials=True
+        )
+        assert policy.mcp_servers[0].agent_key_header == "X-Example"
+        assert "restricted-service" not in policy.model_dump_json()
+        applier._apply_mcp_servers(policy.mcp_servers, dry_run=False)
+        db.commit()
+        row = connections.owned(db, server, {"api_key_id": key.id})
+        assert row and row.is_service_key
+        assert connections.credentials(row) == {"api_key": "restricted-service"}
+        assert store.consume(
+            db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_lose_the_rotated_token(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old refresh token is spent once the provider answers, so store the new."""
+    from preloop.services import upstream_mcp_oauth as oauth
+
+    factory, (_, _, server_id) = storage
+    grant(storage, access_token="old", refresh_token="spent", expires_at=1)
+    answering, answer = asyncio.Event(), asyncio.Event()
+
+    async def rotate(config: dict, _: object) -> dict:
+        answering.set()
+        await answer.wait()
+        return {
+            **config,
+            "access_token": "new",
+            "refresh_token": "next",
+            "expires_at": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(oauth, "request_tokens", rotate)
+    service = oauth.UpstreamMCPOAuthService(session_factory=factory)
+    caller = asyncio.create_task(service.credentials(server_id))
+    await answering.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    answer.set()
+    await asyncio.gather(*oauth._refreshes)
+    current = await service.credentials(server_id)
+    assert current.config["access_token"] == "new"
+    assert current.config["refresh_token"] == "next"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_stops_waiting_for_another_refresh() -> None:
+    """Only a claimed refresh outlives its caller, not the wait for one."""
+    from preloop.services import upstream_mcp_oauth as oauth
+
+    service = oauth.UpstreamMCPOAuthService()
+    waiting = asyncio.Event()
+    asked = 0
+
+    async def leased_elsewhere(operation: str, *_: object, **__: object) -> None:
+        nonlocal asked
+        assert operation == "prepare"
+        asked += 1
+        waiting.set()
+
+    service._db = leased_elsewhere  # type: ignore[method-assign]
+    caller = asyncio.create_task(service.credentials(uuid4()))
+    await waiting.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    before = asked
+    await asyncio.sleep(0.2)
+    assert asked - before <= 1
+    assert not oauth._refreshes

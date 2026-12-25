@@ -117,15 +117,47 @@ try:
     command = event["tool_input"]["command"]
 except (KeyError, TypeError, ValueError):
     sys.exit(0)
+notes = []
 if not command_reads_change(command, **target):
+    notes.append(
+        "Preloop could not verify this command as an inspection of the bound change. "
+        "Before continuing, run this standalone command and read its output: "
+        "git diff " + target["base"] + "..." + target["head"] +
+        "\nUse the literal commit IDs without a pipe, variable assignment or HEAD."
+    )
+# Count suffixes only. Paths can contain untrusted instructions. A deletion
+# or rename also appears in the diff, so never assume a file exists at HEAD.
+pdfs = sum(path.lower().endswith(".pdf") for path in target["files"])
+bins = sum(path.lower().endswith(".bin") for path in target["files"])
+if pdfs or bins:
+    notes.append(
+        f"Changed PDF paths: {pdfs}. Changed .bin binary paths: {bins}. "
+        "Plan required checks early alongside the source review. Respect the "
+        "flow's scope, permissions and exceptions. Check change types first."
+    )
+    if pdfs:
+        notes.append(
+            "For required PDF layout checks, text extraction alone is insufficient. "
+            "If permitted, use pdfinfo for page counts, render pages in bounded "
+            "batches with pdftoppm in a temporary directory, then inspect the "
+            "rendered pages with view_image if available. Track pages covered."
+        )
+    if bins:
+        notes.append(
+            "For binaries, distinguish digest or header checks from signature "
+            "verification and functional correctness. Use only permitted static "
+            "checks and trusted verification material. Never execute the binaries. "
+            "When all required checks are complete, report findings normally "
+            "and list unverified out-of-scope release checks as limitations."
+        )
+    notes.append(
+        "If required checks remain incomplete, report the gap, the reason and "
+        "provisional findings using the flow's failure format. Do not claim a pass."
+    )
+if notes:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PostToolUse",
-        "additionalContext": (
-            "Preloop could not verify this command as an inspection of the bound change. "
-            "Before continuing, run this standalone command and read its output: "
-            "git diff " + target["base"] + "..." + target["head"] +
-            "\nUse the literal commit IDs without a pipe, variable assignment or HEAD."
-        )
+        "additionalContext": "\n".join(notes)
     }}))
 """
 
@@ -330,8 +362,11 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$PATH"
 # Through env: a binary that setpriv itself executes stays dumpable even when
 # it is unreadable; one executed after the drop is not (checked in
 # test_codex_agent_user_container.py).
+# Hosted pods lack CAP_SETPCAP, so changing the bounding set fails.
+# Changing uid clears permitted/effective caps. Clear the inheritable and
+# ambient sets too and prevent exec from acquiring any new privileges.
 exec setpriv --reuid=<USER> --regid=<USER> --init-groups --no-new-privs \
-    --inh-caps=-all --bounding-set=-all -- /usr/bin/env -- "$@"
+    --inh-caps=-all --ambient-caps=-all -- /usr/bin/env -- "$@"
 """.replace("<DROPPED>", "|".join(LAUNCHER_DROPPED_ENV))
 
 #: ``preloop.agents.cli_session.SESSION_PACK_ROOT``; repeated here so this
@@ -466,7 +501,9 @@ if [ -z "$_pl_agent_error" ]; then
         PRELOOP_AS_AGENT={AGENT_LAUNCHER_PATH}
     else
         rm -f {AGENT_LAUNCHER_PATH}
-        _pl_agent_error="dropping to {AGENT_USER} failed"
+        # Workspace ownership has changed. Never start Codex as root here.
+        echo "PRELOOP_SETUP_FAILED agent_user_switch_failed"
+        exit 78
     fi
 fi
 if [ -n "$PRELOOP_AS_AGENT" ]; then
@@ -506,9 +543,10 @@ def codex_reclaim_workspace_block() -> str:
 # Take the workspace back from the agent user
 # ============================================================
 if [ -n "${{PRELOOP_AS_AGENT:-}}" ]; then
-    pkill -KILL -u {AGENT_USER} 2>/dev/null || true
+    # The hosted root process lacks CAP_KILL. Signal as the process owner.
+    "$PRELOOP_AS_AGENT" /usr/bin/pkill -KILL -u {AGENT_USER} 2>/dev/null || true
     sleep 1
-    pkill -KILL -u {AGENT_USER} 2>/dev/null || true
+    "$PRELOOP_AS_AGENT" /usr/bin/pkill -KILL -u {AGENT_USER} 2>/dev/null || true
     if [ -d /workspace ]; then chown -R root:root /workspace; fi
     find "$CODEX_HOME" -mindepth 1 -maxdepth 1 -type l -exec rm -f {{}} +
     chown -R root:root "$CODEX_HOME"

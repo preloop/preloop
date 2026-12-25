@@ -1,7 +1,7 @@
 """Guard GitHub Actions backend test sharding against config drift.
 
 The suite is partitioned into complete files before collection, then coverage
-is combined before the 60% floor. The shard count and matrix group list
+is combined before the 88% floor. The shard count and matrix group list
 must stay in lockstep, and the floor must not run on a single shard.
 """
 
@@ -69,7 +69,7 @@ def test_backend_shards_partition_before_collection() -> None:
     assert drop.get("if") == "always() && steps.setup-python.outcome == 'success'"
     assert any(step.get("id") == "setup-python" for step in backend["steps"])
     assert "scripts/ci_postgres.py drop" in drop["run"]
-    assert backend["services"]["postgres"]["ports"] == ["5432"]
+    assert backend["services"]["postgres"]["ports"] == ["20000-29999:5432"]
     # A hang bound sized for the slower self-hosted pool, not a speed target.
     assert backend["timeout-minutes"] == 10
     coverage_upload = next(
@@ -81,7 +81,7 @@ def test_backend_shards_partition_before_collection() -> None:
 
 
 def test_backend_coverage_job_combines_shards_before_floor() -> None:
-    """The 60% floor applies only to the combined coverage data."""
+    """The 88% floor applies only to the combined coverage data."""
     jobs = load_ci_jobs()
     coverage = jobs["ci"]
     assert "test-backend-coverage" not in jobs
@@ -94,7 +94,7 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
 
     script = step_script(coverage, "Combine coverage and enforce floor")
     assert "coverage combine" in script
-    assert "--fail-under=60" in script
+    assert "--fail-under=88" in script
     assert 'for group in $(seq 1 "$SHARDS")' in script
     assert 'if [ "$BACKEND_FULL" = "true" ]' in script
     # Backend Fast files leave the shard plan; their coverage joins in.
@@ -387,6 +387,105 @@ def test_refresh_durations_rejects_a_missing_shard(
     )
     with pytest.raises(ValueError, match="exactly one report from each of 3"):
         module.main()
+
+
+def _run_refresh(
+    module: ModuleType,
+    directory: Path,
+    shards: int,
+    monkeypatch: pytest.MonkeyPatch,
+    *extra: str,
+) -> None:
+    """Run the script's ``main`` as the aggregate job does."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ci_refresh_durations.py", str(directory), "--shards", str(shards), *extra],
+    )
+    module.main()
+
+
+def test_refresh_durations_ignores_a_stale_report_from_an_earlier_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A full re-run that plans fewer shards must not fail on a leftover.
+
+    Artifacts persist across attempts of one run, so attempt 3 planning 142
+    shards still downloads ``backend-test-results-143`` from attempt 2. That
+    report is neither summarised nor counted into durations.
+    """
+    module = _load_refresh_durations()
+    for shard in range(1, 143):
+        _write_shard_report(tmp_path, shard, 10.0)
+    (tmp_path / "test-results.143.xml").write_text(
+        '<testsuites><testsuite name="pytest" time="999">'
+        '<testcase classname="backend.tests.test_github_ci_backend_shards" '
+        'name="test_ci_does_not_publish_container_images" time="99"/>'
+        "</testsuite></testsuites>"
+    )
+    out = tmp_path / "durations.json"
+    _run_refresh(module, tmp_path, 142, monkeypatch, "--summary", "--out", str(out))
+    printed = capsys.readouterr().out
+    assert printed.count("- shard ") == 142
+    assert "shard 143" not in printed
+    assert "max 10.0s" in printed
+    assert json.loads(out.read_text()) == {
+        "backend/tests/test_github_ci_backend_shards.py"
+        "::test_pytest_plugins_are_dev_dependencies": 0.5
+    }
+
+
+def test_refresh_durations_still_rejects_a_gap_below_a_stale_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leftover above the plan cannot stand in for a missing planned shard."""
+    module = _load_refresh_durations()
+    for shard in (1, 2, 4):
+        _write_shard_report(tmp_path, shard, 10.0)
+    with pytest.raises(ValueError, match="exactly one report from each of 3"):
+        _run_refresh(module, tmp_path, 3, monkeypatch, "--summary")
+
+
+def test_refresh_durations_accepts_more_shards_than_an_earlier_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A later attempt planning more shards uploads every one of its own.
+
+    Reports ``1..N`` of the earlier, smaller plan are overwritten by the new
+    attempt (``overwrite: true``), and the new ones above it are required.
+    """
+    module = _load_refresh_durations()
+    for shard in range(1, 6):
+        _write_shard_report(tmp_path, shard, 10.0)
+    _run_refresh(module, tmp_path, 5, monkeypatch, "--summary")
+    assert capsys.readouterr().out.count("- shard ") == 5
+    with pytest.raises(ValueError, match="exactly one report from each of 7"):
+        _run_refresh(module, tmp_path, 7, monkeypatch, "--summary")
+
+
+def test_refresh_durations_after_rerunning_only_failed_shards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Re-running failed jobs keeps the plan; passed shards keep their reports.
+
+    Only the re-run shards upload again, so the set is still exactly
+    ``1..N`` and passes; a shard that never uploaded in any attempt fails.
+    """
+    module = _load_refresh_durations()
+    for shard in (1, 2, 4):
+        _write_shard_report(tmp_path, shard, 10.0)
+    with pytest.raises(ValueError, match="exactly one report from each of 4"):
+        _run_refresh(module, tmp_path, 4, monkeypatch, "--summary")
+    _write_shard_report(tmp_path, 3, 30.0)
+    _run_refresh(module, tmp_path, 4, monkeypatch, "--summary")
+    assert "- shard 3: 30.0s" in capsys.readouterr().out
 
 
 def test_shard_artifact_downloads_merge_into_one_layout() -> None:

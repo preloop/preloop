@@ -5,9 +5,11 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi import HTTPException, Response, status
+from pytest_mock import MockerFixture
+from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import tools
-from preloop.tools.native_defs import NATIVE_TOOLS
+from preloop.models import crud, models
 from preloop.models.models.account import Account
 from preloop.models.models.mcp_server import MCPServer
 from preloop.models.models.mcp_tool import MCPTool
@@ -21,6 +23,7 @@ from preloop.models.schemas.tool_configuration import (
     ToolConfigurationResponse,
     ToolConfigurationUpdate,
 )
+from preloop.tools.native_defs import NATIVE_TOOLS
 
 pytestmark = pytest.mark.asyncio
 
@@ -55,10 +58,17 @@ def mock_db():
     return MagicMock()
 
 
-def _patch_approval_reference_validation(mocker):
-    """Skip account-membership checks in mocked approval write tests."""
-    return mocker.patch(
-        "preloop.api.endpoints.tools.crud_approval_workflow.validate_configuration_references"
+@pytest.fixture
+def unassigned_workflow(
+    db_session: Session, test_user: User
+) -> models.ApprovalWorkflow:
+    """Seed an older human workflow with no explicit recipients."""
+    return crud.crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in=ApprovalWorkflowCreate(
+            name="Original workflow", approval_type="slack", channel="#approvals"
+        ),
     )
 
 
@@ -95,6 +105,10 @@ class TestListAllTools:
         }
         assert default_disabled == {
             "search_audit_log",
+            "propose_policy_change",
+            "simulate_policy",
+            "get_policy_proposal",
+            "list_policy_proposals",
             "export_policy",
             "estimate_compliance",
             "improve_compliance",
@@ -747,7 +761,7 @@ class TestToolConfigurationEndpoints:
             return_value=config,
         )
 
-        result = await tools.get_tool_configuration(
+        result = tools.get_tool_configuration(
             config_id=config_id,
             account=mock_account,
             current_user=mock_user,
@@ -768,7 +782,7 @@ class TestToolConfigurationEndpoints:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_tool_configuration(
+            tools.get_tool_configuration(
                 config_id=config_id,
                 account=mock_account,
                 current_user=mock_user,
@@ -895,7 +909,7 @@ class TestApprovalWorkflowEndpoints:
             return_value=[policy],
         )
 
-        result = await tools.list_approval_workflows(
+        result = tools.list_approval_workflows(
             response=Response(),
             account=mock_account,
             current_user=mock_user,
@@ -906,101 +920,44 @@ class TestApprovalWorkflowEndpoints:
         assert len(result) == 1
 
     async def test_create_approval_workflow_success(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """Test creating an approval workflow."""
+        self, db_session: Session, test_user: User, mocker: MockerFixture
+    ) -> None:
+        """The first workflow defaults to the active member who created it."""
         workflow_data = ApprovalWorkflowCreate(
-            name="Test Workflow",
-            approval_type="slack",
-            channel="#approvals",
+            name="Test Workflow", approval_type="slack", channel="#approvals"
         )
-
-        # Mock no existing policy with same name
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
-            return_value=None,
-        )
-        _patch_approval_reference_validation(mocker)
-
-        # Mock the created policy
-        created_policy = MagicMock(spec=ApprovalWorkflow)
-        created_policy.id = uuid.uuid4()
-        created_policy.account_id = str(mock_account.id)
-        created_policy.name = workflow_data.name
-        created_policy.description = None
-        created_policy.approval_type = workflow_data.approval_type
-        created_policy.channel = workflow_data.channel
-        created_policy.user = None
-        created_policy.approval_config = None
-        created_policy.timeout_seconds = 300
-        created_policy.timeout_decision = "decline"
-        created_policy.require_reason = False
-        created_policy.is_default = True  # First policy becomes default
-        created_policy.workflow_type = "simple"
-        created_policy.workflow_config = None
-        created_policy.approver_user_ids = None
-        created_policy.approver_team_ids = None
-        created_policy.approvals_required = 1
-        created_policy.escalation_user_ids = None
-        created_policy.escalation_team_ids = None
-        created_policy.notification_channels = ["email"]
-        created_policy.channel_configs = None
-        # AI approval fields
-        created_policy.approval_mode = "standard"
-        created_policy.ai_model = None
-        created_policy.ai_guidelines = None
-        created_policy.ai_context = None
-        created_policy.ai_confidence_threshold = 0.8
-        created_policy.ai_fallback_behavior = "escalate"
-        created_policy.escalation_workflow_id = None
-        from datetime import datetime, UTC
-
-        created_policy.created_at = datetime.now(UTC)
-        created_policy.updated_at = datetime.now(UTC)
-
-        # Mock crud_approval_workflow.create
-        create = mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.create",
-            return_value=created_policy,
-        )
+        create = mocker.spy(crud.crud_approval_workflow, "create")
 
         result = await tools.create_approval_workflow(
             workflow_data=workflow_data,
-            account=mock_account,
-            current_user=mock_user,
-            db=mock_db,
+            account=test_user.account,
+            current_user=test_user,
+            db=db_session,
         )
 
         assert isinstance(result, ApprovalWorkflowResponse)
         assert result.name == workflow_data.name
         assert result.is_default
-        assert create.call_args.kwargs["obj_in"].approver_user_ids == [mock_user.id]
+        assert create.call_args.kwargs["obj_in"].approver_user_ids == [test_user.id]
+        assert result.approver_user_ids == [test_user.id]
 
     async def test_create_approval_workflow_duplicate_name(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """Test creating approval workflow with duplicate name."""
-        workflow_data = ApprovalWorkflowCreate(
-            name="Test Workflow",
-            approval_type="slack",
-            channel="#approvals",
-        )
-
-        # Mock existing policy
-        existing_policy = MagicMock(spec=ApprovalWorkflow)
-
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
-            return_value=existing_policy,
-        )
-        _patch_approval_reference_validation(mocker)
-
+        self,
+        db_session: Session,
+        test_user: User,
+        unassigned_workflow: models.ApprovalWorkflow,
+    ) -> None:
+        """A valid default recipient lets the duplicate-name check run."""
         with pytest.raises(HTTPException) as exc_info:
             await tools.create_approval_workflow(
-                workflow_data=workflow_data,
-                account=mock_account,
-                current_user=mock_user,
-                db=mock_db,
+                workflow_data=ApprovalWorkflowCreate(
+                    name=unassigned_workflow.name,
+                    approval_type="slack",
+                    channel="#approvals",
+                ),
+                account=test_user.account,
+                current_user=test_user,
+                db=db_session,
             )
 
         assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
@@ -1051,7 +1008,7 @@ class TestApprovalWorkflowEndpoints:
             return_value=policy,
         )
 
-        result = await tools.get_approval_workflow(
+        result = tools.get_approval_workflow(
             workflow_id=workflow_id,
             account=mock_account,
             current_user=mock_user,
@@ -1061,75 +1018,23 @@ class TestApprovalWorkflowEndpoints:
         assert isinstance(result, ApprovalWorkflowResponse)
 
     async def test_update_approval_workflow_success(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """Test updating an approval workflow."""
-        workflow_id = uuid.uuid4()
-        policy = MagicMock(spec=ApprovalWorkflow)
-        policy.id = workflow_id
-        policy.account_id = str(mock_account.id)
-        policy.name = "Old Name"
-        policy.description = "Test description"
-        policy.approval_type = "slack"
-        policy.channel = "#approvals"
-        policy.user = None
-        policy.approval_config = {}
-        policy.timeout_seconds = 300
-        policy.timeout_decision = "decline"
-        policy.require_reason = False
-        policy.is_default = False
-        policy.workflow_type = "simple"
-        policy.workflow_config = None
-        policy.approver_user_ids = None
-        policy.approver_team_ids = None
-        policy.approvals_required = 1
-        policy.escalation_user_ids = None
-        policy.escalation_team_ids = None
-        policy.notification_channels = ["email"]
-        policy.channel_configs = None
-        # AI approval fields
-        policy.approval_mode = "standard"
-        policy.ai_model = None
-        policy.ai_guidelines = None
-        policy.ai_context = None
-        policy.ai_confidence_threshold = 0.8
-        policy.ai_fallback_behavior = "escalate"
-        policy.escalation_workflow_id = None
-        from datetime import datetime, UTC
-
-        policy.created_at = datetime.now(UTC)
-        policy.updated_at = datetime.now(UTC)
-
-        # Mock the get method to return policy
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get",
-            return_value=policy,
-        )
-
-        # Mock the get_by_name method for duplicate check (no duplicate with new name)
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
-            return_value=None,
-        )
-
-        # Mock the update method to return the updated policy
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.update",
-            return_value=policy,
-        )
-        _patch_approval_reference_validation(mocker)
-
-        update_data = ApprovalWorkflowUpdate(name="New Name")
-
+        self,
+        db_session: Session,
+        test_user: User,
+        unassigned_workflow: models.ApprovalWorkflow,
+    ) -> None:
+        """Editing an unassigned workflow makes the active editor its approver."""
         result = await tools.update_approval_workflow(
-            workflow_id=workflow_id,
-            workflow_update=update_data,
-            account=mock_account,
-            current_user=mock_user,
-            db=mock_db,
+            workflow_id=unassigned_workflow.id,
+            workflow_update=ApprovalWorkflowUpdate(name="New Name"),
+            account=test_user.account,
+            current_user=test_user,
+            db=db_session,
         )
 
         assert isinstance(result, ApprovalWorkflowResponse)
+        assert result.name == "New Name"
+        assert result.approver_user_ids == [test_user.id]
 
     async def test_delete_approval_workflow_success(
         self, mock_db, mock_user, mock_account, mocker
@@ -1183,7 +1088,7 @@ class TestApprovalWorkflowEndpointsErrorHandling:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_approval_workflow(
+            tools.get_approval_workflow(
                 workflow_id=workflow_id,
                 account=mock_account,
                 current_user=mock_user,
@@ -1217,45 +1122,80 @@ class TestApprovalWorkflowEndpointsErrorHandling:
         assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
 
     async def test_update_approval_workflow_duplicate_name(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """Test updating approval workflow with duplicate name returns 400."""
-        workflow_id = uuid.uuid4()
-        another_workflow_id = uuid.uuid4()
-
-        policy = MagicMock(spec=ApprovalWorkflow)
-        policy.id = workflow_id
-        policy.name = "Original Name"
-        policy.account_id = str(mock_account.id)
-        policy.is_default = False
-
-        existing_policy = MagicMock(spec=ApprovalWorkflow)
-        existing_policy.id = another_workflow_id
-        existing_policy.name = "Conflicting Name"
-
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get",
-            return_value=policy,
+        self,
+        db_session: Session,
+        test_user: User,
+        unassigned_workflow: models.ApprovalWorkflow,
+    ) -> None:
+        """An edit cannot reuse another workflow's name in the same account."""
+        conflict = crud.crud_approval_workflow.create(
+            db_session,
+            account_id=str(test_user.account_id),
+            obj_in=ApprovalWorkflowCreate(name="Conflicting Name"),
         )
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
-            return_value=existing_policy,
-        )
-        _patch_approval_reference_validation(mocker)
-
-        update_data = ApprovalWorkflowUpdate(name="Conflicting Name")
-
         with pytest.raises(HTTPException) as exc_info:
             await tools.update_approval_workflow(
-                workflow_id=workflow_id,
-                workflow_update=update_data,
-                account=mock_account,
-                current_user=mock_user,
-                db=mock_db,
+                workflow_id=unassigned_workflow.id,
+                workflow_update=ApprovalWorkflowUpdate(name=conflict.name),
+                account=test_user.account,
+                current_user=test_user,
+                db=db_session,
             )
 
         assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
         assert "already exists" in exc_info.value.detail
+
+    @pytest.mark.parametrize("operation", ["create", "update"])
+    async def test_workflow_rejects_cross_account_recipient(
+        self,
+        db_session: Session,
+        test_user: User,
+        unassigned_workflow: models.ApprovalWorkflow,
+        operation: str,
+        mocker: MockerFixture,
+    ) -> None:
+        """An active member of another account cannot receive approvals."""
+        other = crud.crud_account.create(
+            db_session, obj_in={"organization_name": "Other account", "is_active": True}
+        )
+        recipient = crud.crud_user.create(
+            db_session,
+            obj_in={
+                "account_id": other.id,
+                "email": "recipient@example.com",
+                "username": "recipient",
+                "is_active": True,
+                "user_source": "local",
+            },
+        )
+        write = mocker.spy(crud.crud_approval_workflow, operation)
+
+        with pytest.raises(HTTPException) as exc_info:
+            if operation == "create":
+                await tools.create_approval_workflow(
+                    workflow_data=ApprovalWorkflowCreate(
+                        name="New workflow", approver_user_ids=[recipient.id]
+                    ),
+                    account=test_user.account,
+                    current_user=test_user,
+                    db=db_session,
+                )
+            else:
+                await tools.update_approval_workflow(
+                    workflow_id=unassigned_workflow.id,
+                    workflow_update=ApprovalWorkflowUpdate(
+                        approver_user_ids=[recipient.id]
+                    ),
+                    account=test_user.account,
+                    current_user=test_user,
+                    db=db_session,
+                )
+
+        assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
+        assert (
+            exc_info.value.detail == "Approval recipients must belong to this account"
+        )
+        write.assert_not_called()
 
     async def test_delete_approval_workflow_not_found(
         self, mock_db, mock_user, mock_account, mocker
@@ -1310,35 +1250,29 @@ class TestApprovalWorkflowEndpointsErrorHandling:
         assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
 
     async def test_create_approval_workflow_error(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """Test creating approval workflow with database error."""
-        workflow_data = ApprovalWorkflowCreate(
-            name="Test Workflow",
-            approval_type="slack",
-            channel="#approvals",
+        self, db_session: Session, test_user: User, mocker: MockerFixture
+    ) -> None:
+        """Failure after successful membership validation rolls the write back."""
+        create = mocker.patch.object(
+            crud.crud_approval_workflow,
+            "create",
+            side_effect=RuntimeError("Database error"),
         )
-
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
-            return_value=None,
-        )
-        _patch_approval_reference_validation(mocker)
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_approval_workflow.create",
-            side_effect=Exception("Database error"),
-        )
+        rollback = mocker.spy(db_session, "rollback")
 
         with pytest.raises(HTTPException) as exc_info:
             await tools.create_approval_workflow(
-                workflow_data=workflow_data,
-                account=mock_account,
-                current_user=mock_user,
-                db=mock_db,
+                workflow_data=ApprovalWorkflowCreate(
+                    name="Test Workflow", approval_type="slack", channel="#approvals"
+                ),
+                account=test_user.account,
+                current_user=test_user,
+                db=db_session,
             )
 
         assert exc_info.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-        mock_db.rollback.assert_called()
+        create.assert_called_once()
+        rollback.assert_called_once()
 
 
 class TestToolConfigurationEndpointsErrorHandling:
@@ -1462,7 +1396,7 @@ class TestApprovalConditionEndpoints:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_tool_approval_condition(
+            tools.get_tool_approval_condition(
                 config_id=config_id,
                 account=mock_account,
                 current_user=mock_user,
@@ -1492,7 +1426,7 @@ class TestApprovalConditionEndpoints:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_tool_approval_condition(
+            tools.get_tool_approval_condition(
                 config_id=config_id,
                 account=mock_account,
                 current_user=mock_user,

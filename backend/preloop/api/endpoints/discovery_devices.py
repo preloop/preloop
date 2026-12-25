@@ -33,8 +33,8 @@ from preloop.schemas.discovery_device import (
     DiscoveryDeviceList,
 )
 from preloop.services.harness_inventory import viewer_is_account_admin
-from preloop.utils.audit import log_config_change
 from preloop.services.member_scope import ensure_can_manage_device
+from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -202,6 +202,9 @@ def delete_discovery_device(
     )
     if not any(counts.values()):
         raise HTTPException(404, detail="Device not found")
+    from preloop.models.crud import discovery_review
+
+    discovery_review.refresh(db, account.id)
     crud_audit_log.log_action(
         db,
         account_id=account.id,

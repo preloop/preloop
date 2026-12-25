@@ -6,9 +6,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import inspect, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from preloop.models.models.governance_review import (
@@ -32,6 +34,7 @@ THRESHOLDS_MIGRATION_PATH = MIGRATION_PATH.with_name(
     "20261019_gov_detector_thresholds.py"
 )
 ANALYSIS_MIGRATION_PATH = MIGRATION_PATH.with_name("20261130_report_analysis_flag.py")
+COMPLIANCE_MIGRATION_PATH = MIGRATION_PATH.with_name("compliance_check.py")
 
 TABLES = {
     "governance_policy_document": GovernancePolicyDocument,
@@ -72,20 +75,43 @@ def _ensure_upgraded(db_session: Session, migration: Any) -> None:
             migration.upgrade()
 
 
-def test_downgrade_upgrade_on_empty_database_matches_the_orm(
-    db_session: Session,
-) -> None:
-    """A down/up cycle on tables with no rows restores the ORM columns."""
+def _round_trip_governance_tables(db_session: Session) -> None:
+    """Replay the column migrations in order and compare every table at head."""
     migration = _load_migration()
-    _ensure_upgraded(db_session, migration)
+    thresholds = _load_migration(THRESHOLDS_MIGRATION_PATH)
+    analysis = _load_migration(ANALYSIS_MIGRATION_PATH)
+    compliance = _load_migration(COMPLIANCE_MIGRATION_PATH)
+    settings = "governance_review_settings"
 
     with _operations(db_session):
+        # The compliance revision owns both decision history and separate tables.
+        compliance.downgrade()
+        analysis.downgrade()
+        thresholds.downgrade()
+        original = {table: _column_names(db_session, table) for table in TABLES}
+        assert "decision_history" not in original["governance_finding"]
+        assert original[settings].isdisjoint(
+            {"detector_thresholds", "model_analysis_override"}
+        )
+
         migration.downgrade()
         for table in TABLES:
             assert not inspect(db_session.connection()).has_table(table)
         migration.upgrade()
-        _load_migration(THRESHOLDS_MIGRATION_PATH).upgrade()
-        _load_migration(ANALYSIS_MIGRATION_PATH).upgrade()
+        for table, columns in original.items():
+            assert _column_names(db_session, table) == columns
+
+        thresholds.upgrade()
+        assert _column_names(db_session, settings) == original[settings] | {
+            "detector_thresholds"
+        }
+        analysis.upgrade()
+        assert _column_names(db_session, settings) == original[settings] | {
+            "detector_thresholds",
+            "model_analysis_override",
+        }
+        assert "decision_history" not in _column_names(db_session, "governance_finding")
+        compliance.upgrade()
 
     for table, model in TABLES.items():
         assert _column_names(db_session, table) == {
@@ -93,10 +119,16 @@ def test_downgrade_upgrade_on_empty_database_matches_the_orm(
         }
 
 
-def test_downgrade_upgrade_on_seeded_database(
-    db_session: Session, test_user: User
+def test_downgrade_upgrade_on_empty_database_matches_the_orm(
+    db_session: Session,
 ) -> None:
-    """Downgrade drops populated tables, and upgrade recreates them empty."""
+    """A down/up cycle on tables with no rows restores the ORM columns."""
+    _round_trip_governance_tables(db_session)
+
+
+@pytest.fixture
+def seeded_finding(db_session: Session, test_user: User) -> GovernanceFinding:
+    """Populate all five governance tables before testing either downgrade."""
     from preloop.models import models
     from preloop.models.crud.governance_review import (
         crud_governance_finding,
@@ -106,8 +138,6 @@ def test_downgrade_upgrade_on_seeded_database(
         crud_governance_session_digest,
     )
 
-    migration = _load_migration()
-    _ensure_upgraded(db_session, migration)
     account_id = test_user.account_id
     document = crud_governance_policy_document.create_version(
         db_session,
@@ -159,7 +189,7 @@ def test_downgrade_upgrade_on_seeded_database(
         override_reason="Seed historical rows for migration compatibility",
         commit=False,
     )
-    crud_governance_finding.insert_findings(
+    (finding,) = crud_governance_finding.insert_findings(
         db_session,
         account_id=account_id,
         findings=[
@@ -178,18 +208,37 @@ def test_downgrade_upgrade_on_seeded_database(
         commit=False,
     )
 
-    with _operations(db_session):
-        migration.downgrade()
-        for table in TABLES:
-            assert not inspect(db_session.connection()).has_table(table)
-        migration.upgrade()
-        _load_migration(THRESHOLDS_MIGRATION_PATH).upgrade()
-        _load_migration(ANALYSIS_MIGRATION_PATH).upgrade()
+    return finding
 
-    for table, model in TABLES.items():
-        assert _column_names(db_session, table) == {
-            column.name for column in model.__table__.columns
-        }
+
+def test_compliance_upgrade_preserves_existing_findings(
+    db_session: Session, seeded_finding: GovernanceFinding
+) -> None:
+    """A pre-compliance finding gains an empty, non-null JSON history."""
+    compliance = _load_migration(COMPLIANCE_MIGRATION_PATH)
+    with _operations(db_session):
+        compliance.downgrade()
+        assert "decision_history" not in _column_names(db_session, "governance_finding")
+        compliance.upgrade()
+
+    history = next(
+        column
+        for column in inspect(db_session.connection()).get_columns("governance_finding")
+        if column["name"] == "decision_history"
+    )
+    assert isinstance(history["type"], JSONB)
+    assert history["nullable"] is False
+    db_session.refresh(seeded_finding)
+    assert seeded_finding.fingerprint == "week:unapproved_tool"
+    assert seeded_finding.decision_history == []
+
+
+def test_downgrade_upgrade_on_seeded_database(
+    db_session: Session, seeded_finding: GovernanceFinding
+) -> None:
+    """Downgrade drops populated tables, and upgrade recreates them empty."""
+    assert seeded_finding.id is not None
+    _round_trip_governance_tables(db_session)
     assert (
         db_session.execute(text("SELECT count(*) FROM governance_finding")).scalar()
         == 0

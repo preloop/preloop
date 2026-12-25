@@ -8,6 +8,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import Session
 
 from ..models.tool_access_rule import ToolAccessRule
+from ..models.tool_configuration import ToolConfiguration
 from .base import CRUDBase
 
 
@@ -95,6 +96,18 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         if exclude_rule_id is not None:
             query = query.filter(self.model.id != exclude_rule_id)
         return query.order_by(self.model.priority, self.model.id).limit(1).scalar()
+
+    def approval_config_ids(self, db: Session, *, account_id: str) -> set[UUID]:
+        """Return configurations with an enabled approval rule in one read."""
+        return set(
+            db.scalars(
+                select(self.model.tool_configuration_id).where(
+                    self.model.account_id == account_id,
+                    self.model.is_enabled.is_(True),
+                    self.model.action == "require_approval",
+                )
+            )
+        )
 
     def has_approval_path(
         self,
@@ -340,10 +353,63 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         if current.action == action:
             return "exists"
         current.action = action
+        # The text described the old action. It must not explain the new one.
+        current.description = None
         current.approval_workflow_id = (
             workflow_id if action == "require_approval" else None
         )
         return "updated"
+
+    def restore_every_call_rule(
+        self,
+        db: Session,
+        *,
+        config: ToolConfiguration,
+        rule_id: UUID,
+        expected_action: str,
+        previous: dict[str, Any] | None,
+    ) -> bool:
+        """Put a tool's only rule back as it was, or remove it if it was new.
+
+        Args:
+            db: Session holding the server and configuration locks.
+            config: Configuration the rule belongs to.
+            rule_id: The rule that was changed.
+            expected_action: The action it was changed to.
+            previous: Its former action, route and description, or None when
+                the tool had no rule.
+
+        Returns:
+            False, with nothing changed, when somebody edited it since.
+        """
+        rows = list(
+            db.scalars(
+                select(self.model)
+                .where(
+                    self.model.tool_configuration_id == config.id,
+                    self.model.account_id == config.account_id,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        if len(rows) != 1 or rows[0].id != rule_id:
+            return False
+        rule = rows[0]
+        if (
+            not rule.is_enabled
+            or (rule.condition_expression or "").strip() not in {"", "true"}
+            or rule.action != expected_action
+            or rule.description
+        ):
+            return False
+        if previous is None:
+            db.delete(rule)
+        else:
+            for field, value in previous.items():
+                setattr(rule, field, value)
+        db.commit()
+        return True
 
     def save_batch(self, db: Session, *, rules: list[dict[str, Any]]) -> None:
         """Commit staged configurations and their new rules as one batch."""

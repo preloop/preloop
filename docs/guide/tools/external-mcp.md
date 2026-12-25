@@ -2,7 +2,7 @@
 
 Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Add external MCP servers to Preloop and wrap their tools with approval workflows.
+Add external MCP servers to Preloop and wrap their tools with approval routes.
 
 ---
 
@@ -43,7 +43,7 @@ Preloop uses **access rules**: ordered rules that evaluate to **deny**, **allow*
 tools:
   - name: deploy_to_production
     source: my-deploy-server
-    approval_workflow: "deploy-approval"
+    approval_route: "deploy-approval"
     conditions:
       - expression: 'args.environment == "production"'
         action: require_approval
@@ -59,7 +59,7 @@ tools:
 tools:
   - name: drop_table
     source: db-mcp-server
-    approval_workflow: "db-approval"
+    approval_route: "db-approval"
     conditions:
       - expression: 'args.database.startsWith("prod_")'
         action: require_approval
@@ -78,7 +78,7 @@ tools:
 tools:
   - name: process_refund
     source: payment-mcp-server
-    approval_workflow: "finance-approval"
+    approval_route: "finance-approval"
     conditions:
       - expression: "args.amount > 1000"
         action: require_approval
@@ -120,6 +120,22 @@ After adding the server:
 4. Each tool shows its source server
 
 ![The Tools page with an external MCP server, its tools and the rules on each tool](../../assets/screenshots/guide/tools.png)
+
+### Let reads run without approval
+
+If a server supplies `readOnlyHint` annotations, look for **Reads run, writes
+need approval** in **Tool access** after discovery. For an existing server,
+open **Tools → MCP tools → Actions for your server → Review read-only
+preset**. This works for custom servers, including OAuth connections.
+Choose **Write rules for multiple tools** when you want suggestions.
+
+Expand **Run without approval** and **Need approval** to review the tool names
+before choosing **Apply preset**. Only an explicit `readOnlyHint: true` gets
+an allow rule. False or missing hints require approval. Check that you trust
+the provider's annotations and have a default approval route.
+
+The preset saves rules for the enabled tools shown. Review the split again
+when the server adds tools or changes its annotations.
 
 ---
 
@@ -315,7 +331,7 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 - **Action**: `deny`, `allow`, or `require_approval`
 - **Condition**: A [CEL expression](../approvals/cel-expressions.md) that matches on the tool's arguments (e.g., `args.amount > 1000`)
 - **Priority**: Rules with a lower priority value are evaluated first
-- **Approval workflow**: For `require_approval` rules, which workflow to use (human or AI-driven)
+- **Approval route**: For `require_approval` rules, which route to use (human or AI-driven)
 - **Description**: Human-readable explanation of the rule
 
 !!! tip "Rule Evaluation"
@@ -329,11 +345,63 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 4. Choose **Conditions** to build a condition or **Expression** to enter
    an expression such as `args.amount > 500`.
 5. Choose whether to allow, deny or require approval. For approval, select
-   a workflow or create one with human approvers or an AI reviewer where available.
+   a route or create one with human approvers or an AI reviewer where available.
 6. Select **Check rule**, add a description and choose **Save rule**.
 7. To change rule priority, drag the reorder handle or focus it and press
    **Alt + Up** or **Alt + Down**.
 
+
+### Choose who a rule applies to
+
+When adding a tool rule, open **Scope → Applies to** in Classic or
+**Applies to** in the new rule editor. Leave **All callers** selected for
+a general rule. To scope a rule, pick **A specific member**, **A specific agent** or
+**A specific connected MCP client**, then select the caller. Connected clients
+can select MCP tools. Member rules also apply to native calls by agents
+acting for that member. The member follows the signed-in account user
+across clients and agents. **Test as** changes only the preview.
+
+A **Tool default** row means the tool has a pinned approval route and no
+stored rule. Choose **Add member rule** or **Propose rule** to start a
+caller exception. The default stays in place for other callers.
+
+If you can view tools and rules but cannot edit tool rules directly,
+choose **A specific member → Me** and **Propose change**. A different
+account owner must approve this personal proposal. With **Propose rule
+changes**, you can propose rules for other members, agents and clients.
+A different rule manager reviews proposals on that path. **Change
+rules** alone lets you edit model rules. Direct tool edits also
+require **Manage tools**.
+
+In **Describe a change**, phrases such as “Allow search for my user only”
+open a scoped draft. Confirm the tool, caller and conditions before saving.
+
+For clients with the same name, check the signed-in member and the last
+eight characters of the registration ID. The rule follows that member and
+the full registration ID, even after a token refresh or a rename. A new
+registration needs its own rule.
+
+Choose **Allow**, **Ask** or **Deny**. Verify the **Only** label in
+**Check**. Caller rules run in order before general rules. A miss continues
+to the general rules. A matching **Allow** skips general **Ask** rules and
+the tool’s default route for that caller only. A matching general
+**Deny** still blocks the call, even after an earlier general **Ask**.
+A scoped rule cannot grant access outside the caller’s tool sets.
+
+For **Ask**, choose a route or select **Who decides? → The member this
+rule applies to**. The member needs permission to view and decide requests.
+Their Inbox and personal notification settings handle those requests.
+They can decide their own calls but cannot approve their own rule proposal.
+
+Choose an **Approval behavior**.
+
+- **Use route defaults** keeps the existing approval settings.
+- **Ask on every call** ignores saved session and always grants and prevents
+  saving a new grant from the request.
+- **Ask, never from unattended runs** denies Preloop flows and executions
+  and calls explicitly marked unattended without sending a request. Preloop
+  cannot distinguish scheduled tasks in external MCP clients from interactive
+  calls unless the client sends an explicit unattended signal.
 
 ### Option 2: Via Policy-as-Code (YAML)
 
@@ -345,7 +413,7 @@ metadata:
   name: "Payment Protection"
   description: "Access rules for payment tools"
 
-approval_workflows:
+approval_routes:
   - name: "finance-human"
     timeout_seconds: 600
     approvals_required: 1
@@ -360,7 +428,7 @@ approval_workflows:
 tools:
   - name: "pay"
     source: example-mcp.preloop.ai/mcp
-    approval_workflow: "finance-human"
+    approval_route: "finance-human"
     conditions:
       # Rule 1 (highest priority): Block payments to internal accounts
       - expression: 'args.recipient.endsWith("@internal.acme.com")'
@@ -385,7 +453,7 @@ tools:
 
 When no rule matches an MCP call, `defaults.unknown_tools` chooses `allow`
 (the backward-compatible default), `deny`, or `require_approval`. Approval
-requires a resolvable `defaults.default_approval_workflow`. Rules use the exposed
+requires a resolvable `defaults.default_approval_route`. Rules use the exposed
 name and selected server, including any prefix; a colliding name on another
 server cannot authorize this call. See [Unlisted tools](../concepts/policy-as-code.md#unlisted-tools).
 
@@ -406,7 +474,7 @@ curl -X POST https://preloop.ai/api/v1/tool-configurations/{config_id}/access-ru
     "action": "require_approval",
     "condition_type": "cel",
     "condition_expression": "args.amount > 1000",
-    "approval_workflow_id": "your_workflow_id",
+    "approval_route_id": "your_workflow_id",
     "priority": 100,
     "description": "Large payments need approval"
   }'
@@ -414,7 +482,79 @@ curl -X POST https://preloop.ai/api/v1/tool-configurations/{config_id}/access-ru
 
 ---
 
+## Prefix built-in tools
+
+In Classic, open **Tools → MCP tools** and choose **Edit server** on the
+**Built-in** group. In the new console, open **Tools → Preloop tools →
+Edit server**. Turn on **Prefix built-in MCP tools with
+`preloop_`** and refresh the tool list in your clients. The setting is off
+by default and applies to the whole account, including tool set endpoints.
+
+When enabled, the console, MCP listings and `search_tools` show `preloop_search` in place
+of `search`. Direct calls and `call_tool` accept either spelling. Keep
+using `search` in rules and tool sets. Already prefixed built-ins keep
+their names. Upstream prefixes are independent. If an upstream tool has
+the same public name as a visible built-in, change the upstream prefix to
+expose both. Turning the setting off removes the extra built-in aliases.
+
 ## Tool Discovery
+
+### Discovery mode for agents
+
+If a client loads hundreds of tools at startup, give it a discovery URL.
+The agent sees only `search_tools` and `call_tool` when tools are available.
+It can look up schemas as it works, even if the client never refreshes its
+tool list.
+
+1. In the New UI, open **Agents → Connections → Connect an agent** for
+   personal setup or an existing agent key. For client commands, open
+   **Tools → More → Connect an agent**. In Classic, choose **All tools**
+   or an enabled [tool set](tool-sets.md) in **Tools**, then **Connect an agent**.
+2. Turn on **Discovery mode** for the selected endpoint. The switch starts
+   off. You can also use it beside a saved set's URL, in guided connection
+   setup or on a [managed agent](framework-agent.md) receipt with MCP access.
+3. Copy the updated URL or setup command. Keep the assigned set in the path
+   and supply any credential separately. Full CLI onboarding is independent
+   of this switch.
+
+Discovery mode changes how the client finds tools. It does not scan upstream
+servers, enable tools or change assignments. An unavailable set needs an
+administrator's attention. A key needs both `mcp:read` and `mcp:write` for
+discovery and tool calls.
+
+The setting travels with the URL. Use `https://example.com/mcp/v1/discovery`
+for the account or `https://example.com/mcp/v1/sets/support/discovery` for
+a set. Remove `/discovery` to return to the full visible list. Existing
+connections stay as configured.
+
+For example, to find meeting notes across several servers, the agent can
+call `search_tools` with `{"query": "meeting notes"}`. Preloop matches words
+in tool names, parameter names, descriptions and server names. It recognizes
+common word forms such as `meeting` and `meetings`. If no words match, it
+suggests tools with similar spelling from the same visible list. Add `"server": "Archive"` to limit the search to that server. An empty
+query browses all visible tools. Each page contains up to ten matches with
+their names, servers, descriptions and input schemas. Pass `next_offset` as
+`offset` with the same query to continue until `next_offset` is null.
+
+If the search returns `find_notes`, the agent can call `call_tool` with
+arguments like these, following the returned schema.
+
+```json
+{
+  "name": "find_notes",
+  "arguments": {
+    "topic": "planning",
+    "justification": "Prepare the agenda for the next meeting"
+  }
+}
+```
+
+Search grants no access. Each call checks the target tool's current rules,
+assignments, read-only limits and upstream identity. Approval requests and
+audit entries identify the target tool. If the result is `pending_approval`,
+follow the polling interval and use `call_tool` with
+`{"name":"get_approval_status","arguments":{"request_id":"<request_id>"}}`.
+Use the returned request ID and avoid resubmitting the original call.
 
 ### Automatic Discovery
 
@@ -477,7 +617,7 @@ preloop mcp-servers update newer --tool-prefix crm   # read_scope becomes crm_re
 preloop mcp-servers update newer --tool-prefix ""    # clear it
 ```
 
-Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval workflows to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
+Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval routes to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
 
 A prefix accepts up to 32 lowercase letters, digits, or underscores. The published tool name must be at most 128 characters from `A-Z a-z 0-9 _ - .`. The console shows a warning for invalid names. After a successful rescan, Tools and Policies also identify rules whose upstream tool is missing. If the upstream introduces a replacement under a new name, review its behavior before assigning rules to it.
 
@@ -511,7 +651,7 @@ How a filter works:
 tools:
   - name: deploy_to_production
     source: deploy-server
-    approval_workflow: "deploy-approval"
+    approval_route: "deploy-approval"
     conditions:
       - expression: 'args.environment == "production"'
         action: require_approval
@@ -534,7 +674,7 @@ tools:
 tools:
   - name: drop_table
     source: db-server
-    approval_workflow: "db-critical"
+    approval_route: "db-critical"
     conditions:
       - expression: 'args.database.startsWith("prod_")'
         action: require_approval
@@ -564,7 +704,7 @@ tools:
 tools:
   - name: modify_firewall
     source: infra-server
-    approval_workflow: "security-review"
+    approval_route: "security-review"
     conditions:
       - expression: "true"
         action: require_approval
@@ -578,7 +718,7 @@ tools:
 **Access rules strategy, tiered by amount with AI + human approval:**
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: "finance-ai"
     approval_type: ai_driven
     ai_model: gpt-5.4
@@ -593,7 +733,7 @@ approval_workflows:
 tools:
   - name: process_payment
     source: payment-server
-    approval_workflow: "finance-human"
+    approval_route: "finance-human"
     conditions:
       # High-value: 2 human approvers
       - expression: "args.amount > 10000"
@@ -619,7 +759,7 @@ tools:
 tools:
   - name: write_file
     source: fs-server
-    approval_workflow: "file-approval"
+    approval_route: "file-approval"
     conditions:
       # Block credentials
       - expression: 'args.path.endsWith(".env") || args.path.endsWith(".pem")'
@@ -636,7 +776,7 @@ tools:
 
   - name: delete_file
     source: fs-server
-    approval_workflow: "file-approval"
+    approval_route: "file-approval"
     conditions:
       - expression: "true"
         action: require_approval
@@ -747,13 +887,13 @@ Status: active
 Name: Deploy (Staging)
 URL: https://deploy-staging.acme.com
 Status: active
-# Tools use AI-driven approval workflow
+# Tools use AI-driven approval route
 
 # Production: human approval, 2 reviewers
 Name: Deploy (Prod)
 URL: https://deploy-prod.acme.com
 Status: active
-# Tools use human approval workflow with approvals_required: 2
+# Tools use human approval route with approvals_required: 2
 ```
 
 ### Pattern 2: Layered Rules
@@ -764,7 +904,7 @@ Combine deny, allow, and require_approval rules on a single tool. CEL string mat
 tools:
   - name: query_database
     source: db-server
-    approval_workflow: "db-review"
+    approval_route: "db-review"
     conditions:
       # Always block DROP/DELETE
       - expression: 'args.query.contains("DROP") || args.query.contains("DELETE")'
@@ -797,8 +937,11 @@ when a grant expires, is rejected, or a token exchange cannot be confirmed.
 consent. **Cancel connection** also invalidates pending browser authorization.
 Secret fields remain write-only when editing a connection.
 
-If a dispatched tool times out, its outcome may be unknown. Check the provider
-for the result before invoking it again; Preloop does not replay tool calls.
+If a read-only call times out or loses its response, Preloop retries once in
+a fresh session. The provider must mark the tool as read-only or a matching
+rule must verify the call as read-only. For writes and other calls, Preloop
+does not retry. The outcome may be unknown, so check the provider for the
+result before invoking the tool again.
 For self-hosted callback, network, and migration settings, see the
 [upstream OAuth architecture](../../architecture/upstream-mcp-oauth.md).
 
@@ -806,6 +949,7 @@ For self-hosted callback, network, and migration settings, see the
 
 Open **Tools → Connected clients** to see inbound MCP
 sign-ins, the associated users, first and last observed use, and tool-call
-counts. Usage starts when the instance begins recording it. Existing grants
+counts. Policy managers can expand the scoped rule count to review the tool,
+condition and decision or remove a rule. Usage starts when the instance begins recording it. Existing grants
 may show no observed use yet. **Revoke** ends that client's authorization for
 the displayed user. It can connect again by signing in.

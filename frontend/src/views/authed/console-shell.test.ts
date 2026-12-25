@@ -1,4 +1,9 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import {
+  ASK_EVENT,
+  askPreloopAgent,
+  takePendingAsk,
+} from '../../components/agent-ask';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
@@ -6,13 +11,24 @@ import { invalidateApiCaches } from '../../api';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
 import { LOCATION_CHANGED, Router } from '../../router';
 import { publishAttentionSummary } from '../../utils/attention-summary';
+import { historyStateForNavigation } from '../../utils/in-app-history';
+import { replaceListFilters } from '../../utils/list-filter-url';
 import './console-shell';
 import type { ConsoleShell } from './console-shell';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
+import {
+  getNavigation,
+  isNewConsole,
+  loadNavigation,
+  prepareConsoleFrame,
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 
 // The pricing content is read once per page; each test is a fresh page.
 beforeEach(() => resetPricingContentForTests());
 
+const membership = { id: 'member', account_id: 'account' };
 const SIDEBAR_BREAKPOINT = 950;
 
 function createMatchMediaStub(matches: boolean) {
@@ -82,6 +98,7 @@ describe('ConsoleShell', () => {
         // permissions: null => RBAC inactive, so nav stays unrestricted in tests
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -124,10 +141,158 @@ describe('ConsoleShell', () => {
     invalidateApiCaches();
   });
 
+  it('keeps the deep link after preference failures until Retry succeeds', async () => {
+    const start = location.href;
+    history.replaceState(null, '', '/console/inbox?kind=approvals');
+    resetConsolePreferencesForTest();
+    localStorage.setItem(
+      'preloop.console.frame',
+      JSON.stringify({ owner: membership.id, new: true })
+    );
+    const choice = fetchStub.withArgs('/api/v1/console/me');
+    choice.callsFake(async () => Response.json({}, { status: 503 }));
+    try {
+      const el = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      await waitUntil(() =>
+        el.shadowRoot?.querySelector('permission-denied,console-header')
+      );
+      const notice = el.shadowRoot!.querySelector('permission-denied');
+      expect(el.canRenderChildren()).to.equal(false);
+      expect(notice?.querySelector('a')?.href).to.equal(
+        location.origin + '/console/inbox?kind=approvals&ui=classic'
+      );
+      expect(
+        notice?.querySelector('a')?.hasAttribute('router-ignore')
+      ).to.equal(true);
+      expect(choice.callCount).to.equal(2);
+      choice.callsFake(async () =>
+        Response.json({
+          scope: 'test',
+          revision: '1',
+          new_console: true,
+          revealed: [],
+          sections: {},
+        })
+      );
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        Response.json({
+          scope: 'test',
+          permission_revision: 'p1',
+          children: {},
+          exists: {},
+          sections: [],
+        })
+      );
+      notice!.shadowRoot!.querySelector('sl-button')!.click();
+      await waitUntil(() => el.canRenderChildren() && !!getNavigation());
+      expect(location.pathname + location.search).to.equal(
+        '/console/inbox?kind=approvals'
+      );
+    } finally {
+      history.replaceState(null, '', start);
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  for (const works of [true, false])
+    it(`opens New for the visit when the choice cannot be read: ${works}`, async () => {
+      const start = location.href;
+      history.replaceState(null, '', '/console/inbox');
+      resetConsolePreferencesForTest();
+      fetchStub
+        .withArgs('/api/v1/console/me')
+        .callsFake(async () => Response.json({}, { status: 503 }));
+      const navigation = fetchStub.withArgs('/api/v1/console/navigation');
+      navigation.callsFake(async () =>
+        works
+          ? Response.json({
+              scope: 'test',
+              permission_revision: 'p1',
+              children: {},
+              exists: {},
+              sections: [],
+            })
+          : Response.json({}, { status: 503 })
+      );
+      try {
+        const el = await fixture<ConsoleShell>(
+          html`<console-shell></console-shell>`
+        );
+        const button = (): HTMLElement | null =>
+          el.shadowRoot!.querySelector('permission-denied > sl-button');
+        await waitUntil(button);
+        button()!.click();
+        if (works) {
+          await waitUntil(() => el.canRenderChildren() && isNewConsole());
+          expect(localStorage.getItem('preloop.console.frame')).to.equal(null);
+        } else {
+          await waitUntil(() => (el as any)._openNewFailed);
+          await el.updateComplete;
+          expect(button()).to.exist;
+          expect(isNewConsole()).to.equal(false);
+          expect(
+            (el.shadowRoot!.querySelector('permission-denied') as any).message
+          ).to.contain('could not load either');
+        }
+      } finally {
+        history.replaceState(null, '', start);
+        resetConsolePreferencesForTest();
+      }
+    });
+
+  it('clears the document title synchronously when replacing the identity', async () => {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('console-header'));
+    const previous = document.title;
+    try {
+      document.title = 'Session label';
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      expect(document.title).to.equal('Session label');
+      window.dispatchEvent(new Event('auth-change'));
+      expect(document.title).to.equal('Console · Preloop');
+      document.title = 'Another session';
+      localStorage.removeItem('accessToken');
+      window.dispatchEvent(new Event('auth-change'));
+      expect(document.title).to.equal('Console · Preloop');
+    } finally {
+      document.title = previous;
+    }
+  });
+
+  it('drops an Ask still waiting for the panel when the identity changes', async () => {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('console-header'));
+    // No panel has mounted yet: the Ask waits in the pending slot.
+    const hold = (e: Event) => e.stopImmediatePropagation();
+    window.addEventListener(ASK_EVENT, hold, { capture: true });
+    try {
+      askPreloopAgent({ text: 'Earlier words', fresh: true, scope: 'a:p' });
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      // A token refresh keeps the same person: the Ask still waits.
+      expect(takePendingAsk('a:p')?.text).to.equal('Earlier words');
+      askPreloopAgent({ text: 'Earlier words', fresh: true, scope: 'a:p' });
+      window.dispatchEvent(new Event('auth-change'));
+      expect(takePendingAsk('a:p')).to.equal(null);
+    } finally {
+      window.removeEventListener(ASK_EVENT, hold, { capture: true });
+    }
+  });
+
   it('gives Overview sole ownership of Attention and restores header links elsewhere', async () => {
     const el = await fixture<ConsoleShell>(
       html`<console-shell></console-shell>`
     );
+    await waitUntil(() => el.shadowRoot!.querySelector('console-header'));
     el['_currentPath'] = '/console/';
     await el.updateComplete;
     const header = el.shadowRoot!.querySelector('console-header')!;
@@ -164,7 +329,7 @@ describe('ConsoleShell', () => {
           features: { runner_sharing: true, runner_requirement_policy: true },
         });
       if (url.endsWith('/users/me'))
-        return Response.json({ permissions: null });
+        return Response.json({ ...membership, permissions: null });
       return Response.json([]);
     });
     try {
@@ -339,7 +504,7 @@ describe('ConsoleShell', () => {
     const el = (await fixture(
       html`<console-shell></console-shell>`
     )) as ConsoleShell;
-    await el.updateComplete;
+    await waitUntil(() => el.shadowRoot!.querySelector('kill-switch-banner'));
     const order = Array.from(
       el.shadowRoot!.querySelectorAll(
         'kill-switch-banner, approval-bypass-banner, usage-nudge-banner'
@@ -608,6 +773,7 @@ describe('ConsoleShell', () => {
           ? { features: { governance_review: enabled }, plugins: [] }
           : url.endsWith('/users/me')
             ? {
+                ...membership,
                 username: 'jane',
                 email: 'jane@example.com',
                 email_verified: true,
@@ -649,6 +815,7 @@ describe('ConsoleShell', () => {
         ? { features: { governance_review: true }, plugins: [] }
         : url.endsWith('/users/me')
           ? {
+              ...membership,
               username: 'jane',
               email: 'jane@example.com',
               email_verified: true,
@@ -704,10 +871,128 @@ describe('ConsoleShell', () => {
         (el as unknown as { _permissionsLoaded: boolean })._permissionsLoaded
     );
     await el.updateComplete;
-    // The profile failed: still nothing gated, and ungated links remain.
+    // A missing profile must not expose the frame or start a hidden page.
     expect(el.shadowRoot?.querySelector('a[href="/console/agents"]')).to.not
       .exist;
-    expect(el.shadowRoot?.querySelector('a[href="/console"]')).to.exist;
+    expect(el.shadowRoot?.querySelector('nav,slot,console-header')).not.to
+      .exist;
+    expect(el.shadowRoot?.querySelector('permission-denied')).to.exist;
+  });
+
+  for (const [status, title] of [
+    [403, 'Permission required'],
+    [500, 'Navigation could not load'],
+  ] as const) {
+    it(`shows Checking access on Start until the profile returns ${status}`, async () => {
+      const previous = location.href;
+      history.replaceState(history.state, '', '/console/start');
+      try {
+        fetchStub.withArgs('/api/v1/console/me').resolves(
+          Response.json({
+            scope: 'test',
+            revision: '1',
+            new_console: true,
+            revealed: [],
+            sections: {},
+          })
+        );
+        const mask = { scope: 'test', children: {}, exists: {}, sections: [] };
+        const nav = fetchStub.withArgs('/api/v1/console/navigation');
+        nav.resolves(Response.json({ ...mask, permission_revision: 'p1' }));
+        const shell = await fixture<ConsoleShell>(
+          html`<console-shell></console-shell>`
+        );
+        await waitUntil(() => getNavigation()?.permission_revision === 'p1');
+        const root = shell.shadowRoot!;
+        let release!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => (release = resolve));
+        fetchStub.withArgs('/api/v1/auth/users/me').returns(pending);
+        nav.resolves(Response.json({ ...mask, permission_revision: 'p2' }));
+        await loadNavigation();
+        await shell.updateComplete;
+        expect(shell.canRenderChildren()).to.be.false;
+        expect(root.querySelector('slot, console-header, permission-denied')).to
+          .be.null;
+        expect(
+          root.querySelector('[role="status"]')?.textContent?.trim()
+        ).to.equal('Checking access…');
+
+        release(Response.json({}, { status }));
+        await waitUntil(() => root.querySelector('permission-denied'));
+        const notice = root.querySelector('permission-denied')!;
+        expect(notice.title).to.equal(title);
+        expect(notice.shadowRoot?.textContent).to.contain('Retry');
+        expect(shell.canRenderChildren()).to.be.false;
+      } finally {
+        history.replaceState(history.state, '', previous);
+      }
+    });
+  }
+
+  it('shows the account menu after the first read of the accounts fails', async () => {
+    const previous = location.href;
+    history.replaceState(history.state, '', '/console/start');
+    resetConsolePreferencesForTest();
+    fetchStub.withArgs('/api/v1/console/me').callsFake(async () =>
+      Response.json({
+        scope: 'test',
+        revision: '1',
+        new_console: true,
+        revealed: [],
+        sections: {},
+      })
+    );
+    fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+      Response.json({
+        scope: 'test',
+        permission_revision: 'p1',
+        children: {},
+        exists: {},
+        sections: [],
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/features')
+      .callsFake(async () =>
+        Response.json({ plugins: [], features: { multi_account: true } })
+      );
+    const accounts = fetchStub.withArgs('/api/v1/me/memberships');
+    accounts.callsFake(async () =>
+      accounts.callCount < 2
+        ? Response.json({}, { status: 500 })
+        : Response.json([
+            {
+              account_id: membership.account_id,
+              account_name: 'Parent account',
+            },
+            {
+              account_id: 'child',
+              account_name: 'Child account',
+              parent_account_id: membership.account_id,
+            },
+          ])
+    );
+    try {
+      const el = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('[data-testid=frame-account]'));
+      expect(root.querySelector('account-switcher')).to.equal(null);
+      await waitUntil(
+        () =>
+          root
+            .querySelector('account-switcher')
+            ?.shadowRoot?.querySelector('[data-testid=account-trigger]')
+            ?.textContent?.includes('Parent account'),
+        'the menu never came back',
+        { timeout: 5000 }
+      );
+      expect(root.querySelector('[data-testid=frame-account]')).to.equal(null);
+    } finally {
+      history.replaceState(history.state, '', previous);
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('has sidebar menu with Overview and Tools links', async () => {
@@ -782,11 +1067,23 @@ describe('ConsoleShell', () => {
   describe('Policies preview gate', () => {
     /** Re-stub fetch with a chosen policies_console flag and superuser bit. */
     function stubShell(
-      opts: { policiesConsole?: boolean; isSuperuser?: boolean } = {}
+      opts: {
+        policiesConsole?: boolean;
+        isSuperuser?: boolean;
+        newConsole?: boolean;
+      } = {}
     ) {
       invalidateApiCaches();
       fetchStub.callsFake(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
+        if (opts.newConsole && url.endsWith('/console/me'))
+          return Response.json({
+            scope: 'test',
+            revision: '1',
+            new_console: true,
+            revealed: [],
+            sections: {},
+          });
         if (url.endsWith('/api/v1/features')) {
           return new Response(
             JSON.stringify({
@@ -802,6 +1099,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -834,7 +1132,7 @@ describe('ConsoleShell', () => {
       return el;
     }
 
-    it('hides the Policies link when the flag is off', async () => {
+    it('hides the Rules link when the flag is off', async () => {
       stubShell();
       const el = await mountShell();
 
@@ -842,7 +1140,7 @@ describe('ConsoleShell', () => {
         .exist;
     });
 
-    it('shows the Policies link when policies_console is on', async () => {
+    it('shows the Rules link when policies_console is on', async () => {
       stubShell({ policiesConsole: true });
       const el = await mountShell();
 
@@ -850,10 +1148,10 @@ describe('ConsoleShell', () => {
         'a[href="/console/policies"]'
       );
       expect(policiesLink).to.exist;
-      expect(policiesLink?.textContent).to.contain('Policies');
+      expect(policiesLink?.textContent).to.contain('Rules');
     });
 
-    it('shows the Policies link to an instance admin with the flag off', async () => {
+    it('shows the Rules link to an instance admin with the flag off', async () => {
       stubShell({ isSuperuser: true });
       const el = await mountShell();
 
@@ -872,6 +1170,34 @@ describe('ConsoleShell', () => {
       expect(el.shadowRoot?.querySelector('.main-content slot')).to.not.exist;
 
       window.history.replaceState({}, '', originalPath);
+    });
+
+    it('does not load a Rules review behind a feature denial', async () => {
+      await import('./policies-view');
+      const original = location.href;
+      try {
+        history.replaceState(null, '', '/console/rules?proposal=example');
+        stubShell({ newConsole: true });
+        const el = await mountShell();
+        const { currentConsoleSession } = await import('../../console-session');
+        expect(currentConsoleSession()?.enabled).to.be.true;
+        const page = document.createElement('policies-view');
+        el.append(page);
+        await page.updateComplete;
+        expect(page.shadowRoot?.querySelector('policy-proposals')).not.to.exist;
+        expect(el.shadowRoot?.querySelector('permission-denied')).to.exist;
+        expect(page.shadowRoot?.querySelector('rule-directory')).not.to.exist;
+        expect(
+          fetchStub
+            .getCalls()
+            .some((call) =>
+              String(call.args[0]).includes('/policies/proposals')
+            )
+        ).to.be.false;
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState(null, '', original);
+      }
     });
 
     it('never assigns the routed child on a denied path', async () => {
@@ -911,6 +1237,7 @@ describe('ConsoleShell', () => {
       const el = (await fixture(
         html`<console-shell></console-shell>`
       )) as ConsoleShell;
+      await waitUntil(() => el.shadowRoot!.querySelector('.main-content'));
       (el as unknown as { _featuresLoaded: boolean })._featuresLoaded = false;
       (el as unknown as { _permissionsLoaded: boolean })._permissionsLoaded =
         false;
@@ -967,6 +1294,8 @@ describe('ConsoleShell', () => {
   it('orders the top level as Overview, the product pages, Audit, Settings, Emergency', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me'))
+        return Response.json({ ...membership, permissions: null });
       if (url.endsWith('/api/v1/features')) {
         return new Response(
           JSON.stringify({
@@ -1005,7 +1334,7 @@ describe('ConsoleShell', () => {
       'Flows',
       'Models',
       'Tools',
-      'Policies',
+      'Rules',
       'Trackers',
       'Cost',
       'Audit',
@@ -1017,6 +1346,8 @@ describe('ConsoleShell', () => {
   it('orders the Audit group Approvals, Sessions, Delivery reports, All events, Artifacts, Records', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me'))
+        return Response.json({ ...membership, permissions: null });
       if (url.endsWith('/api/v1/features')) {
         return new Response(
           JSON.stringify({ plugins: [], features: { audit_logs: true } }),
@@ -1121,6 +1452,7 @@ describe('ConsoleShell', () => {
       }
       const body = url.endsWith('/api/v1/auth/users/me')
         ? {
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1306,6 +1638,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1351,6 +1684,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1412,6 +1746,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -1513,6 +1848,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1592,6 +1928,16 @@ describe('ConsoleShell', () => {
       el.shadowRoot?.querySelector('a[href="/console/settings/api-keys"]')
         ?.textContent
     ).to.contain('API keys');
+    // Classic keeps its security places: Personal > Security, Developers >
+    // API keys and the Account page's Single sign-on tab, with no new link.
+    expect(
+      el.shadowRoot?.querySelector('a[href="/console/settings/security"]')
+        ?.textContent
+    ).to.contain('Security');
+    expect(
+      el.shadowRoot?.querySelector('a[href*="tab=sso"]'),
+      'Classic sidebar gains no Single sign-on link'
+    ).to.equal(null);
   });
 
   it('puts the kill switch outside Settings, one click from any page', async () => {
@@ -1627,6 +1973,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1721,6 +2068,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -1829,6 +2177,20 @@ describe('ConsoleShell', () => {
         el.shadowRoot!.querySelectorAll('a.sidebar-link.active')
       ).to.have.length(1);
     });
+
+    for (const grant of ['view_approvals', 'view_tools', 'view_policies']) {
+      it('checks approval routes independently of ' + grant, async () => {
+        history.replaceState({}, '', '/console/inbox/approval-routes');
+        withPermissions([grant]);
+        const el = await loaded();
+        const denied = el.shadowRoot!.querySelector('permission-denied');
+        if (grant === 'view_approvals') expect(denied).to.be.null;
+        else
+          expect(denied?.getAttribute('required-permission')).to.equal(
+            'view_approvals'
+          );
+      });
+    }
 
     it('gates a single approval on the same permission as the list', async () => {
       window.history.replaceState({}, '', '/console/approval/req-123');
@@ -2182,10 +2544,329 @@ describe('ConsoleShell', () => {
       window.history.replaceState({}, '', originalPath);
     });
 
+    describe('entry offsets on Back and Forward', () => {
+      afterEach(() => resetConsolePreferencesForTest());
+
+      async function port(): Promise<{
+        el: ConsoleShell;
+        main: HTMLElement;
+        filler: HTMLElement;
+      }> {
+        const el = (await fixture(
+          html`<console-shell></console-shell>`
+        )) as ConsoleShell;
+        await waitUntil(
+          () => el.shadowRoot?.querySelector('.main-content slot'),
+          'The content port did not render'
+        );
+        const main = el.shadowRoot!.querySelector(
+          '.main-content'
+        ) as HTMLElement;
+        const filler = document.createElement('div');
+        filler.style.minHeight = '12000px';
+        el.appendChild(filler);
+        await el.updateComplete;
+        return { el, main, filler };
+      }
+      const push = (path: string): void => {
+        history.pushState(historyStateForNavigation('push'), '', path);
+        window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+      };
+      // The browser moves the entry before the router announces its view.
+      const traverse = async (
+        direction: 'back' | 'forward',
+        commit = true
+      ): Promise<void> => {
+        const moved = new Promise<Event>((resolve) =>
+          window.addEventListener('popstate', resolve, { once: true })
+        );
+        history[direction]();
+        await moved;
+        if (commit) window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+      };
+      const frames = (n: number): Promise<void> =>
+        new Promise((resolve) => {
+          const step = (left: number): void => {
+            if (left <= 0) resolve();
+            else requestAnimationFrame(() => step(left - 1));
+          };
+          step(n);
+        });
+      // The test shell has no profile, so after a reset the port cannot
+      // scroll; read what is remembered instead of an offset it clamps.
+      const remembered = (el: ConsoleShell): number =>
+        (el as unknown as { _entryOffsets: Map<string, number> })._entryOffsets
+          .size;
+      const originalUrl = location.href;
+      const originalState = history.state;
+      afterEach(() => history.replaceState(originalState, '', originalUrl));
+
+      it('restores the offset each entry had on Back and Forward', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows');
+        main.scrollTop = 8247;
+        // Open a detail and leave it unscrolled.
+        push('/console/flows/f-1');
+        expect(main.scrollTop).to.equal(0);
+        await traverse('back');
+        expect(main.scrollTop).to.equal(8247);
+        await traverse('forward');
+        expect(main.scrollTop).to.equal(0);
+        // An actual detail offset survives a second Back and Forward.
+        main.scrollTop = 300;
+        await traverse('back');
+        expect(main.scrollTop).to.equal(8247);
+        await traverse('forward');
+        expect(main.scrollTop).to.equal(300);
+      });
+
+      for (const fallback of [false, true]) {
+        const key = fallback ? 'router depth' : 'browser entry';
+        it(`restores silent filter, tab and dialog changes by ${key}`, async () => {
+          const stub = fallback
+            ? sinon.stub(window, 'navigation').value(undefined)
+            : undefined;
+          setNewConsoleForTest(true);
+          // Subscribe before mounting the shell, as the app does. A warm
+          // render can finish before the shell's own popstate listener.
+          const outlet = await fixture(html`<div></div>`);
+          const router = new Router(outlet);
+          const load = async (): Promise<void> => {};
+          try {
+            await prepareConsoleFrame();
+            await router.setRoutes(
+              [
+                {
+                  path: '/console',
+                  component: 'console-shell',
+                  children: [
+                    { path: 'flows', component: 'section', load },
+                    { path: 'flows/f-1', component: 'article', load },
+                  ],
+                },
+              ],
+              true
+            );
+            // The skeleton can remove the scrolled page before pushState.
+            router.setLoadingRenderer({
+              pending({ parent }) {
+                parent.replaceChildren();
+                return () => {};
+              },
+              failed: () => expect.fail('unexpected load failure'),
+            });
+            await router.render('/console/flows?group=preset#list', {
+              history: 'push',
+            });
+            const shell = outlet.querySelector('console-shell')!;
+            await waitUntil(() =>
+              shell.shadowRoot?.querySelector('.main-content slot')
+            );
+            const main = shell.shadowRoot!.querySelector('.main-content')!;
+            const show = async (tag: string): Promise<void> => {
+              await waitUntil(() => shell.querySelector(tag));
+              shell.querySelector<HTMLElement>(tag)!.style.minHeight =
+                '12000px';
+              await frames(2);
+            };
+            await show('section');
+            replaceListFilters({ range: '7d' });
+            const listState = history.state;
+            main.scrollTop = 8247;
+            await router.render('/console/flows/f-1?source=flows#details', {
+              history: 'push',
+            });
+            await show('article');
+            expect(main.scrollTop).to.equal(0);
+            const detailState = history.state;
+            const url = new URL(location.href);
+            url.searchParams.set('tab', 'access');
+            history.replaceState(history.state, '', url);
+            url.searchParams.set('dialog', 'review');
+            history.replaceState(history.state, '', url);
+            main.scrollTop = 245;
+
+            history.back();
+            await show('section');
+            expect(location.search + location.hash).to.equal(
+              '?group=preset&range=7d#list'
+            );
+            expect(history.state).to.deep.equal(listState);
+            expect(main.scrollTop).to.equal(8247);
+            history.forward();
+            await show('article');
+            expect(location.href).to.equal(url.href);
+            expect(history.state).to.deep.equal(detailState);
+            expect(main.scrollTop).to.equal(245);
+          } finally {
+            router.unsubscribe();
+            stub?.restore();
+          }
+        });
+      }
+
+      it('keeps separate offsets for repeated visits to the same URL', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows?range=7d#list');
+        main.scrollTop = 850;
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        history.replaceState(history.state, '', location.search + '#list');
+        main.scrollTop = 90;
+        await traverse('back');
+        expect(main.scrollTop).to.equal(850);
+        await traverse('forward');
+        expect(main.scrollTop).to.equal(90);
+      });
+
+      it('resets an ordinary route that overtakes an uncommitted Back', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        main.scrollTop = 850;
+        push('/console/flows/f-1');
+        main.scrollTop = 215;
+        await traverse('back', false);
+        push('/console/tools');
+        expect(main.scrollTop).to.equal(0);
+      });
+
+      it('restores a late scroll port after a silent change', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        main.classList.remove('main-content');
+        await traverse('back');
+        main.classList.add('main-content');
+        await frames(3);
+        expect(main.scrollTop).to.equal(8247);
+      });
+
+      it('waits for content but yields to a keyboard scroll', async () => {
+        setNewConsoleForTest(true);
+        const { main, filler } = await port();
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        filler.style.minHeight = '12000px';
+        await frames(3);
+        expect(main.scrollTop).to.equal(8247);
+        await traverse('forward');
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        main.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }));
+        filler.style.minHeight = '12000px';
+        main.scrollTop = 500;
+        await frames(3);
+        expect(main.scrollTop).to.equal(500);
+      });
+
+      it('keeps the Classic port where it was on Back', async () => {
+        setNewConsoleForTest(false);
+        const { main } = await port();
+        push('/console/flows');
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        main.scrollTop = 120;
+        await traverse('back');
+        expect(main.scrollTop).to.equal(120);
+      });
+
+      it('bounds saved entries and clears them on a frame switch', async () => {
+        setNewConsoleForTest(true);
+        const { el, main } = await port();
+        for (let i = 0; i < 55; i++) {
+          push('/console/flows/f-' + i);
+          main.scrollTop = 245;
+        }
+        expect(remembered(el)).to.equal(50);
+        setNewConsoleForTest(false);
+        expect(remembered(el)).to.equal(0);
+        await traverse('back');
+        expect(remembered(el)).to.equal(0);
+      });
+
+      it('an ordinary route ends a restore still waiting for content', async () => {
+        setNewConsoleForTest(true);
+        const { el, main, filler } = await port();
+        push('/console/flows');
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        // The list has not rendered yet, so the restore keeps retrying.
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        expect(main.scrollTop).to.equal(0);
+        // A sidebar click opens another page before the list arrives.
+        push('/console/tools');
+        filler.style.minHeight = '12000px';
+        await el.updateComplete;
+        await frames(4);
+        expect(main.scrollTop).to.equal(0);
+      });
+
+      it('forgets every entry on an identity change', async () => {
+        setNewConsoleForTest(true);
+        const { el, main, filler } = await port();
+        push('/console/flows');
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        expect(remembered(el)).to.be.greaterThan(0);
+        window.dispatchEvent(new Event('auth-change'));
+        expect(remembered(el)).to.equal(0);
+        filler.style.minHeight = '12000px';
+        await el.updateComplete;
+        await frames(4);
+        expect(main.scrollTop).to.equal(0);
+        // Nothing remembered survives for the next person.
+        await waitUntil(() => el.shadowRoot?.querySelector('.main-content'));
+        const next = el.shadowRoot!.querySelector('.main-content')!;
+        await traverse('forward');
+        next.scrollTop = 0;
+        await traverse('back');
+        expect(next.scrollTop).to.equal(0);
+      });
+
+      it('ends a pending restore and forgets entries on disconnect', async () => {
+        setNewConsoleForTest(true);
+        const { el, main, filler } = await port();
+        push('/console/flows');
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        const parent = el.parentElement!;
+        expect(remembered(el)).to.be.greaterThan(0);
+        el.remove();
+        expect(remembered(el)).to.equal(0);
+        parent.appendChild(el);
+        await el.updateComplete;
+        filler.style.minHeight = '12000px';
+        await frames(4);
+        expect(main.scrollTop).to.equal(0);
+        const next = el.shadowRoot!.querySelector('.main-content')!;
+        await traverse('forward');
+        next.scrollTop = 0;
+        await traverse('back');
+        expect(next.scrollTop).to.equal(0);
+      });
+    });
+
     it('shows the loading line, not a blank page, while features load', async () => {
       const el = (await fixture(
         html`<console-shell></console-shell>`
       )) as ConsoleShell;
+      await waitUntil(() => el.shadowRoot!.querySelector('.main-content'));
       (el as unknown as { _featuresLoaded: boolean })._featuresLoaded = false;
       el.requestUpdate();
       await el.updateComplete;
@@ -2286,6 +2967,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -2504,6 +3186,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,

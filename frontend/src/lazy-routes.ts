@@ -1,7 +1,9 @@
+import { isNewConsole } from './utils/console-preferences';
 import { withWeeklyReportRoutes } from './weekly-report-routes';
 import { flattenRoutes, normalizePath } from './router';
 import type { Route, Router } from './router';
 import type { Capability, CapabilitySet } from './capabilities';
+import { capabilityAliasRoutes } from './console-route-aliases';
 
 type ComponentLoaders = Readonly<Record<string, () => Promise<unknown>>>;
 
@@ -42,11 +44,18 @@ export interface CapabilityRoute {
  * registered, and no module behind it is fetched, unless `/features` reports
  * the capability.
  */
-export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
+const LEGACY_CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
   {
     capability: 'cloud_support',
     path: 'support/:conversationId',
     component: 'support-conversation-view',
+  },
+  // The support address, and the one under Settings people try first.
+  { capability: 'cloud_support', path: 'support', component: 'support-view' },
+  {
+    capability: 'cloud_support',
+    path: 'settings/support',
+    component: 'support-view',
   },
   {
     capability: 'fleet_coverage',
@@ -90,9 +99,25 @@ export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
   },
 ];
 
+/**
+ * Console routes behind a capability, relative to `/console`: today's paths,
+ * then the same pages at their paths in the new navigation.
+ */
+export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
+  ...LEGACY_CAPABILITY_ROUTES,
+  ...capabilityAliasRoutes(LEGACY_CAPABILITY_ROUTES),
+];
+
 export const capabilityRouteLoaders: ComponentLoaders = {
   'support-conversation-view': () =>
     import('./views/authed/support-conversation-view'),
+  'support-view': async () => {
+    const { installSupportAssistant } = await import('./support-loader');
+    await Promise.all([
+      import('./views/authed/support-view'),
+      installSupportAssistant(),
+    ]);
+  },
   'device-fleet-view': () => import('./views/authed/device-fleet-view'),
   'governance-view': () => import('./views/authed/governance-view'),
   'inference-hooks-view': () =>
@@ -116,7 +141,13 @@ export function capabilityRoutesFor(
     withWeeklyReportRoutes(
       table
         .filter((route) => capabilities.has(route.capability))
-        .map(({ path, component }) => ({ path, component }))
+        .map(({ path, component }) => ({
+          path,
+          component,
+          ...(component === 'support-view'
+            ? { matchesSearch: isNewConsole }
+            : {}),
+        }))
     ),
     loaders
   );

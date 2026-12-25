@@ -1,7 +1,15 @@
+import { disclose } from '../console-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { getUsageNudges, getUserProfile, NO_USAGE_NUDGES } from '../api';
+import {
+  getUsageNudges,
+  getUserProfile,
+  hasConsoleIdentity,
+  isTokenRefresh,
+  NO_USAGE_NUDGES,
+} from '../api';
 import type { UsageNudge } from '../api';
+import { whenQuiet } from '../utils/when-quiet';
 import {
   ANALYSIS_QUOTA_EXPLANATION,
   bandFor,
@@ -60,7 +68,14 @@ export class UsageNudgeBanner extends LitElement {
   @state()
   private userId = '';
 
-  private readonly onAuthChange = () => {
+  private revision = 0;
+  private cancel?: () => void;
+
+  private readonly onAuthChange = (event: Event): void => {
+    if (!isTokenRefresh(event)) {
+      this.userId = '';
+      this.nudges = [];
+    }
     void this.refresh();
   };
 
@@ -133,16 +148,19 @@ export class UsageNudgeBanner extends LitElement {
     }
   `;
 
-  connectedCallback() {
+  connectedCallback(): void {
     super.connectedCallback();
     this.dismissals = {};
-    void this.refresh();
+    // Information, so the page that was opened asks for its rows first.
+    this.cancel = whenQuiet(() => void this.refresh());
     // Sign-in is the other moment this check runs: the shell can already be
     // mounted when a second account signs in on the same tab.
     window.addEventListener('auth-change', this.onAuthChange);
   }
 
-  disconnectedCallback() {
+  disconnectedCallback(): void {
+    this.revision++;
+    this.cancel?.();
     super.disconnectedCallback();
     window.removeEventListener('auth-change', this.onAuthChange);
   }
@@ -155,13 +173,20 @@ export class UsageNudgeBanner extends LitElement {
    * neither can open a modal: this is a background fetch, and the paywall
    * modal only ever follows a user action.
    */
-  private async refresh() {
-    const [profile, payload] = await Promise.all([
-      getUserProfile().catch(() => null),
-      getUsageNudges().catch(() => NO_USAGE_NUDGES),
-    ]);
-    this.userId = profile?.id ?? '';
-    this.dismissals = this.userId ? loadNudgeDismissals(this.userId) : {};
+  private async refresh(): Promise<void> {
+    const revision = ++this.revision;
+    if (!localStorage.getItem('accessToken')) return;
+    const profile = await getUserProfile().catch(() => null);
+    if (revision !== this.revision) return;
+    if (!hasConsoleIdentity(profile) || profile.enroll_only) {
+      this.userId = '';
+      this.nudges = [];
+      return;
+    }
+    const payload = await getUsageNudges().catch(() => NO_USAGE_NUDGES);
+    if (revision !== this.revision) return;
+    this.userId = profile.id;
+    this.dismissals = loadNudgeDismissals(this.userId);
     this.ladder = nudgeLadder(payload);
     this.nudges = payload.nudges;
   }
@@ -176,37 +201,38 @@ export class UsageNudgeBanner extends LitElement {
 
   render() {
     const visible = visibleNudges(this.nudges, this.dismissals, this.ladder);
-    if (visible.length === 0) return nothing;
-
-    return html`
-      <div class="banner" role="status">
-        ${visible.map(
-          (nudge) => html`
-            <div class="row" data-nudge=${nudge.key}>
-              <span class="icon" aria-hidden="true">&#9432;</span>
-              <span
-                class="message"
-                title=${
-                  nudge.key === 'byok_ingest_tokens_monthly'
-                    ? ANALYSIS_QUOTA_EXPLANATION
-                    : ''
-                }
-                >${nudgeMessage(nudge)}</span
-              >
-              <a class="plans" href=${nudgeLink(nudge.key)}>See plans</a>
-              <button
-                class="dismiss"
-                aria-label="Dismiss"
-                title="Dismiss"
-                @click=${() => this.handleDismiss(nudge)}
-              >
-                &times;
-              </button>
-            </div>
-          `
-        )}
-      </div>
-    `;
+    return disclose(
+      visible.length > 0,
+      () => html`
+        <div class="banner" role="status">
+          ${visible.map(
+            (nudge) => html`
+              <div class="row" data-nudge=${nudge.key}>
+                <span class="icon" aria-hidden="true">&#9432;</span>
+                <span
+                  class="message"
+                  title=${
+                    nudge.key === 'byok_ingest_tokens_monthly'
+                      ? ANALYSIS_QUOTA_EXPLANATION
+                      : ''
+                  }
+                  >${nudgeMessage(nudge)}</span
+                >
+                <a class="plans" href=${nudgeLink(nudge.key)}>See plans</a>
+                <button
+                  class="dismiss"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  @click=${() => this.handleDismiss(nudge)}
+                >
+                  &times;
+                </button>
+              </div>
+            `
+          )}
+        </div>
+      `
+    );
   }
 }
 

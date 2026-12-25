@@ -3,12 +3,15 @@
 import asyncio
 import inspect
 import json
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI, Response
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import tools
@@ -18,7 +21,7 @@ from preloop.models import models
 @pytest.fixture
 def catalogue(mocker: Any) -> tuple[Any, ...]:
     """Include external, native, configured and agent-scoped tool variants."""
-    account = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     servers = [models.MCPServer(id=uuid4(), name=f"Server {i}") for i in range(20)]
     external = [
         models.MCPTool(
@@ -63,6 +66,7 @@ def catalogue(mocker: Any) -> tuple[Any, ...]:
         condition_type="cel",
         priority=1,
         description="Review large calls",
+        approval_behavior="every_call",
         is_enabled=True,
         approval_workflow_id=workflow_id,
     )
@@ -85,6 +89,21 @@ def catalogue(mocker: Any) -> tuple[Any, ...]:
     return account, servers, batch, individual, agent_id
 
 
+def test_rules_index_names_the_route_both_ways_inside_each_rule(
+    catalogue: tuple[Any, ...],
+) -> None:
+    """Nested rules carry the new route name, not only the tool row."""
+    account = catalogue[0]
+    rows = tools.list_tool_rules(
+        account=account, current_user=MagicMock(), db=MagicMock()
+    )
+    rules = [rule for row in rows for rule in row.access_rules]
+    assert rules
+    for rule in rules:
+        assert rule["approval_workflow_id"]
+        assert rule["approval_route_id"] == rule["approval_workflow_id"]
+
+
 def test_summary_preserves_policy_and_token_estimates_without_schemas(
     catalogue: tuple[Any, ...],
 ) -> None:
@@ -92,14 +111,16 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
     db, user = MagicMock(), MagicMock()
     full = tools.list_all_tools(account=account, current_user=user, db=db)
     batch.reset_mock()
-    summary = tools.list_tool_summaries(account=account, current_user=user, db=db)
+    summary = tools.list_tool_summaries(
+        response=Response(), account=account, current_user=user, db=db
+    )
     batch.assert_called_once_with(
         db, account_id=str(account.id), server_ids=[s.id for s in servers]
     )
     individual.assert_not_called()
     assert len(summary) == len(full)
     for original, projected in zip(full, summary, strict=True):
-        row = projected.model_dump()
+        row = projected.model_dump(by_alias=True)
         assert "schema" not in row
         assert "parameters" not in row
         for key, value in original.items():
@@ -108,6 +129,7 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
     external = next(row for row in summary if row.name == "external_0")
     assert external.is_enabled is False
     assert external.has_approval_condition is True
+    assert external.access_rules[0]["approval_behavior"] == "every_call"
     assert external.justification_mode == "required"
     assert external.access_rules[0]["condition_expression"] == "amount > 10"
     assert external.schema_tokens_estimate > 100
@@ -123,8 +145,6 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
 
 
 def test_summary_has_typed_openapi_response() -> None:
-    from fastapi import FastAPI
-
     app = FastAPI()
     app.include_router(tools.router)
     schema = app.openapi()
@@ -149,7 +169,7 @@ def test_new_account_default_disabled_builtins_carry_no_configuration(
     """
     from preloop.api.endpoints.tools import BUILTIN_TOOLS
 
-    account = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     for target in (
         (tools.crud_tool_configuration, "get_multi_by_account"),
         (tools.crud_tool_access_rule, "get_multi_by_account"),
@@ -159,7 +179,7 @@ def test_new_account_default_disabled_builtins_carry_no_configuration(
     ):
         mocker.patch.object(*target, return_value=[])
     summary = tools.list_tool_summaries(
-        account=account, current_user=MagicMock(), db=MagicMock()
+        response=Response(), account=account, current_user=MagicMock(), db=MagicMock()
     )
     shipped_off = {
         tool["name"]
@@ -202,6 +222,7 @@ def test_rules_index_carries_policy_state_without_descriptions(
         "config_id",
         "has_approval_condition",
         "access_rules",
+        "caller_rules",
     }
     assert next(r for r in index if r.name == "external_1").shadowed
     assert row["upstream_name"] == "external_0"
@@ -209,7 +230,9 @@ def test_rules_index_carries_policy_state_without_descriptions(
     assert row["is_enabled"] is False
     assert row["has_approval_condition"] is True
     assert row["access_rules"][0]["condition_expression"] == "amount > 10"
-    summary = tools.list_tool_summaries(account=account, current_user=user, db=db)
+    summary = tools.list_tool_summaries(
+        response=Response(), account=account, current_user=user, db=db
+    )
     assert (
         len(json.dumps([r.model_dump() for r in index]))
         < len(json.dumps([r.model_dump() for r in summary])) / 2
@@ -408,6 +431,25 @@ async def test_existing_tool_configuration_is_returned(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"account_id": str(uuid4())}])
+async def test_first_tool_configuration_uses_the_callers_account(
+    db_session: Session, test_user: models.User, sent: dict[str, str]
+) -> None:
+    """The rule editor names no account, and a foreign one is never used."""
+    created = await tools.create_tool_configuration(
+        config_data=tools.ToolConfigurationCreate.model_validate(
+            {"tool_name": "example", "tool_source": "builtin", **sent}
+        ),
+        account=test_user.account,
+        current_user=test_user,
+        db=db_session,
+    )
+    stored = db_session.get(models.ToolConfiguration, UUID(str(created.id)))
+    assert stored is not None
+    assert stored.account_id == test_user.account_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reactivate", [False, True])
 async def test_update_access_rule_rejects_an_active_duplicate(
     db_session: Session, test_user: models.User, reactivate: bool
@@ -582,7 +624,112 @@ def test_only_code_executors_with_a_free_form_program_are_marked(
     tool = batch.return_value[1]
     tool.name = name
     tool.input_schema = {"type": "object", "properties": properties}
-    for listing in (tools.list_tool_summaries, tools.list_tool_rules):
+    for listing in (
+        partial(tools.list_tool_summaries, response=Response()),
+        tools.list_tool_rules,
+    ):
         rows = listing(account=account, current_user=MagicMock(), db=MagicMock())
         row = next(item for item in rows if item.name == f"demo_{name}")
         assert row.free_form_code is expected
+
+
+@pytest.fixture
+def summary_client(catalogue: tuple[Any, ...]) -> TestClient:
+    """Serve the summary route over the mocked catalogue."""
+    account = catalogue[0]
+    user = MagicMock(is_superuser=True)
+    app = FastAPI()
+    app.include_router(tools.router)
+    app.dependency_overrides[tools.get_account_for_user] = lambda: account
+    app.dependency_overrides[tools.get_current_active_user] = lambda: user
+    app.dependency_overrides[tools.get_db_session] = lambda: MagicMock()
+    return TestClient(app)
+
+
+def _names(rows: list[dict[str, Any]]) -> list[str]:
+    return [row["name"] for row in rows]
+
+
+def test_summary_without_paging_is_unchanged(summary_client: TestClient) -> None:
+    """Callers that never page still read every row, without a count header."""
+    response = summary_client.get("/tools/summary")
+    assert response.status_code == 200
+    assert "X-Total-Count" not in response.headers
+    rows = response.json()
+    assert {row["source"] for row in rows} == {"builtin", "mcp", "agent"}
+    assert sum(row["source"] == "mcp" for row in rows) == 20
+
+
+def test_summary_pages_cover_every_match_once(summary_client: TestClient) -> None:
+    """Pages join up into the filtered list and report its full size."""
+    params = {"source": ["builtin", "mcp"]}
+    every = summary_client.get("/tools/summary", params=params).json()
+    assert {row["source"] for row in every} == {"builtin", "mcp"}
+    paged: list[str] = []
+    for offset in range(0, len(every), 10):
+        response = summary_client.get(
+            "/tools/summary", params={**params, "limit": 10, "offset": offset}
+        )
+        assert response.headers["X-Total-Count"] == str(len(every))
+        assert len(response.json()) <= 10
+        paged += _names(response.json())
+    assert len(paged) == len(every)
+    assert sorted(paged) == sorted(_names(every))
+    past = summary_client.get(
+        "/tools/summary", params={**params, "limit": 10, "offset": 10_000}
+    )
+    assert past.json() == []
+    assert past.headers["X-Total-Count"] == str(len(every))
+
+
+def test_summary_pages_ignore_database_row_order(
+    summary_client: TestClient, catalogue: tuple[Any, ...]
+) -> None:
+    """The tool query has no order, so a page cannot depend on it."""
+    _account, servers, batch, _individual, _agent_id = catalogue
+    batch.return_value = batch.return_value + [
+        models.MCPTool(mcp_server_id=servers[0].id, name=name, input_schema={})
+        for name in ("tool_c", "tool_a", "tool_d", "tool_b")
+    ]
+    params = {"source": "mcp", "q": "tool_", "limit": 2}
+    first = summary_client.get("/tools/summary", params=params).json()
+    batch.return_value = list(reversed(batch.return_value))
+    second = summary_client.get("/tools/summary", params={**params, "offset": 2}).json()
+    assert _names(first) + _names(second) == ["tool_a", "tool_b", "tool_c", "tool_d"]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("EXTERNAL_7", ["external_7"]),
+        ("  server 12 ", ["external_12"]),
+        ("no such tool", []),
+    ],
+)
+def test_summary_searches_name_and_server(
+    summary_client: TestClient, query: str, expected: list[str]
+) -> None:
+    """Search ignores case and outer spaces, and counts only the matches."""
+    response = summary_client.get("/tools/summary", params={"q": query, "limit": 10})
+    assert _names(response.json()) == expected
+    assert response.headers["X-Total-Count"] == str(len(expected))
+
+
+def test_summary_searches_description(summary_client: TestClient) -> None:
+    """A word found only in the description still matches."""
+    response = summary_client.get(
+        "/tools/summary", params={"q": "external tool", "source": "mcp", "limit": 5}
+    )
+    assert len(response.json()) == 5
+    assert response.headers["X-Total-Count"] == "20"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"limit": 0}, {"limit": 201}, {"offset": -1}, {"source": "other"}],
+)
+def test_summary_rejects_invalid_paging(
+    summary_client: TestClient, params: dict[str, Any]
+) -> None:
+    """Out of range paging is refused instead of returning a surprising page."""
+    assert summary_client.get("/tools/summary", params=params).status_code == 422

@@ -53,6 +53,52 @@ def _post_permission_check(client, token: str, payload: dict):
     )
 
 
+@pytest.mark.parametrize(
+    ("tool", "lookup"),
+    [
+        ("read", "get_tool_config_by_name_and_source_async"),
+        ("mcp__example__read", "get_tool_config_for_route_async"),
+    ],
+)
+def test_permission_config_timeout(
+    client: TestClient, caplog: pytest.LogCaptureFixture, tool: str, lookup: str
+) -> None:
+    """An unavailable policy read cannot authorize a call or create an approval."""
+    token = _issue_opencode_runtime_token(client)
+    with (
+        patch(
+            f"preloop.models.crud.tool_configuration.{lookup}",
+            side_effect=TimeoutError("private connection details"),
+        ) as read_config,
+        patch(
+            "preloop.services.agent_permission_service.apply_native_access_rules"
+        ) as evaluate,
+        patch(
+            "preloop.api.endpoints.agent_permission._audit_permission_denial_safely"
+        ) as denial,
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "opencode",
+                "tool_name": tool,
+                "tool_input": {"path": "private-tool-input"},
+                "client_decision": "allow",
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Permission check temporarily unavailable"}
+    assert response.headers["Retry-After"] == "1"
+    read_config.assert_awaited_once()
+    evaluate.assert_not_awaited()
+    denial.assert_not_awaited()
+    assert "Permission check tool configuration lookup timed out" in caplog.text
+    assert "private connection details" not in caplog.text
+    assert "private-tool-input" not in caplog.text
+
+
 def test_policy_approval_preserves_hook_attribution(client: TestClient) -> None:
     """A policy approval keeps its historical label with no held outcome."""
     from uuid import uuid4
@@ -1245,6 +1291,45 @@ def test_permission_check_rejects_a_malformed_content_hash(client):
 
 
 @pytest.mark.parametrize(
+    ("event", "code"),
+    [
+        ("PermissionRequest", "approval_not_answered"),
+        ("PreToolUse", "approval_expired"),
+    ],
+)
+def test_an_unanswered_claude_prompt_is_not_audited_as_a_refusal(
+    client: TestClient, event: str, code: str
+) -> None:
+    """Claude Code asks such a prompt itself; other calls are refused."""
+    from preloop.api.endpoints import agent_permission
+
+    timed_out = agent_permission.AgentPermissionCheckResponse(
+        decision="deny", reason="Approval expired", timed_out=True, request_id="r-1"
+    )
+    audit = AsyncMock()
+    with (
+        patch.object(
+            agent_permission,
+            "_agent_permission_check",
+            AsyncMock(return_value=timed_out),
+        ),
+        patch.object(agent_permission, "_audit_permission_denial_safely", audit),
+    ):
+        response = client.post(
+            PERMISSION_CHECK_URL,
+            headers={"Authorization": "Bearer synthetic"},
+            json={
+                "source": "claude_code",
+                "hook_event_name": event,
+                "tool_name": "Bash",
+                "tool_input": {"command": "echo example"},
+            },
+        )
+    assert response.status_code == 200
+    assert audit.await_args.args[2] == code
+
+
+@pytest.mark.parametrize(
     ("decision", "outcome", "errors"),
     [("denied", "declined", 1), ("expired", "expired", 1), ("approved", "approved", 0)],
 )
@@ -1323,7 +1408,7 @@ def test_permission_check_release_defers_to_the_host_prompt(client, db_session):
     """With no workflow, the service's release becomes a released local hook."""
     token = _issue_opencode_runtime_token(client)
     decide = AsyncMock(
-        return_value=("release", "No approval workflow is configured.", None, False)
+        return_value=("release", "No approval route is configured.", None, False)
     )
 
     with patch(
@@ -1339,7 +1424,8 @@ def test_permission_check_release_defers_to_the_host_prompt(client, db_session):
     body = response.json()
     assert body["decision"] == "allow"
     assert body["native_hook_released"] is True
-    assert body["reason"] == "No approval workflow is configured."
+    assert body["reason"] == "No approval route is configured."
+    assert body["reason_code"] == "approval_route_missing"
     assert body["request_id"] is None
 
 
@@ -1347,7 +1433,7 @@ def test_release_leaves_operator_notes_pending(client, db_session):
     """A released call carries nothing, so a pending note waits for the next one."""
     token = _issue_opencode_runtime_token(client)
     decide = AsyncMock(
-        return_value=("release", "No approval workflow is configured.", None, False)
+        return_value=("release", "No approval route is configured.", None, False)
     )
     claim = MagicMock(return_value="Operator note")
 
@@ -1367,3 +1453,138 @@ def test_release_leaves_operator_notes_pending(client, db_session):
     assert response.json()["native_hook_released"] is True
     assert response.json()["operator_note"] is None
     claim.assert_not_called()
+
+
+def test_private_review_leaves_operator_notes_pending(client: TestClient) -> None:
+    """Approval for supplied text cannot consume the agent's unrelated notes."""
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(return_value=("deny", "Denied.", None, False))
+    with (
+        patch(
+            "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+        ),
+        patch(
+            "preloop.api.endpoints.agent_permission._claim_operator_note",
+            return_value=None,
+        ) as claim,
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "codex_cli",
+                "tool_name": "PrivateReview",
+                "tool_input": {"input_bytes": 100},
+                "client_decision": "ask",
+                "evaluation_phase": "permission_request",
+                "hook_event_name": "PermissionRequest",
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["decision"] == "deny"
+    decide.assert_awaited_once()
+    claim.assert_not_called()
+
+
+def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
+    client: TestClient,
+) -> None:
+    """PreToolUse recorded the call, and this event has no field for a note."""
+    from preloop.services.agent_permission_service import (
+        CLAUDE_CODE_PROMPTS_RELEASE_REASON,
+    )
+
+    token = _issue_opencode_runtime_token(client)
+    outcomes = {
+        "PreToolUse": ("allow", "", None, False),
+        "PermissionRequest": ("allow", "", None, False),
+    }
+    for event, outcome in outcomes.items():
+        with (
+            patch(
+                "preloop.api.endpoints.agent_permission.request_agent_permission",
+                AsyncMock(return_value=outcome),
+            ),
+            patch(
+                "preloop.api.endpoints.agent_permission._claim_operator_note",
+                return_value=None,
+            ) as claim,
+            patch(
+                "preloop.api.endpoints.agent_permission._record_native_tool_call"
+            ) as record,
+        ):
+            response = _post_permission_check(
+                client,
+                token,
+                {
+                    "source": "claude_code",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "ls"},
+                    "hook_event_name": event,
+                },
+            )
+        assert response.status_code == 200, response.text
+        first = event == "PreToolUse"
+        assert claim.call_args.kwargs["defer_delivery"] is not first
+        assert record.called is first
+
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(
+            return_value=("release", CLAUDE_CODE_PROMPTS_RELEASE_REASON, None, False)
+        ),
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "claude_code",
+                "tool_name": "Bash",
+                "hook_event_name": "PermissionRequest",
+            },
+        )
+    assert response.json()["native_hook_released"] is True
+    assert response.json()["reason_code"] == "claude_code_prompts_terminal"
+
+
+@pytest.mark.parametrize("supported", [True, False])
+@pytest.mark.parametrize("execution", [None, "not-a-known-run"])
+def test_an_answer_without_a_person_is_named_for_the_hook(
+    client: TestClient, supported: bool, execution: str | None
+) -> None:
+    """The hook acts on a field, and the service learns what the hook reads."""
+    from preloop.services.agent_permission_service import (
+        CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
+        PermissionDecision,
+    )
+
+    answered = PermissionDecision(("allow", "Allowed by your rule", None, False))
+    answered.prompt_answered_by = "rule"
+    released = ("release", CLAUDE_CODE_PROMPTS_OLD_CLI_REASON, None, False)
+    body = {
+        "source": "claude_code",
+        "tool_name": "Bash",
+        "tool_input": {"command": "rm -rf build/*"},
+        "hook_event_name": "PermissionRequest",
+    }
+    if supported:
+        body["accepts_prompt_answers"] = True
+    if execution:
+        body["flow_execution_id"] = execution
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(return_value=answered if supported else released),
+    ) as decide:
+        response = _post_permission_check(
+            client, _issue_opencode_runtime_token(client), body
+        )
+    assert response.status_code == 200, response.text
+    assert decide.await_args.kwargs["accepts_prompt_answers"] is supported
+    assert decide.await_args.kwargs["runs_in_flow"] is bool(execution)
+    data = response.json()
+    if supported:
+        assert data["prompt_answered_by"] == "rule"
+        return
+    assert "prompt_answered_by" not in data
+    assert data["native_hook_released"] is True
+    assert data["reason_code"] == "claude_code_prompts_old_cli"

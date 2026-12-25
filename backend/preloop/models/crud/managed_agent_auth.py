@@ -1,7 +1,6 @@
 """Account-owned managed-agent identity, independent of creator membership."""
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -73,11 +72,31 @@ def authenticate(
         or str(context.get("managed_agent_id")) != str(agent.id)
     ):
         return None
+    if "agent_access" in context:
+        # A detached or substituted key cannot fall back to an unscoped agent.
+        access = models.AgentAccess
+        receipt = db.scalar(
+            select(access).where(
+                access.account_id == account_id,
+                access.agent_id == agent.id,
+                access.credential_id == credential.id,
+                access.tool_set_id == key.tool_set_id,
+            )
+        )
+        if (
+            not key.tool_set_id
+            or agent.tool_set_id != key.tool_set_id
+            or not receipt
+            or str(receipt.id) != context["agent_access"]
+            or key.scopes != ["mcp:read", "mcp:write"]
+        ):
+            return None
     # Scopes remain credential-bound; runtime adapters apply their own route,
     # resource, tool and model policies after this identity check.
     if touch:
-        key.last_used_at = datetime.now(UTC)
-        db.flush()
+        from preloop.models.crud import crud_api_key
+
+        crud_api_key.record_usage(db, key, require_commit=True)
     return ManagedAgentPrincipal(
         account_id=account_id,
         principal_id=agent.id,

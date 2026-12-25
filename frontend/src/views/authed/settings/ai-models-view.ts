@@ -1,3 +1,21 @@
+import { ActivityRefresh } from '../../../utils/activity-refresh';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+} from '../../../console-session';
+import { ModelDirectory } from '../model-providers';
+import '../model-providers';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
+import { replaceListFilters } from '../../../utils/list-filter-url';
+import { consoleHref } from '../../../console-route-aliases';
 import {
   modelFailureShareText,
   modelHealthLabel,
@@ -7,7 +25,13 @@ import {
 } from '../../../utils/model-health';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../../utils/money';
+import {
+  canReadModelSpend,
+  knownModelSpend,
+  modelSpendRefused,
+  renderModelSpend,
+  withoutModelSpend,
+} from '../../../utils/model-spend';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -32,8 +56,13 @@ import {
 import type { AIModel, AIModelOverviewItem } from '../../../types';
 import {
   getConsoleSnapshotScope,
+  LEGACY_MODEL_USAGE_KEY,
+  MODEL_CATALOGUE_KEY,
+  MODEL_USAGE_KEY,
   readConsoleSnapshot,
-  removeConsoleSnapshots,
+  readMigratedSnapshot,
+  removeConsoleSnapshot,
+  removeModelSnapshots,
   writeConsoleSnapshot,
   type ConsoleSnapshotScope,
 } from '../../../utils/console-snapshot';
@@ -90,6 +119,7 @@ import {
   type UnpricedAttentionState,
   type UnpricedDismissReason,
 } from '../../../utils/model-attention';
+import { gatewayAliasForModel } from '../../../utils/model-allowlist';
 import { UNPRICED_MODEL_FIX_HINT } from '../../../utils/attention';
 import {
   effectiveViewMode,
@@ -102,10 +132,6 @@ import {
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
 import '../../../components/view-header';
-
-const MODEL_CACHE_PREFIX = 'models:v1:';
-const MODEL_CATALOGUE_KEY = MODEL_CACHE_PREFIX + 'catalogue';
-const MODEL_USAGE_KEY = MODEL_CACHE_PREFIX + 'usage:30d';
 
 function modelCatalogueSnapshot(models: AIModel[]): AIModel[] {
   return models.slice(0, 50).map((model) => {
@@ -225,9 +251,12 @@ export class AIModelsView extends LitElement {
   @state()
   private isLoading = true;
 
-  @state() private refreshing = false;
+  // The catalogue can render before usage arrives. Only the first load
+  // needs a status row. Realtime reads must not move the list.
+  @state() private initialLoad = true;
   @state() private catalogueFromSnapshot = false;
   @state() private usageFromSnapshot = false;
+  @state() private spendWithheld = true;
   @state() private usageReady = false;
   @state() private usageUnavailable = false;
   private fetchGeneration = 0;
@@ -237,6 +266,10 @@ export class AIModelsView extends LitElement {
 
   @state()
   private error: string | null = null;
+
+  @state() private additionalModelsWarning: string | null = null;
+  // A denial or disconnect can retire the notice while the dialog is still open.
+  private acceptAdditionNotice = false;
 
   @state()
   private isModalOpen = false;
@@ -256,6 +289,11 @@ export class AIModelsView extends LitElement {
 
   @state()
   private modelOverview = new Map<string, AIModelOverviewItem>();
+
+  // The overview omits counts since acknowledgement. Keep the last batch
+  // separate so a realtime overview cannot erase it while the next batch loads.
+  @state()
+  private markerCounts = new Map<string, number>();
 
   /**
    * Failures this account has already acknowledged, as the Overview and
@@ -277,11 +315,7 @@ export class AIModelsView extends LitElement {
   @state()
   private dismissError: string | null = null;
 
-  /**
-   * Fleet spend in the window before this one. Loaded after first paint so a
-   * slower second call never holds up the numbers the page is for, and null
-   * while it is missing so the delta line simply does not render.
-   */
+  /** Only compare windows while both have complete, visible spend. */
   @state()
   private priorFleetSpend: number | null = null;
 
@@ -307,7 +341,14 @@ export class AIModelsView extends LitElement {
   private narrowViewport = false;
 
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
+  private activity = new ActivityRefresh(() => {
+    if (
+      this.isConnected &&
+      !this.directory &&
+      localStorage.getItem('accessToken')
+    )
+      void this.fetchModels({ preserveLoadingState: true });
+  });
   /** When the last load started, for the realtime sign-in check. */
   private lastLoadStartedAt = 0;
   private refreshInFlight = false;
@@ -541,8 +582,40 @@ export class AIModelsView extends LitElement {
     ],
   ];
 
+  private unsubscribeFrame?: () => void;
+  @state() private directory = false;
+  private get directoryHost(): ModelDirectory | null {
+    return this.renderRoot.querySelector('model-directory');
+  }
+  onAfterEnter(): void {
+    if (this.directory) {
+      this.directoryHost?.route();
+      return;
+    }
+    if (isNewConsole())
+      this.search = new URLSearchParams(location.search).get('q') ?? '';
+  }
+
   async connectedCallback() {
     super.connectedCallback();
+    this.unsubscribeFrame = subscribeConsolePreferences(() => {
+      queueMicrotask(() => {
+        if (!this.isConnected) return;
+        const active = isNewConsole() && !!currentConsoleSession()?.enabled;
+        if (active === this.directory) return;
+        this.directory = active;
+        if (active) {
+          this.stopClassic();
+          this.resetIdentity();
+        } else this.startClassic();
+      });
+    });
+    if (consoleSessionResolving()) await consoleSessionReady();
+    if (!this.isConnected) return;
+    this.directory = isNewConsole() && !!currentConsoleSession()?.enabled;
+    if (!this.directory) this.startClassic();
+  }
+  private startClassic(): void {
     const isDismissed = localStorage.getItem(this.INFO_ALERT_DISMISSED_KEY);
     this._isInfoAlertOpen = isDismissed !== 'true';
     this.narrowViewportSubscription = subscribeNarrowViewport((narrow) => {
@@ -550,11 +623,12 @@ export class AIModelsView extends LitElement {
     });
     this.narrowViewport = this.narrowViewportSubscription.matches;
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      this.activity.reset();
+      this.clearSpend();
       const generation = ++this.fetchGeneration;
       if (!localStorage.getItem('accessToken')) {
         this.resetIdentity();
         this.refreshInFlight = false;
-        this.refreshing = false;
         return;
       }
 
@@ -577,11 +651,25 @@ export class AIModelsView extends LitElement {
     this.connectRealtime();
   }
 
+  private clearSpend(): void {
+    this.spendWithheld = true;
+    this.priorFleetSpend = null;
+    this.priorFleetSpendWindow = null;
+    this.modelOverview = new Map(
+      [...this.modelOverview].map(([id, row]) => [id, withoutModelSpend(row)])
+    );
+  }
+
   private resetIdentity(): void {
+    this.additionalModelsWarning = null;
     this.snapshotScope = Promise.resolve(null);
     this.models = [];
     this.modelOverview = new Map();
+    this.markerCounts = new Map();
     this.isLoading = true;
+    this.initialLoad = true;
+    this.error = null;
+    this.usageUnavailable = false;
     this.catalogueFromSnapshot = false;
     this.usageFromSnapshot = false;
     this.usageReady = false;
@@ -597,20 +685,24 @@ export class AIModelsView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unsubscribeFrame?.();
+    this.stopClassic();
+  }
+  private stopClassic(): void {
+    this.acceptAdditionNotice = false;
+    this.additionalModelsWarning = null;
     this.unsubscribeSnapshotReset?.();
+    this.clearSpend();
     ++this.fetchGeneration;
     this.refreshInFlight = false;
     this.narrowViewportSubscription?.disconnect();
     this.narrowViewportSubscription = null;
     this.unsubscribeRealtime?.();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
+    this.activity.reset();
   }
 
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
+    const scheduleRefresh = this.activity.request;
     const unsubscribers = [
       unifiedWebSocketManager.subscribe('gateway_activity', scheduleRefresh),
       unifiedWebSocketManager.subscribe('budget_health', scheduleRefresh),
@@ -637,30 +729,21 @@ export class AIModelsView extends LitElement {
     void unifiedWebSocketManager.connect();
   }
 
-  private scheduleRefresh(): void {
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.fetchModels({ preserveLoadingState: true });
-    }, 250);
-  }
-
   async fetchModels(options: { preserveLoadingState?: boolean } = {}) {
     if (this.refreshInFlight) {
       return;
     }
+    const finish = this.activity.begin();
     this.refreshInFlight = true;
     const generation = ++this.fetchGeneration;
     const isCurrent = () =>
       this.isConnected && generation === this.fetchGeneration;
     this.lastLoadStartedAt = Date.now();
-    this.isLoading = this.models.length === 0;
-    this.refreshing = true;
-    this.error = null;
-    this.usageUnavailable = false;
 
+    const permission = canReadModelSpend().then((allowed) => {
+      if (!allowed && isCurrent()) this.clearSpend();
+      return allowed;
+    });
     const scope = getConsoleSnapshotScope(['view_ai_models']);
     this.snapshotScope = scope;
     const priorWindow = this.getOverviewParams(1).startDate.slice(0, 10);
@@ -672,21 +755,22 @@ export class AIModelsView extends LitElement {
     let accessDenied = false;
     const deny = () => {
       accessDenied = true;
+      this.acceptAdditionNotice = false;
+      this.additionalModelsWarning = null;
       this.models = [];
       this.modelOverview = new Map();
+      this.markerCounts = new Map();
       this.catalogueFromSnapshot = false;
       this.usageFromSnapshot = false;
       this.usageReady = false;
       this.priorFleetSpend = null;
       this.priorFleetSpendWindow = null;
       this.error = 'Could not load models. Access is unavailable.';
-      void scope.then((identity) =>
-        removeConsoleSnapshots(identity, MODEL_CACHE_PREFIX)
-      );
+      void scope.then(removeModelSnapshots);
     };
     void scope.then((identity) => {
       if (!isCurrent() || accessDenied) return;
-      if (!catalogueAnswered && this.models.length === 0) {
+      if (this.initialLoad && !catalogueAnswered && this.models.length === 0) {
         const models = readConsoleSnapshot<AIModel[]>(
           identity,
           MODEL_CATALOGUE_KEY
@@ -698,11 +782,16 @@ export class AIModelsView extends LitElement {
         }
       }
       if (!usageAnswered && !this.usageReady) {
-        const usage = readConsoleSnapshot<AIModelOverviewItem[]>(
+        const usage = readMigratedSnapshot<AIModelOverviewItem[]>(
           identity,
-          MODEL_USAGE_KEY
+          MODEL_USAGE_KEY,
+          LEGACY_MODEL_USAGE_KEY,
+          (rows) =>
+            Array.isArray(rows) && rows.every((row) => row?.ai_model_id)
+              ? rows.map(withoutModelSpend)
+              : null
         );
-        if (Array.isArray(usage)) {
+        if (usage) {
           this.modelOverview = new Map(
             usage.map((row) => [row.ai_model_id, row])
           );
@@ -744,24 +833,46 @@ export class AIModelsView extends LitElement {
       ...overviewParams,
       includePriorPeriod: wantPrior,
     })
-      .then((result) => {
+      .then(async (result) => {
         usageAnswered = true;
         if (!isCurrent() || accessDenied) return;
+        const refused = modelSpendRefused(result, result.models);
+        if (refused) this.clearSpend();
+        const allowed = !refused && (await permission);
+        if (!isCurrent() || accessDenied) return;
+        this.spendWithheld = !allowed;
+        const counters = result.models.map(withoutModelSpend);
         this.modelOverview = new Map(
-          result.models.map((row) => [row.ai_model_id, row])
+          result.models.map((row, index) => [
+            row.ai_model_id,
+            allowed
+              ? { ...row, estimated_cost: knownModelSpend(row) }
+              : counters[index],
+          ])
         );
         this.usageReady = true;
         this.usageFromSnapshot = false;
+        this.usageUnavailable = false;
         if (
+          allowed &&
           wantPrior &&
-          typeof result.prior_period_estimated_cost === 'number'
+          typeof result.prior_period_estimated_cost === 'number' &&
+          Number.isFinite(result.prior_period_estimated_cost)
         ) {
           this.priorFleetSpendWindow = priorWindow;
           this.priorFleetSpend = result.prior_period_estimated_cost;
+        } else if (
+          !allowed ||
+          wantPrior ||
+          this.priorFleetSpendWindow !== priorWindow
+        ) {
+          this.priorFleetSpendWindow = null;
+          this.priorFleetSpend = null;
         }
         void scope.then((identity) => {
-          if (isCurrent() && !accessDenied)
-            writeConsoleSnapshot(identity, MODEL_USAGE_KEY, result.models);
+          if (!isCurrent() || accessDenied) return;
+          removeConsoleSnapshot(identity, LEGACY_MODEL_USAGE_KEY);
+          writeConsoleSnapshot(identity, MODEL_USAGE_KEY, counters);
         });
       })
       .catch((error: unknown) => {
@@ -784,8 +895,9 @@ export class AIModelsView extends LitElement {
     }
     if (isCurrent()) {
       this.isLoading = false;
-      this.refreshing = false;
+      this.initialLoad = false;
       this.refreshInFlight = false;
+      finish();
     }
   }
 
@@ -805,6 +917,12 @@ export class AIModelsView extends LitElement {
     };
   }
 
+  private markerCountKey(modelId: string, state: ModelAttentionState): string {
+    // A newer failure can change the row's active alias. Only reuse a
+    // count for the same model, alias and acknowledgement timestamp.
+    return JSON.stringify([modelId, state.itemId, state.markerFailureAt]);
+  }
+
   /**
    * A model whose acknowledged failure has been overtaken by a newer one is
    * flagged again, and the honest number to show then is how many failures
@@ -819,37 +937,45 @@ export class AIModelsView extends LitElement {
     isCurrent: () => boolean
   ): Promise<void> {
     const pairs: string[] = [];
+    const keys = new Map<string, string>();
     for (const item of this.modelOverview.values()) {
       const state = this.attentionStateFor(item);
       if (state.status === 'failing' && state.markerFailureAt) {
         pairs.push(`${item.ai_model_id}:${state.markerFailureAt}`);
+        keys.set(
+          item.ai_model_id,
+          this.markerCountKey(item.ai_model_id, state)
+        );
       }
     }
     if (pairs.length === 0) {
+      if (this.markerCounts.size) this.markerCounts = new Map();
       return;
     }
     try {
-      const counts = await getAIModelsFailureCounts({
-        ...params,
-        failedSinceByModel: pairs,
-      });
-      if (!isCurrent()) return;
-      // Merge rather than replace: the rest of the page is already painted
-      // from the first answer, and the two windows are the same.
-      const merged = new Map(this.modelOverview);
-      for (const [modelId, failedSince] of Object.entries(counts)) {
-        const item = merged.get(modelId);
-        if (item && typeof failedSince === 'number') {
-          merged.set(modelId, {
-            ...item,
-            failed_requests_since: failedSince,
-          });
+      const counts = await getAIModelsFailureCounts(
+        {
+          ...params,
+          failedSinceByModel: pairs,
+        },
+        (overview) => {
+          if (isCurrent() && modelSpendRefused(overview, overview.models))
+            this.clearSpend();
         }
+      );
+      if (!isCurrent()) return;
+      const next = new Map<string, number>();
+      for (const [modelId, key] of keys) {
+        const count = counts[modelId];
+        if (typeof count === 'number') next.set(key, count);
       }
-      this.modelOverview = merged;
-    } catch {
-      // A missing split is not worth a banner: the row still says Attention,
-      // it just cannot add "N failed since fix".
+      this.markerCounts = next;
+    } catch (error) {
+      if (!isCurrent()) return;
+      // Keep Attention, but drop the unconfirmed count and any refused spend.
+      this.markerCounts = new Map();
+      if (error instanceof ApiError && [401, 403].includes(error.status))
+        this.clearSpend();
     }
   }
 
@@ -933,11 +1059,15 @@ export class AIModelsView extends LitElement {
     );
   }
 
-  private get fleetSpend(): number {
-    return [...this.modelOverview.values()].reduce(
-      (total, item) => total + item.estimated_cost,
-      0
-    );
+  private get fleetSpend(): number | null {
+    if (this.spendWithheld || !this.modelOverview.size) return null;
+    let total = 0;
+    for (const { estimated_cost } of this.modelOverview.values()) {
+      if (estimated_cost == null || !Number.isFinite(estimated_cost))
+        return null;
+      total += estimated_cost;
+    }
+    return total;
   }
 
   private get activeFleetSessions(): number {
@@ -1032,10 +1162,11 @@ export class AIModelsView extends LitElement {
    */
   private get fleetSpendDelta(): string | null {
     const prior = this.priorFleetSpend;
-    if (prior === null || prior <= 0) {
+    const total = this.fleetSpend;
+    if (total === null || prior === null || prior <= 0) {
       return null;
     }
-    const change = ((this.fleetSpend - prior) / prior) * 100;
+    const change = ((total - prior) / prior) * 100;
     const rounded = Math.round(change);
     if (rounded === 0) {
       return `No change vs prior ${AIModelsView.FLEET_WINDOW_DAYS}d`;
@@ -1179,6 +1310,7 @@ export class AIModelsView extends LitElement {
 
   private handleSearchChange(event: CustomEvent<{ value: string }>) {
     this.search = event.detail.value;
+    if (isNewConsole()) replaceListFilters({ q: this.search });
   }
 
   private handleViewChange(event: CustomEvent<{ value: ListViewMode }>) {
@@ -1241,15 +1373,20 @@ export class AIModelsView extends LitElement {
         <sl-card class="summary-card">
           <div class="metric-label">$ est. · ${this.windowSuffix}</div>
           <div class="metric-value">
-            ${html`<span title=${formatUsdExact(this.fleetSpend)}>${formatUsd(this.fleetSpend)}</span>`}
+            ${renderModelSpend(this.fleetSpend, this.spendWithheld)}
           </div>
-          <div class="metric-subtext">${delta ?? `estimated, not billed`}</div>
+          <div class="metric-subtext">
+            ${this.spendWithheld ? 'Spend withheld' : this.fleetSpend === null ? 'Spend unavailable' : (delta ?? 'estimated, not billed')}
+          </div>
         </sl-card>
       </div>
     `;
   }
 
   render() {
+    if (this.directory) return html`<model-directory></model-directory>`;
+    if (consoleSessionResolving())
+      return html`<view-header headerText="Models"></view-header>`;
     const renderContent = () => {
       if (this.isLoading) {
         return html`<sl-card
@@ -1299,6 +1436,18 @@ export class AIModelsView extends LitElement {
         <div class="main-column">
           <div class="page">
             ${
+              this.additionalModelsWarning
+                ? html`<sl-alert
+                    variant="warning"
+                    open
+                    closable
+                    style="overflow-wrap: anywhere"
+                    @sl-hide=${() => (this.additionalModelsWarning = null)}
+                    >${this.additionalModelsWarning}</sl-alert
+                  >`
+                : null
+            }
+            ${
               this.dismissError
                 ? html`
                     <sl-alert variant="warning" open>
@@ -1318,9 +1467,9 @@ export class AIModelsView extends LitElement {
             }
             ${this.models.length > 0 ? this.renderToolbar() : null}
             ${
-              this.refreshing && !this.isLoading
+              this.initialLoad && !this.isLoading && this.models.length > 0
                 ? html`<div role="status" data-testid="models-refresh">
-                    <sl-spinner></sl-spinner> ${
+                    ${
                       this.catalogueFromSnapshot || this.usageFromSnapshot
                         ? 'Showing saved models while refreshing…'
                         : 'Refreshing model data…'
@@ -1329,7 +1478,7 @@ export class AIModelsView extends LitElement {
                 : null
             }
             ${
-              !this.refreshing &&
+              !this.initialLoad &&
               this.models.length > 0 &&
               (this.error || this.usageUnavailable)
                 ? html`<sl-alert variant="warning" open
@@ -1345,6 +1494,7 @@ export class AIModelsView extends LitElement {
       <add-ai-model-modal
         ?open=${this.isModalOpen}
         .model=${this.editingModel}
+        .takenGatewayAliases=${this.takenGatewayAliases}
         @model-created=${this._handleModelSaved}
         @model-updated=${this._handleModelSaved}
         @close-modal=${this.closeModal}
@@ -1547,9 +1697,18 @@ export class AIModelsView extends LitElement {
    * account's own models keep their detail page.
    */
   private modelHref(model: AIModel): string {
-    return sharedFrom(model)
-      ? sharedResourceHref('ai_model', model.id)
-      : `/console/ai-models/${model.id}`;
+    if (sharedFrom(model)) return sharedResourceHref('ai_model', model.id);
+    const href = consoleHref(
+      '/console/ai-models/' + encodeURIComponent(model.id)
+    );
+    if (!this.search || !isNewConsole()) return href;
+    return (
+      href +
+      '?' +
+      new URLSearchParams({
+        back: location.pathname + location.search + location.hash,
+      })
+    );
   }
 
   private modelActions(model: AIModel): ResourceAction[] {
@@ -1563,7 +1722,7 @@ export class AIModelsView extends LitElement {
         id: 'view',
         label: 'View',
         icon: 'eye',
-        href: `/console/ai-models/${model.id}`,
+        href: this.modelHref(model),
       },
       {
         id: 'edit',
@@ -1798,14 +1957,15 @@ export class AIModelsView extends LitElement {
    * mostly repeats what the operator already dealt with.
    */
   private renderSinceMarker(modelId: string, state: ModelAttentionState) {
-    if (state.status !== 'failing' || state.failuresSinceMarker === null) {
-      return null;
-    }
+    if (state.status !== 'failing' || !state.markerFailureAt) return null;
+    const count =
+      state.failuresSinceMarker ??
+      this.markerCounts.get(this.markerCountKey(modelId, state));
+    if (count === undefined) return null;
     const reason = state.dismissal?.reason;
     return html`
       <div class="cell-secondary" data-testid=${`since-marker-${modelId}`}>
-        ${this.formatCompactNumber(state.failuresSinceMarker)} failed
-        ${markerSinceLabel(reason)}
+        ${this.formatCompactNumber(count)} failed ${markerSinceLabel(reason)}
       </div>
     `;
   }
@@ -1984,8 +2144,7 @@ export class AIModelsView extends LitElement {
             .usage=${overview?.token_usage || null}
           ></token-figures>
           ·
-          ${html`<span title=${formatUsdExact(overview?.estimated_cost)}>${formatUsd(overview?.estimated_cost)}</span>`}
-          est.
+          ${renderModelSpend(overview?.estimated_cost, this.spendWithheld, true)}
         </div>
         ${
           this.getLastRequestLabel(model.id)
@@ -2091,10 +2250,7 @@ export class AIModelsView extends LitElement {
               ? html` <div class="cell-secondary">
                   ${this.formatCompactNumber(overview.total_requests)} requests
                   ·
-                  <span title=${formatUsdExact(overview.estimated_cost)}
-                    >${formatUsd(overview.estimated_cost)}</span
-                  >
-                  est.
+                  ${renderModelSpend(overview.estimated_cost, this.spendWithheld, true)}
                 </div>`
               : nothing
           }
@@ -2171,8 +2327,38 @@ export class AIModelsView extends LitElement {
     `;
   }
 
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, signal } = request;
+    if (id !== 'model.add' || signal.aborted) return;
+    if (consoleSessionResolving()) await consoleSessionReady();
+    await this.updateComplete;
+    if (!this.isConnected || signal.aborted) return;
+    if (this.directory) {
+      await this.directoryHost?.openAdd(request);
+      return;
+    }
+    this.openAddModelModal();
+    if (!this.isModalOpen) return;
+    signal.addEventListener('abort', () => this.closeModal(), { once: true });
+    await focusFormTitle(this, signal, 'add-ai-model-modal');
+  }
+
+  private takenGatewayAliases: ReadonlySet<string> = new Set();
+
   openAddModelModal() {
     if (!this.editPermissions.allows('create_ai_models')) return;
+    this.additionalModelsWarning = null;
+    this.acceptAdditionNotice = true;
+    // Freeze suggestions for this dialog so live updates never rewrite a
+    // route while someone is typing. The server still checks uniqueness.
+    this.takenGatewayAliases = new Set(
+      this.models
+        .filter(
+          (model) =>
+            !model.is_built_in && !model.is_shared && isGatewayEnabled(model)
+        )
+        .map(gatewayAliasForModel)
+    );
     this.editingModel = null;
     this.isModalOpen = true;
   }
@@ -2184,16 +2370,26 @@ export class AIModelsView extends LitElement {
       !this.editPermissions.allows('edit_ai_models')
     )
       return;
+    this.additionalModelsWarning = null;
+    this.acceptAdditionNotice = false;
     this.editingModel = model;
     this.isModalOpen = true;
   }
 
   closeModal() {
+    this.acceptAdditionNotice = false;
+    this.takenGatewayAliases = new Set();
     this.isModalOpen = false;
     this.editingModel = null;
   }
 
-  private async _handleModelSaved() {
+  private async _handleModelSaved(
+    event: CustomEvent<{ additionalModelsWarning?: string }>
+  ): Promise<void> {
+    this.additionalModelsWarning =
+      this.isConnected && this.acceptAdditionNotice
+        ? (event.detail?.additionalModelsWarning ?? null)
+        : null;
     this.closeModal();
     await this.fetchModels();
   }
@@ -2205,6 +2401,7 @@ export class AIModelsView extends LitElement {
       !this.editPermissions.allows('delete_ai_models')
     )
       return;
+    this.additionalModelsWarning = null;
     this.modelToDelete = model;
     this.deleteRefusal = null;
     this.isDeleteConfirmOpen = true;
@@ -2212,6 +2409,7 @@ export class AIModelsView extends LitElement {
 
   async handleSetDefault(model: AIModel) {
     if (model.is_built_in) return;
+    this.additionalModelsWarning = null;
     try {
       await updateAIModel(model.id, { is_default: true });
       await this.fetchModels();

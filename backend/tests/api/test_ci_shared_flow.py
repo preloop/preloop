@@ -1645,3 +1645,21 @@ def test_operator_check_rejects_configuration_in_preflight(leak_location: str) -
     failures = [message for passed, message in results if passed is False]
     assert len(failures) == 2
     assert all("executor preflight" in message for message in failures)
+
+
+def test_shared_checkout_does_not_imply_trigger_admission(
+    db_session: Session, shared: Shared, api: TestClient, actor: dict[str, Any]
+) -> None:
+    actor["user"] = shared.owner
+    shared.flow.trigger_project_ids = [str(shared.project_b.id)]
+    db_session.commit()
+    body = api.get(f"{ADMIN}/shared-flows/{shared.flow.id}").json()
+    assert [row["trigger_selected"] for row in body["projects"]] == [False, True]
+    for project in (shared.project_a, shared.project_b):
+        grant = _grant(shared, project).model_dump(mode="json")
+        preview = api.post(f"{ADMIN}/preview", json={"grant": grant})
+        assert preview.status_code == 400
+        assert "checkout" in preview.json()["detail"]
+        assert (
+            api.post(ADMIN, json={"name": "Blocked", "grant": grant}).status_code == 400
+        )

@@ -81,6 +81,14 @@ class ExecutionModelProjection(BaseModel):
             "attributable gateway usage, which is not the same as zero."
         ),
     )
+    cost_is_partial: bool = Field(
+        False, description="The estimated subtotal excludes unpriced requests."
+    )
+    cost_withheld: bool = Field(
+        False,
+        exclude_if=lambda value: not value,
+        description="Spend is restricted for this reader, regardless of pricing.",
+    )
     cost_priced_at: Optional[datetime] = Field(
         None,
         description=(
@@ -101,7 +109,8 @@ class ExecutionModelProjection(BaseModel):
         description=(
             "Summed total_tokens and estimated_cost for the publishing "
             "execution and every repair that points at it. Null when the "
-            "execution is not part of a multi-turn resume chain."
+            "execution is not part of a multi-turn resume chain or the "
+            "caller lacks view_cost."
         ),
     )
 
@@ -180,7 +189,7 @@ class ExecutionPark(BaseModel):
     waiting_for: Optional[str] = Field(
         None,
         description=(
-            "Who the run is waiting on: the approval workflow's name, which "
+            "Who the run is waiting on: the approval route's name, which "
             "is the routing decision an operator actually made."
         ),
     )
@@ -504,6 +513,7 @@ class ForwardedCIEventReceipt(BaseModel):
 
 class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
     native_review_recoverable: bool = False
+    paused_project_revision: int | None = None
     refinalization: Optional[Dict[str, Any]] = Field(
         None,
         description="Controller audit mark: when and by whom this stored review was re-finalized.",
@@ -580,6 +590,24 @@ class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
         ),
     )
 
+    @computed_field(
+        description=(
+            "The limit that stopped a failed execution: key, label, the flow "
+            "setting that holds it (null when it is not a setting of the "
+            "flow), the allowed value when recorded, and whether that value "
+            "is the instance default. Null when no limit was involved."
+        )
+    )
+    @property
+    def stop_limit(self) -> Optional[Dict[str, Any]]:
+        """Name the limit from the stored refusal, never by guessing."""
+        from preloop.services.flow_failure_category import FAILURE_STATUSES
+        from preloop.services.run_limits import describe_limit
+
+        if (self.status or "").upper() not in FAILURE_STATUSES:
+            return None
+        return describe_limit(self.failure_category, self.error_message)
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def precheck(self) -> Optional[Dict[str, Any]]:
@@ -599,6 +627,9 @@ class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
     # flow: Optional[FlowResponse] = None # Assuming a FlowResponse Pydantic schema exists
 
 
+ExecutionRetryKind = Literal["ordinary", "manual_repair", "blocked"]
+
+
 class FlowExecutionListResponse(ExecutionModelProjection):
     """Lightweight flow execution row for list views."""
 
@@ -608,6 +639,8 @@ class FlowExecutionListResponse(ExecutionModelProjection):
     start_time: datetime
     end_time: Optional[datetime] = None
     error_message: Optional[str] = None
+    repair_stop_reason: Optional[str] = None
+    retry_kind: ExecutionRetryKind | None = None
     park_resume_of: Optional[uuid.UUID] = Field(
         None, description="ID of the paused execution this run continued."
     )
@@ -796,8 +829,17 @@ class BatchRollup(BaseModel):
     completed: int = Field(
         0, description="Executions in a terminal state (succeeded/failed/etc.)"
     )
-    total_tokens: int = 0
-    total_estimated_cost: float = 0.0
+    # Older readers accept omitted totals but reject explicit nulls.
+    total_tokens: int | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Omitted when usage is withheld.",
+    )
+    total_estimated_cost: float | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Reported subtotal. Omitted when withheld or wholly unknown.",
+    )
     total_tool_calls: int = 0
 
 

@@ -8,14 +8,17 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from functools import cache
+from datetime import UTC, datetime, timedelta
 from typing import Optional, Dict, Any, List, Set
 from urllib.parse import urljoin
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_origin import recorded_tool_source
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.models import models
 from preloop.models.db.session import (
     SyncApprovalSession,
     end_read_transaction,
@@ -33,12 +36,18 @@ from preloop.models.schemas.approval_request import (
     ApprovalRequestUpdate,
     utc_isoformat,
 )
+from preloop.models.crud import crud_work_case
 from preloop.models.crud.approval_request import (
+    awaiting_decision_async,
     crud_approval_request,
     get_approval_request_async,
     get_approval_request_for_update_async,
 )
 from preloop.models.crud.approval_scope_grant import find_scope_grant_async
+from preloop.services.approval_attribution import (
+    notification_caller,
+    notification_callers,
+)
 from preloop.services.approval_rule_context import (
     asked_by_argument_rule,
     keeps_original_call,
@@ -512,7 +521,9 @@ async def _send_delayed_approval_email(
             failed_raw = result.get("failed")
             sent_count = sent_raw if isinstance(sent_raw, int) else 0
             failed_count = failed_raw if isinstance(failed_raw, int) else 0
-            if sent_count > 0 and failed_count == 0:
+            if result.get("not_configured"):
+                status = "not_configured"
+            elif sent_count > 0 and failed_count == 0:
                 status = "sent"
             elif sent_count > 0:
                 status = "partial"
@@ -549,6 +560,17 @@ async def _send_delayed_approval_email(
         )
 
 
+def _push_expiration(expires_at: Optional[datetime]) -> Dict[str, int]:
+    """Tell APNs when to stop trying, so a phone back online gets live requests."""
+    if not isinstance(expires_at, datetime):
+        return {}
+    deadline = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+    if deadline <= datetime.now(UTC):
+        # A tools halt holds the request open past its deadline.
+        return {}
+    return {"expiration": int(deadline.timestamp())}
+
+
 async def _send_android_push_transport(
     *,
     token: str,
@@ -579,6 +601,7 @@ async def _send_android_push_transport(
     from preloop.services.push_proxy import send_push_via_proxy
 
     is_question = data.get("request_kind") == "question"
+    app_renders = is_question or data.get("request_kind") == "approval"
     options = data.get("question_options")
     if is_question and isinstance(options, list) and len(options) > 3:
         # Android notifications support three actions. APNs can offer four
@@ -601,7 +624,9 @@ async def _send_android_push_transport(
             body=body,
             data=data,
             priority=priority,
-            **({"data_only": True} if is_question else {}),
+            # The app has to build a request's notification to offer its
+            # actions. Android draws the other alerts itself.
+            **({"data_only": True} if app_renders else {}),
         )
     return {"success": False, "error": "no_push_transport_configured"}
 
@@ -609,15 +634,28 @@ async def _send_android_push_transport(
 class ApprovalService:
     """Service for handling approval requests."""
 
-    def __init__(self, db: AsyncSession, base_url: str):
+    def __init__(
+        self,
+        db: AsyncSession,
+        base_url: str,
+        *,
+        token_bearer_id: uuid.UUID | None = None,
+    ) -> None:
         """Initialize approval service.
 
         Args:
             db: Database session
             base_url: Base URL for generating approval links
+            token_bearer_id: User authenticated alongside a request-specific
+                link. Check that user without changing the link's quorum identity.
         """
         self.db = db
         self.base_url = base_url
+        self._token_bearer_id = token_bearer_id
+        self.plan_voter: tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None = None
+        # A returned terminal row may belong to a competing decision. Track
+        # whether this call committed the resolution, including expiry.
+        self.resolved_in_this_call = False
 
     # Broadcast event names that are v1 webhook events. "vote_received" and
     # "escalated" are progress, not decisions, and have no v1 event; adding
@@ -634,6 +672,28 @@ class ApprovalService:
         """Return the checkout before calling providers or waiting on other workers."""
         if isinstance(self.db, (AsyncSession, SyncApprovalSession)):
             await self.db.run_sync(end_read_transaction)
+
+    async def _still_awaiting_decision(self, request_id: uuid.UUID) -> bool:
+        """Check right before a send that a decision has not landed meanwhile.
+
+        A failed check does not hold the notification back: a late message is
+        a nuisance, a missing one leaves the agent blocked.
+        """
+        if not isinstance(self.db, (AsyncSession, SyncApprovalSession)):
+            return True
+        try:
+            due = await awaiting_decision_async(self.db, request_id)
+            await self._end_read_transaction()
+        except Exception as exc:
+            logger.warning(
+                "Could not recheck approval %s before notifying: %s",
+                request_id,
+                type(exc).__name__,
+            )
+            return True
+        if not due:
+            logger.info("Not notifying about %s: no longer pending", request_id)
+        return due
 
     async def _enqueue_approval_webhook(
         self, approval_request: ApprovalRequest, event_type: str
@@ -664,7 +724,7 @@ class ApprovalService:
         extra_data: Optional[Dict[str, Any]] = None,
         *,
         webhook: bool = True,
-    ):
+    ) -> None:
         """Broadcast approval request update via NATS/WebSocket.
 
         Args:
@@ -674,6 +734,37 @@ class ApprovalService:
             webhook: Also enqueue the outbound webhook. False only when the
                 webhook for this event was already enqueued separately.
         """
+        from preloop.models.crud.owner_consent import get_by_approval_async
+
+        try:
+            consent = await get_by_approval_async(self.db, approval_request.id)
+        except Exception as exc:
+            # Delivery is best effort. Never fall back to publishing the payload.
+            logger.warning("Approval audience lookup failed: %s", type(exc).__name__)
+            return
+        if consent is not None or approval_request.tool_name == "owner_consent":
+            if consent is None or consent.account_id != approval_request.account_id:
+                await self._end_read_transaction()
+                return
+            # Account integrations get a decision receipt. Only the owner gets
+            # the live event and can fetch the snapshot through the scoped API.
+            extra_data = {"consent_owner_id": str(consent.owner_user_id)}
+            approval_request = models.ApprovalRequest(
+                id=approval_request.id,
+                account_id=approval_request.account_id,
+                approval_workflow_id=approval_request.approval_workflow_id,
+                tool_name="owner_consent",
+                status=approval_request.status,
+                requested_at=approval_request.requested_at,
+                expires_at=approval_request.expires_at,
+                resolved_at=approval_request.resolved_at,
+                responses=[
+                    {"user_id": vote.get("user_id")}
+                    for vote in approval_request.responses or ()
+                    if isinstance(vote, dict)
+                ],
+            )
+
         # Outbound webhooks ride the same chokepoint as the websocket
         # broadcast: every creation and every resolution already passes
         # through here, so subscribers cannot silently miss a path. Enqueued
@@ -746,9 +837,16 @@ class ApprovalService:
                 "timestamp": utc_isoformat(datetime.utcnow()),
             }
 
-            # Include extra data if provided (for quorum progress, etc.)
+            # Quorum updates may add fields but cannot replace the stored route.
             if extra_data:
-                update_data.update(extra_data)
+                update_data = {**extra_data, **update_data}
+
+            # A linked run may have a narrower audience than this topic.
+            # Webhooks and the stored decision are independent of live delivery.
+            from preloop.services.realtime_visibility import event_visible
+
+            if not await event_visible(update_data, str(approval_request.account_id)):
+                return
 
             # Publish to NATS subject for approval updates
             subject = "approval-updates"
@@ -882,6 +980,7 @@ class ApprovalService:
         # workflow and the deployment default, in that order, capped per
         # account. A caller that already resolved it passes timeout_seconds.
         from preloop.services.approval_window import (
+            asked_locally_on_expiry,
             can_approve_on_timeout,
             resolve_approval_window,
         )
@@ -987,29 +1086,37 @@ class ApprovalService:
                 stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
             except Exception:  # noqa: BLE001 - keep the redacted copy
                 logger.warning("Approval original could not be sealed")
-        if rule_context and "code_profile" in rule_context:
+        if rule_context and (
+            "code_profile" in rule_context or "sql_profile" in rule_context
+        ):
+            from preloop.services.sql_inspection import SqlProfile
             from preloop.services.code_call_inspection import Profile
             from preloop.services.code_call_profiles import (
+                empty_inspection,
                 inspect_arguments,
                 visible_inspection,
             )
 
             rule_context = dict(rule_context)
-            descriptor = rule_context.pop("code_profile")
+            root = "sql" if "sql_profile" in rule_context else "code"
+            descriptor = rule_context.pop(f"{root}_profile")
             if not (reference_only or sensitive_args or stored_tool_args != tool_args):
-                reading = {"complete": False, "requests": []}
+                reading = empty_inspection(root)
                 if descriptor:
-                    profile = Profile(**descriptor)
-                    reading = (
-                        await asyncio.to_thread(
-                            inspect_arguments, profile, stored_tool_args
-                        )
-                        or reading
+                    profile = (
+                        SqlProfile(**descriptor)
+                        if root == "sql"
+                        else Profile(**descriptor)
                     )
+                    computed = await asyncio.to_thread(
+                        inspect_arguments, profile, stored_tool_args
+                    )
+                    reading = computed or reading
                 evidence = visible_inspection(
                     reading,
                     tool_args,
                     stored_tool_args,
+                    profile if descriptor else None,
                 )
                 if evidence is not None:
                     stored_evidence = await self._storage_redacted_tool_args(
@@ -1020,7 +1127,7 @@ class ApprovalService:
                         server_name=server_name,
                     )
                     if stored_evidence == evidence:
-                        rule_context["code_inspection"] = evidence
+                        rule_context[f"{root}_inspection"] = evidence
         if stored_tool_args.get(SEALED_ARGS_KEY):
             rule_context = {**(rule_context or {}), "has_held_content": True}
 
@@ -1041,6 +1148,7 @@ class ApprovalService:
             and not (tool_args or {}).get("input_schema")
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
+            and not asked_locally_on_expiry(rule_context)
         )
         if auto_at_timeout:
             expires_at = requested_at + timedelta(seconds=timeout)
@@ -1122,6 +1230,7 @@ class ApprovalService:
             pass
         from preloop.utils.redaction import redact_dict
 
+        tool_source = recorded_tool_source(rule_context)
         await self._enqueue_lifecycle(
             account_id=account_id,
             approval_id=approval_request.id,
@@ -1136,6 +1245,7 @@ class ApprovalService:
                 "tool_args": redact_dict(stored_tool_args or {}),
                 "timeout_seconds": timeout,
                 **({"rule_context": rule_context} if rule_context else {}),
+                **({"tool_source": tool_source} if tool_source else {}),
             },
         )
 
@@ -1202,6 +1312,16 @@ class ApprovalService:
             self.db, request_id=request_id
         )
 
+    async def _wake_chat_copies(self, request: ApprovalRequest) -> None:
+        """Reconcile every waiting delivery when this transaction commits."""
+        from preloop.models.crud import crud_chat
+
+        await self.db.run_sync(
+            lambda db: crud_chat.wake_approval_copies(
+                db, request.account_id, [request.id]
+            )
+        )
+
     async def update_approval_request(
         self,
         request_id: uuid.UUID,
@@ -1242,6 +1362,7 @@ class ApprovalService:
             setattr(approval_request, field, value)
 
         if str(getattr(approval_request, "status", "")) in self._TERMINAL_STATUSES:
+            await self._wake_chat_copies(approval_request)
             # A sealed original (reference-only, original_until_decided) is
             # deleted in the same transaction as the decision; the reference
             # record is what remains on the row.
@@ -1269,6 +1390,14 @@ class ApprovalService:
                     **(audit_details or {}),
                     "external_reference": external_reference,
                 }
+            if tool_source := recorded_tool_source(approval_request.rule_context):
+                audit_details = {**(audit_details or {}), "tool_source": tool_source}
+            from preloop.services.approval_window import asked_locally_on_expiry
+
+            if approval_request.status == "expired" and asked_locally_on_expiry(
+                approval_request.rule_context
+            ):
+                audit_details = {**(audit_details or {}), "asked_locally": True}
             await self._enqueue_lifecycle(
                 account_id=str(approval_request.account_id),
                 approval_id=approval_request.id,
@@ -1296,6 +1425,7 @@ class ApprovalService:
                 )
             )
         await self.db.commit()
+        self.resolved_in_this_call = update.status in self._TERMINAL_STATUSES
         await self.db.refresh(approval_request)
         await self._end_read_transaction()
 
@@ -1616,7 +1746,10 @@ class ApprovalService:
         self, approval_request: ApprovalRequest
     ) -> Optional[ApprovalRequest]:
         """Resolve an overdue request while holding the account and row locks."""
-        from preloop.services.approval_window import can_approve_on_timeout
+        from preloop.services.approval_window import (
+            can_approve_on_timeout,
+            expiry_detail,
+        )
 
         if (
             approval_request.expires_at
@@ -1653,17 +1786,21 @@ class ApprovalService:
                 "Approval request %s is past expiry; marking expired",
                 approval_request.id,
             )
+            overdue_detail = "Expired: no response within the approval window"
+            detail = expiry_detail(approval_request.rule_context, overdue_detail)
             # Timeline entry is flushed first so the status update's commit
             # below persists both atomically.
             await self._record_event(
                 approval_request_id=approval_request.id,
                 account_id=approval_request.account_id,
                 event_type="expired",
-                detail="Expired: no response within the approval window",
+                detail=detail,
             )
             update = ApprovalRequestUpdate(
                 status="expired", resolved_at=datetime.utcnow()
             )
+            if detail != overdue_detail:
+                update.approver_comment = detail
             expired = await self.update_approval_request(
                 approval_request.id,
                 update,
@@ -1679,8 +1816,8 @@ class ApprovalService:
 
     async def _require_consent_owner(
         self, approval_request: ApprovalRequest, user_id: Optional[uuid.UUID]
-    ) -> None:
-        """Owner decisions require the bound human, never a bearer or AI vote."""
+    ) -> bool:
+        """Enforce private bindings and report whether owner consent applies."""
         from fastapi import HTTPException
         from preloop.models.crud.owner_consent import get_by_approval_async
 
@@ -1698,7 +1835,7 @@ class ApprovalService:
                 )
         consent = await get_by_approval_async(self.db, approval_request.id)
         if consent is None and approval_request.tool_name != "owner_consent":
-            return
+            return False
         if (
             consent is None
             or user_id is None
@@ -1707,6 +1844,56 @@ class ApprovalService:
             raise HTTPException(
                 status_code=403, detail="Only the owner can decide this request"
             )
+        return True
+
+    async def _require_decision_route(
+        self,
+        approval_request: ApprovalRequest,
+        user_id: uuid.UUID | None,
+        *,
+        approving: bool,
+    ) -> None:
+        """Authorize a vote after locking the request and before any effects."""
+        from fastapi import HTTPException
+        from preloop.models.crud import crud_account
+        from preloop.utils.permissions import user_holds_permission
+
+        owner_consent = await self._require_consent_owner(approval_request, user_id)
+        if approving:
+            await self._require_desktop_control_approver(approval_request, user_id)
+        if self._token_bearer_id and user_id and self._token_bearer_id != user_id:
+            raise HTTPException(403, "The credential does not match the recipient")
+        voter_id = user_id or self._token_bearer_id
+        if voter_id is None:
+            # A request-specific link delegates one anonymous decision. Private
+            # consent and desktop control have already applied their own rules.
+            return
+
+        def check(db: Session) -> None:
+            user = crud_approval_request.active_voter(
+                db, account_id=approval_request.account_id, user_id=voter_id
+            )
+            if user is None:
+                raise HTTPException(403, "An active account member is required")
+            if owner_consent:
+                # The immutable owner binding grants only this private decision.
+                return
+            if not user.is_superuser and not user_holds_permission(
+                db, user, "decide_approvals"
+            ):
+                account = crud_account.get(db, id=user.account_id)
+                if account is None or account.primary_user_id != user.id:
+                    raise HTTPException(403, "Approval permission required")
+            if approval_request.tool_name == DESKTOP_CONTROL_TOOL:
+                # Desktop approval uses the view binding above. Any decider
+                # can refuse control, regardless of the default workflow.
+                return
+            if not crud_approval_request.workflow_routes_to(
+                db, approval_request, user, for_vote=True
+            ):
+                raise HTTPException(403, "Only routed approvers can decide")
+
+        await self.db.run_sync(check)
 
     async def _require_desktop_control_approver(
         self, approval_request: ApprovalRequest, user_id: Optional[uuid.UUID]
@@ -1781,6 +1968,41 @@ class ApprovalService:
         )
         return {"external_result": stored}
 
+    async def _guard_vote(
+        self,
+        request: ApprovalRequest,
+        user_id: uuid.UUID | None,
+        *,
+        approving: bool,
+    ) -> ApprovalRequest | None:
+        """Authorize under lock and release read locks on a no-op decision."""
+        await self._require_decision_route(request, user_id, approving=approving)
+        guarded = await self._reject_if_not_actionable(request)
+        if guarded is not None:
+            await self._end_read_transaction()
+            return guarded
+
+        # A link contributes at most one anonymous vote across both actions.
+        voter = str(user_id) if user_id else "anonymous"
+        if any(r.get("user_id") == voter for r in request.responses or []):
+            logger.info("Ignoring repeated vote on approval %s", request.id)
+            await self._end_read_transaction()
+            return request
+        if (request.rule_context or {}).get("agent_plan"):
+            from fastapi import HTTPException
+            from preloop.services.plan_workflows import check_vote
+
+            identity = self.plan_voter
+            if not user_id or not identity or identity[:2] != (request.id, user_id):
+                raise HTTPException(403, "Use your signed-in console session.")
+            await self.db.run_sync(
+                lambda db: check_vote(
+                    db, request, identity[1], identity[2], approving=approving
+                )
+            )
+
+        return None
+
     async def approve_request(
         self,
         request_id: uuid.UUID,
@@ -1816,109 +2038,81 @@ class ApprovalService:
         Returns:
             Updated approval request or None if not found
         """
-        # Get approval request with row-level lock to prevent concurrent vote updates
+        self.resolved_in_this_call = False
         approval_request = await self.get_approval_request_for_update(request_id)
         if not approval_request:
             return None
 
-        await self._require_consent_owner(approval_request, user_id)
-        await self._require_desktop_control_approver(approval_request, user_id)
-        comment = self._item_decision_text(approval_request, comment, approving=True)
-
-        # Do not re-decide an already-resolved or expired request.
-        guarded = await self._reject_if_not_actionable(approval_request)
+        guarded = await self._guard_vote(approval_request, user_id, approving=True)
         if guarded is not None:
             return guarded
 
-        result_fields = await self._external_decision_fields(approval_request, result)
+        if (approval_request.rule_context or {}).get("agent_plan"):
+            from fastapi import HTTPException
 
-        # Get the approval workflow to check quorum requirements
+            if scope != "once" or result is not None or structured_answer is not None:
+                raise HTTPException(422, "Approve only this list.")
+            if (
+                approval_request.approval_workflow.require_reason
+                and not (comment or "").strip()
+            ):
+                raise HTTPException(422, "Give a reason for this approval.")
+        comment = self._item_decision_text(approval_request, comment, approving=True)
+        result_fields = await self._external_decision_fields(approval_request, result)
         approval_workflow = approval_request.approval_workflow
         approvals_required = (
             approval_workflow.approvals_required if approval_workflow else 1
         )
-
-        # Record this vote
-        responses = list(approval_request.responses or [])
-
-        # Handle the vote based on whether we have user_id
-        if user_id:
-            user_id_str = str(user_id)
-            already_voted = any(r.get("user_id") == user_id_str for r in responses)
-            if already_voted:
-                logger.warning(f"User {user_id} already voted on request {request_id}")
-                return approval_request
-
-            # Add the vote with user tracking
-            responses.append(
-                {
-                    "user_id": user_id_str,
-                    "decision": "approved",
-                    "comment": comment,
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
+        accepted_at = datetime.now(UTC)
+        if user_id is None and approvals_required == 1:
+            # Immediate resolution for single-approval workflows
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="vote_received",
+                detail=(
+                    "Approval vote received (token-based)"
+                    + self._channel_suffix(channel)
+                ),
+                comment=comment,
             )
-        else:
-            # No user_id (e.g., public token-based approval)
-            # For quorum=1, resolve immediately.
-            if approvals_required == 1:
-                # Immediate resolution for single-approval workflows
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="vote_received",
-                    detail=(
-                        "Approval vote received (token-based)"
-                        + self._channel_suffix(channel)
-                    ),
-                    comment=comment,
-                )
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="approval_complete",
-                    detail="Approval request approved",
-                )
-                update = ApprovalRequestUpdate(
-                    **self._item_decision_fields(approval_request, channel),
-                    status="approved",
-                    approver_comment=comment,
-                    **result_fields,
-                    structured_answer=structured_answer,
-                    resolved_at=datetime.utcnow(),
-                    approval_scope=scope,
-                )
-                updated_request = await self.update_approval_request(request_id, update)
-                if updated_request:
-                    await self._broadcast_approval_update(updated_request, "approved")
-                return updated_request
-            else:
-                # For quorum > 1 without user_id, only allow ONE anonymous vote per request
-                # to prevent a single actor from satisfying quorum by voting multiple times.
-                # Check for ANY anonymous vote (approve OR decline) to prevent double-voting.
-                anonymous_already_voted = any(
-                    r.get("user_id") == "anonymous" for r in responses
-                )
-                if anonymous_already_voted:
-                    logger.warning(
-                        f"Duplicate anonymous vote attempt for request {request_id}. "
-                        "Anonymous user already voted. Use authenticated endpoints for additional votes."
-                    )
-                    return approval_request
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="approval_complete",
+                detail="Approval request approved",
+            )
+            update = ApprovalRequestUpdate(
+                **self._item_decision_fields(approval_request, channel),
+                status="approved",
+                approver_comment=comment,
+                **result_fields,
+                structured_answer=structured_answer,
+                resolved_at=datetime.utcnow(),
+                approval_scope=scope,
+            )
+            crud_work_case.record_decision_evidence(
+                approval_request,
+                actor_id=None,
+                decision="approved",
+                channel=channel,
+                at=accepted_at,
+                status="approved",
+            )
+            updated_request = await self.update_approval_request(request_id, update)
+            if updated_request:
+                await self._broadcast_approval_update(updated_request, "approved")
+            return updated_request
 
-                # Add the single allowed anonymous vote
-                responses.append(
-                    {
-                        "user_id": "anonymous",
-                        "decision": "approved",
-                        "comment": comment,
-                        "timestamp": datetime.utcnow().isoformat(),
-                    }
-                )
-                logger.warning(
-                    f"Anonymous approval for request {request_id} with quorum={approvals_required}. "
-                    "Additional votes require authenticated endpoints."
-                )
+        responses = list(approval_request.responses or [])
+        responses.append(
+            {
+                "user_id": str(user_id) if user_id else "anonymous",
+                "decision": "approved",
+                "comment": comment,
+                "timestamp": accepted_at.replace(tzinfo=None).isoformat(),
+            }
+        )
 
         # Count approvals
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
@@ -1945,7 +2139,23 @@ class ApprovalService:
         )
 
         # Check if quorum is met
-        if approval_count >= approvals_required:
+        resolves = approval_count >= approvals_required
+        approval_request.responses = responses
+        crud_work_case.record_decision_evidence(
+            approval_request,
+            actor_id=user_id,
+            decision="approved",
+            channel=channel,
+            at=accepted_at,
+            status="approved" if resolves else "pending",
+        )
+        if (approval_request.rule_context or {}).get("agent_plan"):
+            from preloop.services.plan_workflows import seal_votes
+
+            if not self.plan_voter:
+                raise ValueError("Missing authenticated voter")
+            seal_votes(approval_request, self.plan_voter[2])
+        if resolves:
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
@@ -1956,8 +2166,6 @@ class ApprovalService:
                 resolved_at=datetime.utcnow(),
                 approval_scope=scope,
             )
-            # Update responses in the database
-            approval_request.responses = responses
 
             await self._record_event(
                 approval_request_id=request_id,
@@ -1980,7 +2188,6 @@ class ApprovalService:
             return updated_request
         else:
             # Quorum not met yet - just record the vote and broadcast progress
-            approval_request.responses = responses
             if result_fields:
                 from preloop.models.crud import external_approval as handoff_crud
 
@@ -1989,6 +2196,7 @@ class ApprovalService:
                         db, approval_request, result_fields
                     )
                 )
+            await self._wake_chat_copies(approval_request)
             await self.db.commit()
             await self.db.refresh(approval_request)
 
@@ -2035,106 +2243,69 @@ class ApprovalService:
         Returns:
             Updated approval request or None if not found
         """
-        # Get approval request with row-level lock to prevent concurrent vote updates
+        self.resolved_in_this_call = False
         approval_request = await self.get_approval_request_for_update(request_id)
         if not approval_request:
             return None
 
-        await self._require_consent_owner(approval_request, user_id)
-        comment = self._item_decision_text(approval_request, comment, approving=False)
-
-        # Do not re-decide an already-resolved or expired request.
-        guarded = await self._reject_if_not_actionable(approval_request)
+        guarded = await self._guard_vote(approval_request, user_id, approving=False)
         if guarded is not None:
             return guarded
 
+        comment = self._item_decision_text(approval_request, comment, approving=False)
         result_fields = await self._external_decision_fields(approval_request, result)
-
-        # Get the approval workflow to check quorum requirements
         approval_workflow = approval_request.approval_workflow
         approvals_required = (
             approval_workflow.approvals_required if approval_workflow else 1
         )
-
-        # Record this vote
-        responses = list(approval_request.responses or [])
-
-        # Handle the vote based on whether we have user_id
-        if user_id:
-            user_id_str = str(user_id)
-            already_voted = any(r.get("user_id") == user_id_str for r in responses)
-            if already_voted:
-                logger.warning(f"User {user_id} already voted on request {request_id}")
-                return approval_request
-
-            # Add the vote with user tracking
-            responses.append(
-                {
-                    "user_id": user_id_str,
-                    "decision": "declined",
-                    "comment": comment,
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
+        accepted_at = datetime.now(UTC)
+        if user_id is None and approvals_required == 1:
+            # Immediate resolution for single-approval workflows
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="vote_received",
+                detail=(
+                    "Decline vote received (token-based)"
+                    + self._channel_suffix(channel)
+                ),
+                comment=comment,
             )
-        else:
-            # No user_id (e.g., public token-based decline)
-            # For quorum=1, resolve immediately.
-            if approvals_required == 1:
-                # Immediate resolution for single-approval workflows
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="vote_received",
-                    detail=(
-                        "Decline vote received (token-based)"
-                        + self._channel_suffix(channel)
-                    ),
-                    comment=comment,
-                )
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="approval_complete",
-                    detail="Approval request declined",
-                )
-                update = ApprovalRequestUpdate(
-                    **self._item_decision_fields(approval_request, channel),
-                    status="declined",
-                    approver_comment=comment,
-                    **result_fields,
-                    resolved_at=datetime.utcnow(),
-                )
-                updated_request = await self.update_approval_request(request_id, update)
-                if updated_request:
-                    await self._broadcast_approval_update(updated_request, "declined")
-                return updated_request
-            else:
-                # For quorum > 1 without user_id, only allow ONE anonymous vote per request
-                # to prevent a single actor from forcing a decline by voting multiple times.
-                # Check for ANY anonymous vote (approve OR decline) to prevent double-voting.
-                anonymous_already_voted = any(
-                    r.get("user_id") == "anonymous" for r in responses
-                )
-                if anonymous_already_voted:
-                    logger.warning(
-                        f"Duplicate anonymous vote attempt for request {request_id}. "
-                        "Anonymous user already voted. Use authenticated endpoints for additional votes."
-                    )
-                    return approval_request
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="approval_complete",
+                detail="Approval request declined",
+            )
+            update = ApprovalRequestUpdate(
+                **self._item_decision_fields(approval_request, channel),
+                status="declined",
+                approver_comment=comment,
+                **result_fields,
+                resolved_at=datetime.utcnow(),
+            )
+            crud_work_case.record_decision_evidence(
+                approval_request,
+                actor_id=None,
+                decision="declined",
+                channel=channel,
+                at=accepted_at,
+                status="declined",
+            )
+            updated_request = await self.update_approval_request(request_id, update)
+            if updated_request:
+                await self._broadcast_approval_update(updated_request, "declined")
+            return updated_request
 
-                # Add the single allowed anonymous vote
-                responses.append(
-                    {
-                        "user_id": "anonymous",
-                        "decision": "declined",
-                        "comment": comment,
-                        "timestamp": datetime.utcnow().isoformat(),
-                    }
-                )
-                logger.warning(
-                    f"Anonymous decline for request {request_id} with quorum={approvals_required}. "
-                    "Additional votes require authenticated endpoints."
-                )
+        responses = list(approval_request.responses or [])
+        responses.append(
+            {
+                "user_id": str(user_id) if user_id else "anonymous",
+                "decision": "declined",
+                "comment": comment,
+                "timestamp": accepted_at.replace(tzinfo=None).isoformat(),
+            }
+        )
 
         # Count votes
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
@@ -2189,7 +2360,17 @@ class ApprovalService:
 
         timeout_veto = getattr(approval_request, "timeout_decision", None) == "approve"
         single_decline = getattr(approval_workflow, "close_on_decline", False) is True
-        if should_decline or timeout_veto or single_decline:
+        resolves = should_decline or timeout_veto or single_decline
+        approval_request.responses = responses
+        crud_work_case.record_decision_evidence(
+            approval_request,
+            actor_id=user_id,
+            decision="declined",
+            channel=channel,
+            at=accepted_at,
+            status="declined" if resolves else "pending",
+        )
+        if resolves:
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
                 status="declined",
@@ -2197,8 +2378,6 @@ class ApprovalService:
                 **result_fields,
                 resolved_at=datetime.utcnow(),
             )
-            # Update responses in the database
-            approval_request.responses = responses
 
             await self._record_event(
                 approval_request_id=request_id,
@@ -2207,7 +2386,7 @@ class ApprovalService:
                 detail=(
                     "Approval request declined before automatic approval"
                     if timeout_veto
-                    else "One decline closes this workflow"
+                    else "One decline closes this request"
                     if single_decline
                     else f"Approval request declined (quorum cannot be reached: {decline_count} decline(s))"
                 ),
@@ -2227,8 +2406,11 @@ class ApprovalService:
                 await self._broadcast_approval_update(updated_request, "declined")
             return updated_request
         else:
-            # Still possible to reach quorum - just record the vote
-            approval_request.responses = responses
+            # A plan ends on the first refusal even if its workflow could
+            # otherwise collect further votes. Preserve the actual vote.
+            if (approval_request.rule_context or {}).get("agent_plan"):
+                approval_request.status = "cancelled"
+                approval_request.resolved_at = datetime.utcnow()
             if result_fields:
                 from preloop.models.crud import external_approval as handoff_crud
 
@@ -2237,6 +2419,7 @@ class ApprovalService:
                         db, approval_request, result_fields
                     )
                 )
+            await self._wake_chat_copies(approval_request)
             await self.db.commit()
             await self.db.refresh(approval_request)
 
@@ -2399,7 +2582,13 @@ class ApprovalService:
         Returns:
             The approved request, or None when no grant covers it.
         """
-        if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+        context = getattr(approval_request, "rule_context", None)
+        if (
+            isinstance(context, dict)
+            and context.get("approval_behavior") == "every_call"
+        ):
+            return None
+        if asked_by_argument_rule(context):
             # The rule decided on these arguments; a tool-wide grant must not
             # wave through a call the rule singled out.
             return None
@@ -2516,7 +2705,11 @@ class ApprovalService:
             else f"[BYPASS] {reason}",
             **(
                 {"audit_details": {"auto_approved_reason": reason_code}}
-                if reason_code == AutoApprovedReason.TIMEOUT
+                if reason_code
+                in (
+                    AutoApprovedReason.TIMEOUT,
+                    AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO,
+                )
                 else {}
             ),
         )
@@ -2681,7 +2874,7 @@ class ApprovalService:
         target = resolve_webhook_target(approval_workflow)
 
         if target is None:
-            error_msg = "No webhook URL configured in approval workflow"
+            error_msg = "No webhook URL configured in approval route"
             await self.update_approval_request(
                 approval_request.id,
                 ApprovalRequestUpdate(webhook_error=error_msg),
@@ -2706,6 +2899,7 @@ class ApprovalService:
         from preloop.services.approval_review import policy_review
         from preloop.services.chat_approval_context import (
             approval_context_for_request,
+            chat_requester,
             escape_chat_markdown,
         )
         from preloop.services.external_approval import uses_external_link
@@ -2751,6 +2945,17 @@ class ApprovalService:
             headline, rows = approval_context_for_request(
                 approval_request, api_key_name=api_key_name
             )
+
+        if chat_webhook and not external and rows is None:
+            caller = chat_requester(
+                notification_caller(
+                    getattr(approval_request, "managed_agent_name", None)
+                )
+            )
+            if caller:
+                headline = f"{caller} · {headline}"
+                if channel == "teams":
+                    headline = escape_chat_markdown(headline)
 
         if review and chat_webhook and not external:
             review_url = urljoin(
@@ -2800,7 +3005,7 @@ class ApprovalService:
 
                 notice = "Open Preloop for the current status. This webhook message will not update."
                 message = {
-                    "text": f"{headline[:500]} {notice}",
+                    "text": f"{headline[:1000]} {notice}",
                     "mrkdwn": False,
                     "blocks": [
                         {"type": "section", "text": plain(headline[:3000])},
@@ -2831,19 +3036,15 @@ class ApprovalService:
                     escape_chat_markdown(line).replace("@", "@\u200b") for line in lines
                 )
                 message = {
-                    "text": f"{message_text}\n[Review this request]({review_url})",
+                    "text": message_text,
                     "attachments": [
                         {
-                            "color": "#f2c744",
+                            # An incoming webhook carries no identity, so this
+                            # opens the request. Mattermost has no link buttons.
+                            "color": "#F2A93B",
                             "fallback": headline.replace("@", "@\u200b"),
-                            "actions": [
-                                {
-                                    "type": "button",
-                                    "text": "Review",
-                                    "url": review_url,
-                                    "style": "primary",
-                                }
-                            ],
+                            "title": "Review this request",
+                            "title_link": review_url,
                         }
                     ],
                 }
@@ -2909,7 +3110,7 @@ class ApprovalService:
         try:
             endpoint = await sync_shim_endpoint_async(self.db, approval_workflow)
             if endpoint is None:
-                raise RuntimeError("approval workflow webhook endpoint unavailable")
+                raise RuntimeError("approval route webhook endpoint unavailable")
             result = await outbox.enqueue_raw_delivery_async(
                 self.db,
                 endpoint=endpoint,
@@ -3174,10 +3375,17 @@ class ApprovalService:
 
         from preloop.services.code_call_profiles import inspection_question
 
-        inspection = (approval_request.rule_context or {}).get("code_inspection")
+        context = approval_request.rule_context or {}
+        inspection = context.get("sql_inspection") or context.get("code_inspection")
         await self._end_read_transaction()
         if isinstance(inspection, dict):
             summary = inspection_question(tool_name, inspection)
+        elif standing_bypass_reason == AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO:
+            # Claude Code waits for this answer and nobody is asked, so the
+            # record does not wait for a model to phrase the question.
+            summary = fallback_approval_summary(
+                tool_name, approval_request.tool_args or {}
+            )
         else:
             summary = fallback_approval_summary(
                 tool_name, approval_request.tool_args or {}
@@ -3329,8 +3537,28 @@ class ApprovalService:
                 f"decision={ai_result.decision}, confidence={ai_result.confidence:.2f}"
             )
 
+            from preloop.services.approval_window import (
+                AI_REVIEW_MAY_APPROVE,
+                asked_locally_on_expiry,
+            )
+
+            # A question the program also asks its own user is for a person.
+            # The AI review is kept as advice. It decides only where a setting
+            # lets it approve, and even then it cannot refuse.
+            person_only = asked_locally_on_expiry(rule_context) and not (
+                ai_result.decision == "approve"
+                and (rule_context or {}).get(AI_REVIEW_MAY_APPROVE) is True
+                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            )
+            fallback = (
+                "escalate" if person_only else approval_workflow.ai_fallback_behavior
+            )
+
             # Apply the decision based on confidence threshold
-            if ai_result.confidence >= approval_workflow.ai_confidence_threshold:
+            if (
+                not person_only
+                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            ):
                 if ai_result.decision == "approve":
                     # Auto-approve the request
                     logger.info(
@@ -3360,12 +3588,12 @@ class ApprovalService:
 
             # If uncertain or low confidence, apply fallback behavior
             logger.info(
-                f"AI uncertain or low confidence ({ai_result.confidence:.2f} < "
-                f"{approval_workflow.ai_confidence_threshold}), "
-                f"applying fallback: {approval_workflow.ai_fallback_behavior}"
+                f"AI review did not decide (confidence {ai_result.confidence:.2f}, "
+                f"threshold {approval_workflow.ai_confidence_threshold}, "
+                f"person only: {person_only}), applying fallback: {fallback}"
             )
 
-            if approval_workflow.ai_fallback_behavior == "approve":
+            if fallback == "approve":
                 return await self._auto_approve_request(
                     request_id=approval_request.id,
                     reason=f"Fallback approval (AI uncertain): {ai_result.reasoning}",
@@ -3373,7 +3601,7 @@ class ApprovalService:
                     ai_model=ai_result.model_used,
                     ai_confidence=ai_result.confidence,
                 )
-            elif approval_workflow.ai_fallback_behavior == "deny":
+            elif fallback == "deny":
                 return await self._auto_deny_request(
                     request_id=approval_request.id,
                     reason=f"Fallback denial (AI uncertain): {ai_result.reasoning}",
@@ -3475,6 +3703,9 @@ class ApprovalService:
                 approval_request.account_id, approval_request.expires_at
             ):
                 return approval_request
+        from preloop.services.approval_window import expiry_detail
+
+        detail = expiry_detail(approval_request.rule_context, detail)
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,
@@ -3506,14 +3737,11 @@ class ApprovalService:
     ) -> Dict[str, Any]:
         """Send notifications for an approval request based on user preferences.
 
-        Notification channels are determined by each user's notification
-        preferences, not by the workflow. Private chat is queued before push
-        goes out. Email
-        for dual-channel users with ``stagger_email`` enabled is delayed
-        until the request is still pending after
-        ``APPROVAL_EMAIL_STAGGER_SECONDS``. Email-only users and users with
-        stagger off still get email immediately. If push is unavailable,
-        email falls back to immediate for every email-enabled approver.
+        Queue private chat before push. With stagger_email enabled, a queued
+        private message or successful push delays email until the request has
+        waited APPROVAL_EMAIL_STAGGER_SECONDS. When push is unavailable, only
+        users with queued private chat and stagger_email keep this delay.
+        Email goes out immediately for everyone else who has email enabled.
 
         For webhook-based policies (slack, mattermost, webhook), those are
         sent as configured in the workflow since they are not per-user.
@@ -3630,6 +3858,7 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
+        queued_recipients: set[uuid.UUID] = set()
         try:
             from preloop.services.chat_worker import enqueue_approval_notifications
 
@@ -3639,15 +3868,13 @@ class ApprovalService:
             destination = (
                 configs.get("slack_bot") if isinstance(configs, dict) else None
             )
-            routing = {}
-            queued_recipients: set[uuid.UUID] = set()
+            routing: Dict[str, Any] = {"queued_recipients": queued_recipients}
             if (
                 recipient_user_ids is None
                 and not approval_workflow.approver_user_ids
                 and not approval_workflow.approver_team_ids
             ):
                 routing["include_workspace_approvers"] = True
-                routing["queued_recipients"] = queued_recipients
             if destination and not request_too_old:
                 routing["destination"] = destination
             await self._end_read_transaction()
@@ -3672,7 +3899,9 @@ class ApprovalService:
             return {**results, "skipped": True, "reason": "request_too_old"}
 
         await self._end_read_transaction()
-        partition = await self._partition_approvers_for_stagger(approver_user_ids)
+        partition = await self._partition_approvers_for_stagger(
+            approver_user_ids, queued_recipients
+        )
 
         # Push first so watch/mobile get the head start.
         try:
@@ -3698,9 +3927,13 @@ class ApprovalService:
         )
 
         if push_unavailable:
-            # Never degrade delivery when push cannot work.
-            immediate_email_ids = list(partition["all_email"])
-            delayed_email_ids: List[uuid.UUID] = []
+            delayed_email_ids = [
+                uid for uid in partition["both_stagger"] if uid in queued_recipients
+            ]
+            deferred = set(delayed_email_ids)
+            immediate_email_ids = [
+                uid for uid in partition["all_email"] if uid not in deferred
+            ]
         else:
             immediate_email_ids = list(partition["email_only"]) + list(
                 partition["both_immediate"]
@@ -3781,6 +4014,13 @@ class ApprovalService:
         )
         for channel in workflow_channels:
             if channel in ["slack", "mattermost", "teams", "webhook"]:
+                # A chat post cannot be taken back. A generic webhook still
+                # gets its created event, as receivers pair it with the outcome.
+                if channel != "webhook" and not await self._still_awaiting_decision(
+                    approval_request.id
+                ):
+                    results[channel] = {"success": True, "sent": 0, "skipped": True}
+                    continue
                 try:
                     result = await self.post_webhook_notification(
                         approval_request, approval_workflow
@@ -3834,12 +4074,15 @@ class ApprovalService:
         return results
 
     async def _partition_approvers_for_stagger(
-        self, approver_user_ids: List[uuid.UUID]
+        self,
+        approver_user_ids: List[uuid.UUID],
+        queued_recipients: set[uuid.UUID] | None = None,
     ) -> Dict[str, List[uuid.UUID]]:
         """Partition approvers by email/push eligibility and stagger preference.
 
         Args:
             approver_user_ids: Approver user IDs to classify.
+            queued_recipients: Users with a private chat copy in the queue.
 
         Returns:
             Dict with keys ``push_capable``, ``email_only``, ``both_stagger``,
@@ -3875,7 +4118,9 @@ class ApprovalService:
                         push_capable.append(user_id)
                     if has_email:
                         all_email.append(user_id)
-                        if has_push:
+                        if has_push or (
+                            queued_recipients and user_id in queued_recipients
+                        ):
                             if stagger_on:
                                 both_stagger.append(user_id)
                             else:
@@ -3944,8 +4189,8 @@ class ApprovalService:
         """Persist a single channel fan-out result to the audit log.
 
         Translates the heterogeneous per-channel result dicts into a normalised
-        ``status`` (sent / partial / failed / skipped / no_devices / scheduled)
-        and forwards the structured counts to ``_log_approval_notification_async``.
+        ``status`` (sent / partial / failed / skipped / no_devices /
+        not_configured / scheduled) and forwards the structured counts to ``_log_approval_notification_async``.
         """
         try:
             sent = channel_result.get("sent")
@@ -3957,6 +4202,8 @@ class ApprovalService:
 
             if scheduled is not None:
                 status = "scheduled"
+            elif channel_result.get("not_configured"):
+                status = "not_configured"
             elif channel_result.get("no_devices"):
                 status = "no_devices"
             elif success is False and (sent or 0) == 0:
@@ -4195,11 +4442,16 @@ class ApprovalService:
         from preloop.models.db.session import get_db_session
 
         # Batch fetch notification preferences in executor to avoid blocking event loop
+        callers: dict[str, str | None] = {}
+
         def _get_email_disabled_users(user_ids: List[uuid.UUID]) -> Set[uuid.UUID]:
             """Fetch users with email notifications disabled (runs in thread pool)."""
             disabled_users: Set[uuid.UUID] = set()
             sync_db = next(get_db_session())
             try:
+                callers.update(
+                    notification_callers(sync_db, approval_request, user_ids)
+                )
                 for uid in user_ids:
                     prefs = notification_preferences.get_by_user(sync_db, uid)
                     if prefs and not prefs.enable_email:
@@ -4216,9 +4468,15 @@ class ApprovalService:
         sent_count = 0
         failed_count = 0
         skipped_count = 0
+        not_configured = False
 
-        for user_id in approver_user_ids:
+        for position, user_id in enumerate(approver_user_ids):
             try:
+                # SMTP takes long enough for a decision to land between two
+                # recipients, so check again before each message.
+                if not await self._still_awaiting_decision(approval_request.id):
+                    skipped_count += len(approver_user_ids) - position
+                    break
                 # Check if user has email notifications disabled (already fetched)
                 if user_id in email_disabled_users:
                     logger.debug(
@@ -4258,7 +4516,12 @@ class ApprovalService:
                 # Send email (redact tool_args for display)
                 from preloop.utils.redaction import redact_dict
 
-                await send_approval_request_email(
+                caller = callers.get(
+                    str(user_id),
+                    notification_caller(approval_request.managed_agent_name),
+                )
+                recipient_review = policy_review(approval_request, caller=caller)
+                outcome = await send_approval_request_email(
                     user_email=email_address,
                     tool_name=approval_request.tool_name,
                     tool_args={}
@@ -4269,8 +4532,11 @@ class ApprovalService:
                     agent_reasoning=None
                     if review
                     else approval_request.agent_reasoning,
-                    summary=review.question if review else approval_request.summary,
-                    **({"policy_review": review, "excerpt": excerpt} if review else {}),
+                    summary=recipient_review.question
+                    if recipient_review
+                    else approval_request.summary,
+                    policy_review=recipient_review,
+                    excerpt=excerpt,
                     **(
                         {"escalation_notice": escalation_notice}
                         if escalation_notice
@@ -4284,7 +4550,7 @@ class ApprovalService:
                     ),
                     # Who asked, in the subject: an approver triaging an inbox
                     # decides on the caller as much as on the tool.
-                    agent_name=approval_request.managed_agent_name,
+                    agent_name=caller,
                     runtime_session_id=(
                         str(approval_request.runtime_session_id)
                         if approval_request.runtime_session_id
@@ -4292,6 +4558,13 @@ class ApprovalService:
                     ),
                 )
 
+                if outcome == "not_configured":
+                    # No mail server: true for every recipient.
+                    not_configured = True
+                    break
+                if outcome == "failed":
+                    failed_count += 1
+                    continue
                 sent_count += 1
                 logger.info(f"Sent approval email to {email_address}")
 
@@ -4301,6 +4574,14 @@ class ApprovalService:
                 )
                 failed_count += 1
 
+        if not_configured:
+            return {
+                "success": False,
+                "not_configured": True,
+                "sent": 0,
+                "failed": failed_count,
+                "skipped": skipped_count,
+            }
         return {
             "success": failed_count == 0,
             "sent": sent_count,
@@ -4378,6 +4659,7 @@ class ApprovalService:
         )
 
         review = policy_review(approval_request)
+        callers: dict[str, str | None] = {}
         content_devices: set[tuple[uuid.UUID, str]] = set()
         excerpt = None
         from preloop.services.push_notifications import (
@@ -4423,6 +4705,9 @@ class ApprovalService:
                 if not approver_user_ids:
                     return [], [], []
 
+                callers.update(
+                    notification_callers(sync_db, approval_request, approver_user_ids)
+                )
                 # Collect user tokens for both iOS and Android
                 ios_tokens_list = []
                 android_tokens_list = []
@@ -4514,6 +4799,14 @@ class ApprovalService:
             )
             return {"success": True, "sent": 0, "failed": 0, "no_devices": True}
 
+        if not await self._still_awaiting_decision(approval_request.id):
+            return {
+                "success": True,
+                "sent": 0,
+                "failed": 0,
+                "skipped": len(ios_tokens) + len(android_tokens),
+            }
+
         # Derive priority safely - ApprovalRequest doesn't have a priority field
         # Default to "medium" for normal requests
         priority_str = (
@@ -4533,8 +4826,6 @@ class ApprovalService:
             expires_at=approval_request.expires_at,
             agent_reasoning=approval_request.agent_reasoning,
             tool_args={} if review else redact_dict(approval_request.tool_args or {}),
-            summary=review.question if review else approval_request.summary,
-            **({"policy_review": review} if review else {}),
             **({"escalated": True} if escalated else {}),
             rule_context=approval_request.rule_context,
             **(
@@ -4547,7 +4838,6 @@ class ApprovalService:
                 if not review and external_url(approval_request)
                 else {}
             ),
-            agent_name=approval_request.managed_agent_name,
             account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
@@ -4556,17 +4846,39 @@ class ApprovalService:
             ),
         )
 
-        payload = NotificationPayloadBuilder.new_approval_request(**payload_kwargs)
-        content_payload = (
-            NotificationPayloadBuilder.new_approval_request(
-                **payload_kwargs, excerpt=excerpt
-            )
-            if excerpt
-            else payload
-        )
+        from preloop.services.chat_approval_context import values_withheld
 
-        apns_priority = 10 if priority_str in ["urgent", "high"] else 5
-        fcm_priority = "high" if priority_str in ["urgent", "high"] else "normal"
+        content_withheld = values_withheld(approval_request)
+
+        @cache
+        def push_payload(
+            caller: str | None, with_content: bool, native: bool
+        ) -> dict[str, Any]:
+            """Keep direct APNs and each recipient's permitted copy separate."""
+            recipient_review = policy_review(approval_request, caller=caller)
+            return NotificationPayloadBuilder.new_approval_request(
+                **payload_kwargs,
+                review_required=content_withheld
+                if not recipient_review
+                else excerpt is None or not with_content,
+                agent_name=caller,
+                summary=recipient_review.question
+                if recipient_review
+                else approval_request.summary,
+                policy_review=recipient_review,
+                excerpt=excerpt if with_content else None,
+                include_caller_in_title=not native,
+            )
+
+        default_caller = notification_caller(approval_request.managed_agent_name)
+
+        # An agent is blocked until somebody answers, so every request is sent
+        # for immediate delivery. APNs priority 5 and FCM "normal" let the
+        # device hold an alert back to save power; both still report success.
+        # ``priority_str`` only sets how loud the notification is.
+        apns_priority = 10
+        fcm_priority = "high"
+        expiration = _push_expiration(approval_request.expires_at)
 
         sent_count = 0
         failed_count = 0
@@ -4625,10 +4937,8 @@ class ApprovalService:
         # Send to iOS devices
         for user_id, token, apns_env in ios_tokens:
             token = (token or "").strip()
-            device_payload = (
-                content_payload if (user_id, token) in content_devices else payload
-            )
-            alert = device_payload["aps"]["alert"]
+            caller = callers.get(str(user_id), default_caller)
+            with_content = (user_id, token) in content_devices
             if not token:
                 logger.warning(
                     "Skipping blank iOS push token for approval %s (user=%s)",
@@ -4646,6 +4956,10 @@ class ApprovalService:
                 continue
             try:
                 token_apns_service = select_apns_service(apns_service, apns_env)
+                device_payload = push_payload(
+                    caller, with_content, bool(token_apns_service)
+                )
+                alert = device_payload["aps"]["alert"]
                 if token_apns_service:
                     # Use native APNs, routed to the environment that issued
                     # the token (sandbox for Xcode builds, production for
@@ -4658,6 +4972,7 @@ class ApprovalService:
                         device_token=token,
                         payload=device_payload,
                         priority=apns_priority,
+                        **expiration,
                     )
 
                     if success:
@@ -4715,7 +5030,7 @@ class ApprovalService:
                         title=alert["title"],
                         body=alert["body"],
                         data=device_payload["data"],
-                        priority="high" if apns_priority == 10 else "normal",
+                        priority="high",
                         apns_environment=apns_env,
                         category=device_payload["aps"].get("category"),
                     )
@@ -4741,10 +5056,8 @@ class ApprovalService:
         # Send to Android devices
         for user_id, token in android_tokens:
             token = (token or "").strip()
-            device_payload = (
-                content_payload if (user_id, token) in content_devices else payload
-            )
-            alert = device_payload["aps"]["alert"]
+            caller = callers.get(str(user_id), default_caller)
+            with_content = (user_id, token) in content_devices
             if not token:
                 logger.warning(
                     "Skipping blank Android push token for approval %s (user=%s)",
@@ -4760,6 +5073,8 @@ class ApprovalService:
                 )
                 continue
             try:
+                device_payload = push_payload(caller, with_content, False)
+                alert = device_payload["aps"]["alert"]
                 result = await _send_android_push_transport(
                     token=token,
                     title=alert["title"],
@@ -5049,6 +5364,9 @@ class ApprovalService:
                         )
                         approval_request.expires_at = new_expires_at
 
+                        tool_source = recorded_tool_source(
+                            approval_request.rule_context
+                        )
                         await poll_service._enqueue_lifecycle(
                             account_id=str(approval_request.account_id),
                             approval_id=approval_request.id,
@@ -5056,7 +5374,8 @@ class ApprovalService:
                             tool_name=approval_request.tool_name,
                             execution_id=approval_request.execution_id,
                             extra_details={
-                                "new_expires_at": utc_isoformat(new_expires_at)
+                                "new_expires_at": utc_isoformat(new_expires_at),
+                                **({"tool_source": tool_source} if tool_source else {}),
                             },
                         )
                         await poll_db.commit()
@@ -5185,6 +5504,8 @@ class ApprovalService:
         request_id = str(approval_request.id)
         tool_name = approval_request.tool_name
         approval_token = approval_request.approval_token
+        default_caller = notification_caller(approval_request.managed_agent_name)
+        callers: dict[str, str | None] = {}
         base_url = self.base_url
         escalation_users = tuple(approval_workflow.escalation_user_ids or ())
         escalation_teams = tuple(approval_workflow.escalation_team_ids or ())
@@ -5206,14 +5527,19 @@ class ApprovalService:
                 if not escalation_user_ids:
                     return set(), [], []
 
-                emails: list[str] = []
+                callers.update(
+                    notification_callers(sync_db, approval_request, escalation_user_ids)
+                )
+                emails: list[tuple[str, str | None]] = []
                 ios_tokens_list = []
                 android_tokens_list = []
 
                 for user_id in escalation_user_ids:
                     user = crud_user.get(sync_db, id=user_id)
                     if user and user.email:
-                        emails.append(user.email)
+                        emails.append(
+                            (user.email, callers.get(str(user_id), default_caller))
+                        )
 
                     # Get device tokens
                     prefs = notification_preferences.get_by_user(sync_db, user_id)
@@ -5230,7 +5556,7 @@ class ApprovalService:
                 sync_db.close()
 
             emails_sent = 0
-            for email in emails:
+            for email, agent_name in emails:
                 try:
                     send_escalation_email(
                         user_email=email,
@@ -5238,12 +5564,16 @@ class ApprovalService:
                         request_id=request_id,
                         approval_token=approval_token,
                         base_url=base_url,
+                        agent_name=agent_name,
                     )
                     emails_sent += 1
                 except Exception as exc:
                     logger.error("Escalation email failed: %s", type(exc).__name__)
             logger.info("Sent %d escalation emails", emails_sent)
             return escalation_user_ids, ios_tokens_list, android_tokens_list
+
+        if not await self._still_awaiting_decision(approval_request.id):
+            return {"success": True, "skipped": True, "reason": "resolved"}
 
         # Run sync operations in thread pool
         escalation_user_ids, ios_tokens, android_tokens = await loop.run_in_executor(
@@ -5268,10 +5598,11 @@ class ApprovalService:
             }
 
         # Build escalation notification payload (redact tool_args for display)
+        from preloop.services.chat_approval_context import values_withheld
         from preloop.services.external_approval import external_url
         from preloop.utils.redaction import redact_dict
 
-        payload = NotificationPayloadBuilder.new_approval_request(
+        payload_kwargs = dict(
             request_id=request_id,
             tool_name=tool_name,
             priority="high",  # Escalations are always high priority
@@ -5280,8 +5611,8 @@ class ApprovalService:
             tool_args=redact_dict(approval_request.tool_args or {}),
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
+            review_required=values_withheld(approval_request),
             external_url=external_url(approval_request),
-            agent_name=approval_request.managed_agent_name,
             account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
@@ -5293,23 +5624,20 @@ class ApprovalService:
         sent_count = 0
         failed_count = 0
 
-        # Extract notification details for FCM
-        notification_title = (
-            payload.get("aps", {})
-            .get("alert", {})
-            .get("title", "ESCALATED: Approval Required")
-        )
-        notification_body = (
-            payload.get("aps", {})
-            .get("alert", {})
-            .get("body", "Original approvers did not respond")
-        )
-        notification_data = payload.get("data", {})
+        @cache
+        def escalation_payload(caller: str | None, native: bool) -> dict[str, Any]:
+            """Use the same transport-specific title as the initial alert."""
+            return NotificationPayloadBuilder.new_approval_request(
+                **payload_kwargs, agent_name=caller, include_caller_in_title=not native
+            )
 
         # Send to iOS devices
-        for _user_id, token, apns_env in ios_tokens:
+        for user_id, token, apns_env in ios_tokens:
             try:
                 token_apns_service = select_apns_service(apns_service, apns_env)
+                payload = escalation_payload(
+                    callers.get(str(user_id), default_caller), bool(token_apns_service)
+                )
                 if token_apns_service:
                     (
                         success,
@@ -5319,6 +5647,7 @@ class ApprovalService:
                         device_token=token,
                         payload=payload,
                         priority=10,  # High priority
+                        **_push_expiration(approval_request.expires_at),
                     )
                     if success:
                         sent_count += 1
@@ -5329,9 +5658,9 @@ class ApprovalService:
                     result = await send_push_via_proxy(
                         device_token=token,
                         platform="ios",
-                        title=notification_title,
-                        body=notification_body,
-                        data=notification_data,
+                        title=payload["aps"]["alert"]["title"],
+                        body=payload["aps"]["alert"]["body"],
+                        data=payload["data"],
                         apns_environment=apns_env,
                         category=payload["aps"].get("category"),
                     )
@@ -5349,13 +5678,16 @@ class ApprovalService:
         # parameter), which is how escalation pushes came to fail silently.
         # Dead tokens are not pruned here; the main path prunes them on the
         # next regular send.
-        for _user_id, token in android_tokens:
+        for user_id, token in android_tokens:
             try:
+                payload = escalation_payload(
+                    callers.get(str(user_id), default_caller), False
+                )
                 result = await _send_android_push_transport(
                     token=token,
-                    title=notification_title,
-                    body=notification_body,
-                    data=notification_data,
+                    title=payload["aps"]["alert"]["title"],
+                    body=payload["aps"]["alert"]["body"],
+                    data=payload["data"],
                     priority="high",
                     fcm_available=fcm_available,
                     use_proxy=use_proxy,

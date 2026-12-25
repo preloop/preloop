@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { randomUuid } from './random-uuid';
 
 // The account explorer mounts after asynchronous routing. Only a short-lived
@@ -10,7 +11,7 @@ export function sessionSearchPath(query: string): string {
   window.setTimeout(() => {
     if (pending?.key === key) pending = undefined;
   }, 30000);
-  return '/console/runtime-sessions?searchRef=' + key;
+  return consoleHref('/console/runtime-sessions?searchRef=' + key);
 }
 
 export function takeSessionSearch(key: string | null): string | undefined {

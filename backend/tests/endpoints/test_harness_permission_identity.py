@@ -149,7 +149,7 @@ def test_flow_permission_requires_own_active_execution(
     )
     monkeypatch.setattr(
         endpoint.crud_runtime_session,
-        "get_account_session",
+        "get_for_key_authentication",
         lambda *args, **kwargs: session,
     )
     if scenario in {"active", "active_managed"}:
@@ -172,6 +172,7 @@ def restricted_review(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     key = SimpleNamespace(
         id=uuid4(),
         account_id=account_id,
+        last_used_at=None,
         scopes=["mcp:read"],
         context_data={
             "read_only_review": True,
@@ -200,7 +201,7 @@ def restricted_review(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     case.lookup = Mock(side_effect=lambda *a, **kw: case.session)
     monkeypatch.setattr(
-        endpoint.crud_runtime_session, "get_account_session", case.lookup
+        endpoint.crud_runtime_session, "get_for_key_authentication", case.lookup
     )
     return case
 

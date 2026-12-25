@@ -120,6 +120,18 @@ def test_release_compose_reads_persisted_opt_out(
     assert _compose_api_env(tmp_path, older_release=older_release)[key] == "true"
 
 
+@pytest.mark.parametrize("older_release", [False, True])
+def test_installer_forwards_registration_altcha(
+    tmp_path: Path, older_release: bool
+) -> None:
+    _install(tmp_path, {})
+    key = "REGISTRATION_ALTCHA_ENABLED"
+    assert _compose_api_env(tmp_path, older_release=older_release)[key] == "false"
+    with (tmp_path / ".preloop-oss/.env").open("a") as settings:
+        settings.write(f"\n{key}=true\n")
+    assert _compose_api_env(tmp_path, older_release=older_release)[key] == "true"
+
+
 def _compose_api_env(home: Path, *, older_release: bool = False) -> dict[str, str]:
     """Render the scratch install's API environment without inherited flags."""
     docker = shutil.which("docker")
@@ -147,7 +159,10 @@ def _compose_api_env(home: Path, *, older_release: bool = False) -> dict[str, st
             "\n".join(
                 line
                 for line in compose_file.read_text().splitlines()
-                if not any(f"{flag}:" in line for flag in OPT_OUTS)
+                if not any(
+                    f"{flag}:" in line
+                    for flag in (*OPT_OUTS, "REGISTRATION_ALTCHA_ENABLED")
+                )
             )
             + "\n"
         )

@@ -176,7 +176,7 @@ Each Codex employee task gets a private `CODEX_HOME` with scoped provider/MCP
 configuration and mandatory scoped native permission hooks. Credentials stay in
 the subprocess environment, never in config files or command arguments. Curated
 global AGENTS guidance, repository instructions and independent native hooks are
-preserved, along with the explicit native approval policy and configured sandbox.
+preserved, along with the explicit native approval rule and configured sandbox.
 Broad auth/provider/MCP configuration and unrelated credential environment values
 are not inherited. Task homes retain native session history in the private host
 runtime temporary directory; do not delete one while its task runs. Subsequent

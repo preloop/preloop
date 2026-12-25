@@ -1,3 +1,6 @@
+import { disclose } from '../console-motion';
+import { pinControl, readPinOptions } from './pin-view';
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -664,6 +667,18 @@ export class ExtensionInventory extends LitElement {
   ];
 
   protected willUpdate(changes: PropertyValues): void {
+    if (
+      !this.hasUpdated &&
+      !this.fingerprint &&
+      !this.agentKind &&
+      !this.finding
+    ) {
+      const o = readPinOptions('extensions');
+      this.stateFilter =
+        o.state === 'waiting' ? 'needs_decision' : o.state || '';
+      this.sourceFilter = o.source_kind || '';
+      this.capabilityFilter = o.capability || '';
+    }
     if (changes.has('initialFilter') && this.initialFilter) {
       const value =
         this.initialFilter === 'not_allowed'
@@ -1308,7 +1323,7 @@ export class ExtensionInventory extends LitElement {
         >`
       : html`<a
           class="enforcement-link"
-          href="/console/agents?section=extensions"
+          href=${consoleHref('/console/agents?section=extensions')}
           >Enable in Agents → Extensions → Enforcement</a
         >`;
   }
@@ -2074,12 +2089,12 @@ export class ExtensionInventory extends LitElement {
     const children = childrenOf(this.grouped().children, row);
     const open = this.openBundles.has(detailKey(row));
     return html`${this.extensionRow(row, children.length)}
-    ${this.expanded === detailKey(row) ? html`${this.detailsRow(row)}${'fingerprint' in row ? nothing : this.hashList(row)}` : nothing}
+    ${disclose(this.expanded === detailKey(row), () => html`${this.detailsRow(row)}${'fingerprint' in row ? nothing : this.hashList(row)}`)}
     ${
       open
         ? children.map(
             (child) =>
-              html`${this.extensionRow(child, 0, true)}${this.expanded === detailKey(child) ? html`${this.detailsRow(child)}${'fingerprint' in child ? nothing : this.hashList(child)}` : nothing}`
+              html`${this.extensionRow(child, 0, true)}${disclose(this.expanded === detailKey(child), () => html`${this.detailsRow(child)}${'fingerprint' in child ? nothing : this.hashList(child)}`)}`
           )
         : nothing
     }`;
@@ -2195,6 +2210,7 @@ export class ExtensionInventory extends LitElement {
             }}
           />
         </label>
+        ${!this.fingerprint && !this.agentKind && !this.finding ? pinControl('extensions', { state: this.stateFilter === 'needs_decision' ? 'waiting' : this.stateFilter, source_kind: this.sourceFilter, capability: this.capabilityFilter }) : nothing}
         <sl-select
           size="small"
           label="Approval state"

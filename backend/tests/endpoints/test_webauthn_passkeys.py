@@ -278,7 +278,7 @@ class TestAuthenticationCeremony:
         assert "challenge" in data["options"]
         assert data["challenge_token"]
 
-    def test_verify_issues_tokens(self, db_session_mock, mock_user):
+    def test_verify_issues_tokens(self, db_session_mock, mock_user, auth_observations):
         challenge_token = _issue_challenge_token(b"auth-chal", "authenticate")
 
         cred = MagicMock()
@@ -317,6 +317,9 @@ class TestAuthenticationCeremony:
         data = response.json()
         assert data["token_type"] == "bearer"
         access = decode_token(data["access_token"])
+        (observation,) = auth_observations
+        assert observation.user_id == mock_user.id and not observation.registration
+        assert str(observation.login_session_id) == access.claims["login_session_id"]
         assert access.sub == str(mock_user.id)
         assert not access.refresh
         refresh = decode_token(data["refresh_token"])

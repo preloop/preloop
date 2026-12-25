@@ -135,7 +135,11 @@ def report_row(execution: Any) -> DeliveryReportRow:
         closed_unverified=_int(summary.get("closed_unverified")),
         proposals=_int(summary.get("follow_ups_proposed"))
         + _int(summary.get("reopen_requests")),
-        cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
+        cost_usd=(
+            float(cost)
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool)
+            else None
+        ),
     )
 
 

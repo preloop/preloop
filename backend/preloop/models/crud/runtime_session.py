@@ -27,6 +27,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow, ordinary_session_id
 from preloop.models.gateway_usage import (
     AGENT_GATEWAY_INDEX_PREDICATE,
     AGENT_GATEWAY_PREDICATE,
@@ -39,6 +40,8 @@ from .api_usage import (
     gateway_action_condition,
 )
 from .base import CRUDBase
+from .name_search import NameSearch
+from .session_supervision import _owned_sessions
 
 ApiUsage = models.ApiUsage
 Flow = models.Flow
@@ -225,10 +228,31 @@ _RANKING_WINDOW_MAX_UNRESOLVED = 500
 _RANKING_SMALL_SESSION_LIMIT = 500
 
 
+def _private_aliases(db: Session, account_id: Any) -> list[Any]:
+    """Apply the authenticated owner restriction before legacy list paging."""
+    from .agent_settings import private_aliases
+
+    return [~RuntimeSession.id.in_(query) for query in private_aliases(db, account_id)]
+
+
 class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
     """CRUD helpers for shared runtime session identities."""
 
     ACTIVE_WINDOW = timedelta(minutes=10)
+
+    def get(
+        self, db: Session, id: Any, *, account_id: Optional[str] = None
+    ) -> Optional[RuntimeSession]:
+        """Apply the same exclusion to internal and account-scoped reads."""
+        if account_id is None:
+            account_id = (
+                db.query(self.model.account_id).filter(self.model.id == id).scalar()
+            )
+            if account_id is None:
+                return None
+        return self.get_account_session(
+            db, account_id=account_id, runtime_session_id=id
+        )
 
     def owner_user_id_for(
         self, db: Session, *, account_id: Any, session_id: Any
@@ -265,9 +289,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
     ) -> dict[str, Optional[uuid.UUID]]:
         """Owners of many sessions at once, resolved as ``owner_user_id_for``.
 
-        The sessions load in one query and each distinct agent identity is
-        looked up once, so a page of sessions run by a few agents costs a
-        few queries rather than several per row.
+        Load the sessions in one query and their candidate owners in another.
 
         Args:
             db: Database session.
@@ -278,8 +300,6 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             Owner (or None) by session id string, for the sessions that
             exist in the account.
         """
-        from .managed_agent import crud_managed_agent
-
         uuids: list[uuid.UUID] = []
         for value in session_ids:
             try:
@@ -297,41 +317,60 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 RuntimeSession.runtime_principal_id,
             )
             .filter(
+                ordinary_session_id(RuntimeSession.id, account_id),
                 RuntimeSession.id.in_(set(uuids)),
                 RuntimeSession.account_id == account_id,
             )
             .all()
         )
-        agents: dict[tuple[str, str], Any] = {}
+        # Read both identity forms together. A family can contain hundreds of
+        # unique source ids even when all sessions have the same principal.
+        sources: set[tuple[str, str]] = set()
+        direct_ids: dict[str, uuid.UUID] = {}
+        for _, source_type, source_id, principal_type, principal_id in rows:
+            for kind, identity in (
+                (source_type, source_id),
+                (principal_type, principal_id),
+            ):
+                if not kind or not identity:
+                    continue
+                sources.add((kind, identity.split(":", 1)[0]))
+                if kind == "managed_agent" and _is_uuid(identity):
+                    direct_ids[identity] = uuid.UUID(identity)
 
-        def agent_for(kind: str, identity: str) -> Any:
-            # Sessions of one agent differ only in their ``:suffix``, so the
-            # cache key drops it unless the id names the agent directly.
-            key = (
-                kind,
-                identity if kind == "managed_agent" else identity.split(":", 1)[0],
+        agent = models.ManagedAgent
+        # Match get_by_source's lifecycle and recency order for legacy siblings.
+        rank = case(
+            (agent.lifecycle_state == "active", 0),
+            (agent.lifecycle_state == "suspended", 1),
+            (agent.lifecycle_state == "decommissioned", 2),
+            else_=99,
+        )
+        candidates = (
+            db.query(
+                agent.id,
+                agent.session_source_type,
+                agent.session_source_id,
+                agent.owner_user_id,
             )
-            if key in agents:
-                return agents[key]
-            agent = None
-            if kind == "managed_agent":
-                try:
-                    agent_uuid = uuid.UUID(identity)
-                except ValueError:
-                    agent_uuid = None
-                if agent_uuid is not None:
-                    agent = crud_managed_agent.get_for_account(
-                        db, account_id=str(account_id), agent_id=str(agent_uuid)
-                    )
-            if agent is None:
-                agent = crud_managed_agent.get_by_source(
-                    db,
-                    account_id=str(account_id),
-                    session_source_type=kind,
-                    session_source_id=identity.split(":", 1)[0],
-                )
-            agents[key] = agent
-            return agent
+            .filter(
+                agent.account_id == account_id,
+                or_(
+                    agent.id.in_(list(direct_ids.values())),
+                    tuple_(agent.session_source_type, agent.session_source_id).in_(
+                        sources
+                    ),
+                ),
+            )
+            .order_by(rank, agent.created_at.desc(), agent.id.desc())
+            .all()
+        )
+        by_id = {row.id: row for row in candidates}
+        by_source: dict[tuple[str, str], Any] = {}
+        for candidate in candidates:
+            by_source.setdefault(
+                (candidate.session_source_type, candidate.session_source_id), candidate
+            )
 
         owners: dict[str, Optional[uuid.UUID]] = {}
         for row_id, source_type, source_id, principal_type, principal_id in rows:
@@ -342,9 +381,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             ):
                 if not kind or not identity:
                     continue
-                agent = agent_for(str(kind), str(identity))
-                if agent is not None:
-                    owner = agent.owner_user_id
+                match = None
+                if kind == "managed_agent" and identity in direct_ids:
+                    match = by_id.get(direct_ids[identity])
+                if match is None:
+                    match = by_source.get((kind, identity.split(":", 1)[0]))
+                if match is not None:
+                    owner = match.owner_user_id
                     break
             owners[str(row_id)] = owner
         return owners
@@ -358,6 +401,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .filter(
                 self.model.id == runtime_session_id,
                 self.model.account_id == account_id,
+                ordinary_session_id(
+                    self.model.id, account_id, target_id=runtime_session_id
+                ),
                 self.model.ended_at.is_(None),
             )
             .with_for_update()
@@ -387,7 +433,11 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         )
         return (
             db.query(self.model)
-            .filter(self.model.ended_at.isnot(None), pending_note)
+            .filter(
+                ordinary_session_id(self.model.id, None),
+                self.model.ended_at.isnot(None),
+                pending_note,
+            )
             .order_by(self.model.ended_at, self.model.id)
             .limit(max(1, limit))
             .with_for_update(skip_locked=True)
@@ -401,17 +451,146 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         account_id: Any,
         session_source_type: str,
         session_source_id: str,
+        for_execution: bool = False,
+        for_upsert: bool = False,
     ) -> Optional[RuntimeSession]:
-        """Look up a runtime session by its source identity."""
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.account_id == account_id,
-                self.model.session_source_type == session_source_type,
-                self.model.session_source_id == session_source_id,
-            )
-            .first()
+        """Resolve a shared source, or the execution worker's own runtime.
+
+        Raises:
+            ValueError: An upsert targets an existing, unavailable session.
+        """
+        source = (
+            self.model.account_id == account_id,
+            self.model.session_source_type == session_source_type,
+            self.model.session_source_id == session_source_id,
         )
+        if for_execution:
+            return db.query(self.model).filter(*source).first()
+        visible = ordinary_session_id(self.model.id, account_id)
+        if not for_upsert:
+            return db.query(self.model).filter(*source, visible).first()
+
+        # Check occupancy and visibility in one snapshot. A separate existence
+        # check can mistake a concurrent insert for a hidden session and prevent
+        # the caller's unique-constraint retry. The marker keeps a hidden
+        # match distinct from no result without loading the protected row.
+        occupied = select(self.model.id).where(*source).subquery()
+        row = db.execute(
+            select(self.model, literal(True))
+            .select_from(occupied)
+            .outerjoin(self.model, and_(self.model.id == occupied.c.id, visible))
+        ).one_or_none()
+        if row is None:
+            return None
+        session: RuntimeSession | None = row[0]
+        if session is None:
+            raise ValueError("Runtime source unavailable")
+        return session
+
+    def client_source(
+        self, db: Session, *, account_id: str, kind: str, identity: str
+    ) -> tuple[str | None, bool]:
+        """Return the public id or whether the adapter may create a missing key."""
+        row = db.execute(
+            select(self.model.id, ordinary_session_id(self.model.id, account_id)).where(
+                self.model.account_id == account_id,
+                self.model.session_source_type == kind,
+                self.model.session_source_id == identity,
+            )
+        ).one_or_none()
+        if row is None:
+            return None, True
+        return (str(row[0]) if row[1] else None), False
+
+    def ordinary_id(self, db: Session, account_id: str, session_id: uuid.UUID) -> bool:
+        """Check an adapter's binding independently of any human reader."""
+        return (
+            db.scalar(
+                select(self.model.id).where(
+                    self.model.account_id == account_id,
+                    ordinary_session_id(
+                        self.model.id, account_id, target_id=session_id
+                    ),
+                )
+            )
+            is not None
+        )
+
+    def ordinary_source(
+        self, db: Session, account_id: Any, kind: str | None, identity: str | None
+    ) -> bool:
+        """Check execution provenance before creating a new source generation."""
+        if kind != "flow_execution":
+            return True
+        from .realtime_visibility import execution_scope
+
+        try:
+            run = uuid.UUID(str(identity)[:36])
+        except ValueError:
+            return False
+        scope = execution_scope(db, run)
+        return scope is not None and str(scope[0]) == str(account_id)
+
+    def carrying_external_id(
+        self, db: Session, *, account_id: Any, external: str
+    ) -> list[RuntimeSession]:
+        """Resolve bare and principal-prefixed harness identifiers."""
+        escaped = external.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return (
+            db.query(RuntimeSession)
+            .filter(
+                RuntimeSession.account_id == account_id,
+                ordinary_session_id(RuntimeSession.id, account_id),
+                or_(
+                    RuntimeSession.session_source_id == external,
+                    RuntimeSession.session_source_id.like(f"%:{escaped}", escape="\\"),
+                ),
+            )
+            .order_by(RuntimeSession.started_at.desc())
+            .limit(5)
+            .all()
+        )
+
+    def list_for_agent(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        parent_ids: list[uuid.UUID] | None,
+        session_ids: list[uuid.UUID] | None,
+        active_only: bool | None,
+        since: datetime | None,
+        agent_kind: str | None,
+        cwd: str | None,
+        alias: str | None,
+        limit: int,
+    ) -> tuple[list[RuntimeSession], int]:
+        """Count and page the same visible session set for the agent tool."""
+        query = db.query(RuntimeSession).filter(
+            RuntimeSession.account_id == account_id,
+            ordinary_session_id(RuntimeSession.id, account_id),
+        )
+        if parent_ids is not None:
+            query = query.filter(RuntimeSession.parent_session_id.in_(parent_ids))
+        if active_only is None or active_only:
+            query = query.filter(RuntimeSession.ended_at.is_(None))
+        if since is not None:
+            query = query.filter(RuntimeSession.started_at >= since)
+        if agent_kind:
+            query = query.filter(
+                RuntimeSession.session_source_type == agent_kind.strip()
+            )
+        if cwd:
+            escaped = cwd.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            query = query.filter(RuntimeSession.cwd.like(f"{escaped}%", escape="\\"))
+        if alias:
+            query = query.filter(RuntimeSession.alias == alias)
+        if session_ids is not None:
+            query = query.filter(RuntimeSession.id.in_(session_ids))
+        total = query.count()
+        return query.order_by(RuntimeSession.started_at.desc()).limit(
+            limit
+        ).all(), total
 
     def get_open_by_source_id(
         self,
@@ -429,6 +608,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.id, account_id),
                 self.model.session_source_id == session_source_id,
                 self.model.ended_at.is_(None),
             )
@@ -555,6 +735,54 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             db.flush()
         return db_obj
 
+    def end_for_execution(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID | str,
+        execution_id: uuid.UUID | str,
+        ended_at: datetime,
+    ) -> bool:
+        """Close a recovered execution's session independently of read visibility.
+
+        Args:
+            db: Recovery transaction, committed by the caller.
+            account_id: Account owning the execution.
+            execution_id: Source of the canonical runtime session.
+            ended_at: Time of the terminal transition.
+
+        Returns:
+            Whether this call closed an open session.
+        """
+        from preloop.services.event_webhooks.emitters import emit_session_ended
+
+        # A source id is text, not a foreign key. Check both accounts in the
+        # same update, without applying the human resource predicate.
+        run = models.FlowExecution
+        owned = (
+            select(run.id)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .where(run.id == execution_id, models.Flow.account_id == account_id)
+            .exists()
+        )
+        session = db.scalars(
+            update(self.model)
+            .where(
+                owned,
+                self.model.account_id == account_id,
+                self.model.session_source_type == "flow_execution",
+                self.model.session_source_id == str(execution_id),
+                self.model.ended_at.is_(None),
+            )
+            .values(ended_at=ended_at, last_activity_at=ended_at)
+            .returning(self.model)
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        if session is None:
+            return False
+        emit_session_ended(db, session, reason="execution_finished")
+        return True
+
     def mark_ended_by_hook(
         self,
         db: Session,
@@ -584,6 +812,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             update(self.model)
             .where(
                 self.model.account_id == account_id,
+                ordinary_session_id(
+                    self.model.id, account_id, target_id=runtime_session_id
+                ),
                 self.model.id == runtime_session_id,
                 self.model.ended_at.is_(None),
             )
@@ -689,6 +920,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.id, account_id),
                 self.model.id.in_([source_session_id, target_session_id]),
             )
             .all()
@@ -716,6 +948,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
         db.query(self.model).filter(
             self.model.account_id == account_id,
+            ordinary_session_id(self.model.id, account_id),
             self.model.parent_session_id == source.id,
             self.model.id != target.id,
         ).update({self.model.parent_session_id: target.id}, synchronize_session=False)
@@ -745,6 +978,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             db.query(self.model.start_directory, self.model.cwd)
             .filter(
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.id, account_id),
                 self.model.runtime_principal_type == principal_type,
                 (self.model.runtime_principal_id == principal_id)
                 | self.model.runtime_principal_id.startswith(
@@ -867,9 +1101,14 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         last_activity_at: Optional[datetime] = None,
         ended_at: Optional[datetime] = None,
         reopen_if_ended: bool = False,
+        for_execution: bool = False,
+        execution_flow_id: uuid.UUID | str | None = None,
         parent_session_id: Optional[Any] = None,
     ) -> RuntimeSession:
         """Create or update a runtime session keyed by source identity.
+
+        Workers set ``for_execution`` and supply the selected ``execution_flow_id``
+        for the canonical execution source. Other callers use ordinary visibility.
 
         ``parent_session_id`` is write-once: it is stored when the row is
         created, and on an existing row only fills a NULL. A harness reports
@@ -877,11 +1116,52 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         different parent for the same conversation is either a race or a lie,
         and either way the first answer is the one that was observed.
         """
+        if for_execution:
+            from preloop.models.crud import crud_flow_execution
+
+            try:
+                execution_id = uuid.UUID(session_source_id)
+            except ValueError as exc:
+                raise ValueError("Runtime source unavailable") from exc
+            if (
+                execution_flow_id is None
+                or session_source_type != "flow_execution"
+                or session_source_id != str(execution_id)
+                or (runtime_principal_type, runtime_principal_id)
+                not in {(None, None), ("flow_execution", session_source_id)}
+                or not crud_flow_execution.lock_runtime_source(
+                    db,
+                    account_id=account_id,
+                    flow_id=execution_flow_id,
+                    execution_id=execution_id,
+                )
+            ):
+                raise ValueError("Runtime source unavailable")
+        elif not all(
+            self.ordinary_source(db, account_id, kind, identity)
+            for kind, identity in {
+                (session_source_type, session_source_id),
+                (runtime_principal_type, runtime_principal_id),
+            }
+        ):
+            raise ValueError("Runtime source unavailable")
+        if (
+            parent_session_id is not None
+            and self.get_account_session(
+                db,
+                account_id=account_id,
+                runtime_session_id=parent_session_id,
+            )
+            is None
+        ):
+            raise ValueError("Runtime parent unavailable")
         db_obj = self.get_by_source(
             db,
             account_id=account_id,
             session_source_type=session_source_type,
             session_source_id=session_source_id,
+            for_execution=for_execution,
+            for_upsert=not for_execution,
         )
         if db_obj is None:
             is_account_first_session = (
@@ -909,6 +1189,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
             db.add(db_obj)
             db.flush()
+            if session_source_type == "flow_execution":
+                from .session_binding import bind_run
+
+                bind_run(db, account_id, session_source_id)
             if is_account_first_session:
                 # Every session-recording path funnels through this creation
                 # branch, so it is the single chokepoint for the account's
@@ -1047,6 +1331,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             self.model.account_id == account_id,
             self.model.alias == alias,
             self.model.ended_at.is_(None),
+            *_private_aliases(db, account_id),
         )
         if principal_type and principal_id:
             prefix = (
@@ -1084,7 +1369,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         skip or repeat sessions whenever a new one is written between two
         passes. ``not_before`` stops the walk at the retention horizon.
         """
-        stmt = db.query(RuntimeSession).filter(RuntimeSession.account_id == account_id)
+        stmt = db.query(RuntimeSession).filter(
+            RuntimeSession.account_id == account_id,
+            ordinary_session_id(RuntimeSession.id, account_id),
+        )
         if before_started_at is not None and before_session_id is not None:
             stmt = stmt.filter(
                 tuple_(RuntimeSession.started_at, RuntimeSession.id)
@@ -1172,6 +1460,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         Returns:
             The page of session ids, and whether another page exists.
         """
+        from .agent_settings import private_aliases
+
         last_request = func.max(ApiUsage.timestamp)
         # The model detail page asks for one model's newest sessions and
         # nothing else. That predicate is exactly ``ix_api_usage_account_model_ts``
@@ -1190,6 +1480,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             ApiUsage.ai_model_id == ai_model_id,
             ApiUsage.action_type == "model_gateway",
             ApiUsage.runtime_session_id.isnot(None),
+            *(
+                ~ApiUsage.runtime_session_id.in_(hidden)
+                for hidden in private_aliases(db, account_id)
+            ),
         )
         if start_date is not None:
             stmt = stmt.filter(ApiUsage.timestamp >= start_date)
@@ -1263,6 +1557,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         has_artifacts: Optional[str] = None,
         session_ids: Optional[list[str]] = None,
         prompt_since: Optional[datetime] = None,
+        include_opening_prompts: bool = True,
+        owner_user_id: uuid.UUID | None = None,
+        include_source_only: bool = False,
         usage_start_date: Optional[datetime] = None,
         usage_end_date: Optional[datetime] = None,
         workspace_id: Optional[str] = None,
@@ -1277,11 +1574,17 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         resolved to no agent stays a filter instead of widening to the whole
         account.
 
+        ``include_source_only`` lets the finder include owned legacy rows
+        without a principal when no agent filter was requested.
+
         ``active_within`` keeps open sessions whose last activity (or start,
         before the first activity) is no older than the window.
 
         ``has_artifacts`` keeps sessions holding at least one available
         artifact: ``any`` for any kind, otherwise that artifact kind.
+
+        ``include_opening_prompts`` controls both matching a prompt before
+        pagination and reading its preview for a selected session.
 
         ``usage_start_date`` and ``usage_end_date`` bound context-row metrics
         independently of which family identities are visible.
@@ -1290,7 +1593,15 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         breaking ties. Cost and requests use the same period and attribution
         as the returned usage figures.
         """
-        session_query = db.query(self.model).filter(self.model.account_id == account_id)
+        session_query = db.query(self.model).filter(
+            self.model.account_id == account_id, *_private_aliases(db, account_id)
+        )
+        if owner_user_id is not None:
+            # Source ownership wins over a conflicting principal before a
+            # prompt lookup, count or page can include that session.
+            session_query = session_query.filter(
+                self.model.id.in_(_owned_sessions(account_id, owner_user_id))
+            )
         if session_ids is not None:
             session_query = session_query.filter(self.model.id.in_(session_ids))
 
@@ -1304,6 +1615,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 self._principal_condition(principal_type, principal_id)
                 for principal_type, principal_id in (principals or [])
             ]
+            if owner_user_id is not None and include_source_only and principals:
+                alternatives.append(
+                    and_(
+                        self.model.runtime_principal_type.is_(None),
+                        self.model.runtime_principal_id.is_(None),
+                    )
+                )
             if source_types:
                 alternatives.append(self.model.session_source_type.in_(source_types))
             session_query = session_query.filter(
@@ -1350,7 +1668,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
 
         use_model_page = (
-            workspace_id is None
+            limit != 0
+            and workspace_id is None
+            and owner_user_id is None
             and sort == "last_activity"
             and bool(ai_model_id)
             and self._model_page_is_bounded(
@@ -1480,14 +1800,27 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         elif status == "ended":
             session_query = session_query.filter(self.model.ended_at.isnot(None))
 
-        if query and not use_model_page:
+        # Find only shows session titles. Prompt or alias matches must not
+        # push a permitted title off the first page.
+        title = (
+            NameSearch(self.model.title, query)
+            if query and sort == "title_match"
+            else None
+        )
+        if title:
+            session_query = session_query.filter(title.matches)
+        elif query and not use_model_page:
             from preloop.models.crud.session_discovery import (
                 identity_match,
                 matching_opening_prompt_ids,
             )
 
-            prompt_ids = matching_opening_prompt_ids(
-                db, session_query=session_query, query=query, since=prompt_since
+            prompt_ids = (
+                matching_opening_prompt_ids(
+                    db, session_query=session_query, query=query, since=prompt_since
+                )
+                if include_opening_prompts
+                else []
             )
             session_query = session_query.filter(
                 identity_match(query, prompt_ids=prompt_ids)
@@ -1506,6 +1839,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             page_ids = model_page_ids or []
         else:
             total = session_query.count()
+            if limit == 0:
+                return {"total": total, "has_more": False, "items": []}
             if total == 0:
                 return {"total": 0, "has_more": False, "items": []}
             page_ids = None
@@ -1517,11 +1852,14 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             "end_date": usage_end_date,
             "ai_model_id": ai_model_id,
         }
-        if sort == "started":
+        title_order = [title.exact_first] if title else []
+        if title or sort == "started":
             page_ids = [
                 row.id
                 for row in session_query.with_entities(self.model.id)
-                .order_by(self.model.started_at.desc(), self.model.id.desc())
+                .order_by(
+                    *title_order, self.model.started_at.desc(), self.model.id.desc()
+                )
                 .limit(limit)
                 .offset(offset)
                 .all()
@@ -1623,6 +1961,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             session_usage = aliased(ApiUsage, usage_links)
             order = {
                 "started": self.model.started_at,
+                "title_match": self.model.started_at,
                 "cost": func.coalesce(func.sum(session_usage.estimated_cost), 0),
                 "requests": func.count(session_usage.id),
             }.get(
@@ -1645,6 +1984,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     parent_session_id_available=self._parent_session_id_available(db),
                 )
                 .order_by(
+                    *title_order,
                     order.desc(),
                     self.model.id.desc(),
                 )
@@ -1665,15 +2005,20 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
 
         from preloop.models.crud.session_discovery import opening_prompts
 
-        prompts = opening_prompts(
-            db,
-            account_id=account_id,
-            session_ids=session_ids,
-            since=prompt_since,
+        prompts = (
+            opening_prompts(
+                db,
+                account_id=account_id,
+                session_ids=session_ids,
+                since=prompt_since,
+            )
+            if include_opening_prompts
+            else {}
         )
         items = []
         for row in rows:
             summary = self._row_to_summary(row)
+            summary["unpriced_requests"] = row.unpriced_requests
             summary["first_prompt"] = prompts.get(str(row.id))
             latest_usage = latest_usage_by_session.get(str(row.id))
             if latest_usage is not None:
@@ -1919,6 +2264,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         )
         query = db.query(self.model).filter(
             self.model.account_id == account_id,
+            ordinary_session_id(self.model.id, account_id),
             self.model.ended_at.is_(None),
             or_(
                 self.model.id == agent.runtime_session_id,
@@ -1986,6 +2332,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
             .filter(
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.id, account_id),
                 self.model.id.in_(runtime_session_ids),
             )
             .all()
@@ -2010,7 +2357,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .all()
         )
         for session_id, execution_id in usage_links:
-            links[str(session_id)].add(execution_id)
+            if str(session_id) in links:
+                links[str(session_id)].add(execution_id)
 
         execution_ids = set().union(*links.values()) if links else set()
         if not execution_ids:
@@ -2027,6 +2375,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .join(models.Flow, models.FlowExecution.flow_id == models.Flow.id)
             .filter(
                 models.Flow.account_id == account_id,
+                ordinary_flow(),
                 models.FlowExecution.id.in_(execution_ids),
             )
             .all()
@@ -2243,9 +2592,15 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 func.coalesce(func.sum(usage_model.total_tokens), 0).label(
                     "total_tokens"
                 ),
-                func.coalesce(func.sum(usage_model.estimated_cost), 0.0).label(
-                    "estimated_cost"
-                ),
+                # Keep the nullable sum for entirely missing prices and
+                # count token-bearing holes in a partially priced page.
+                func.count()
+                .filter(
+                    usage_model.total_tokens > 0,
+                    usage_model.estimated_cost.is_(None),
+                )
+                .label("unpriced_requests"),
+                func.sum(usage_model.estimated_cost).label("estimated_cost"),
                 func.max(usage_model.timestamp).label("last_request_at"),
                 *cache_split_columns(usage_model),
             )
@@ -2455,6 +2810,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         """Resolve open immediate children, including siblings on one agent."""
         query = db.query(self.model).filter(
             self.model.account_id == account_id,
+            ordinary_session_id(self.model.id, account_id),
             self.model.parent_session_id.in_(parent_session_ids),
             self.model.ended_at.is_(None),
         )
@@ -2469,6 +2825,24 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             order = self.model.started_at
         return query.order_by(order.desc(), self.model.id.desc()).limit(limit).all()
 
+    def for_execution(
+        self, db: Session, *, account_id: str, execution_id: Any
+    ) -> RuntimeSession | None:
+        """Resolve the latest attributed session inside the execution's account."""
+        usage = models.ApiUsage
+        return (
+            db.query(self.model)
+            .join(usage, usage.runtime_session_id == self.model.id)
+            .filter(
+                usage.account_id == account_id,
+                usage.flow_execution_id == execution_id,
+                self.model.account_id == account_id,
+                ordinary_session_id(self.model.id, account_id),
+            )
+            .order_by(usage.timestamp.desc())
+            .first()
+        )
+
     def get_account_session(
         self, db: Session, *, account_id: str, runtime_session_id: str
     ) -> Optional[RuntimeSession]:
@@ -2476,7 +2850,37 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         return (
             db.query(self.model)
             .filter(
-                self.model.account_id == account_id, self.model.id == runtime_session_id
+                self.model.account_id == account_id,
+                self.model.id == runtime_session_id,
+                *_private_aliases(db, account_id),
+            )
+            .first()
+        )
+
+    def get_for_key_authentication(
+        self, db: Session, *, account_id: Any, runtime_session_id: Any
+    ) -> Optional[RuntimeSession]:
+        """Resolve the session an API key is bound to, while checking that key.
+
+        No reader is known at this point, so a private conversation would be
+        hidden from its own key by ``get_account_session``. Use this only to
+        decide whether the presented key is valid. The caller still refuses
+        ended sessions and must never return the row to a person: everything
+        a reader sees goes through ``get_account_session``.
+
+        Args:
+            db: Database session.
+            account_id: Account of the key, never one named by the request.
+            runtime_session_id: Session id stored on the key.
+
+        Returns:
+            The bound session in the key's own account, else None.
+        """
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.id == runtime_session_id,
             )
             .first()
         )
@@ -2667,6 +3071,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .filter(
                 self.model.account_id == account_id,
                 self.model.ended_at.is_(None),
+                *_private_aliases(db, account_id),
             )
             .count()
         )
@@ -2708,29 +3113,33 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         if not model_ids:
             return {}
 
-        query = (
-            db.query(
-                ApiUsage.ai_model_id.label("ai_model_id"),
-                func.count(func.distinct(ApiUsage.runtime_session_id)).label(
-                    "session_count"
-                ),
-            )
-            .join(self.model, self.model.id == ApiUsage.runtime_session_id)
-            .filter(
-                self.model.account_id == account_id,
-                ApiUsage.account_id == account_id,
-                self.model.ended_at.is_(None),
-                ApiUsage.runtime_session_id.isnot(None),
-                gateway_action_condition(),
-                ApiUsage.ai_model_id.in_(model_ids),
-            )
+        # Collapse repeated requests before joining sessions. The account,
+        # model and timestamp bounds plus the session id are all covered by
+        # ix_api_usage_account_model_ts. Keep the same all-history visibility
+        # rules as the session list, including the verified owner exception.
+        requests = select(ApiUsage.ai_model_id, ApiUsage.runtime_session_id).where(
+            ApiUsage.account_id == account_id,
+            ApiUsage.runtime_session_id.is_not(None),
+            gateway_action_condition(),
+            ApiUsage.ai_model_id.in_(model_ids),
         )
         if start_date is not None:
-            query = query.filter(ApiUsage.timestamp >= start_date)
+            requests = requests.where(ApiUsage.timestamp >= start_date)
         if end_date is not None:
-            query = query.filter(ApiUsage.timestamp < end_date)
+            requests = requests.where(ApiUsage.timestamp < end_date)
 
-        rows = query.group_by(ApiUsage.ai_model_id).all()
+        pairs = requests.distinct().subquery()
+        rows = (
+            db.query(pairs.c.ai_model_id, func.count().label("session_count"))
+            .join(self.model, self.model.id == pairs.c.runtime_session_id)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.ended_at.is_(None),
+                *_private_aliases(db, account_id),
+            )
+            .group_by(pairs.c.ai_model_id)
+            .all()
+        )
         return {str(row.ai_model_id): int(row.session_count or 0) for row in rows}
 
     def get_latest_by_principal(
@@ -2826,7 +3235,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         source = (
             db.query(self.model.session_source_type, self.model.session_source_id)
             .filter(
-                self.model.account_id == account_id, self.model.id == runtime_session_id
+                self.model.account_id == account_id,
+                self.model.id == runtime_session_id,
+                *_private_aliases(db, account_id),
             )
             .first()
         )
@@ -2925,9 +3336,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     "completion_tokens"
                 ),
                 func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-                func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                    "estimated_cost"
-                ),
+                func.count()
+                .filter(
+                    ApiUsage.total_tokens > 0,
+                    ApiUsage.estimated_cost.is_(None),
+                )
+                .label("unpriced_requests"),
+                func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
                 func.max(ApiUsage.timestamp).label("last_request_at"),
                 *cache_split_columns(),
             )
@@ -2981,6 +3396,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         if row is None:
             return None
         summary = self._row_to_summary(row)
+        summary["unpriced_requests"] = row.unpriced_requests
         latest_usage = _latest_gateway_usage_for_session(
             db,
             account_id=account_id,
@@ -3056,13 +3472,18 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             row = imported.get(item["id"])
             gateway = bool(item["total_requests"])
             item["usage_source"] = "gateway" if gateway else "none"
-            item["cost_is_known"] = gateway
+            gateway_priced = not gateway or (
+                item["cost_is_known"] and not item["unpriced_requests"]
+            )
+            item["cost_is_known"] = gateway and gateway_priced
             if row is None:
                 continue
             item["usage_source"] = "mixed" if gateway else "imported"
             item["cost_is_known"] = (
-                gateway or row.records > 0
-            ) and row.priced == row.records
+                (gateway or row.records > 0)
+                and gateway_priced
+                and row.priced == row.records
+            )
             for key in columns:
                 item[key] = (item.get(key) or 0) + (getattr(row, key) or 0)
             for key, value in cache_split_from_row(row).items():
@@ -3266,6 +3687,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             "completion_tokens": int(row.completion_tokens or 0),
             "total_tokens": int(row.total_tokens or 0),
             **cache_split_from_row(row),
+            "cost_is_known": row.estimated_cost is not None,
             "estimated_cost": float(row.estimated_cost or 0.0),
             "last_request_at": row.last_request_at,
             "legal_hold": bool(getattr(row, "legal_hold", False)),

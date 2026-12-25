@@ -1,3 +1,9 @@
+import { disclose } from '../../console-motion';
+import { Router } from '../../router';
+import { SessionsRoute } from './sessions-route';
+import { SessionCostAccess } from '../../controllers/session-cost-access';
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import { takeSessionSearch } from '../../utils/session-search-context';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
@@ -8,7 +14,6 @@ import { randomUuid } from '../../utils/random-uuid';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { AGENT_KIND_PRESENTATION } from '../../utils/agent-kinds';
-import { formatUsd, formatUsdExact } from '../../utils/money';
 import { validFilterDate } from '../../utils/list-filter-url';
 import { agentStateChip } from '../../utils/agent-status';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -40,7 +45,12 @@ import '../../components/session-embedding-settings.ts';
 import '../../components/new-runner-session-dialog';
 import { sessionTree } from '../../utils/session-tree';
 import { openTalkWindow } from '../../utils/talk-window';
-import { normalizeObservedSession } from '../../utils/session-observer';
+import {
+  normalizeObservedSession,
+  sessionCostWithheld,
+  withoutCostMetadata,
+  WITHHELD_SESSION_COST,
+} from '../../utils/session-observer';
 import {
   getAccountRuntimeSessionDetail,
   getAccountRuntimeSessions,
@@ -66,9 +76,9 @@ import type {
   FlowGatewayEvent,
   FlowGatewayEventPayload,
   AccountRuntimeSessionListResponse,
-  GatewayUsageByModel,
   GatewayUsageSearchResultItem,
   RuntimeSessionActivityItem,
+  RuntimeSessionModelUsage,
   RuntimeSessionSummary,
   SessionSearchResponse,
   SessionSearchArtifactRef,
@@ -196,6 +206,8 @@ const TURN_JUMP_KINDS = new Set([
 
 @customElement('runtime-sessions-view')
 export class RuntimeSessionsView extends LitElement {
+  private readonly sessionCosts = new SessionCostAccess(this);
+  @state() private costRefused = false;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private sessions: AccountRuntimeSessionListResponse | null = null;
@@ -206,6 +218,7 @@ export class RuntimeSessionsView extends LitElement {
 
   @state()
   private newSessionOpen = false;
+  private sessionFromFind?: () => boolean;
 
   @state()
   private newSessionError = '';
@@ -351,7 +364,14 @@ export class RuntimeSessionsView extends LitElement {
     const value = window.history.state?.sessionQuery;
     return typeof value === 'string' ? value : '';
   }
-  private onPopState = () => this.applyLocation();
+  private onPopState = () => {
+    if (
+      isNewConsole() &&
+      !new URLSearchParams(location.search).has('sessionId')
+    )
+      return;
+    this.applyLocation();
+  };
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -379,6 +399,11 @@ export class RuntimeSessionsView extends LitElement {
       }
       @media (max-width: 720px) {
         .session-actions sl-button {
+          --sl-input-height-small: 44px;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .session-actions[page-links] sl-button {
           --sl-input-height-small: 44px;
         }
       }
@@ -977,9 +1002,13 @@ export class RuntimeSessionsView extends LitElement {
     `,
   ];
 
-  connectedCallback() {
-    super.connectedCallback();
+  private readonly route = new SessionsRoute(
+    this,
+    () => this.startReader(),
+    () => this.stopReader()
+  );
 
+  private startReader(): void {
     if (!this.initialized) {
       if (this.selectedRange !== 'custom') {
         this.applyPresetDates(this.selectedRange);
@@ -1005,8 +1034,10 @@ export class RuntimeSessionsView extends LitElement {
     }
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
+  private stopReader(): void {
+    this.initialized = false;
+    document.removeEventListener('visibilitychange', this.resumeRefresh);
+    this.loadSequence++;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -1021,7 +1052,7 @@ export class RuntimeSessionsView extends LitElement {
 
   /** Reused routes do not reconnect or emit popstate on in-page links. */
   onAfterEnter(): void {
-    this.applyLocation();
+    if (this.route.enter()) this.applyLocation();
   }
 
   /** Whether the page is answering a content query rather than listing. */
@@ -1132,22 +1163,26 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private handleGatewayActivity(message: any): void {
-    const payload = message?.payload ?? {};
+    const payload = this.gatewayPayload(message?.payload ?? {});
     const sessionId = payload.runtime_session_id;
+    const timestamp =
+      typeof payload.timestamp === 'string'
+        ? payload.timestamp
+        : new Date().toISOString();
 
     if (sessionId === this.selectedSessionId) {
       // Create an optimistic event
       const newEvent = {
         id: message.id || randomUuid(),
         execution_id: message.execution_id || '',
-        timestamp: payload.timestamp || new Date().toISOString(),
+        timestamp,
         type: message.type,
         payload: {
           ...payload,
           outcome:
             message.type === 'model_gateway_request_started'
               ? 'pending'
-              : payload.status_code >= 400
+              : (payload.status_code ?? 0) >= 400
                 ? 'error'
                 : 'success',
         },
@@ -1169,10 +1204,7 @@ export class RuntimeSessionsView extends LitElement {
                 Math.abs(
                   parseUTCDate(
                     e.timestamp || new Date().toISOString()
-                  ).getTime() -
-                    parseUTCDate(
-                      payload.timestamp || new Date().toISOString()
-                    ).getTime()
+                  ).getTime() - parseUTCDate(timestamp).getTime()
                 ) < 60000
               )
           );
@@ -1187,7 +1219,7 @@ export class RuntimeSessionsView extends LitElement {
           request: payload.request || {},
           response: payload.response || {},
           error_detail: payload.error_detail,
-          timestamp: payload.timestamp || new Date().toISOString(),
+          timestamp,
           requested_model: payload.requested_model,
           model_alias: payload.model_alias,
           provider_name: payload.provider_name,
@@ -1208,12 +1240,22 @@ export class RuntimeSessionsView extends LitElement {
     this.scheduleRefresh();
   }
 
+  private resumeRefresh = (): void => {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', this.resumeRefresh);
+    this.scheduleRefresh();
+  };
+
   private scheduleRefresh(): void {
     // Live traffic refreshes the list, not a search: re-running a ranked query
     // on every gateway event would reshuffle results under the reader.
     if (this.isSearching) return;
     if (this.selectedSessionId) {
       this.refreshAfterReading = true;
+      return;
+    }
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', this.resumeRefresh);
       return;
     }
     // One pending refresh absorbs every event until it fires. On a busy
@@ -1234,7 +1276,7 @@ export class RuntimeSessionsView extends LitElement {
         this.refreshAfterReading = true;
         return;
       }
-      if (this.listLoadInFlight) {
+      if (document.hidden || this.listLoadInFlight) {
         // The list is already on its way; ask again once it lands.
         this.scheduleRefresh();
         return;
@@ -1346,13 +1388,22 @@ export class RuntimeSessionsView extends LitElement {
         this.searchController.signal
       );
       if (seq !== this.searchSequence) return;
+      if (!Array.isArray(results.items))
+        throw new Error('Invalid session list');
       this.previousMatches = [];
       this.foundSessions = results;
+      if (
+        results.items.some(sessionCostWithheld) ||
+        results.related_sessions?.some(sessionCostWithheld)
+      ) {
+        this.costRefused = true;
+      }
       this.searchResults = results.content_search ?? null;
       if (results.search_warning && !results.items.length)
         this.searchError = results.search_warning;
     } catch (error) {
       if (seq !== this.searchSequence) return;
+      this.costRefused = true;
       console.error('Failed to search session content:', error);
       this.searchResults = null;
       this.foundSessions = null;
@@ -1435,6 +1486,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private async loadSessions(isSoftRefresh = false) {
+    document.removeEventListener('visibilitychange', this.resumeRefresh);
     const started = performance.now();
     const seq = ++this.loadSequence;
     this.refreshAfterReading = false;
@@ -1448,11 +1500,23 @@ export class RuntimeSessionsView extends LitElement {
     try {
       const result = await getAccountRuntimeSessions(this.buildListParams());
       if (seq !== this.loadSequence) return;
+      if (!Array.isArray(result.items)) throw new Error('Invalid session list');
       this.sessions = result;
+      // Replacing the list does not replace an older search or off-page pin.
+      this.costRefused =
+        result.items.some(sessionCostWithheld) ||
+        !!result.related_sessions?.some(sessionCostWithheld);
+      if (this.investigationSession && this.costRefused) {
+        this.investigationSession = {
+          ...this.investigationSession,
+          ...WITHHELD_SESSION_COST,
+        };
+      }
       this.nextListOffset = result.items.length;
       this.moreError = null;
     } catch (error) {
       if (seq !== this.loadSequence) return;
+      this.costRefused = true;
       console.error('Failed to load sessions:', error);
       if (!isSoftRefresh) {
         this.error =
@@ -1476,15 +1540,15 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private observerSessions(): RuntimeSessionSummary[] {
-    return [
-      ...new Map(
-        [
-          ...(this.sessions?.items ?? []),
-          ...(this.sessions?.related_sessions ?? []),
-          ...(this.detail?.related_sessions ?? []),
-        ].map((row) => [row.id, row])
-      ).values(),
-    ];
+    const rows = new Map<string, RuntimeSessionSummary>();
+    for (const row of [
+      ...(this.sessions?.items ?? []),
+      ...(this.sessions?.related_sessions ?? []),
+      ...(this.detail?.related_sessions ?? []),
+    ]) {
+      if (!rows.has(row.id) || row.cost_withheld) rows.set(row.id, row);
+    }
+    return [...rows.values()];
   }
 
   /**
@@ -1512,6 +1576,11 @@ export class RuntimeSessionsView extends LitElement {
       // A mutable sort key can move a row between offset pages.
       // Drop those; a live refresh replaces the window if the order moved.
       const seen = new Set(current.items.map((item) => item.id));
+      if (
+        page.items.some(sessionCostWithheld) ||
+        page.related_sessions?.some(sessionCostWithheld)
+      )
+        this.costRefused = true;
       this.sessions = {
         ...page,
         items: [
@@ -1548,10 +1617,13 @@ export class RuntimeSessionsView extends LitElement {
       this.detailLoading = true;
     }
     try {
-      this.detail = await getAccountRuntimeSessionDetail(
+      const detail = await getAccountRuntimeSessionDetail(
         this.selectedSessionId,
         this.buildDetailParams()
       );
+      if (detail.session.id !== this.selectedSessionId) return;
+      this.detail = detail;
+      if (sessionCostWithheld(detail.session)) this.costRefused = true;
       // Disabled in favor of unified-session-history
       // this.loadInteractions(isSoftRefresh);
       // this.loadActivityTimeline(isSoftRefresh);
@@ -1688,7 +1760,7 @@ export class RuntimeSessionsView extends LitElement {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
-    const target = `${url.pathname}${url.search}${url.hash}`;
+    const target = consoleHref(`${url.pathname}${url.search}${url.hash}`);
     if (options.push) {
       window.history.pushState(
         { ...historyStateForNavigation('push'), sessionQuery: query },
@@ -1855,8 +1927,27 @@ export class RuntimeSessionsView extends LitElement {
     this.loadInteractions();
   }
 
+  private gatewayPayload(
+    payload: FlowGatewayEvent['payload']
+  ): FlowGatewayEvent['payload'] {
+    if (
+      this.costRefused ||
+      !this.sessionCosts.allowed ||
+      sessionCostWithheld(this.detail?.session) ||
+      (this.investigationSession?.id === this.selectedSessionId &&
+        sessionCostWithheld(this.investigationSession)) ||
+      sessionCostWithheld(payload) ||
+      this.observerSessions().some(
+        (row) => row.id === this.selectedSessionId && row.cost_withheld
+      )
+    ) {
+      return { ...withoutCostMetadata(payload), cost_withheld: true };
+    }
+    return payload;
+  }
+
   private getGatewaySearchText(event: FlowGatewayEvent): string {
-    const payload = event.payload || {};
+    const payload = this.gatewayPayload(event.payload || {});
     const previewText = this.getGatewayPreviewMessages(payload)
       .map(
         (message) =>
@@ -1894,12 +1985,14 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   /** Open the "New session" dialog over the runners the account can see. */
-  async openNewSession(): Promise<void> {
+  async openNewSession(current?: () => boolean): Promise<void> {
     this.newSessionError = '';
     try {
       const runners = await getRunners('sessions');
+      if (current && !current()) return;
       this.sessionRunners = runners.filter((runner) => !runner.ephemeral);
     } catch (error) {
+      if (current && !current()) return;
       this.newSessionError =
         error instanceof Error ? error.message : String(error);
       return;
@@ -1909,7 +2002,20 @@ export class RuntimeSessionsView extends LitElement {
         'No runner is registered. Install one on your machine first: preloop runner enable.';
       return;
     }
+    this.sessionFromFind = current;
     this.newSessionOpen = true;
+  }
+
+  private async closeNewSession(): Promise<void> {
+    const fromFind = this.sessionFromFind;
+    this.sessionFromFind = undefined;
+    this.newSessionOpen = false;
+    // Find has closed. Return to the equivalent control on this page.
+    await this.updateComplete;
+    if (fromFind?.() && !this.selectedSessionId)
+      this.renderRoot
+        .querySelector<HTMLElement>('.new-runner-session')
+        ?.focus();
   }
 
   private handleRunnerSessionStarted(
@@ -1953,7 +2059,8 @@ export class RuntimeSessionsView extends LitElement {
     });
   };
 
-  private async focusSelectedDetail(): Promise<void> {
+  /** Focus the selected session after a local or global search. */
+  public async focusSelectedDetail(): Promise<void> {
     await this.updateComplete;
     const observer = this.renderRoot.querySelector(
       'preloop-session-observer'
@@ -2008,6 +2115,10 @@ export class RuntimeSessionsView extends LitElement {
   private resultOrigin: HTMLElement | null = null;
 
   private backToList(restoreFocus = true): void {
+    if (isNewConsole()) {
+      Router.go('/console/sessions');
+      return;
+    }
     this.selectedSessionId = null;
     this.focusTurnId = null;
     this.focusArtifactId = null;
@@ -2128,7 +2239,7 @@ export class RuntimeSessionsView extends LitElement {
     if (turn) url.searchParams.set('turn', turn);
     else url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
-    return `${url.pathname}${url.search}`;
+    return this.sessionLink(url);
   }
 
   private searchSessionHref(id: string): string {
@@ -2137,7 +2248,15 @@ export class RuntimeSessionsView extends LitElement {
     url.searchParams.delete('spawn_id');
     url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
-    return `${url.pathname}${url.search}`;
+    return this.sessionLink(url);
+  }
+
+  private sessionLink(url: URL): string {
+    if (isNewConsole()) {
+      url.searchParams.delete('q');
+      url.searchParams.delete('searchRef');
+    }
+    return consoleHref(`${url.pathname}${url.search}`);
   }
 
   private openSearchSession(event: MouseEvent, id: string): void {
@@ -2565,14 +2684,14 @@ export class RuntimeSessionsView extends LitElement {
             : 'Semantic search settings'
         }
       </button>
-      ${
-        this.embeddingSettingsOpen
-          ? html`<session-embedding-settings
-              class="embedding-settings"
-              @session-embedding-changed=${this.handleEmbeddingChanged}
-            ></session-embedding-settings>`
-          : nothing
-      }
+      ${disclose(
+        this.embeddingSettingsOpen,
+        () =>
+          html`<session-embedding-settings
+            class="embedding-settings"
+            @session-embedding-changed=${this.handleEmbeddingChanged}
+          ></session-embedding-settings>`
+      )}
     `;
   }
 
@@ -2891,6 +3010,12 @@ export class RuntimeSessionsView extends LitElement {
             ],
           }
         : this.searchResults;
+      if (
+        page.items.some(sessionCostWithheld) ||
+        page.related_sessions?.some(sessionCostWithheld)
+      ) {
+        this.costRefused = true;
+      }
       this.foundSessions = {
         ...page,
         items: [
@@ -3105,9 +3230,23 @@ export class RuntimeSessionsView extends LitElement {
       return [
         ...this.foundSessions.items,
         ...(this.foundSessions.related_sessions ?? []),
-      ].map((row) => ({ ...listed.get(row.id), ...row })) as unknown as Array<
-        Record<string, unknown>
-      >;
+      ].map((row) => {
+        const previous = listed.get(row.id);
+        // A finder may return identity alone. Keep the known ledger only
+        // until a newer usage projection (including a refusal) arrives.
+        if (
+          !previous ||
+          [
+            'estimated_cost',
+            'cost_is_known',
+            'cost_withheld',
+            'token_usage',
+            'total_requests',
+          ].some((key) => key in row)
+        )
+          return { ...row };
+        return { ...previous, ...row };
+      });
     }
     const listedById = new Map(
       (this.sessions?.items ?? []).map((row) => [row.id, row])
@@ -3155,6 +3294,7 @@ export class RuntimeSessionsView extends LitElement {
     return html`
       <preloop-session-observer
         scope="account"
+        .hideCost=${this.costRefused}
         hideListSearch
         .autoSelect=${false}
         .hideSidebar=${this.isSearching}
@@ -3242,7 +3382,7 @@ export class RuntimeSessionsView extends LitElement {
     `;
   }
 
-  private renderModelBreakdown(models: GatewayUsageByModel[]) {
+  private renderModelBreakdown(models: RuntimeSessionModelUsage[]) {
     if (models.length === 0) {
       return html`
         <div class="empty-state">
@@ -3281,7 +3421,7 @@ export class RuntimeSessionsView extends LitElement {
                 ></token-figures>
               </div>
               <div class="cell-numeric">
-                ${html`<span title=${formatUsdExact(model.estimated_cost)}>${formatUsd(model.estimated_cost)}</span>`}
+                ${this.sessionCosts.figure(model, this.costRefused ? WITHHELD_SESSION_COST : this.detail?.session)}
               </div>
             </div>
           `
@@ -3434,7 +3574,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private renderGatewayEvent(event: FlowGatewayEvent) {
-    const payload = event.payload;
+    const payload = this.gatewayPayload(event.payload);
 
     return html`
       <sl-details class="gateway-event">
@@ -3465,9 +3605,7 @@ export class RuntimeSessionsView extends LitElement {
           )}
           ${this.renderGatewayField(
             'Cost',
-            html`<span title=${formatUsdExact(payload.estimated_cost)}
-              >${formatUsd(payload.estimated_cost)}</span
-            >`
+            this.sessionCosts.figure(payload, this.detail?.session)
           )}
           ${this.renderGatewayField(
             'Tokens',
@@ -3670,7 +3808,7 @@ export class RuntimeSessionsView extends LitElement {
                   <div class="detail-meta">
                     Flow execution
                     <a
-                      href=${`/console/flows/executions/${session.flow_execution_id}`}
+                      href=${consoleHref(`/console/flows/executions/${session.flow_execution_id}`)}
                       >${session.flow_execution_id}</a
                     >
                   </div>
@@ -3718,7 +3856,7 @@ export class RuntimeSessionsView extends LitElement {
             <div class="summary-card">
               <div class="summary-label">Estimated spend</div>
               <div class="summary-value">
-                ${html`<span title=${formatUsdExact(session.estimated_cost)}>${formatUsd(session.estimated_cost)}</span>`}
+                ${this.sessionCosts.figure(session, this.costRefused ? WITHHELD_SESSION_COST : undefined)}
               </div>
               <div class="summary-detail">
                 Last request ${this.formatDateTime(session.last_request_at)}
@@ -3744,6 +3882,8 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   render() {
+    const collection = this.route.render();
+    if (collection !== null) return collection;
     const filters = this.extraFilters;
     const selected =
       this.selectedSessionId &&
@@ -3772,12 +3912,20 @@ export class RuntimeSessionsView extends LitElement {
           description="Search agent activity or replay a session."
           width="extra-wide"
         >
-          <div slot="main-column" class="session-actions">
-            <sl-button size="small" href="/console/worker-results"
+          <div
+            slot="main-column"
+            class="session-actions"
+            ?page-links=${isNewConsole()}
+          >
+            <sl-button
+              size="small"
+              href=${consoleHref('/console/worker-results')}
               >Worker results</sl-button
             >
-            <sl-button size="small" href="/console/sessions"
-              >Resume conversations</sl-button
+            <sl-button
+              size="small"
+              href=${isNewConsole() ? '/console/sessions?view=continue' : '/console/sessions'}
+              >${isNewConsole() ? 'Can continue' : 'Resume conversations'}</sl-button
             >
             <sl-button
               class="new-runner-session"
@@ -3806,13 +3954,24 @@ export class RuntimeSessionsView extends LitElement {
         <new-runner-session-dialog
           .runners=${this.sessionRunners}
           ?open=${this.newSessionOpen}
-          @runner-session-dialog-hide=${() => (this.newSessionOpen = false)}
+          @runner-session-dialog-hide=${this.closeNewSession}
           @runner-session-started=${this.handleRunnerSessionStarted}
         ></new-runner-session-dialog>
         <div class="dashboard extra-wide">
           <div class="main-column">
             <div class="page">
-              ${selected ? html`<run-investigation .session=${selected}></run-investigation>` : nothing}
+              ${
+                selected
+                  ? html`<run-investigation
+                      .session=${selected}
+                      .hideCost=${this.costRefused}
+                      @session-cost-withheld=${(event: CustomEvent<string>) => {
+                        if (event.detail === this.selectedSessionId)
+                          this.costRefused = true;
+                      }}
+                    ></run-investigation>`
+                  : nothing
+              }
               ${
                 this.selectedSessionId &&
                 (supervision ||

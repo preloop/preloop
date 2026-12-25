@@ -1,3 +1,6 @@
+import { isNewConsole } from '../utils/console-preferences';
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import { parseUTCDate } from '../utils/date';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -7,6 +10,7 @@ import {
   setKillSwitchStatus,
   subscribeKillSwitch,
 } from '../services/kill-switch-store';
+import { canResumeAreas, resumeAreas } from '../services/kill-switch-resume';
 import type { KillSwitchScope, KillSwitchStatus } from '../types';
 
 /**
@@ -89,6 +93,15 @@ export class KillSwitchBanner extends LitElement {
       min-width: 0;
     }
 
+    .text {
+      overflow-wrap: anywhere;
+    }
+    .banner a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      color: var(--console-link-color);
+    }
     .title {
       font-weight: 600;
     }
@@ -129,6 +142,20 @@ export class KillSwitchBanner extends LitElement {
       gap: 8px;
       align-items: center;
       flex-shrink: 0;
+    }
+    @media (max-width: 900px) {
+      .banner {
+        flex-wrap: wrap;
+      }
+      .text {
+        flex-basis: 70%;
+      }
+      .actions {
+        flex-shrink: 1;
+      }
+      button {
+        min-height: 44px;
+      }
     }
 
     button {
@@ -208,6 +235,40 @@ export class KillSwitchBanner extends LitElement {
     this.stale = false;
   }
 
+  /** The new console confirms, and resumes only the stop on screen. */
+  private async confirmResume(
+    target: KillSwitchScope | 'all',
+    event: Event
+  ): Promise<void> {
+    const reviewed = this.status;
+    if (!reviewed || this.resuming) return;
+    this.error = null;
+    try {
+      const error = await resumeAreas({
+        reviewed,
+        scopes:
+          target === 'all'
+            ? reviewed.scopes.map((entry) => entry.scope)
+            : [target],
+        opener: event.currentTarget as HTMLElement,
+        latest: () => this.status,
+        onStart: () => {
+          this.resuming = target;
+        },
+      });
+      if (error) this.error = error;
+      if (error !== '') return;
+      this.dispatchEvent(
+        new CustomEvent('kill-switch-changed', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+    } finally {
+      this.resuming = null;
+    }
+  }
+
   private async handleResume(target: KillSwitchScope | 'all') {
     this.resuming = target;
     this.error = null;
@@ -264,6 +325,47 @@ export class KillSwitchBanner extends LitElement {
     return parts.join(' ');
   }
 
+  private emergencyLink() {
+    const session = currentConsoleSession();
+    return session && hasPermission(session.permissions, 'manage_kill_switch')
+      ? html`<a href="/console/emergency">Emergency stop</a>`
+      : '';
+  }
+
+  private renderResume(scopes: KillSwitchScope[]) {
+    const resume = (target: KillSwitchScope | 'all', event: Event) =>
+      isNewConsole()
+        ? this.confirmResume(target, event)
+        : this.handleResume(target);
+    return html`${scopes.map(
+      (scope) => html`
+        <button
+          @click=${(event: Event) => resume(scope, event)}
+          ?disabled=${this.resuming !== null}
+        >
+          ${
+            this.resuming === scope
+              ? 'Resuming…'
+              : KillSwitchBanner.SCOPE_LABELS[scope].resume
+          }
+        </button>
+      `
+    )}
+    ${
+      scopes.length > 1
+        ? html`
+            <button
+              class="resume-all"
+              @click=${(event: Event) => resume('all', event)}
+              ?disabled=${this.resuming !== null}
+            >
+              ${this.resuming === 'all' ? 'Resuming…' : 'Resume all'}
+            </button>
+          `
+        : ''
+    }`;
+  }
+
   render() {
     if (!this.status?.active) return html``;
 
@@ -307,35 +409,15 @@ export class KillSwitchBanner extends LitElement {
           }
           ${this.error ? html`<div class="error">${this.error}</div>` : ''}
         </div>
-        <div class="actions">
-          ${scopes.map(
-            (scope) => html`
-              <button
-                @click=${() => this.handleResume(scope)}
-                ?disabled=${this.resuming !== null}
-              >
-                ${
-                  this.resuming === scope
-                    ? 'Resuming…'
-                    : KillSwitchBanner.SCOPE_LABELS[scope].resume
-                }
-              </button>
-            `
-          )}
-          ${
-            scopes.length > 1
-              ? html`
-                  <button
-                    class="resume-all"
-                    @click=${() => this.handleResume('all')}
-                    ?disabled=${this.resuming !== null}
-                  >
-                    ${this.resuming === 'all' ? 'Resuming…' : 'Resume all'}
-                  </button>
-                `
+        ${
+          isNewConsole()
+            ? canResumeAreas()
+              ? html`<div class="actions">
+                  ${this.renderResume(scopes)} ${this.emergencyLink()}
+                </div>`
               : ''
-          }
-        </div>
+            : html`<div class="actions">${this.renderResume(scopes)}</div>`
+        }
       </div>
     `;
   }

@@ -69,5 +69,16 @@
       "content-type": "text/plain; charset=utf-8"
     },
     "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/oauth/authorize": {
+    "without_scope": {
+      "status": 400,
+      "error": "invalid_scope",
+      "message": "The requested scope is invalid."
+    },
+    "with_challenge_scope": {
+      "status": 302,
+      "location": "https://app.inngest.com/oauth/authorize"
+    }
   }
 }

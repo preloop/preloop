@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Literal, Optional
 
@@ -11,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.read_checkpoint import read_checkpoint
 from preloop.models import models
 from preloop.models.crud import overview_pulse as pulse
 from preloop.models.db.session import get_db_session
@@ -59,6 +61,7 @@ def read_overview_pulse(
         None, description="End of the comparison window, exclusive (ISO 8601)."
     ),
     db: Session = Depends(get_db_session),
+    checkpoint: Callable[[], None] = Depends(read_checkpoint),
 ) -> OverviewPulseResponse:
     """Count tool calls, errors, outputs and policy decisions per window.
 
@@ -94,19 +97,24 @@ def read_overview_pulse(
         )
     account_id = current_user.account_id
     started = time.perf_counter()
+    checkpoint()
     counts = pulse.activity_buckets(db, account_id=account_id, window=window)
     after_activity = time.perf_counter()
+    checkpoint()
     delivered = pulse.delivery(db, account_id=account_id, window=window)
+    checkpoint()
     spend = pulse.attributed_spend(
         db, account_id=account_id, window=window, outputs=delivered.outputs
     )
     after_delivery = time.perf_counter()
+    checkpoint()
     prior = (
         pulse.delivery(db, account_id=account_id, window=prior_window)
         if prior_window is not None
         else None
     )
     after_prior = time.perf_counter()
+    checkpoint()
     governance = pulse.governance_counts(db, account_id=account_id, window=window)
     logger.info(
         "overview pulse: activity %.0f ms, delivery %.0f ms, prior delivery "

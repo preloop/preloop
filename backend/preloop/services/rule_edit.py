@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
+from preloop.route_fields import normalize_fields
 from preloop.services.mcp_catalog import CatalogAmount, CatalogHint
 from preloop.services.policy.schema import (
     ConditionAction,
@@ -150,9 +151,10 @@ def _names(name: str, text: str) -> bool:
     return bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text))
 
 
-def _find_server(
+def find_scope_server(
     prompt: str, inventory: ToolInventory, scope_server: Optional[str]
 ) -> Optional[InventoryServer]:
+    """Resolve the server named or selected for a description."""
     if scope_server:
         return inventory._server(scope_server)
     if _NOT_MCP_RE.search(prompt):
@@ -161,11 +163,13 @@ def _find_server(
         # (for example a shell command that calls api.stripe.com).
         return None
     lowered = prompt.lower()
-    named = [
-        s
-        for s in inventory.servers.values()
-        if _names(s.name.lower(), lowered) or _names(s.display_name.lower(), lowered)
-    ]
+    named = [s for s in inventory.servers.values() if _names(s.name.lower(), lowered)]
+    if not named:
+        named = [
+            s
+            for s in inventory.servers.values()
+            if _names(s.display_name.lower(), lowered)
+        ]
     if len(named) == 1:
         return named[0]
     hinted = [
@@ -197,7 +201,7 @@ def edit_scope(
         The scope, or ``None`` when the request names no MCP server the
         account has (the caller then uses the whole-document author).
     """
-    server = _find_server(prompt, inventory, scope_server)
+    server = find_scope_server(prompt, inventory, scope_server)
     if server is None:
         return None
     hints = [
@@ -292,6 +296,7 @@ def parse_proposal(text: str, scope: EditScope) -> Proposal:
                 f"rules[{index}].action must be allow, require_approval or deny."
             )
         try:
+            item = normalize_fields(item, {"approval_workflow"})
             condition = ToolCondition(
                 expression=expression,
                 action=action,
@@ -496,7 +501,7 @@ def assemble(
             if not new:
                 continue
             tool = ToolDefinition(
-                name=key[1], source=source_name or key[0], conditions=final
+                name=key[1], source=source_name or rules[0].source, conditions=final
             )
             if workflow:
                 tool.approval_workflow = workflow
@@ -909,7 +914,7 @@ def _sentence(
         server_label=server_label,
         tool_name=tool_name,
         condition=condition,
-        workflow=workflow,
+        workflow=condition.approval_workflow or workflow,
         hints=hints,
         amounts=amounts,
     )
@@ -937,7 +942,7 @@ def describe_edit(result: EditResult, inventory: ToolInventory) -> List[Dict[str
         if not removed and not added:
             continue
         server, _ = inventory.find(key[0], key[1])
-        label = server.display_name if server else key[0]
+        label = server.name if server else key[0]
         hints = server.hints_for(key[1]) if server else []
         amounts = server.amounts_for(key[1]) if server else []
         tool = by_key.get(key)
@@ -975,7 +980,7 @@ def describe_edit(result: EditResult, inventory: ToolInventory) -> List[Dict[str
             {
                 "expression": c.expression,
                 "action": _action(c),
-                "approval_workflow": workflow
+                "approval_workflow": c.approval_workflow or workflow
                 if _action(c) == "require_approval"
                 else None,
                 "new": any(same_rule(c, a) for a in added),
@@ -1009,7 +1014,7 @@ def describe_concerned(
         for index in scope.concerned.get(key, []):
             sentences.append(
                 describe_rule(
-                    server_label=server.display_name if server else key[0],
+                    server_label=server.name if server else key[0],
                     tool_name=key[1],
                     condition=(tool.conditions or [])[index],
                     workflow=tool.approval_workflow or default_workflow_name(current),

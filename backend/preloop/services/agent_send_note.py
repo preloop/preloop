@@ -289,7 +289,7 @@ def send_note_from_agent(
         ):
             return _refusal(
                 "note_approval_changed",
-                "The note approval policy or sender's human changed; submit a new note request.",
+                "The note approval rule or sender's human changed; submit a new note request.",
             )
         if approval_granted:
             scope.allowed = True
@@ -601,7 +601,7 @@ def _send_to_alias(
                         "error",
                         {
                             "code": "note_scope_requires_approval",
-                            "message": "Use the MCP approval workflow for this target.",
+                            "message": "Use the MCP approval route for this target.",
                         },
                     ),
                 }

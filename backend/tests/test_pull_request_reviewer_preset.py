@@ -531,3 +531,95 @@ def test_azure_review_identity_and_iteration_contract(preset: dict) -> None:
     assert "do not also post a separate review notice" in prompt
     assert "in `review_body` and every file finding body" in prompt
     assert 'never require an author named "preloop"' in prompt
+
+
+def test_reviewer_does_not_publish_progress_or_repeat_writes(prompt: str) -> None:
+    start = prompt.split("PHASE 0:", 1)[1].split("PHASE 1:", 1)[0]
+    assert "at most once" in start
+    assert "Never post a progress review" in start
+    assert "omit unchanged fields" in start
+    assert "Never repeat an identical write" in start
+    assert "Continue to Phase 1 even if the call fails" in start
+
+
+def test_managed_reviewer_keeps_review_and_completion(prompt: str) -> None:
+    from preloop.services.review_publication import github_review_prompt
+
+    resolved = github_review_prompt(prompt)
+    assert "add_reaction" not in resolved and "remove_reaction" not in resolved
+    assert "PHASE 1:" in resolved and "Step 8.2: Record Completion" in resolved
+    assert "review_action" in resolved and "get_pull_request" in resolved
+    assert "A summary comment is never proof" in resolved
+    assert "Never repeat an accepted or ambiguous submission" in resolved
+
+
+_LEGACY_REACTION_STEPS = """PHASE 0: ACKNOWLEDGE REVIEW IS STARTING
+═══════════════════════════════════════════════════════════
+
+**Step 0.1: Add Eyes Reaction**
+
+Immediately add an 👀 reaction so the author sees the review has started.
+Use `update_pull_request` with:
+- `pull_request`: {{trigger_event.payload.object_attributes.url}}
+- `add_reaction`: "eyes"
+
+This ONLY adds the reaction — no review_action, no body changes yet.
+
+═══════════════════════════════════════════════════════════
+PHASE 1: GATHER CONTEXT
+Check the repository policy.
+PHASE 8: COMPLETE REVIEW & REMOVE EYES REACTION
+═══════════════════════════════════════════════════════════
+
+**Step 8.1: Remove Eyes Reaction**
+
+The review is complete — remove the 👀 reaction added in Phase 0.
+Use `update_pull_request` with:
+- `pull_request`: {{trigger_event.payload.object_attributes.url}}
+- `remove_reaction`: "eyes"
+
+Only remove the reaction; the review was already submitted in Phase 4.
+
+**Step 8.2: Record Completion (MANDATORY FINAL ACT)**
+Save the final result."""
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_custom_review_criteria_keep_managed_writes(prompt: str, legacy: bool) -> None:
+    from types import SimpleNamespace
+    from preloop.services.review_publication import (
+        managed_github_reviewer,
+        github_review_prompt,
+    )
+
+    policy = "Check every changed endpoint against the repository contract."
+    template = (
+        policy
+        + "\n"
+        + (
+            "<!-- preloop-review:flow-id:pr-reviewer -->\n" + _LEGACY_REACTION_STEPS
+            if legacy
+            else prompt
+        )
+    )
+    flow = SimpleNamespace(
+        prompt_template=template,
+        prompt_customized=True,
+        source_preset_id="preset",
+        git_clone_config={"review_publication": {"required": True}},
+    )
+    event = {"source": "github"}
+    assert managed_github_reviewer(flow, event)
+    resolved = github_review_prompt(template)
+    assert policy in resolved and "Step 8.2: Record Completion" in resolved
+    assert "add_reaction" not in resolved and "remove_reaction" not in resolved
+    assert flow.prompt_template == template
+    assert not managed_github_reviewer(flow, {"source": "gitlab"})
+    for marker in ("PHASE 0:", "PHASE 8:"):
+        flow.prompt_template = template.replace(
+            marker, marker + " Preserve this custom procedure."
+        )
+        assert not managed_github_reviewer(flow, event)
+    flow.prompt_template = template
+    flow.source_preset_id = None
+    assert not managed_github_reviewer(flow, event)

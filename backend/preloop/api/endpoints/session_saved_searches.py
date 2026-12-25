@@ -14,31 +14,35 @@ bound is applied in SQL on every read here.
 
 Sharing is explicit. A saved search is private until its author sets
 ``visibility`` to ``account``, and only its author may rename, edit, share or
-delete it. Everyone else in the account may run a shared one, which is the
-point of sharing it.
+delete it. Running a private or shared question also requires the reader's
+current content search permission.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.models import models
 from preloop.models.crud import crud_session_saved_search
 from preloop.models.crud.session_saved_search import SessionSavedSearchNameConflictError
 from preloop.models.db.session import get_db_session
-from preloop.models.models.account import Account
 from preloop.models.models.session_saved_search import (
     FILTER_SCHEMA_VERSION,
+    VIEW_SCHEMA_VERSION,
     VISIBILITY_ACCOUNT,
     VISIBILITY_PRIVATE,
-    SessionSavedSearch,
 )
-from preloop.models.models.user import User
+from preloop.schemas.session_reader import (
+    QueryFilters,
+    SessionQuery,
+    SessionViewFilters,
+)
 from preloop.schemas.session_saved_search import (
     SessionSavedSearchCreate,
     SessionSavedSearchList,
@@ -46,13 +50,26 @@ from preloop.schemas.session_saved_search import (
     SessionSavedSearchRunRequest,
     SessionSavedSearchRunResponse,
     SessionSavedSearchUpdate,
+    SessionViewMembers,
+    SessionViewPreview,
+    SessionViewPreviewRequest,
+    validate_definition,
 )
 from preloop.services import session_saved_search as saved_search_service
-from preloop.services.session_search_fusion import ranking_identity
+from preloop.services import session_search_audit
+from preloop.services import session_view_preview
+from preloop.services.effective_access import PreviewNotFoundError
 from preloop.services.member_scope import (
     own_session_principals,
     restrict_search_results,
 )
+from preloop.services.runtime_session_visibility import (
+    can_search_session_content,
+    can_view_session_cost,
+    private_session_response,
+)
+from preloop.services.session_reader import read_page, require_active_member
+from preloop.services.session_search_fusion import ranking_identity
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -66,7 +83,36 @@ router = APIRouter()
 MAX_SAVED_SEARCHES_PER_PAGE = 100
 
 
-def _ensure_can_share(db: Session, *, account: Account, user: User) -> None:
+def _supported_versions(
+    max_filters_version: Annotated[
+        Literal["1", "2"],
+        Query(description="Use 2 for ranked searches and cursor-based views."),
+    ] = "1",
+) -> tuple[int, ...]:
+    """Negotiate per request, independently of the caller's console preference."""
+    if max_filters_version == "2":
+        return FILTER_SCHEMA_VERSION, VIEW_SCHEMA_VERSION
+    return (FILTER_SCHEMA_VERSION,)
+
+
+SupportedVersions = Annotated[tuple[int, ...], Depends(_supported_versions)]
+
+
+def _check_write_version(
+    payload: SessionSavedSearchCreate | SessionSavedSearchUpdate,
+    versions: tuple[int, ...],
+) -> None:
+    """An edit must not switch to a protocol the caller cannot read."""
+    if (
+        isinstance(payload.filters, SessionViewFilters)
+        and VIEW_SCHEMA_VERSION not in versions
+    ):
+        raise HTTPException(422, "Session views require max_filters_version=2")
+
+
+def _ensure_can_share(
+    db: Session, *, account: models.Account, user: models.User
+) -> None:
     """Check the payload-dependent sharing permission in every edition."""
     permission = "share_session_searches"
     ensure_permission_in_oss(db, user, permission)
@@ -83,8 +129,14 @@ def _ensure_can_share(db: Session, *, account: Account, user: User) -> None:
 
 
 def _load_visible(
-    db: Session, *, account: Account, user: User, saved_search_id: UUID
-) -> SessionSavedSearch:
+    db: Session,
+    *,
+    account: models.Account,
+    user: models.User,
+    saved_search_id: UUID,
+    versions: tuple[int, ...],
+    for_update: bool = False,
+) -> models.SessionSavedSearch:
     """Load a saved search the caller may see, or refuse with a 404.
 
     A private saved search belonging to somebody else is not found rather
@@ -96,6 +148,8 @@ def _load_visible(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
+        versions=versions,
+        for_update=for_update,
     )
     if saved is None:
         raise HTTPException(
@@ -105,8 +159,13 @@ def _load_visible(
 
 
 def _load_owned(
-    db: Session, *, account: Account, user: User, saved_search_id: UUID
-) -> SessionSavedSearch:
+    db: Session,
+    *,
+    account: models.Account,
+    user: models.User,
+    saved_search_id: UUID,
+    versions: tuple[int, ...],
+) -> models.SessionSavedSearch:
     """Load a saved search the caller wrote, or refuse.
 
     A shared search the caller did not write is refused with a 403: they can
@@ -118,6 +177,7 @@ def _load_owned(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
+        versions=versions,
     )
     if owned is not None:
         return owned
@@ -126,6 +186,7 @@ def _load_owned(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
+        versions=versions,
     )
     if visible is not None:
         raise HTTPException(
@@ -137,8 +198,21 @@ def _load_owned(
     )
 
 
+def _snapshot_and_commit(
+    db: Session, saved: models.SessionSavedSearch, user: models.User
+) -> SessionSavedSearchRead:
+    """Capture our definition before a concurrent edit can change its protocol."""
+    response = saved_search_service.to_read(saved, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
+
+
 def _create(
-    db: Session, *, account: Account, user: User, payload: SessionSavedSearchCreate
+    db: Session,
+    *,
+    account: models.Account,
+    user: models.User,
+    payload: SessionSavedSearchCreate,
 ) -> SessionSavedSearchRead:
     """Store one saved search and return it as its author now sees it."""
     try:
@@ -150,25 +224,26 @@ def _create(
             query=payload.query,
             mode=payload.mode,
             filters=saved_search_service.filters_payload(payload.filters),
-            filters_version=FILTER_SCHEMA_VERSION,
+            filters_version=VIEW_SCHEMA_VERSION
+            if isinstance(payload.filters, SessionViewFilters)
+            else FILTER_SCHEMA_VERSION,
             ranking_identity=ranking_identity(),
             max_snippets_per_session=payload.max_snippets_per_session,
             include_snippet_text=payload.include_snippet_text,
             visibility=payload.visibility,
-            commit=True,
         )
     except SessionSavedSearchNameConflictError as conflict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return saved_search_service.to_read(saved, caller_user_id=user.id)
+    return _snapshot_and_commit(db, saved, user)
 
 
 def _update(
     db: Session,
     *,
-    user: User,
-    saved: SessionSavedSearch,
+    user: models.User,
+    saved: models.SessionSavedSearch,
     payload: SessionSavedSearchUpdate,
 ) -> SessionSavedSearchRead:
     """Apply an edit to a saved search the caller wrote."""
@@ -183,7 +258,20 @@ def _update(
     }
     if payload.filters is not None:
         values["filters"] = saved_search_service.filters_payload(payload.filters)
-        values["filters_version"] = FILTER_SCHEMA_VERSION
+        values["filters_version"] = (
+            VIEW_SCHEMA_VERSION
+            if isinstance(payload.filters, SessionViewFilters)
+            else FILTER_SCHEMA_VERSION
+        )
+    existing = saved_search_service.to_read(saved, caller_user_id=user.id)
+    try:
+        validate_definition(
+            values.get("query", saved.query),
+            payload.filters or existing.filters,
+            values.get("mode", saved.mode),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     if not values:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -203,14 +291,12 @@ def _update(
         # edit. Nothing is pinned either way.
         values["ranking_identity"] = ranking_identity()
     try:
-        updated = crud_session_saved_search.update_owned(
-            db, saved=saved, values=values, commit=True
-        )
+        updated = crud_session_saved_search.update_owned(db, saved=saved, values=values)
     except SessionSavedSearchNameConflictError as conflict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return saved_search_service.to_read(updated, caller_user_id=user.id)
+    return _snapshot_and_commit(db, updated, user)
 
 
 def _changes_the_question(values: Dict[str, Any]) -> bool:
@@ -219,34 +305,100 @@ def _changes_the_question(values: Dict[str, Any]) -> bool:
 
 
 def _delete(
-    db: Session, *, account: Account, user: User, saved_search_id: UUID
+    db: Session,
+    *,
+    account: models.Account,
+    user: models.User,
+    saved_search_id: UUID,
+    versions: tuple[int, ...],
 ) -> None:
     """Delete a saved search the caller wrote. Sessions are untouched."""
-    saved = _load_owned(db, account=account, user=user, saved_search_id=saved_search_id)
+    saved = _load_owned(
+        db,
+        account=account,
+        user=user,
+        saved_search_id=saved_search_id,
+        versions=versions,
+    )
     crud_session_saved_search.delete_owned(db, saved=saved, commit=True)
 
 
 def _run(
     db: Session,
     *,
-    account: Account,
-    user: User,
+    account: models.Account,
+    user: models.User,
     saved_search_id: UUID,
     paging: SessionSavedSearchRunRequest,
+    versions: tuple[int, ...],
+    actor: session_search_audit.SearchActor,
 ) -> SessionSavedSearchRunResponse:
-    """Re-run a saved search and commit its run counters."""
+    """Authorize each visible question before resolving filters or ranking."""
     saved = _load_visible(
-        db, account=account, user=user, saved_search_id=saved_search_id
+        db,
+        account=account,
+        user=user,
+        saved_search_id=saved_search_id,
+        versions=versions,
+        for_update=True,
     )
+    if saved.filters_version == VIEW_SCHEMA_VERSION:
+        if paging.offset or paging.limit > 50:
+            raise HTTPException(422, "Use a view cursor and a limit of at most 50")
+        try:
+            filters = SessionViewFilters.model_validate(saved.filters)
+            validate_definition(saved.query, filters, saved.mode)
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid saved session view") from exc
+        query = SessionQuery(
+            query=saved.query,
+            filters=QueryFilters.model_validate(saved.filters),
+            find_scope=None,
+            cursor=paging.cursor,
+            limit=paging.limit if "limit" in paging.model_fields_set else 50,
+            include_snippet_text=saved.include_snippet_text
+            and saved.max_snippets_per_session > 0,
+        )
+        with crud_session_saved_search.run_reader(db) as reader:
+            page = read_page(reader, user, query)
+        crud_session_saved_search.record_run(db, saved=saved)
+        return SessionSavedSearchRunResponse(
+            saved_search=_snapshot_and_commit(db, saved, user),
+            search=page,
+            ranking_changed=False,
+        )
+    if not saved.query.strip():
+        raise HTTPException(422, "Legacy saved searches require a query")
+    if paging.cursor or (
+        VIEW_SCHEMA_VERSION not in versions and "cursor" in paging.model_fields_set
+    ):
+        raise HTTPException(422, "Legacy saved searches use offset")
+    can_view_cost = can_view_session_cost(db, user)
+    if not can_search_session_content(db, user):
+        session_search_audit.record_search(
+            db,
+            account_id=account.id,
+            actor=actor,
+            query=saved.query,
+            mode=saved.mode,
+            status=session_search_audit.STATUS_DENIED,
+            reason="permission:search_session_content",
+            limit=paging.limit,
+            offset=paging.offset,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions. Required: search_session_content",
+        )
     response = saved_search_service.run_saved_search(
         db,
         account_id=account.id,
-        caller_user_id=user.id,
+        actor=actor,
         saved=saved,
         paging=paging,
         visible_principals=own_session_principals(db, user),
+        withhold_gateway_cost=not can_view_cost,
     )
-    db.commit()
     restrict_search_results(db, user, response.search)
     return response
 
@@ -260,8 +412,9 @@ def _run(
 @require_permission("view_runtime_sessions")
 def create_saved_session_search(
     payload: SessionSavedSearchCreate,
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SessionSavedSearchRead:
     """Save a query, mode, filters and snippet preferences under a name.
@@ -271,6 +424,7 @@ def create_saved_session_search(
     permission to share saved searches.
     """
     ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    _check_write_version(payload, versions)
     if payload.visibility == VISIBILITY_ACCOUNT:
         _ensure_can_share(db, account=account, user=current_user)
     return _create(db, account=account, user=current_user, payload=payload)
@@ -283,8 +437,9 @@ def create_saved_session_search(
 )
 @require_permission("view_runtime_sessions")
 def list_saved_session_searches(
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     limit: int = Query(50, ge=1, le=MAX_SAVED_SEARCHES_PER_PAGE),
     offset: int = Query(0, ge=0),
@@ -299,6 +454,7 @@ def list_saved_session_searches(
         db,
         account_id=account.id,
         user_id=current_user.id,
+        versions=versions,
         limit=limit,
         offset=offset,
     )
@@ -313,6 +469,61 @@ def list_saved_session_searches(
     )
 
 
+def _preview_operator(
+    db: Session, account: models.Account, user: models.User, response: Response
+) -> None:
+    """Recheck the sharing and directory permissions for every preview read."""
+    response.headers["Cache-Control"] = "no-store"
+    ensure_permission_in_oss(db, user, "view_runtime_sessions")
+    _ensure_can_share(db, account=account, user=user)
+    try:
+        session_view_preview.check_operator(db, user)
+    except PreviewNotFoundError as exc:
+        raise HTTPException(404, "Preview unavailable") from exc
+
+
+@router.get("/runtime-sessions/search/saved/preview/members")
+@require_permission("view_runtime_sessions")
+def session_view_preview_members(
+    response: Response,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    offset: int = Query(0, ge=0),
+) -> SessionViewMembers:
+    """List selectable peers for an authorized sharing preview."""
+    _preview_operator(db, account, current_user, response)
+    return session_view_preview.members(db, current_user, offset)
+
+
+@router.post("/runtime-sessions/search/saved/preview")
+@require_permission("view_runtime_sessions")
+def preview_session_view(
+    payload: SessionViewPreviewRequest,
+    response: Response,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionViewPreview:
+    """Check a draft share without saving, rerunning or contacting anyone."""
+    _preview_operator(db, account, current_user, response)
+    if payload.saved_search_id is not None:
+        saved = crud_session_saved_search.get_visible(
+            db,
+            account_id=account.id,
+            user_id=current_user.id,
+            saved_search_id=payload.saved_search_id,
+            versions=versions,
+        )
+        if saved is None or saved.owner_user_id != current_user.id:
+            raise HTTPException(404, "Preview unavailable")
+    try:
+        return session_view_preview.preview(db, current_user, payload)
+    except PreviewNotFoundError as exc:
+        raise HTTPException(404, "Preview unavailable") from exc
+
+
 @router.get(
     "/runtime-sessions/search/saved/{saved_search_id}",
     response_model=SessionSavedSearchRead,
@@ -321,8 +532,9 @@ def list_saved_session_searches(
 @require_permission("view_runtime_sessions")
 def get_saved_session_search(
     saved_search_id: UUID,
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SessionSavedSearchRead:
     """Return one saved search the caller may see."""
@@ -333,6 +545,7 @@ def get_saved_session_search(
             account=account,
             user=current_user,
             saved_search_id=saved_search_id,
+            versions=versions,
         ),
         caller_user_id=current_user.id,
     )
@@ -347,8 +560,9 @@ def get_saved_session_search(
 def update_saved_session_search(
     saved_search_id: UUID,
     payload: SessionSavedSearchUpdate,
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SessionSavedSearchRead:
     """Change a saved search the caller wrote.
@@ -360,8 +574,13 @@ def update_saved_session_search(
     """
     ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
     saved = _load_owned(
-        db, account=account, user=current_user, saved_search_id=saved_search_id
+        db,
+        account=account,
+        user=current_user,
+        saved_search_id=saved_search_id,
+        versions=versions,
     )
+    _check_write_version(payload, versions)
     if (
         payload.visibility == VISIBILITY_ACCOUNT
         and saved.visibility != VISIBILITY_ACCOUNT
@@ -383,8 +602,9 @@ def update_saved_session_search(
 @require_permission("view_runtime_sessions")
 def delete_saved_session_search(
     saved_search_id: UUID,
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> None:
     """Delete a saved search the caller wrote. The sessions are untouched."""
@@ -394,6 +614,7 @@ def delete_saved_session_search(
         account=account,
         user=current_user,
         saved_search_id=saved_search_id,
+        versions=versions,
     )
     return None
 
@@ -406,8 +627,11 @@ def delete_saved_session_search(
 @require_permission("view_runtime_sessions")
 def run_saved_session_search(
     saved_search_id: UUID,
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
+    request: Request,
+    response: Response,
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     paging: Optional[SessionSavedSearchRunRequest] = None,
 ) -> SessionSavedSearchRunResponse:
@@ -422,7 +646,14 @@ def run_saved_session_search(
     The body is optional: it carries paging only, because the saved search
     owns everything else about the question.
     """
+    require_active_member(db, current_user)
     ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    private_session_response(response)
+    actor = session_search_audit.user_actor(
+        current_user,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     # An absent body is an empty body: the defaults on the paging model are
     # the first page.
     requested = paging or SessionSavedSearchRunRequest.model_validate({})
@@ -431,7 +662,9 @@ def run_saved_session_search(
         account=account,
         user=current_user,
         saved_search_id=saved_search_id,
+        versions=versions,
         paging=requested,
+        actor=actor,
     )
 
 

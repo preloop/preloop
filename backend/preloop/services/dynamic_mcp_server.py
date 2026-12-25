@@ -12,7 +12,7 @@ from preloop.services.external_approval import agent_visible_comment
 
 import logging
 import time
-from typing import Dict, List, Optional, Any
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from uuid import UUID
 
 from mcp.server import Server
@@ -24,6 +24,9 @@ from preloop.services.audit.async_writer import outbox_enabled
 
 from preloop.models.crud.tool_sets import ToolSurface
 from preloop.models.models.account import Account
+
+if TYPE_CHECKING:
+    from preloop.services.mcp_catalogue import CatalogueTool
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +70,7 @@ def _log_tool_execution_async(
     api_key_id: Optional[str] = None,
     api_key_name: Optional[str] = None,
     db: Optional[Session] = None,
+    tool_source: str | None = None,
 ) -> None:
     """Log a tool execution asynchronously (fire-and-forget)."""
     try:
@@ -98,6 +102,7 @@ def _log_tool_execution_async(
         fields = dict(
             account_id=account_id,
             user_id=user_uuid,
+            tool_source=tool_source,
             tool_name=tool_name,
             tool_args={
                 key: value
@@ -176,10 +181,13 @@ class UserContext:
         requester_session_digest: Optional[str] = None,
         oauth_client_id: Optional[str] = None,
     ):
+        self.builtin_agent = False
         self.tool_surface: ToolSurface | None = None
         self.oauth_token_id: UUID | None = None
         self.tool_set_slug: str | None = None
         self.tool_set_unavailable = False
+        self.prefix_builtin_tools = False
+        self.discovery_mode = False
         self.user_id = user_id
         self.account_id = account_id
         self.username = username
@@ -198,7 +206,12 @@ class UserContext:
         self.api_key_name = api_key_name
         self.managed_agent_id = managed_agent_id
         self.mcp_tools_cache = mcp_tools_cache
+        # What the cached catalogue may be reused for: anything (None), or only
+        # the dispatch of the named tool, or only a listing (a None name).
+        self.mcp_catalogue_use: tuple[str | None] | None = None
         self.mcp_proxy_server_names: dict[str, str] | None = None
+        # Entries behind the last listing, by exposed name, for dispatch.
+        self.mcp_proxied_tools: Optional[Dict[str, "CatalogueTool"]] = None
         # Human items flag of the account, filled by the first tools/list
         # that reads Account.meta_data; None until then.
         self.human_items_enabled: Optional[bool] = None
@@ -208,6 +221,7 @@ class UserContext:
         self.credential_type = credential_type
         self.api_key_scopes = api_key_scopes
         self.codex_tools = codex_tools
+        self.github_reviewer = False
         self.oauth_client_id = oauth_client_id
         self.requester_session_digest = requester_session_digest
 
@@ -458,6 +472,7 @@ class DynamicMCPServer:
                     account_id=user_context.account_id,
                     user_id=user_context.user_id,
                     tool_name=name,
+                    tool_source=self._tool_source(name),
                     tool_args=arguments or {},
                     status="executed",
                     result=result_text[:500] if result_text else None,
@@ -480,6 +495,7 @@ class DynamicMCPServer:
                     account_id=user_context.account_id if user_context else "unknown",
                     user_id=user_context.user_id if user_context else None,
                     tool_name=name,
+                    tool_source=self._tool_source(name),
                     tool_args=arguments or {},
                     status="failed",
                     result=str(e)[:500],
@@ -522,6 +538,10 @@ class DynamicMCPServer:
         self.server.add_request_handler(
             "tools/call", types.CallToolRequestParams, call_adapter
         )
+
+    def _tool_source(self, name: str) -> str:
+        """Use the same route for policy evaluation and audit labels."""
+        return "mcp" if name in self._proxied_tools_registry else "builtin"
 
     async def _evaluate_policy(
         self, user_context: UserContext, tool_name: str, tool_args: dict
@@ -568,9 +588,7 @@ class DynamicMCPServer:
 
             # Get database session
             async with get_async_db_session() as db:
-                tool_source = (
-                    "mcp" if tool_name in self._proxied_tools_registry else "builtin"
-                )
+                tool_source = self._tool_source(tool_name)
                 config = await get_tool_config_by_name_and_source_async(
                     db,
                     account_id=user_context.account_id,
@@ -720,7 +738,7 @@ class DynamicMCPServer:
                     config.approval_workflow_id if config else None
                 )
                 if not final_workflow_id:
-                    raise Exception("No approval workflow configured for this tool")
+                    raise Exception("No approval route configured for this tool")
 
                 # Get approval workflow using CRUD
                 policy = await get_approval_workflow_async(
@@ -730,7 +748,7 @@ class DynamicMCPServer:
                 )
 
                 if not policy:
-                    raise Exception("Approval workflow not found")
+                    raise Exception("Approval route not found")
 
                 # Debug: Log policy escalation configuration
                 logger.info(
@@ -771,7 +789,10 @@ class DynamicMCPServer:
                     runtime_session_id=caller.runtime_session_id,
                     managed_agent_name=caller.managed_agent_name,
                     api_key_id=caller.api_key_id,
-                    rule_context=rule_context,
+                    rule_context={
+                        **(rule_context or {}),
+                        "tool_source": self._tool_source(tool_name),
+                    },
                 )
                 approval_request_id = approval_request.id
             # The session closes HERE, before the wait: holding it across the

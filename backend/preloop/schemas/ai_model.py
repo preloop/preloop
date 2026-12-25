@@ -16,7 +16,9 @@ from pydantic import (
 
 from preloop.models.schemas.executor_eligibility import ExecutorEligibility
 from preloop.schemas.gateway_usage import (
+    AccountGatewayUsageSearchResponse,
     GatewayTokenUsage,
+    GatewayUsageSearchResultItem,
     GatewayUsageByDay,
     GatewayUsageBySession,
 )
@@ -1069,7 +1071,8 @@ class AIModelOverviewItem(BaseModel):
     successful_requests: int = 0
     failed_requests: int = 0
     token_usage: GatewayTokenUsage = Field(default_factory=GatewayTokenUsage)
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = None
+    cost_withheld: bool = False
     unpriced_request_count: int = Field(
         0, description="Requests with tokens but no price to apply"
     )
@@ -1124,13 +1127,14 @@ class AIModelsOverviewResponse(BaseModel):
 
     period_start: datetime
     period_end: datetime
+    cost_withheld: bool = False
     models: List[AIModelOverviewItem] = Field(default_factory=list)
     prior_period_estimated_cost: Optional[float] = Field(
         None,
         description=(
             "Estimated cost of the same models over the window of equal "
             "length that ends where this one starts. Only set when the "
-            "request asked for it with include_prior_period."
+            "request asked for it with include_prior_period and complete spend is visible."
         ),
     )
 
@@ -1141,7 +1145,8 @@ class AIModelUsageOverviewItem(BaseModel):
     ai_model_id: str
     total_requests: int
     token_usage: GatewayTokenUsage
-    estimated_cost: float
+    estimated_cost: float | None
+    cost_withheld: bool = False
 
 
 class AIModelsUsageOverviewResponse(BaseModel):
@@ -1149,7 +1154,38 @@ class AIModelsUsageOverviewResponse(BaseModel):
 
     period_start: datetime
     period_end: datetime
+    cost_withheld: bool = False
     models: List[AIModelUsageOverviewItem]
+
+
+# Only the model routes mix ordinary usage with optional spend. Keep the
+# account gateway contracts numeric for their existing readers.
+class AIModelUsageDay(GatewayUsageByDay):
+    """Daily model traffic, even when spend is unavailable."""
+
+    estimated_cost: float | None = None  # type: ignore[assignment]
+    cost_withheld: bool = False
+
+
+class AIModelUsageSession(GatewayUsageBySession):
+    """A session slice of the model usage summary."""
+
+    estimated_cost: float | None = None  # type: ignore[assignment]
+    cost_withheld: bool = False
+
+
+class AIModelInteraction(GatewayUsageSearchResultItem):
+    """A model interaction with independently projected spend."""
+
+    estimated_cost: float | None = None  # type: ignore[assignment]
+    cost_withheld: bool = False
+
+
+class AIModelGatewayUsageSearchResponse(AccountGatewayUsageSearchResponse):
+    """Model interactions, including the decision on an empty page."""
+
+    cost_withheld: bool = False
+    items: List[AIModelInteraction] = Field(default_factory=list)  # type: ignore[assignment]
 
 
 class AIModelGatewayUsageSummaryResponse(BaseModel):
@@ -1161,6 +1197,9 @@ class AIModelGatewayUsageSummaryResponse(BaseModel):
     model_identifier: str
     period_start: datetime
     period_end: datetime
+    unpriced_requests: int = 0
+    review_runs: int | None = None
+    cost_per_review: float | None = None
     total_requests: int = 0
     successful_requests: int = 0
     failed_requests: int = 0
@@ -1194,9 +1233,11 @@ class AIModelGatewayUsageSummaryResponse(BaseModel):
         ),
     )
     token_usage: GatewayTokenUsage
-    estimated_cost: float = 0.0
-    requests_by_day: List[GatewayUsageByDay] = Field(default_factory=list)
-    usage_by_session: List[GatewayUsageBySession] = Field(default_factory=list)
+    estimated_cost: float | None = None
+    cost_withheld: bool = False
+    unpriced_request_count: int = 0
+    requests_by_day: List[AIModelUsageDay] = Field(default_factory=list)
+    usage_by_session: List[AIModelUsageSession] = Field(default_factory=list)
 
 
 class AIModelOwnerFlowUsage(BaseModel):

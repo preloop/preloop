@@ -23,6 +23,7 @@ Content-Type: application/json
 | `auth.refresh` | `POST /api/v1/auth/refresh` | client address | 60 / 60 s |
 | `auth.reset_password` | `POST /api/v1/auth/reset-password` | client address | 10 / 600 s |
 | `auth.register` | `POST /api/v1/auth/register` | client address | 10 / 3600 s |
+| `auth.register_challenge` | `GET /api/v1/auth/register/challenge` | client address | 30 / 600 s |
 | `oauth.token` | `POST /oauth/token` | client address | 30 / 60 s |
 | `oauth.register` | `POST /oauth/register` | client address | 10 / 3600 s |
 | `oauth.authorize` | `GET /oauth/authorize` | client address | 60 / 60 s |
@@ -113,7 +114,7 @@ follows:
 |---|---|---|
 | Password sign-in | `auth.login.ip`, `auth.login.user` | Same rule, in-process counters |
 | Session and token renewal, sign-out | `auth.refresh`, `oauth.token`, `oauth.revoke` | Same rule, in-process counters |
-| Account recovery and sign-up | `auth.reset_password`, `auth.register`, `auth.email_send`, `account.deletion_request`, `account.deletion_confirm` | Same rule, in-process counters |
+| Account recovery and sign-up | `auth.reset_password`, `auth.register`, `auth.register_challenge`, `auth.email_send`, `account.deletion_request`, `account.deletion_confirm` | Same rule, in-process counters |
 | OAuth authorization and client registration | `oauth.authorize`, `oauth.register` | Same rule, in-process counters |
 | Public approval links | `approval.public.ip`, `approval.public.request` | Same rule, in-process counters |
 | Passkey challenges, telemetry ingest, test push, tracker tests, repository lookups | `auth.passkey_challenge`, `telemetry.otlp_ingest`, `notifications.test_push`, `trackers.connection_test`, `projects.repository_metadata_lookup` | Same rule, in-process counters |

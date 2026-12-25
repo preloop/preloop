@@ -39,6 +39,50 @@ claude mcp add \
   https://YOUR_PRELOOP_URL/mcp
 ```
 
+Appending `/discovery` to an account or tool set URL opts that connection into
+[discovery mode](../guide/tools/external-mcp.md#discovery-mode-for-agents).
+The HTTP rewrite preserves the selected slug and marks the request context.
+DynamicFastMCP presents two tools on the wire. Search uses the filtered list
+and its caller-specific server names. Dispatch unwraps the target once before
+the normal checks. Internal lookups for authorization and approval replay
+still use the filtered catalogue.
+
+## Caller scope and built-in tool names
+
+OAuth authentication supplies the registered client ID as the `mcp_oauth`
+runtime principal ID. The account's subject governance store keys client
+rules by the pair of membership and registration IDs used by tool sets.
+Token rotation and label changes preserve that identity. Both rule editors
+validate the caller and lock the account on apply. Preview and live
+evaluation use the same ordering. A matching scoped rule runs first.
+Before requesting approval, the evaluator checks whether the ordered
+general rules would deny the call. A denial wins and only the final
+decision is audited.
+New restrictions carry `inherit_on_miss` so a miss continues to the
+authenticated member's rules, general rules and account defaults. The
+member key comes from the authenticated user ID. A member can propose a
+restriction for themselves. Owner approval rechecks the member, tools and
+workflow under lock before saving the decision and rule together.
+
+With `propose_rule_changes`, a policy and tool reader can also choose any
+active account member, connected MCP client or account agent. These drafts
+use the policy proposal queue. A policy manager can apply them after the
+server rechecks the proposer's grants, caller and reviewed revision.
+The queue audits submission and decision in their respective transactions.
+
+A tool rule's optional `approval_behavior` can be `every_call`, which
+prevents issuing and consuming scope grants, or `attended_only`, which
+denies unattended calls during evaluation. Both are stored on scoped rules
+and round-trip with general rules in the policy document.
+
+The account column `prefix_builtin_tools` defaults to false. DynamicFastMCP
+projects names from the caller's filtered catalogue for listing and discovery.
+Only a visible built-in can supply a prefixed alias. The gateway resolves that
+alias before tool set, justification and policy checks. The cache, approval
+records and tool configurations retain canonical names. The signed-in
+profile carries the preference so both consoles can display the exposed
+spelling without granting access to account governance settings.
+
 ## What happens on a tool call
 
 1. **Authentication.** The client presents an API key or runtime credential.
@@ -53,26 +97,40 @@ claude mcp add \
 sequenceDiagram
     participant Client as MCP Client
     participant Preloop as Preloop
-    participant Policy as Access Rules
-    participant Workflow as Approval Workflow
+    participant Rules as Access Rules
+    participant Route as Approval Route
     participant Tool as Target Tool
 
     Client->>Preloop: tools/call(...)
-    Preloop->>Policy: Evaluate ordered rules
+    Preloop->>Rules: Evaluate ordered rules
 
     alt allow
-        Policy->>Tool: Execute
+        Rules->>Tool: Execute
         Tool-->>Preloop: Result
         Preloop-->>Client: Result
     else deny
-        Policy-->>Preloop: Deny with message
+        Rules-->>Preloop: Deny with message
         Preloop-->>Client: Error
     else require approval
-        Policy->>Workflow: Create approval request
-        Workflow-->>Preloop: Pending / approved / declined
+        Rules->>Route: Create approval request
+        Route-->>Preloop: Pending / approved / declined
         Preloop-->>Client: Blocking or async response
     end
 ```
+
+## Management bridge
+
+The bridge compares each installed OpenAPI method, path and operation ID with
+`backend/preloop/catalog/operation_classes.yaml`. New operations require an
+explicit review. A missing or mismatched review prevents dispatch. Changes to
+the personal console switch are reserved for the person using the console.
+
+The host must supply live admission for `preloop_find_operations` and
+`preloop_call`. Both stay unavailable without the agent flag, account opt-in,
+new console choice and verified owner session. An authorized write also needs
+a server-side plan for reading, projecting and locking its targets. Protected
+changes wait for the required decisions, then recheck authority and target
+versions before applying the change and recording the receipts.
 
 ## Built-in tools and external MCP servers
 
@@ -80,7 +138,7 @@ One endpoint serves two kinds of tools. Built-in tools are Preloop's own (for
 example `request_approval`, `get_approval_status`, and the issue tools that
 appear once a tracker is connected). External tools come from MCP servers you
 add on the Tools page and are proxied through Preloop. Both are governed by
-the same access rules and approval workflows. See
+the same access rules and approval routes. See
 [Built-in Tools](../guide/tools/builtin.md) and
 [External MCP Tools](../guide/tools/external-mcp.md).
 
@@ -90,7 +148,37 @@ the connected trackers, the registered MCP servers, and per-tool enablement.
 If an available built-in and an external tool share a name, Preloop lists
 and calls the built-in under that name. Add a prefix to the external server
 to expose both. When the built-in is disabled, an available external tool
-can use the bare name and retains its own rules and approval workflow.
+can use the bare name and retains its own rules and approval route.
+
+## Policy proposals and replay
+
+[Management tools](../guide/tools/management.md) use the governed MCP dispatcher.
+Proposal diffs and replay evidence live separately from executable tool approvals.
+Only the console decision routes can commit a reviewed change. They lock the
+account policy, repeat validation and commit the rules, status and audit entry
+together. Delivery links carry no decision token.
+
+An individual tool proposal binds the selected tool identities, ordered rules,
+defaults and approval routes. A caller proposal also compares saved and proposed
+access for that caller. Changes to other tools can proceed independently.
+Broader imports and older proposals without this evidence still need their
+original base. A conflict stays in the queue until expiry or a reviewer requests
+an update. Declining with a reason records it in the proposal and audit log
+and emails the proposer when their notification settings allow it.
+
+A batch of tool edits shares one proposal, expiry and decision. General
+rules use the policy import transaction. Caller rules use one explicit list
+of tool IDs and one caller. Review rechecks the caller, route and tools
+before staging the entire list in the account transaction. The proposer
+cannot apply or decline a batch, even if they later gain review access.
+
+The console reads member summaries at `GET /api/v1/policies/proposals/mine`.
+Withdrawal at `POST /api/v1/policies/proposals/{pid}/withdraw` locks the
+proposal by account and proposer before checking its status and expiry.
+It shares the review lock, so only one transition can commit. A withdrawn
+proposal leaves the pending queue and remains available through its link.
+MCP list and get expose the caller's console summaries alongside that
+credential's history. Simulation still requires the original credential.
 
 ## Blocking and async approval
 
@@ -142,6 +230,44 @@ it in a ContextVar for access during tool listing and execution
 - **Endpoint:** Mounted at `/mcp/v1` with full authentication and lifespan management.
   `/mcp` is internally rewritten to that mount before routing, without a redirect.
   The URL suffix is independent of the negotiated protocol and SDK major version.
+
+**Listing cost:**
+The stored definitions of an account's external tools are kept in memory per
+process (`preloop/services/mcp_catalogue.py`). They describe tools and carry no
+credentials and no permission. Each listing first asks PostgreSQL for the row
+versions of the account's inventories and tool settings, so a rescan or a
+changed setting shows on the next request of every replica. Tool sets, rules,
+grants, member OAuth inventories, restricted runtimes and flow allow-lists are
+evaluated per request and never cached there. The Python wrapper that calls an
+external tool is built when the tool is called, not when it is listed.
+
+**Member inventories:**
+A listing or search asks each per-member OAuth server which tools the caller's
+sign-in includes (`preloop/services/member_inventory.py`). Every request first
+resolves the caller's connection and checks its grant. Only the upstream answer
+is shared: equal concurrent questions are asked once, and an answer is reused for
+up to 30 seconds while the account, member, connection and server are unchanged.
+A reconnect, revocation, token rotation or server change leads to a new question,
+on every replica. Each server has 5 seconds. A server that fails or takes longer
+keeps its stored tools listed, as unknown is not the same as empty, and never
+holds back the others. Failures are not remembered.
+
+**One call, one server:**
+A `tools/call` contacts only the server it calls. The SDK runs `tools/list`
+before a modern call to compare its `Mcp-Param-*` headers with the tool's schema.
+`DynamicFastMCP` answers that lookup with the called tool alone, and only if its
+schema declares `x-mcp-header`. Dispatch checks the called server's live inventory
+on its own session, whatever a listing showed.
+Dispatch still selects the route from the caller's whole catalogue, but resolves
+justification settings for the called tool only. A listing never reuses that
+catalogue.
+
+**Garbage collection:**
+A full Python collection stops every thread, the event loop included. At the end
+of startup the API exempts all objects loaded so far (`gc.freeze`), so a full
+collection walks only what requests created. Work that creates objects for every
+tool on every call makes full collections more frequent; reuse the catalogue's
+shared entries instead.
 
 **Tool Registration:**
 All built-in tools are registered in `preloop/services/initialize_mcp.py` using
@@ -448,7 +574,7 @@ in the read-only sandbox: no shell and no writes except its own flow state
 person approves before anything changes. Codex, which refuses any write
 that needs approval under the read-only sandbox, is configured to allow
 exactly those two tools (`READ_ONLY_SANDBOX_FLOW_WRITES`); Preloop's own
-approval policy still applies to them.
+approval rule still applies to them.
 
 The preset submits up to three concrete proposals per run. Its final
 report lists every reviewed flow, citing evidence for each finding and

@@ -10,6 +10,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,8 +42,11 @@ class UpstreamConnection(Base):
     api_key_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("api_key.id", ondelete="CASCADE")
     )
+    # Only a dedicated key on an OAuth server overrides the server auth type.
+    is_service_key: Mapped[bool] = mapped_column(default=False, server_default=false())
     encrypted_config: Mapped[str | None] = mapped_column(Text, deferred=True)
     state: Mapped[str] = mapped_column(String(32), default="disconnected")
+    sign_in_error: Mapped[str | None] = mapped_column(String(64))
     version: Mapped[int] = mapped_column(default=1)
     authorization_id: Mapped[UUID] = mapped_column(default=uuid4)
     provider_identity: Mapped[str | None] = mapped_column(String(255))

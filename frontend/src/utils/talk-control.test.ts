@@ -200,6 +200,18 @@ describe('scopesForRequest', () => {
     expect(scopesForRequest(base, both)).to.deep.equal(both);
   });
 
+  it('offers no grants for an every-call rule even without arguments', () => {
+    expect(
+      scopesForRequest(
+        {
+          ...base,
+          rule_context: { expression: 'true', approval_behavior: 'every_call' },
+        },
+        both
+      )
+    ).to.deep.equal([]);
+  });
+
   it('offers nothing for tools decided one call at a time', () => {
     for (const tool of [
       'ask_user',
@@ -223,6 +235,20 @@ describe('scopesForRequest', () => {
     expect(
       scopesForRequest({ ...base, runtime_session_id: null }, both)
     ).to.deep.equal(['always']);
+  });
+
+  it('never remembers inspected calls even without stored argument hints', () => {
+    for (const expression of [
+      '!sql.strict_read_only',
+      'sql.writes',
+      '!code.writes',
+      '!(sql["read_only"])',
+      'false || (code.read_only)',
+    ]) {
+      expect(
+        scopesForRequest({ ...base, rule_context: { expression } }, both)
+      ).to.deep.equal([]);
+    }
   });
 
   it('offers nothing when an argument rule asked', () => {

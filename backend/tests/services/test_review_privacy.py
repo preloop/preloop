@@ -2,17 +2,23 @@
 
 from datetime import datetime, timezone
 import json
-from typing import Any
 from types import SimpleNamespace
+from typing import Any, NamedTuple
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import httpx
 import pytest
+from sqlalchemy.orm import Session
 
+from preloop.models import models
+from preloop.models.crud.base import CRUDBase
 from preloop.services import review_privacy
-from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.flow_review_privacy import execution_zdr_route
+from preloop.services.gateway_execution import GatewayApiKeySnapshot
+from preloop.services.model_gateway_auth import NO_BEARER_TOKEN, ModelGatewayAuthContext
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
+from preloop.services.model_routing import prepare_execution_routing
 from preloop.services.openai_gateway import OpenAIGatewayService
 
 
@@ -58,6 +64,95 @@ def gateway(m: SimpleNamespace) -> OpenAIGatewayService:
     )
 
 
+class ReviewRequest(NamedTuple):
+    """Keep the original execution independent of the model under test."""
+
+    service: OpenAIGatewayService
+    model: SimpleNamespace
+    execution: models.FlowExecution
+
+
+@pytest.fixture
+def review_request(db_session: Session, test_user: models.User) -> ReviewRequest:
+    """Admit an ordinary review and bind its identity without issuing a token."""
+    m = model()
+    m.account_id = test_user.account_id
+    m.meta_data["gateway"]["model_alias"] = "test"
+    # Only the reference and its generation participate in route approval.
+    CRUDBase(models.SecretReference).create(
+        db_session,
+        obj_in=dict(
+            id=m.credentials_secret_id,
+            account_id=m.account_id,
+            name="Review",
+            backend_type="synthetic",
+            secret_kind="ai_model_credentials",
+        ),
+        commit=False,
+    )
+    saved = CRUDBase(models.AIModel).create(
+        db_session,
+        obj_in=dict(
+            id=m.id,
+            account_id=m.account_id,
+            name="Review",
+            provider_name=m.provider_name,
+            model_identifier=m.model_identifier,
+            api_endpoint=m.api_endpoint,
+            credentials_secret_id=m.credentials_secret_id,
+            model_parameters=m.model_parameters,
+            meta_data=m.meta_data,
+        ),
+        commit=False,
+    )
+    route = review_privacy.strict_route_fingerprint(m, test_user.account_id)
+    flow = CRUDBase(models.Flow).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            created_by_user_id=test_user.id,
+            name="Review",
+            prompt_template="Synthetic",
+            agent_type="codex",
+            runner_pool="server",
+            ai_model_id=saved.id,
+            agent_config={
+                "native_result": True,
+                "require_zdr": True,
+                "zdr_route": route,
+            },
+        ),
+        commit=False,
+    )
+    details = prepare_execution_routing(db_session, flow, {})
+    assert execution_zdr_route(details) == route
+    execution = CRUDBase(models.FlowExecution).create(
+        db_session,
+        obj_in=dict(flow_id=flow.id, status="RUNNING", trigger_event_details=details),
+        commit=False,
+    )
+    context = {
+        "flow_id": str(flow.id),
+        "flow_execution_id": str(execution.id),
+        "runtime_principal": {
+            "type": "flow_execution",
+            "id": str(execution.id),
+            "user_id": str(test_user.id),
+        },
+        "ai_model_id": str(saved.id),
+        "zdr_route": route,
+    }
+    key = GatewayApiKeySnapshot(
+        id=uuid4(),
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        name="Review",
+        context_json=json.dumps(context),
+    )
+    auth = ModelGatewayAuthContext(token=NO_BEARER_TOKEN, user=test_user, api_key=key)
+    return ReviewRequest(OpenAIGatewayService(db_session, auth), m, execution)
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -78,18 +173,61 @@ def gateway(m: SimpleNamespace) -> OpenAIGatewayService:
         },
     ],
 )
-def test_drift_prevents_dispatch(change: dict) -> None:
-    m = model()
-    service = gateway(m)
-    vars(m).update(change)
+def test_drift_prevents_dispatch(
+    change: dict[str, Any], review_request: ReviewRequest
+) -> None:
+    """Reject changed model facts before budget, credentials or any dispatch."""
+    service, m, _ = review_request
+    resolve = service._resolve_requested_model_row
+
+    def changed_row(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        """Apply drift after authorization, even for a change of account."""
+        selected = resolve(*args, **kwargs)
+        assert selected.id == m.id
+        return SimpleNamespace(**(vars(m) | change))
+
+    with patch.object(service, "_resolve_requested_model_row", side_effect=changed_row):
+        assert_drift_denied(service)
+
+
+def test_saved_policy_drift_prevents_dispatch(
+    db_session: Session, review_request: ReviewRequest
+) -> None:
+    """A valid but different provider list cannot replace the admitted route."""
+    service, m, _ = review_request
+    registry = CRUDBase(models.AIModel)
+    saved = registry.get(
+        db_session, id=m.id, account_id=str(service.auth_context.account_id)
+    )
+    assert saved is not None
+    policy = {**m.model_parameters["provider"], "only": ["host-b"]}
+    registry.update(
+        db_session,
+        db_obj=saved,
+        obj_in={"model_parameters": {"provider": policy}},
+        commit=False,
+    )
+    assert_drift_denied(service)
+
+
+def assert_drift_denied(service: OpenAIGatewayService) -> None:
+    """Require a terminal privacy refusal before any fallback or dispatch."""
     with (
-        patch.object(service, "_resolve_requested_model_row", return_value=m),
         patch.object(service, "_check_budget") as budget,
+        patch("preloop.services.openai_gateway.get_secret_service") as secret,
+        patch.object(service.upstream_backend, "completion") as complete,
+        patch.object(httpx.HTTPTransport, "handle_request") as send,
+        patch.object(review_privacy.logger, "info") as audit,
     ):
         with pytest.raises(ModelGatewayAPIError) as err:
-            service.create_response({"model": "example", "input": "Synthetic"})
+            service.create_response({"model": "test", "input": "Synthetic"})
         assert err.value.code == "review_route_denied" and err.value.terminal
+        assert err.value.status_code == 403 and err.value.origin == "gateway"
         budget.assert_not_called()
+        secret.assert_not_called()
+        complete.assert_not_called()
+        send.assert_not_called()
+        audit.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -108,8 +246,9 @@ def test_incomplete_policy_is_refused(field: str, value: object) -> None:
         review_privacy.strict_route_fingerprint(m, m.account_id)
 
 
-def test_no_auxiliary_requests() -> None:
-    service = gateway(model())
+def test_no_auxiliary_requests(review_request: ReviewRequest) -> None:
+    """Check that the approved route itself refuses auxiliary requests."""
+    service = review_request.service
     with patch.object(service, "_runtime_session_summary_columns_available") as lookup:
         service._maybe_refresh_runtime_session_summary(
             runtime_session=SimpleNamespace(),
@@ -119,26 +258,34 @@ def test_no_auxiliary_requests() -> None:
             observed_at=datetime.now(timezone.utc),
         )
         lookup.assert_not_called()
-    with pytest.raises(ModelGatewayAPIError):
+    with pytest.raises(ModelGatewayAPIError) as err:
         service.create_embedding({"model": "other", "input": "synthetic"})
-    with pytest.raises(ModelGatewayAPIError):
+    assert err.value.code == "review_route_denied" and err.value.terminal
+    with pytest.raises(ModelGatewayAPIError) as err:
         service._resolve_requested_model("other", provider="anthropic")
+    assert err.value.code == "review_route_denied" and err.value.terminal
 
 
 @pytest.mark.parametrize("stream", [True, False])
-@pytest.mark.parametrize("tamper", [False, True])
+@pytest.mark.parametrize("tamper,retry", [(False, False), (True, False), (False, True)])
 def test_real_adapter_checks_wire(
-    stream: bool, tamper: bool, monkeypatch: pytest.MonkeyPatch
+    stream: bool,
+    tamper: bool,
+    retry: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    review_request: ReviewRequest,
 ) -> None:
-    m = model()
-    service = gateway(m)
-    sent = []
+    """Check the final serialized request at an inert transport boundary."""
+    service, m, execution = review_request
+    sent: list[httpx.Request] = []
+    original_urls: list[str] = []
     original = httpx.Client.build_request
 
     def change_destination(
         client: httpx.Client, *args: Any, **kwargs: Any
     ) -> httpx.Request:
         request = original(client, *args, **kwargs)
+        original_urls.append(str(request.url))
         request.url = httpx.URL("https://other.example.com/chat/completions")
         return request
 
@@ -147,6 +294,8 @@ def test_real_adapter_checks_wire(
 
     def send(_transport: object, request: httpx.Request) -> httpx.Response:
         sent.append(request)
+        if retry and len(sent) == 1:
+            return httpx.Response(502, json={"error": {"message": "synthetic"}})
         result = {
             "id": "gen-test",
             "provider": "Host A",
@@ -175,19 +324,19 @@ def test_real_adapter_checks_wire(
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
     with (
-        patch.object(service, "_resolve_requested_model_row", return_value=m),
         patch.object(service, "_check_budget", return_value=None),
         patch.object(service, "_record_gateway_request"),
         patch.object(service, "_emit_gateway_request_started"),
         patch("preloop.services.openai_gateway.get_secret_service") as secret,
         patch(
-            "preloop.services.openai_gateway.checked_model_api_base",
-            return_value=m.api_endpoint,
+            "preloop.services.ai_model_provider._resolve_endpoint_host", return_value=[]
         ),
         patch(
             "preloop.services.openai_gateway._upstream_retry_max_attempts",
-            return_value=1,
+            return_value=2 if retry else 1,
         ),
+        patch("preloop.services.openai_gateway._sleep_before_upstream_retry"),
+        patch.object(review_privacy.logger, "info") as audit,
     ):
         secret.return_value.resolve_ai_model_credentials.return_value = SimpleNamespace(
             credential_type="api_key",
@@ -201,31 +350,61 @@ def test_real_adapter_checks_wire(
             "extra_body": {"models": ["alternate/model"]},
         }
         if tamper:
-            with pytest.raises(ModelGatewayAPIError):
+            with pytest.raises(ModelGatewayAPIError) as err:
                 if stream:
                     list(service.stream_response(payload))
                 else:
                     service.create_response(payload)
+            assert original_urls == [m.api_endpoint + "/chat/completions"]
+            assert err.value.status_code == 403 and err.value.terminal
             assert not sent
+            audit.assert_not_called()
             return
         if stream:
             list(service.stream_response(payload))
         else:
             service.create_response(payload)
-    assert len(sent) == 1
-    assert str(sent[0].url) == m.api_endpoint + "/chat/completions"
-    body = json.loads(sent[0].content)
-    assert body["provider"] == m.model_parameters["provider"]
-    assert "models" not in body
+    assert len(sent) == (2 if retry else 1)
+    assert service._strict_dispatches is not None
+    assert service._strict_dispatches.count == len(sent)
+    assert [args[0] % args[1:] for args, _ in audit.call_args_list] == [
+        f"strict_review_dispatch execution_id={execution.id} "
+        f"gateway_request_id={service._gateway_request_id} attempt={n}"
+        for n in range(1, len(sent) + 1)
+    ]
+    for request in sent:
+        assert request.method == "POST"
+        assert str(request.url) == m.api_endpoint + "/chat/completions"
+        body = json.loads(request.content)
+        assert body["model"] == m.model_identifier
+        assert body["provider"] == m.model_parameters["provider"]
+        assert "models" not in body
     assert service._last_upstream_generation_id == "gen-test"
     assert service._last_upstream_provider == "Host A"
+    previous = service._gateway_request_id
+    service._agent_reservation = uuid4()
+    service._begin_request_accounting()
+    assert service._agent_reservation is None
+    assert service._strict_dispatches is None
+    assert service._gateway_request_id != previous
 
 
-def test_classifier_does_not_get_review_context() -> None:
+def test_reject_invalid_dispatch_identity() -> None:
+    with pytest.raises(ModelGatewayAPIError):
+        review_privacy.StrictDispatches("synthetic-secret", uuid4().hex)
+    with pytest.raises(ModelGatewayAPIError):
+        review_privacy.StrictDispatches(uuid4(), None)
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_classifier_does_not_get_review_context(private: bool) -> None:
     from preloop.services import model_content_policy as policy
 
     m = model()
     service = gateway(m)
+    if private:
+        service.auth_context.api_key.context_data.clear()
+        service.private_review_pin = "a" * 64
     rule = SimpleNamespace(enabled=True, classifier_name=lambda: "external")
     with (
         patch.object(
@@ -280,6 +459,7 @@ def test_no_redirect_or_fallback_even_if_adapter_alters_request(
             destination, headers={"Authorization": "Bearer synthetic"}, json=body
         )
 
+    dispatches = review_privacy.StrictDispatches(uuid4(), uuid4().hex)
     for override in (
         {"provider": {"zdr": False}},
         {"models": ["unapproved/model"]},
@@ -287,10 +467,15 @@ def test_no_redirect_or_fallback_even_if_adapter_alters_request(
     ):
         body = {"model": m.model_identifier, **m.model_parameters, **override}
         with pytest.raises(ModelGatewayAPIError):
-            review_privacy.checked_completion(complete, m, kwargs, lambda _: None)
-    assert not sent
+            review_privacy.checked_completion(
+                complete, m, kwargs, lambda _: None, dispatches
+            )
+    assert not sent and dispatches.count == 0
     body = {"model": m.model_identifier, **m.model_parameters}
-    response = review_privacy.checked_completion(complete, m, kwargs, lambda _: None)
+    response = review_privacy.checked_completion(
+        complete, m, kwargs, lambda _: None, dispatches
+    )
+    assert dispatches.count == 1
     assert response.status_code == 307 and sent == [destination]
 
 

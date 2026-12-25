@@ -67,7 +67,12 @@ export class RelativeTimeLabel extends LitElement {
   }
 
   render() {
-    return html`${formatRelativeTime(this.timestamp, this.fallback)}`;
+    if (!this.timestamp) return this.fallback;
+    const date = parseUTCDate(this.timestamp);
+    if (!Number.isFinite(date.getTime())) return this.fallback;
+    return html`<time datetime=${this.timestamp} title=${date.toLocaleString()}
+      >${formatRelativeTime(this.timestamp, this.fallback)}</time
+    >`;
   }
 }
 

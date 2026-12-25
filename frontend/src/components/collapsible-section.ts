@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -136,11 +137,7 @@ export class CollapsibleSection extends LitElement {
         ></sl-icon>
         <span>${this.open ? 'Hide' : 'Show'} ${this.heading}</span>
       </button>
-      ${
-        this.open
-          ? html`<div class="body" id="body"><slot></slot></div>`
-          : nothing
-      }
+      ${disclose(this.open, () => html`<div class="body" id="body"><slot></slot></div>`)}
     `;
   }
 }

@@ -82,6 +82,11 @@ class Issue(Base):
     last_updated_external: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True
     )
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Freeze the first observed closed update when no provider date exists.
+    closed_observed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
     last_synced: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (

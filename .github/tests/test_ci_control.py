@@ -37,6 +37,7 @@ def selection_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
             "tested_sha": MERGE,
             "full": False,
             "backend_full": False,
+            "approval_full": True,
         },
     )
 
@@ -134,6 +135,21 @@ def test_approved_green_reruns_only_backend_tests_once() -> None:
     forge.existing = True
     approve_full(forge, 1)
     assert len(forge.dispatches) == 1
+
+
+@pytest.mark.parametrize(
+    ("receipt", "dispatch"),
+    [({"approval_full": False}, False), ({"approval_full": True}, True), ({}, True)],
+)
+def test_approval_runs_the_full_suite_only_for_marked_changes(
+    monkeypatch: pytest.MonkeyPatch, receipt: dict, dispatch: bool
+) -> None:
+    """Ordinary PRs merge on selected tests; an older receipt stays strict."""
+    base = {"head_sha": HEAD, "base_sha": BASE, "tested_sha": MERGE}
+    monkeypatch.setattr("ci_control.read_selection", lambda *_: {**base, **receipt})
+    forge = Forge()
+    assert ("ci:full" in approve_full(forge, 1)) is not dispatch
+    assert bool(forge.dispatches) is dispatch
 
 
 @pytest.mark.parametrize(
@@ -493,8 +509,21 @@ def test_automerge_checks_current_approval_and_exact_head(
         return original(path, data, method=method)
 
     monkeypatch.setattr(forge, "request", request)
-    assert "waiting for full" in approve_full(forge, 1, merge=True)
-    forge.planner = "skipped"
+    monkeypatch.setenv("CI_AUTOMERGE", "1")
+    assert "existing PR checks" in approve_full(forge, 1)
+    assert not forge.dispatches
+    # Main moved after CI. Merging must not load artifacts or rerun shards.
+    monkeypatch.setattr("ci_control.read_selection", lambda *_: pytest.fail("artifact"))
+    pr["base"] = {**pr["base"], "sha": "e" * 40}
+    forge.pr = pr
+    forge.status = "in_progress"
+    assert "waiting" in approve_full(forge, 1, merge=True)
+    forge.status = "completed"
+    forge.aggregate = "failure"
+    assert "not green" in approve_full(forge, 1, merge=True)
+    forge.aggregate = "success"
+    assert "head changed" in approve_full(forge, 1, merge=True, expected_head=BASE)
+    assert not forge.dispatches
     for overrides in (
         {"draft": True},
         {"labels": []},
@@ -527,6 +556,16 @@ def test_automerge_checks_current_approval_and_exact_head(
     assert "waiting" in approve_full(forge, 1, merge=True)
     merge.assert_not_called()
     rollup["state"] = "SUCCESS"
+
+    # Advance main again between the initial PR read and the final one.
+    def advance_main(
+        path: str, data: dict | None = None, *, method: str = "GET"
+    ) -> dict | None:
+        if path == "graphql":
+            forge.pr["base"]["sha"] = "f" * 40
+        return request(path, data, method=method)
+
+    monkeypatch.setattr(forge, "request", advance_main)
     assert "merged approved" in approve_full(forge, 1, merge=True)
     merge.assert_called_once_with(
         "pulls/1/merge", {"sha": HEAD, "merge_method": "merge"}
@@ -542,7 +581,22 @@ def test_merge_workflow_uses_only_trusted_dispatch() -> None:
     assert "github.ref == 'refs/heads/main'" in merge
     assert "ref: ${{ github.sha }}" in merge
     assert "environment: ci-automerge" in merge
-    assert "CI_AUTOMERGE_TOKEN" not in follow
+    assert "CI_AUTOMERGE_APP_PRIVATE_KEY" not in follow
+    assert "secrets.CI_AUTOMERGE_APP_PRIVATE_KEY" in merge
+    assert "permission-contents: write" in merge
+    assert "permission-actions: read" in merge
+    assert "permission-checks: read" in merge
+    assert "workflows: [CI, CI full label, CodeQL]" in follow
+    assert "branches: [main]" in follow
+    group = next(line for line in follow.splitlines() if "group: ci-follow-up" in line)
+    assert (
+        "github.event_name == 'pull_request_review' && 'CI' || github.event.workflow_run.name"
+        in group
+    )
+    assert (
+        "github.event.pull_request.head.sha || github.event.workflow_run.head_sha"
+        in group
+    )
     assert (
         'gh workflow run ci-automerge.yml --repo "$GITHUB_REPOSITORY" --ref main'
         in follow
@@ -561,6 +615,7 @@ def test_merge_operation_stops_after_first_success(
         {"number": 1},
         *({"pull_request": {}, "number": n} for n in (2, 3, 4)),
     ]
+    api.request.return_value = {"head": {"sha": HEAD}}
     evaluate = Mock(side_effect=["waiting", "merged approved commit " + HEAD])
     monkeypatch.setattr(ci_control, "GitHub", lambda repo: api)
     monkeypatch.setattr(ci_control, "approve_full", evaluate)
@@ -569,6 +624,45 @@ def test_merge_operation_stops_after_first_success(
     ci_control.main()
     api.pages.assert_called_once_with("issues?labels=ci%3Aautomerge&state=open")
     assert evaluate.call_args_list == [
-        call(api, 2, merge=True),
-        call(api, 3, merge=True),
+        call(api, 2, merge=True, expected_head=HEAD),
+        call(api, 3, merge=True, expected_head=HEAD),
     ]
+
+
+def test_merge_reason_is_informational(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the checks token can publish the neutral result for this head."""
+    import json
+    from unittest.mock import Mock
+    import ci_control
+
+    run = Mock()
+    run.return_value.returncode = 0
+    monkeypatch.setattr(ci_control.subprocess, "run", run)
+    monkeypatch.setenv("REPORT_TOKEN", "report")
+    monkeypatch.setenv("GH_TOKEN", "merge")
+    ci_control.report_merge(Forge(), 1, HEAD, "waiting for approval")
+    args = run.call_args.kwargs
+    assert args["env"]["GH_TOKEN"] == "report"
+    check = json.loads(args["input"])
+    assert check["head_sha"] == HEAD
+    assert check["conclusion"] == "neutral"
+    assert check["output"]["title"] == "waiting for approval"
+
+
+@pytest.mark.parametrize("kind", ["draft", "fork", "other-base", "held"])
+def test_ineligible_opt_in_keeps_approval_validation(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A label alone cannot suppress approval validation for an ineligible PR."""
+    forge = Forge()
+    forge.pr.update(draft=kind == "draft", labels=[{"name": "ci:automerge"}])
+    if kind == "held":
+        forge.pr["labels"].append({"name": "hold"})
+    forge.pr["base"]["ref"] = "next" if kind == "other-base" else "main"
+    forge.pr["head"]["repo"]["full_name"] = (
+        "fork/project" if kind == "fork" else forge.repository
+    )
+    monkeypatch.setenv("CI_AUTOMERGE", "1")
+    monkeypatch.setattr("ci_control.opt_in_problem", lambda *_: "")
+    assert "full backend suite" in approve_full(forge, 1)
+    assert len(forge.dispatches) == 1

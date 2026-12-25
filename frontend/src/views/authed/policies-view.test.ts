@@ -1,3 +1,8 @@
+import { sendKeys } from '@web/test-runner-commands';
+import {
+  startTestSession,
+  endTestSession,
+} from '../../test-helpers/console-session';
 import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -57,6 +62,7 @@ describe('PoliciesView', () => {
         const method = (init?.method || 'GET').toUpperCase();
 
         if (url.endsWith('/auth/users/me')) return json({ permissions: null });
+        if (url.includes('/policies/proposals')) return json([]);
         if (url.includes('/api/v1/tools/registry')) {
           if (opts.registryFailure) return json({}, 403);
           if (method === 'POST') {
@@ -81,7 +87,7 @@ describe('PoliciesView', () => {
           return json(opts.tools ?? []);
         }
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return json(opts.workflows ?? []);
         }
 
@@ -226,7 +232,7 @@ describe('PoliciesView', () => {
     }
   });
 
-  it('explains who decides on demand and links to the workflow from the rule', async () => {
+  it('explains who decides on demand and links to the route from the rule', async () => {
     fetchStub = createFetchStub({
       tools: [
         { ...sampleTool, config_id: 'cfg-1', approval_workflow_id: 'wf-1' },
@@ -248,7 +254,7 @@ describe('PoliciesView', () => {
     expect(
       (card.querySelector('approval-readiness') as any).workflowId
     ).to.equal('wf-1');
-    const href = '/console/tools?tab=workflows&edit_workflow=wf-1';
+    const href = '/console/inbox/approval-routes?edit_workflow=wf-1';
     expect(card.querySelector('a')?.href).to.include(href);
   });
 
@@ -451,6 +457,119 @@ describe('PoliciesView', () => {
     return element;
   }
 
+  for (const [path, tab] of [
+    ['rules/sensitive-data', 'sensitive-data'],
+    ['rules/policy-file', 'files'],
+    ['rules?tab=tools-seen', 'tools-seen'],
+    ['policies?tab=access-rules', 'rules'],
+  ] as const) {
+    it(`selects ${tab} on a direct load of ${path} without plugins`, async () => {
+      const original = location.href;
+      history.replaceState({}, '', '/console/' + path + '#section');
+      try {
+        const element = await mountWithProfile(['view_policies'], {});
+        expect(element['_activeTab']).to.equal(tab);
+        expect(
+          element
+            .shadowRoot!.querySelector('sl-tab[active]')
+            ?.getAttribute('panel')
+        ).to.equal(tab);
+        expect(location.hash).to.equal('#section');
+      } finally {
+        history.replaceState({}, '', original);
+      }
+    });
+  }
+  it('lets rule readers propose changes without reading approval routes', async () => {
+    const element = await mountWithProfile(['view_policies', 'view_tools'], {
+      rbac: true,
+    });
+    const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+    expect(urls.some((url) => url.endsWith('/approval-routes'))).to.be.false;
+    expect(element.shadowRoot!.textContent).to.include('Propose rule');
+  });
+
+  it('opens Classic Describe in proposal mode for readers without exporting a policy', async () => {
+    const view = await mountWithProfile(['view_policies', 'view_tools'], {
+      rbac: true,
+    });
+    const root = view.shadowRoot!;
+    const trigger = root.querySelector(
+      'sl-button#generate-policy'
+    ) as HTMLElementTagNameMap['sl-button'];
+    expect(trigger.disabled).to.be.false;
+    fetchStub.resetHistory();
+    trigger.click();
+    await view.updateComplete;
+    const dialog = root.querySelector('policy-generate-dialog')!;
+    await dialog.updateComplete;
+    expect(dialog.open && dialog.proposalOnly).to.be.true;
+    expect(dialog.shadowRoot!.querySelector('sl-tab-group')).to.be.null;
+    expect(dialog.currentYaml).to.equal('');
+    expect(
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).includes('/policies/export'))
+    ).to.be.false;
+  });
+
+  it('moves focus from Describe a change to the Classic heading on withdrawal', async () => {
+    const read = ['view_policies'];
+    const manage = [...read, 'view_tools', 'manage_policies'];
+    const view = await mountWithProfile(manage, { rbac: true });
+    const root = view.shadowRoot!;
+    const heading = root.querySelector('view-header')!.shadowRoot!;
+    const trigger =
+      root.querySelector<HTMLElementTagNameMap['sl-button']>(
+        '#generate-policy'
+      )!;
+    heading.querySelector('h1')!.focus();
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(trigger);
+
+    view['applyPermissions'](read);
+    await view.updateComplete;
+    await trigger.updateComplete;
+    expect(trigger.disabled).to.be.true;
+    expect(trigger.title).to.include('view_tools');
+    expect(heading.activeElement?.localName).to.equal('h1');
+    await sendKeys({ press: 'Tab' });
+    const proposal = root.activeElement;
+    expect(proposal?.textContent?.trim()).to.equal('Propose rule');
+
+    view['applyPermissions'](manage);
+    await view.updateComplete;
+    await trigger.updateComplete;
+    expect(trigger.disabled).to.be.false;
+    expect(root.activeElement).to.equal(proposal);
+  });
+
+  it('respects the latest grants and focus before disabling Describe a change', async () => {
+    const read = ['view_policies'];
+    const manage = [...read, 'view_tools', 'manage_policies'];
+    const view = await mountWithProfile(manage, { rbac: true });
+    const root = view.shadowRoot!;
+    const trigger =
+      root.querySelector<HTMLElementTagNameMap['sl-button']>(
+        '#generate-policy'
+      )!;
+    trigger.focus();
+    view['applyPermissions'](read);
+    view['applyPermissions'](manage);
+    await view.updateComplete;
+    expect(root.activeElement).to.equal(trigger);
+
+    view['applyPermissions'](read);
+    const search = root.querySelector<HTMLElement>(
+      '[data-testid=rule-search]'
+    )!;
+    search.focus();
+    await view.updateComplete;
+    await trigger.updateComplete;
+    expect(trigger.disabled).to.be.true;
+    expect(root.activeElement).to.equal(search);
+  });
+
   it('hides the governance tab without the governance_review capability', async () => {
     const element = await mountWithProfile(['view_policies'], {});
     expect(
@@ -476,7 +595,7 @@ describe('PoliciesView', () => {
           .shadowRoot!.querySelector('view-header')!
           .getAttribute('description')
       ).to.equal(
-        'Instance rules for tool calls and model input and output. Unlisted MCP tools follow the policy defaults.'
+        'Instance rules for tool calls and model input and output. Unlisted MCP tools follow the rule defaults.'
       );
       expect((element as any)._activeTab).to.equal('rules');
       expect(element.shadowRoot!.querySelector('.rule-actions')).not.to.equal(
@@ -505,7 +624,7 @@ describe('PoliciesView', () => {
       governance_review: true,
     });
     const tab = element.shadowRoot!.querySelector('sl-tab[panel="governance"]');
-    expect(tab?.textContent?.trim()).to.equal('AI usage policy');
+    expect(tab?.textContent?.trim()).to.equal('AI usage rules');
     (element as any)._activeTab = 'governance';
     await element.updateComplete;
     const panel = element.shadowRoot!.querySelector('governance-policy-panel');
@@ -537,7 +656,7 @@ describe('PoliciesView', () => {
     ).to.contain('weekly review');
   });
 
-  it('renders the Policies header and tabs after load', async () => {
+  it('renders the Rules header and tabs after load', async () => {
     fetchStub = createFetchStub();
     const element = (await fixture(
       html`<policies-view></policies-view>`
@@ -547,7 +666,7 @@ describe('PoliciesView', () => {
     await element.updateComplete;
 
     const header = element.shadowRoot?.querySelector('view-header');
-    expect(header?.getAttribute('headerText')).to.equal('Policies');
+    expect(header?.getAttribute('headerText')).to.equal('Rules');
     expect(element.shadowRoot?.textContent).to.contain('Describe a change');
     expect(element.shadowRoot?.querySelector('sl-tab-group')).to.exist;
   });
@@ -1099,7 +1218,7 @@ describe('PoliciesView', () => {
     }
   });
 
-  it('loads approval workflows into state', async () => {
+  it('loads approval routes into state', async () => {
     fetchStub = createFetchStub({ workflows: [sampleWorkflow] });
     const element = (await fixture(
       html`<policies-view></policies-view>`
@@ -1156,7 +1275,7 @@ describe('PoliciesView', () => {
         if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
           return json([]);
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return json([sampleWorkflow]);
         }
         if (url.includes('/api/v1/features')) {
@@ -1231,7 +1350,7 @@ describe('PoliciesView', () => {
         if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
           return json([]);
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return json([]);
         }
         if (url.includes('/api/v1/features')) {
@@ -1245,6 +1364,9 @@ describe('PoliciesView', () => {
         }
         if (url.includes('/api/v1/policies/export')) {
           return new Response(current, { status: 200 });
+        }
+        if (url.endsWith('/api/v1/auth/users/me')) {
+          return json({ permissions: ['view_policies', 'manage_policies'] });
         }
         if (url.endsWith('/api/v1/policies/generate') && method === 'POST') {
           return json({ yaml: generated, warnings: [] });
@@ -1319,7 +1441,7 @@ describe('PoliciesView', () => {
         const method = (init?.method || 'GET').toUpperCase();
         if (
           url.endsWith('/api/v1/tools/rules') ||
-          url.endsWith('/api/v1/approval-workflows')
+          url.endsWith('/api/v1/approval-routes')
         ) {
           return json([]);
         }
@@ -1463,10 +1585,17 @@ describe('PoliciesView', () => {
         .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
           const method = (init?.method || 'GET').toUpperCase();
+          if (url.endsWith('/auth/users/me'))
+            return json({
+              id: 'reader',
+              account_id: 'account',
+              permissions: ['view_policies', 'manage_policies'],
+            });
+          if (url.includes('/policies/proposals')) return json([]);
           if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
             return json([]);
           }
-          if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+          if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
             return json([]);
           }
           if (url.includes('/api/v1/features')) {
@@ -1548,7 +1677,7 @@ describe('PoliciesView', () => {
       expect((element as any)._yamlDraft).to.include('name: unsaved');
     });
 
-    it('seeds the editor with the exported policy YAML', async () => {
+    it('seeds the editor with the exported policy file', async () => {
       const { stub } = createYamlStub();
       fetchStub = stub;
       const element = (await fixture(
@@ -1715,7 +1844,7 @@ describe('PoliciesView', () => {
       expect((element as any)._showDiffDialog).to.be.true;
 
       const dialog = element.shadowRoot?.querySelector(
-        'sl-dialog[label="Preview policy changes"]'
+        'sl-dialog[label="Preview policy file changes"]'
       ) as HTMLElement;
       dialog.dispatchEvent(
         new CustomEvent('sl-request-close', {
@@ -1728,6 +1857,150 @@ describe('PoliciesView', () => {
       expect((element as any)._pendingYamlSave).to.equal(false);
       expect((element as any)._showDiffDialog).to.be.false;
       expect(calls.uploaded).to.be.false;
+    });
+
+    it('preserves a dirty YAML editor when a generated change is saved', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      view._yamlDraft = 'tools: []';
+      view._yamlDirty = true;
+      await view._openGenerateDialog();
+      await view.updateComplete;
+      view.shadowRoot
+        .querySelector('policy-generate-dialog')
+        .dispatchEvent(new CustomEvent('policy-saved'));
+      await waitUntil(() => !view._loading);
+      expect(view._yamlDirty).to.be.true;
+      expect(view._yamlDraft).to.equal('tools: []');
+    });
+
+    it('returns keyboard focus to Describe a change after closing the dialog', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      await view.updateComplete;
+      const trigger = view.shadowRoot.querySelector('.rule-actions sl-button');
+      await trigger.updateComplete;
+      expect(trigger.disabled).to.be.false;
+      trigger.focus();
+      trigger.click();
+      const dialog = view.shadowRoot.querySelector('policy-generate-dialog');
+      await waitUntil(() => dialog.open, 'not open');
+      await waitUntil(
+        () => dialog.shadowRoot.activeElement?.localName === 'sl-textarea',
+        'missing initial focus'
+      );
+      dialog.shadowRoot.querySelector('.footer-actions sl-button').click();
+      await waitUntil(
+        () => view.shadowRoot.activeElement === trigger,
+        'missing return focus'
+      );
+      expect(dialog.open).to.be.false;
+    });
+
+    it('returns focus to the advanced Rules trigger on Escape', async () => {
+      const initialUrl = location.href;
+      history.replaceState(null, '', '/console/rules?editor=advanced');
+      startTestSession(true);
+      try {
+        fetchStub = createFetchStub();
+        const view = await fixture<PoliciesView>(
+          html`<policies-view></policies-view>`
+        );
+        await waitUntil(() => !view['_loading']);
+        const trigger = view.shadowRoot!.querySelector<
+          HTMLElementTagNameMap['sl-button']
+        >('.coverage-header .page-actions sl-button[variant=primary]')!;
+        await trigger.updateComplete;
+        trigger.focus();
+        trigger.click();
+        const dialog = view.shadowRoot!.querySelector(
+          'policy-generate-dialog'
+        )!;
+        await waitUntil(
+          () => dialog.shadowRoot!.activeElement?.localName === 'sl-textarea'
+        );
+        await sendKeys({ press: 'Escape' });
+        await waitUntil(
+          () => !dialog.open && view.shadowRoot!.activeElement === trigger
+        );
+      } finally {
+        history.replaceState(null, '', initialUrl);
+        endTestSession();
+      }
+    });
+
+    it('keeps the most recent export when two opens finish out of order', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      let finish!: (result: Response) => void;
+      const read = fetchStub.withArgs(sinon.match(/\/policies\/export\?/));
+      const first = new Promise<Response>((resolve) => (finish = resolve));
+      read.onCall(read.callCount).returns(first);
+      read.resolves(new Response('tools: []'));
+      const pending = view._openGenerateDialog();
+      await view._openGenerateDialog();
+      await view.updateComplete;
+      const dialog = view.shadowRoot.querySelector('policy-generate-dialog');
+      dialog._prompt = 'New work';
+      finish(new Response('old: true'));
+      await pending;
+      await view.updateComplete;
+      expect(dialog.currentYaml).to.equal('tools: []');
+      expect(dialog._prompt).to.equal('New work');
+      expect(dialog.open).to.be.true;
+    });
+
+    for (const enabled of [false, true]) {
+      it(`rejects a delayed export when the console access revision expires (new frame ${enabled})`, async () => {
+        const initialUrl = location.href;
+        history.replaceState(
+          history.state,
+          '',
+          '/console/rules?editor=advanced'
+        );
+        const cache = startTestSession(enabled);
+        try {
+          fetchStub = createYamlStub().stub;
+          const view = await fixture<PoliciesView>(
+            html`<policies-view></policies-view>`
+          );
+          await waitUntil(() => !view['_loading']);
+          let finish!: (result: Response) => void;
+          fetchStub
+            .withArgs(sinon.match(/\/policies\/export\?/))
+            .returns(new Promise<Response>((resolve) => (finish = resolve)));
+          const open = view['_openGenerateDialog']();
+          cache.dispose();
+          finish(new Response('expired: true'));
+          await open;
+          expect(view['_showGenerateDialog']).to.be.false;
+          expect(view['_currentExportYaml']).not.to.equal('expired: true');
+        } finally {
+          history.replaceState(history.state, '', initialUrl);
+          endTestSession();
+        }
+      });
+    }
+
+    it('does not open a review from a late export for another session', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      let finish!: (result: Response) => void;
+      const read = fetchStub
+        .withArgs(sinon.match(/\/policies\/export\?/))
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      const pending = view._openGenerateDialog();
+      await waitUntil(() => read.called);
+      localStorage.setItem('accessToken', 'another-session');
+      window.dispatchEvent(new Event('auth-change'));
+      finish(new Response('tools: []'));
+      await pending;
+      expect(view._showGenerateDialog).to.be.false;
+      expect(view._currentExportYaml).not.to.equal('tools: []');
     });
 
     it('opens Describe a change with a freshly refetched export', async () => {
@@ -1793,7 +2066,7 @@ describe('PoliciesView', () => {
       );
       expect(error, 'load error').to.exist;
       expect(error!.textContent).to.contain(
-        'Could not load the current policy as YAML.'
+        'Could not load the current policy file.'
       );
       expect(error!.getAttribute('role')).to.equal('alert');
       expect(root.querySelector('[data-testid="policy-yaml-editor"]')).to.equal(
@@ -1887,7 +2160,7 @@ describe('PoliciesView', () => {
     await element.updateComplete;
     expect(
       element.shadowRoot?.querySelector(
-        'sl-select[label="Default approval workflow"]'
+        'sl-select[label="Default approval route"]'
       )
     ).to.exist;
   });
@@ -1944,7 +2217,7 @@ describe('PoliciesView', () => {
         element
           .shadowRoot!.querySelector('view-header')!
           .getAttribute('description')
-      ).to.contain('follow the policy defaults');
+      ).to.contain('follow the rule defaults');
       expect(element.shadowRoot!.textContent).not.to.contain(
         'Traffic is allowed when no rule matches'
       );

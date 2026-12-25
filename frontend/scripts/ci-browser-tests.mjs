@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { reportFlake } from './ci-flake-report.mjs';
+import { MODULE_RELAY_ENV } from './module-relay.mjs';
 
 const startupError = /^(Could not import your test module\.|Browser tests did not start after \d+ms)/;
 const loopbackNetworkChange = /^page\.goto: net::ERR_NETWORK_CHANGED at http:\/\/localhost:\d+\//;
@@ -16,7 +17,10 @@ function hasCases(suite) {
 /** Only browser startup and local module transport failures qualify. */
 export function sessionOutcome(session) {
   if (session.passed === true) return 'passed';
-  if (session.errors.some(error => loopbackNetworkChange.test(error.message))) return 'retry';
+  if (session.errors.some(({ message }) =>
+    loopbackNetworkChange.test(message) ||
+    message.replace(/^TypeError: /, '').search(loopbackModuleFetch) === 0
+  )) return 'retry';
   if (session.logs?.some(args => args.some(
     value => typeof value === 'string' && loopbackModuleFetch.test(value)
   ))) return 'retry';
@@ -55,8 +59,9 @@ function runBrowserTests(files) {
         ...process.env,
         PRELOOP_BROWSER_SESSION_RESULTS: sessions,
         PRELOOP_BROWSER_TIMINGS: timings,
-        // Retry startup failures with one browser page at a time.
-        ...(retry ? { PRELOOP_TEST_CONCURRENCY: '1' } : {}),
+        // Retry startup failures with one browser page at a time, and fetch
+        // the test server's module scripts outside Chromium's network stack.
+        ...(retry ? { PRELOOP_TEST_CONCURRENCY: '1', [MODULE_RELAY_ENV]: '1' } : {}),
       },
       stdio: 'inherit',
     });

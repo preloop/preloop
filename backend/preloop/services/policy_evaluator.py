@@ -32,6 +32,11 @@ from preloop.models.crud.tool_configuration import (
     get_tool_config_by_id_async,
     get_tool_config_by_tool_name_async,
 )
+from preloop.models.db.session import (
+    in_permission_check_db_scope,
+    permission_check_db_scope,
+    permission_pool_is_reserved,
+)
 from preloop.services.approval_rule_context import (
     SOURCE_RULE_EVALUATION_ERROR,
     SOURCE_SUBJECT_SCOPED_RULE,
@@ -39,13 +44,16 @@ from preloop.services.approval_rule_context import (
     SOURCE_TOOL_DEFAULT_WORKFLOW,
     build_rule_context,
 )
-from preloop.services.code_call_inspection import Profile
 from preloop.services.code_call_profiles import (
+    InspectionProfile,
+    inspection_root,
+    empty_inspection,
     inspection_input,
     route_profile,
     inspect_arguments,
 )
 from preloop.services.db_executor import submit_off_loop
+from preloop.services.policy_reads import PolicyReads, read_once
 from preloop.services.audit.async_writer import outbox_enabled
 from preloop.services.subject_governance import (
     get_scoped_tool_rules,
@@ -136,29 +144,35 @@ def _simple_matches(value: Any, pattern: str) -> bool:
 
 
 # Bound per evaluation and captured before deferred audit writes leave the call.
-_inspected_code: contextvars.ContextVar[tuple[Profile, dict | None] | None] = (
-    contextvars.ContextVar("policy_inspected_code", default=None)
-)
+_inspected_code: contextvars.ContextVar[
+    tuple[InspectionProfile, dict | None] | None
+] = contextvars.ContextVar("policy_inspected_code", default=None)
 
 
 def _install_code_bindings(
-    context: dict, extra: dict | None, profile: Profile | None, binding: dict | None
+    context: dict,
+    extra: dict | None,
+    profile: InspectionProfile | None,
+    binding: dict | None,
 ) -> None:
-    """Reserve the code root for a reading of this route's actual arguments."""
+    """Reserve the inspection roots for a reading of this route's actual arguments."""
     bindings = dict(extra or {})
     bindings.pop("code", None)
+    bindings.pop("sql", None)
     if profile is not None:
         _inspected_code.set((profile, binding))
         if binding is not None:
-            bindings["code"] = binding
+            bindings[inspection_root(profile)] = binding
     if bindings:
         context[EXTRA_BINDINGS_KEY] = bindings
 
 
 @functools.lru_cache(maxsize=512)
-def references_code(expression: str, *, members_only: bool = False) -> bool:
+def references_code(
+    expression: str, *, members_only: bool = False, name: str = "code"
+) -> bool:
     """Recognize the CEL root without mistaking args.code or a literal for it."""
-    if "code" not in expression:
+    if name not in expression:
         return False
     import celpy
 
@@ -182,7 +196,7 @@ def references_code(expression: str, *, members_only: bool = False) -> bool:
         if (
             root.data in {"dot_ident", "ident"}
             and (not members_only or root is not node)
-            and root.children == ["code"]
+            and root.children == [name]
             and (not shadowed or root.data == "dot_ident")
         ):
             return True
@@ -197,7 +211,7 @@ def references_code(expression: str, *, members_only: bool = False) -> bool:
                     variable.children[0], "data"
                 ):
                     variable = variable.children[0]
-                if variable.data == "ident" and variable.children == ["code"]:
+                if variable.data == "ident" and variable.children == [name]:
                     stack.append((receiver, shadowed))
                     stack.extend((child, True) for child in args.children[1:])
                     continue
@@ -226,12 +240,15 @@ class PolicyDecision(tuple):
             ``require_approval`` decision, or None when nothing gated the call
             (allow/deny) or no rule identity exists.
         matched: Whether a rule or an existing explicit gate decided this call.
+        read_only: A matching inspection rule verified a read for these arguments.
         source: Why this decision was produced (``rule``, ``scoped_rule``,
             ``unknown_tools_default``, ``no_configuration``, ...). Set
             whenever a rule wins, including allow and deny, so callers do
             not have to read ``rule_context``.
         stored_source: For a scoped rule, the rule dict's own ``source``
             field (``agent``, ``mcp``, ...), or None when absent.
+        matched_expression: Condition of the rule that decided, None when it
+            covers every call or no rule decided.
     """
 
     # No __slots__: CPython rejects a nonempty __slots__ on a tuple subclass,
@@ -247,6 +264,7 @@ class PolicyDecision(tuple):
         source: Optional[str] = None,
         matched: bool = True,
         stored_source: Optional[str] = None,
+        matched_expression: str | None = None,
     ) -> "PolicyDecision":
         """Build the 3-tuple and attach the rule context."""
         decision = super().__new__(
@@ -255,7 +273,7 @@ class PolicyDecision(tuple):
         if rule_context is not None and (inspected := _inspected_code.get()):
             rule_context = {
                 **rule_context,
-                "code_profile": asdict(inspected[0])
+                f"{inspection_root(inspected[0])}_profile": asdict(inspected[0])
                 if inspected[1] is not None
                 else None,
             }
@@ -267,8 +285,22 @@ class PolicyDecision(tuple):
             SOURCE_TOOL_ACCESS_RULE: "rule",
             SOURCE_SUBJECT_SCOPED_RULE: "scoped_rule",
         }.get(source, source) or ("rule" if matched else "no_configuration")
+        # Only the reserved inspection binding can attest to an argument-level
+        # read. A description, tool name or generic allow is insufficient.
+        inspected = _inspected_code.get()
+        decision.read_only = bool(
+            action == "allow"
+            and matched_expression
+            and inspected
+            and inspected[1]
+            and inspected[1].get("read_only") is True
+            and references_code(matched_expression, name=inspection_root(inspected[0]))
+        )
         decision.matched = matched
+        decision.matched_expression = matched_expression
         decision.stored_source = stored_source
+        decision.scoped_rule_id = None
+        decision.scoped_expression = None
         return decision
 
     @property
@@ -570,11 +602,17 @@ def _log_policy_decision_async(
                 else:
                     args = apply_storage_redaction(account_id, args, scope=scope)
             details = extra_details
+            if scope.server_name == "preloop-mcp":
+                details = {**(details or {}), "tool_source": "builtin"}
             if inspected:
                 from preloop.services.code_call_profiles import visible_inspection
 
+                root = inspection_root(inspected[0])
                 summary = visible_inspection(
-                    inspected[1] or {"requests": [], "complete": False}, tool_args, args
+                    inspected[1] or empty_inspection(root),
+                    tool_args,
+                    args,
+                    inspected[0],
                 )
                 # A path assembled from constants can contain a sensitive value
                 # even when no individual source literal triggered redaction.
@@ -585,7 +623,7 @@ def _log_policy_decision_async(
                     if redacted != summary:
                         summary = None
                 if summary is not None:
-                    details = {**(details or {}), "code_inspection": summary}
+                    details = {**(details or {}), f"{root}_inspection": summary}
             fields = dict(
                 account_id=account_id,
                 tool_name=tool_name,
@@ -678,6 +716,22 @@ def _native_check_audit_fields(
     return "allow", details
 
 
+def _approval_action(action: str, behavior: Any, context: dict[str, Any]) -> str:
+    """Refuse an attended-only approval before creating a request for a run."""
+    if (
+        action == "require_approval"
+        and behavior == "attended_only"
+        and (
+            context.get("execution_id")
+            or context.get("flow_id")
+            or context.get("unattended") is True
+            or context.get("runtime_principal_type") in ("flow_execution", "flow")
+        )
+    ):
+        return "deny"
+    return action
+
+
 def _evaluate_rule_candidates(
     *,
     rules: list[Any],
@@ -690,6 +744,7 @@ def _evaluate_rule_candidates(
     correlation_id: Optional[str] = None,
     extra_details: Optional[Dict[str, Any]] = None,
     default_approval_workflow_id: Optional[Any] = None,
+    defer_scoped_audit: bool = False,
     record: bool = True,
     trace: Optional[list[dict[str, Any]]] = None,
 ) -> Optional[PolicyDecision]:
@@ -718,6 +773,11 @@ def _evaluate_rule_candidates(
         description = (
             rule.get("description") if isinstance(rule, dict) else rule.description
         )
+        behavior = (
+            rule.get("approval_behavior")
+            if isinstance(rule, dict)
+            else getattr(rule, "approval_behavior", None)
+        )
         try:
             matches = _evaluate_rule_condition(
                 action=action,
@@ -725,7 +785,11 @@ def _evaluate_rule_candidates(
                 condition_type=str(condition_type or "simple"),
                 tool_args=tool_args,
                 context=context,
+                quiet=not record,
             )
+            action = _approval_action(str(action), behavior, context)
+            if action != "require_approval":
+                approval_workflow_id = None
             if trace is not None:
                 trace.append(
                     {
@@ -735,6 +799,9 @@ def _evaluate_rule_candidates(
                             else str(rule.id)
                         ),
                         "expression": condition_expression,
+                        "condition_type": condition_type,
+                        "action": action,
+                        "workflow_id": approval_workflow_id,
                         "matched": bool(matches),
                         "error": None,
                     }
@@ -745,7 +812,7 @@ def _evaluate_rule_candidates(
                 description or condition_expression or f"Scoped rule {index + 1}"
             )
             stored_source = _scoped_rule_stored_source(rule)
-            if record:
+            if record and not (defer_scoped_audit and action != "deny"):
                 _log_policy_decision_async(
                     account_id=account_id,
                     tool_name=tool_name,
@@ -756,7 +823,14 @@ def _evaluate_rule_candidates(
                     user_id=user_id,
                     execution_id=execution_id,
                     correlation_id=correlation_id,
-                    extra_details=extra_details,
+                    extra_details={
+                        **(extra_details or {}),
+                        "rule_id": str(
+                            rule.get("id")
+                            if isinstance(rule, dict)
+                            else getattr(rule, "id", "")
+                        ),
+                    },
                 )
             rule_context = None
             if action == "require_approval":
@@ -777,14 +851,21 @@ def _evaluate_rule_candidates(
                         else getattr(rule, "priority", None)
                     ),
                 )
+            if rule_context is not None and behavior == "every_call":
+                rule_context["approval_behavior"] = behavior
             decision = PolicyDecision(
                 action,
                 approval_workflow_id,
                 rule_desc,
                 rule_context,
                 source=SOURCE_SUBJECT_SCOPED_RULE,
+                matched_expression=condition_expression,
                 stored_source=stored_source,
             )
+            decision.scoped_rule_id = str(
+                rule.get("id") if isinstance(rule, dict) else rule.id
+            )
+            decision.scoped_expression = condition_expression
             if not record:
                 decision.also_matched_rule_ids = _also_matched_rule_ids(
                     rules,
@@ -794,6 +875,7 @@ def _evaluate_rule_candidates(
                 )
             return decision
         except Exception as e:
+            action = _approval_action("require_approval", behavior, context)
             if trace is not None:
                 trace.append(
                     {
@@ -803,16 +885,24 @@ def _evaluate_rule_candidates(
                             else str(rule.id)
                         ),
                         "expression": condition_expression,
+                        "condition_type": condition_type,
+                        "action": action,
+                        "rule_action": str(
+                            rule.get("action")
+                            if isinstance(rule, dict)
+                            else rule.action
+                        ),
+                        "workflow_id": approval_workflow_id,
                         "matched": False,
                         "error": str(e),
                     }
                 )
             error_desc = f"Rule evaluation error: {e} (failing closed)"
-            if record:
+            if record and not (defer_scoped_audit and action != "deny"):
                 _log_policy_decision_async(
                     account_id=account_id,
                     tool_name=tool_name,
-                    action="require_approval",
+                    action=action,
                     rule_description=error_desc,
                     condition_matched=condition_expression,
                     tool_args=tool_args,
@@ -821,22 +911,29 @@ def _evaluate_rule_candidates(
                     correlation_id=correlation_id,
                     extra_details=extra_details,
                 )
-            return PolicyDecision(
-                "require_approval",
-                approval_workflow_id,
-                error_desc,
-                build_rule_context(
-                    source=SOURCE_RULE_EVALUATION_ERROR,
-                    decision="require_approval",
-                    rule_name=description or None,
-                    expression=condition_expression,
-                    expression_type=str(condition_type or "simple"),
-                    explanation=(
-                        "A scoped governance rule could not be evaluated, so "
-                        "Preloop failed closed and asked for approval instead "
-                        "of deciding on its own."
-                    ),
+            if action == "deny":
+                return PolicyDecision(
+                    "deny", None, error_desc, source=SOURCE_RULE_EVALUATION_ERROR
+                )
+            error_context = build_rule_context(
+                source=SOURCE_RULE_EVALUATION_ERROR,
+                decision=action,
+                rule_id=rule.get("id")
+                if isinstance(rule, dict)
+                else getattr(rule, "id", None),
+                rule_name=description or None,
+                expression=condition_expression,
+                expression_type=str(condition_type or "simple"),
+                explanation=(
+                    "A scoped governance rule could not be evaluated, so "
+                    "Preloop failed closed and asked for approval instead "
+                    "of deciding on its own."
                 ),
+            )
+            if behavior == "every_call":
+                error_context["approval_behavior"] = behavior
+            return PolicyDecision(
+                action, approval_workflow_id, error_desc, error_context
             )
     return None
 
@@ -857,20 +954,53 @@ def _evaluate_loaded_access_rules(
     record: bool = True,
     trace: Optional[list[dict[str, Any]]] = None,
     native_check_tool_source: Optional[str] = None,
+    scoped_decision: PolicyDecision | None = None,
 ) -> PolicyDecision:
     """Evaluate already-loaded ToolAccessRule rows.
 
     Shared by the sync and async evaluators so match order, fail-closed,
     and the legacy no-rules path cannot drift. Callers keep their own I/O.
     """
-    logger.info(
-        f"Policy evaluation for '{tool_name}': found {len(rules)} access rules, "
-        f"tool_config.approval_workflow_id={tool_config.approval_workflow_id}"
+    # A console page evaluates every tool it lists. Only a call is worth a line.
+    note = logger.info if record else logger.debug
+    note(
+        "Policy evaluation for '%s': found %d access rules, "
+        "tool_config.approval_workflow_id=%s",
+        tool_name,
+        len(rules),
+        tool_config.approval_workflow_id,
     )
 
+    def keep_scoped(
+        chosen: PolicyDecision, behavior: str | None = None
+    ) -> PolicyDecision:
+        """Audit the winning scoped decision once, after checking general denials."""
+        details = chosen.rule_context or {}
+        if behavior == "every_call":
+            details["approval_behavior"] = behavior
+        if record:
+            _log_policy_decision_async(
+                account_id=account_id,
+                tool_name=tool_name,
+                action=chosen.action,
+                rule_description=chosen.rule_description,
+                condition_matched=details.get("expression") or chosen.scoped_expression,
+                tool_args=tool_args,
+                user_id=user_id,
+                execution_id=execution_id,
+                correlation_id=correlation_id,
+                extra_details={
+                    **(extra_details or {}),
+                    "rule_id": details.get("rule_id") or chosen.scoped_rule_id,
+                },
+            )
+        return chosen
+
     if not rules:
+        if scoped_decision is not None:
+            return keep_scoped(scoped_decision)
         if tool_config.approval_workflow_id:
-            logger.warning(
+            (logger.warning if record else logger.debug)(
                 f"LEGACY PATH: tool '{tool_name}' has approval_workflow_id="
                 f"{tool_config.approval_workflow_id} but no access rules. "
                 f"ALL calls will require approval regardless of arguments. "
@@ -888,7 +1018,7 @@ def _evaluate_loaded_access_rules(
                     tool_name=tool_name,
                     action=audit_action,
                     rule_description=(
-                        "Tool has approval workflow configured (legacy mode)"
+                        "Tool has approval route configured (legacy mode)"
                     ),
                     tool_args=tool_args,
                     user_id=user_id,
@@ -899,7 +1029,7 @@ def _evaluate_loaded_access_rules(
             return PolicyDecision(
                 "require_approval",
                 tool_config.approval_workflow_id,
-                "Tool has approval workflow configured (legacy mode)",
+                "Tool has approval route configured (legacy mode)",
                 build_rule_context(
                     source=SOURCE_TOOL_DEFAULT_WORKFLOW,
                     decision="require_approval",
@@ -910,6 +1040,7 @@ def _evaluate_loaded_access_rules(
         return PolicyDecision("allow", None, "No access rules defined", matched=False)
 
     for index, rule in enumerate(rules):
+        behavior = getattr(rule, "approval_behavior", None)
         try:
             logger.debug(
                 "Evaluating rule %s (priority=%s, action=%s): condition_type=%s, arg_keys=%s",
@@ -925,23 +1056,36 @@ def _evaluate_loaded_access_rules(
                 condition_type=rule.condition_type,
                 tool_args=tool_args,
                 context=context,
+                quiet=not record,
             )
+            action = _approval_action(rule.action, behavior, context)
             if trace is not None:
                 trace.append(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
+                        "condition_type": rule.condition_type,
+                        "action": action,
+                        "workflow_id": rule.approval_workflow_id
+                        or tool_config.approval_workflow_id
+                        or default_workflow_id_for_account,
                         "matched": bool(matches),
                         "error": None,
                     }
                 )
-            logger.info(f"Rule {rule.id} evaluated: matches={matches}")
+            note("Rule %s evaluated: matches=%s", rule.id, matches)
 
             if matches:
-                logger.info("Rule matched: id=%s action=%s", rule.id, rule.action)
+                if scoped_decision is not None and action != "deny":
+                    # An earlier general Ask or Allow cannot mask a later
+                    # matching Deny when granting a caller exception.
+                    if scoped_decision.action == "allow":
+                        continue
+                    return keep_scoped(scoped_decision, behavior)
+                note("Rule matched: id=%s action=%s", rule.id, action)
 
                 approval_workflow_id = None
-                if rule.action == "require_approval":
+                if action == "require_approval":
                     approval_workflow_id = (
                         rule.approval_workflow_id
                         or tool_config.approval_workflow_id
@@ -956,14 +1100,17 @@ def _evaluate_loaded_access_rules(
                     _log_policy_decision_async(
                         account_id=account_id,
                         tool_name=tool_name,
-                        action=rule.action,
+                        action=action,
                         rule_description=rule_desc,
                         condition_matched=rule.condition_expression,
                         tool_args=tool_args,
                         user_id=user_id,
                         execution_id=execution_id,
                         correlation_id=correlation_id,
-                        extra_details=extra_details,
+                        extra_details={
+                            **(extra_details or {}),
+                            "rule_id": str(rule.id),
+                        },
                     )
 
                 rule_context = _matched_rule_context(
@@ -975,12 +1122,17 @@ def _evaluate_loaded_access_rules(
                     context=context,
                 )
 
+                if action != "require_approval":
+                    rule_context = None
+                elif rule_context is not None and behavior == "every_call":
+                    rule_context["approval_behavior"] = behavior
                 decision = PolicyDecision(
-                    rule.action,
+                    action,
                     approval_workflow_id,
                     rule_desc,
                     rule_context,
                     source=SOURCE_TOOL_ACCESS_RULE,
+                    matched_expression=rule.condition_expression,
                 )
                 if not record:
                     decision.also_matched_rule_ids = _also_matched_rule_ids(
@@ -992,24 +1144,40 @@ def _evaluate_loaded_access_rules(
                 return decision
 
         except Exception as e:
+            action = _approval_action("require_approval", behavior, context)
             if trace is not None:
                 trace.append(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
+                        "condition_type": rule.condition_type,
+                        "action": action,
+                        "rule_action": _approval_action(rule.action, behavior, context),
+                        "workflow_id": rule.approval_workflow_id
+                        or tool_config.approval_workflow_id
+                        or default_workflow_id_for_account,
                         "matched": False,
                         "error": str(e),
                     }
                 )
-            logger.error(
-                f"Error evaluating rule {rule.id}: {type(e).__name__}. Failing closed with require_approval for security."
+            (logger.error if record else logger.debug)(
+                "Rule %s failed with %s. Applying %s.",
+                rule.id,
+                type(e).__name__,
+                action,
             )
+            if (
+                scoped_decision is not None
+                and scoped_decision.action == "require_approval"
+                and action != "deny"
+            ):
+                return keep_scoped(scoped_decision, behavior)
             error_desc = f"Rule evaluation error: {e} (failing closed)"
             if record:
                 _log_policy_decision_async(
                     account_id=account_id,
                     tool_name=tool_name,
-                    action="require_approval",
+                    action=action,
                     rule_description=error_desc,
                     condition_matched=rule.condition_expression,
                     tool_args=tool_args,
@@ -1018,22 +1186,31 @@ def _evaluate_loaded_access_rules(
                     correlation_id=correlation_id,
                     extra_details=extra_details,
                 )
+            if action == "deny":
+                return PolicyDecision(
+                    "deny", None, error_desc, source=SOURCE_RULE_EVALUATION_ERROR
+                )
+            error_context = build_rule_context(
+                source=SOURCE_RULE_EVALUATION_ERROR,
+                decision=action,
+                rule_id=rule.id,
+                rule_name=rule.description,
+                expression=rule.condition_expression,
+                expression_type=rule.condition_type,
+                priority=rule.priority,
+                tool_configuration_id=tool_config.id,
+            )
+            if behavior == "every_call":
+                error_context["approval_behavior"] = behavior
             return PolicyDecision(
-                "require_approval",
+                action,
                 tool_config.approval_workflow_id or default_workflow_id_for_account,
                 error_desc,
-                build_rule_context(
-                    source=SOURCE_RULE_EVALUATION_ERROR,
-                    decision="require_approval",
-                    rule_id=rule.id,
-                    rule_name=rule.description,
-                    expression=rule.condition_expression,
-                    expression_type=rule.condition_type,
-                    priority=rule.priority,
-                    tool_configuration_id=tool_config.id,
-                ),
+                error_context,
             )
 
+    if scoped_decision is not None:
+        return keep_scoped(scoped_decision)
     return PolicyDecision(
         "allow", None, "No rules matched (default allow)", matched=False
     )
@@ -1070,7 +1247,7 @@ def _unmatched_policy_decision(
         return PolicyDecision(
             "deny",
             None,
-            "defaults.default_approval_workflow is unavailable (failing closed)",
+            "defaults.default_approval_route is unavailable (failing closed)",
             matched=False,
             source="unknown_tools_default",
         )
@@ -1087,7 +1264,7 @@ def _unmatched_policy_decision(
 
 
 def _defaults_workflow(
-    db: Session, account_id: Any, account_meta: dict[str, Any]
+    db: Session, account_id: Any, account_meta: dict[str, Any], *, record: bool = True
 ) -> Any:
     """Resolve the configured workflow by name in this account only."""
     from preloop.services.policy.defaults import (
@@ -1098,10 +1275,13 @@ def _defaults_workflow(
     defaults = parse_defaults(account_meta.get(POLICY_DEFAULTS_META_KEY))
     if not defaults.default_approval_workflow:
         return None
-    return crud_approval_workflow.get_by_name(
-        db,
-        account_id=str(account_id),
-        name=defaults.default_approval_workflow,
+    lookup = (
+        crud_approval_workflow.get_by_name
+        if record
+        else crud_approval_workflow.preview_reference
+    )
+    return lookup(
+        db, account_id=str(account_id), name=defaults.default_approval_workflow
     )
 
 
@@ -1172,6 +1352,28 @@ def _account_authorizer_denial(
     )
 
 
+async def _account_authorizer_denial_off_loop(
+    db: Any, **call: Any
+) -> Optional[PolicyDecision]:
+    """Ask the account authorizer from a worker thread.
+
+    The authorizer reads its rules synchronously when they are not cached.
+    On the event loop that read stops every request in the process while it
+    waits for a connection. It uses the connections and workers reserved for
+    permission checks, so dashboards that fill the request pool cannot delay
+    or fail a decision. An error propagates: it never becomes an allow.
+    """
+    from preloop.api.loop_safety import run_db_off_loop
+    from preloop.plugins.account_hooks import get_authorizer
+
+    if get_authorizer() is None:
+        return None
+    with permission_check_db_scope(
+        enabled=in_permission_check_db_scope() or permission_pool_is_reserved()
+    ):
+        return await run_db_off_loop(lambda: _account_authorizer_denial(db, **call))
+
+
 def evaluate_policy(
     db: Session,
     tool_name: str,
@@ -1191,8 +1393,10 @@ def evaluate_policy(
     mcp_server_id: Optional[uuid.UUID] = None,
     upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
+    preview_scoped: list[dict[str, Any]] | None = None,
     preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
     | None = None,
+    reads: PolicyReads | None = None,
 ) -> PolicyDecision:
     """Evaluate tool access policy and determine the action to take.
 
@@ -1217,7 +1421,9 @@ def evaluate_policy(
         resolve_tool_configuration: Look up a configuration by name when no ID is given.
         extra_bindings: Additional condition roots, such as sensitive-data findings.
         record: Emit audit records when True; disable for read-only simulation.
+        preview_scoped: Replace only the selected caller's rules in a simulation.
         preview_rules: Simulation-only configuration and ordered rules for a draft.
+        reads: Simulation-only rows shared with the other tools of one request.
         trace: Optional list populated with condition results in evaluation order.
 
     Returns:
@@ -1231,8 +1437,10 @@ def evaluate_policy(
           decisions, else None. Persisted on the approval request so the
           approver can see WHICH rule fired and what its expression was.
     """
-    if record and preview_rules is not None:
+    if record and (preview_rules is not None or preview_scoped is not None):
         raise ValueError("Draft rules require read-only evaluation.")
+    if record and reads is not None:
+        raise ValueError("Shared rows require read-only evaluation.")
     writes: list[Callable[[Session], None]] = []
     audit_token = _policy_audit_writes.set(writes)
     code_token = _inspected_code.set(None)
@@ -1254,7 +1462,9 @@ def evaluate_policy(
         if denial is not None:
             return denial
 
-        account = crud_account.get(db, id=account_id)
+        account = read_once(
+            reads, ("account",), lambda: crud_account.get(db, id=account_id)
+        )
         account_meta = (account.meta_data or {}) if account else {}
 
         if not is_tool_enabled_for_subject(
@@ -1264,10 +1474,16 @@ def evaluate_policy(
                 "deny", None, "Tool disabled by agent or API key configuration"
             )
 
+        subject_context = {
+            **(subject_context or {}),
+            "user_id": str(user_id) if user_id else None,
+            "tool_source": tool_source or (subject_context or {}).get("tool_source"),
+        }
         scoped_rules = get_scoped_tool_rules(
             account_meta,
             tool_name=tool_name,
-            subject_context=subject_context or {},
+            subject_context=subject_context,
+            preview_first=preview_scoped,
         )
         if not scoped_rules:
             alias = TOOL_NAME_ALIASES.get(tool_name)
@@ -1286,17 +1502,21 @@ def evaluate_policy(
                 db, id=tool_configuration_id, account_id=account_id
             )
         elif tool_source is not None:
-            tool_config = get_tool_config_for_route(
-                db,
-                account_id=account_id,
-                tool_name=tool_name,
-                tool_source=tool_source,
-                mcp_server_id=mcp_server_id,
-                **({"upstream_name": upstream_name} if upstream_name else {}),
-                **(
-                    {"builtin_alias": TOOL_NAME_ALIASES[tool_name]}
-                    if tool_source == "builtin" and tool_name in TOOL_NAME_ALIASES
-                    else {}
+            tool_config = read_once(
+                reads,
+                ("config", mcp_server_id or tool_source, upstream_name or tool_name),
+                lambda: get_tool_config_for_route(
+                    db,
+                    account_id=account_id,
+                    tool_name=tool_name,
+                    tool_source=tool_source,
+                    mcp_server_id=mcp_server_id,
+                    **({"upstream_name": upstream_name} if upstream_name else {}),
+                    **(
+                        {"builtin_alias": TOOL_NAME_ALIASES[tool_name]}
+                        if tool_source == "builtin" and tool_name in TOOL_NAME_ALIASES
+                        else {}
+                    ),
                 ),
             )
         elif resolve_tool_configuration:
@@ -1316,7 +1536,17 @@ def evaluate_policy(
         # Resolve the account's default approval workflow (if any) up front so it
         # can serve as the implicit fallback for ``require_approval`` rules that
         # don't pin a specific workflow.
-        default_workflow = crud_approval_workflow.get_default(db, account_id=account_id)
+        default_workflow = (
+            crud_approval_workflow.get_default(db, account_id=account_id)
+            if record
+            else read_once(
+                reads,
+                ("default_workflow",),
+                lambda: crud_approval_workflow.preview_reference(
+                    db, account_id=account_id
+                ),
+            )
+        )
         default_workflow_id_for_account = (
             default_workflow.id if default_workflow else None
         )
@@ -1331,6 +1561,7 @@ def evaluate_policy(
             "api_key_id": (subject_context or {}).get("api_key_id"),
             "managed_agent_id": (subject_context or {}).get("managed_agent_id"),
             "flow_id": (subject_context or {}).get("flow_id"),
+            "unattended": (subject_context or {}).get("unattended") is True,
             "runtime_session_id": (subject_context or {}).get("runtime_session_id"),
             "runtime_principal_type": (subject_context or {}).get(
                 "runtime_principal_type"
@@ -1341,11 +1572,20 @@ def evaluate_policy(
             ),
         }
         route = inspection_input(tool_config, mcp_server_id, upstream_name)
-        profile = route_profile(db, account_id, route) if route else None
+        profile = (
+            read_once(
+                reads,
+                ("profile", route[0], route[1]),
+                lambda: route_profile(db, account_id, route),
+            )
+            if route
+            else None
+        )
         _install_code_bindings(
             context, extra_bindings, profile, inspect_arguments(profile, tool_args)
         )
         scoped_decision = _evaluate_rule_candidates(
+            defer_scoped_audit=tool_config is not None,
             record=record,
             trace=trace,
             rules=scoped_rules,
@@ -1360,10 +1600,18 @@ def evaluate_policy(
                 or default_workflow_id_for_account
             ),
         )
-        if scoped_decision is not None:
+        if scoped_decision is not None and (
+            scoped_decision.action == "deny" or tool_config is None
+        ):
             return scoped_decision
 
-        if scoped_rules:
+        # Additive agent restrictions leave account checks in force on a miss.
+        # Legacy replacement lists retain their own default.
+        if (
+            scoped_decision is None
+            and scoped_rules
+            and not all(r.get("inherit_on_miss") for r in scoped_rules)
+        ):
             decision = PolicyDecision(
                 "allow",
                 None,
@@ -1382,15 +1630,20 @@ def evaluate_policy(
             rules = (
                 preview_rules[1]
                 if preview_rules is not None
-                else crud_tool_access_rule.get_multi_by_config(
-                    db,
-                    config_id=tool_config.id,
-                    account_id=account_id,
-                    enabled_only=True,
+                else read_once(
+                    reads,
+                    ("rules", tool_config.id),
+                    lambda: crud_tool_access_rule.get_multi_by_config(
+                        db,
+                        config_id=tool_config.id,
+                        account_id=account_id,
+                        enabled_only=True,
+                    ),
                 )
             )
 
             decision = _evaluate_loaded_access_rules(
+                scoped_decision=scoped_decision,
                 record=record,
                 trace=trace,
                 rules=rules,
@@ -1410,7 +1663,11 @@ def evaluate_policy(
         if effective_source is None and tool_config is not None:
             effective_source = getattr(tool_config, "tool_source", None)
         workflow = (
-            _defaults_workflow(db, account_id, account_meta)
+            read_once(
+                reads,
+                ("defaults_workflow",),
+                lambda: _defaults_workflow(db, account_id, account_meta, record=record),
+            )
             if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
             else None
         )
@@ -1425,8 +1682,13 @@ def evaluate_policy(
             else None
         )
         if defaults is not None and defaults.require_approval_for_new_tools:
-            from preloop.services.tool_registry import observe_sync
+            from preloop.services.tool_registry import observe_sync, simulated
 
+            if reads is not None:
+                return simulated(
+                    reads.registry_state(db, account_id, mcp_server_id, tool_name),
+                    workflow,
+                )
             decision = observe_sync(
                 db=db,
                 account_id=account_id,
@@ -1477,6 +1739,7 @@ def _evaluate_rule_condition(
     tool_args: Dict[str, Any],
     context: Dict[str, Any],
     action: str | None = None,
+    quiet: bool = False,
 ) -> bool:
     """Evaluate a rule condition.
 
@@ -1485,6 +1748,8 @@ def _evaluate_rule_condition(
         condition_type: Type of condition ('simple' or 'cel').
         tool_args: Tool arguments to evaluate against.
         context: Additional context for evaluation.
+        quiet: True for a sample call, where missing arguments are expected
+            and not an error to log.
 
     Returns:
         True if condition matches, False otherwise.
@@ -1493,10 +1758,12 @@ def _evaluate_rule_condition(
         # No expression means always match (catch-all rule)
         return True
 
-    if (
-        action
-        and "code" not in _extra_bindings(context)
-        and references_code(expression, members_only=condition_type == "simple")
+    if action and any(
+        name not in _extra_bindings(context)
+        and references_code(
+            expression, members_only=condition_type == "simple", name=name
+        )
+        for name in ("code", "sql")
     ):
         return action in {"deny", "require_approval"}
 
@@ -1508,7 +1775,7 @@ def _evaluate_rule_condition(
             )
         return _evaluate_simple_condition(expression, tool_args)
     elif condition_type == "cel":
-        return _evaluate_cel_condition(expression, tool_args, context)
+        return _evaluate_cel_condition(expression, tool_args, context, type_probe=quiet)
     else:
         raise ValueError(f"Unknown condition type: {condition_type}")
 
@@ -1875,6 +2142,8 @@ def _evaluate_cel_condition(
     expression: str,
     tool_args: Dict[str, Any],
     context: Dict[str, Any],
+    *,
+    type_probe: bool = False,
 ) -> bool:
     """Evaluate a CEL condition expression.
 
@@ -1886,13 +2155,14 @@ def _evaluate_cel_condition(
         expression: CEL expression to evaluate.
         tool_args: Tool arguments to evaluate against.
         context: Additional context for evaluation.
+        type_probe: Whether synthetic arguments are being tried for type checking.
 
     Returns:
         True if condition matches, False otherwise.
     """
-    try:
-        import celpy
+    import celpy
 
+    try:
         # Create CEL environment
         env = celpy.Environment()
         ast = env.compile(expression)
@@ -1906,7 +2176,9 @@ def _evaluate_cel_condition(
         return bool(result)
 
     except Exception as e:
-        logger.error("CEL evaluation failed: error_type=%s", type(e).__name__)
+        # A schema probe may deliberately try several incompatible types.
+        if not (type_probe and isinstance(e, celpy.CELEvalError)):
+            logger.error("CEL evaluation failed: error_type=%s", type(e).__name__)
         raise ValueError(f"CEL evaluation failed: {str(e)}")
 
 
@@ -1996,7 +2268,7 @@ async def evaluate_policy_async(
         _storage_scope_identity(subject_context, server_name or server_label)
     )
     try:
-        denial = _account_authorizer_denial(
+        denial = await _account_authorizer_denial_off_loop(
             db,
             record=record,
             tool_name=tool_name,
@@ -2031,6 +2303,11 @@ async def evaluate_policy_async(
         ):
             return PolicyDecision("allow", None, None)
 
+        subject_context = {
+            **(subject_context or {}),
+            "user_id": str(user_id) if user_id else None,
+            "tool_source": tool_source or (subject_context or {}).get("tool_source"),
+        }
         scoped_rules = get_scoped_tool_rules(
             account_meta_data,
             tool_name=tool_name,
@@ -2099,6 +2376,7 @@ async def evaluate_policy_async(
             "api_key_id": (subject_context or {}).get("api_key_id"),
             "managed_agent_id": (subject_context or {}).get("managed_agent_id"),
             "flow_id": (subject_context or {}).get("flow_id"),
+            "unattended": (subject_context or {}).get("unattended") is True,
             "runtime_session_id": (subject_context or {}).get("runtime_session_id"),
             "runtime_principal_type": (subject_context or {}).get(
                 "runtime_principal_type"
@@ -2117,6 +2395,7 @@ async def evaluate_policy_async(
         )
         _install_code_bindings(context, extra_bindings, profile, binding)
         scoped_decision = _evaluate_rule_candidates(
+            defer_scoped_audit=tool_config is not None,
             record=record,
             trace=trace,
             rules=scoped_rules,
@@ -2133,10 +2412,18 @@ async def evaluate_policy_async(
                 or default_workflow_id_for_account
             ),
         )
-        if scoped_decision is not None:
+        if scoped_decision is not None and (
+            scoped_decision.action == "deny" or tool_config is None
+        ):
             return scoped_decision
 
-        if scoped_rules:
+        # Additive agent restrictions leave account checks in force on a miss.
+        # Legacy replacement lists retain their own default.
+        if (
+            scoped_decision is None
+            and scoped_rules
+            and not all(r.get("inherit_on_miss") for r in scoped_rules)
+        ):
             decision = PolicyDecision(
                 "allow",
                 None,
@@ -2160,6 +2447,7 @@ async def evaluate_policy_async(
             )
 
             decision = _evaluate_loaded_access_rules(
+                scoped_decision=scoped_decision,
                 record=record,
                 trace=trace,
                 rules=rules,

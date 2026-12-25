@@ -126,6 +126,38 @@ describe('AddAIModelModal multi-model per key', () => {
     );
   });
 
+  it('offers a free API alias for a model already routed through a subscription', async () => {
+    const base = 'anthropic/claude-sonnet-4-5';
+    element.takenGatewayAliases = new Set([base, `${base}-api`]);
+    await primeForm([]);
+    const input = element.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-field="model_alias"]'
+    )!;
+    expect(input.value).to.equal(`${base}-api-2`);
+    await element['_handleFormSubmit'](new Event('submit'));
+    const [payload] = createdModelPayloads(fetchStub);
+    expect(payload.model_identifier).to.equal('claude-sonnet-4-5');
+    expect(payload.meta_data.gateway.model_alias).to.equal(input.value);
+  });
+
+  it('uses the edited alias for the primary route only', async () => {
+    await primeForm(['claude-haiku-4-5']);
+    const input = element.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-field="model_alias"]'
+    )!;
+    input.value = '  anthropic/team-api  ';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    await element['_handleFormSubmit'](new Event('submit'));
+    const [primary, extra] = createdModelPayloads(fetchStub);
+    expect(primary.meta_data.gateway.model_alias).to.equal(
+      'anthropic/team-api'
+    );
+    expect(primary.model_identifier).to.equal('claude-sonnet-4-5');
+    expect(extra.meta_data.gateway.model_alias).to.equal(
+      'anthropic/claude-haiku-4-5'
+    );
+  });
+
   it('never offers the primary model as an extra', async () => {
     await primeForm([]);
 
@@ -981,7 +1013,7 @@ describe('AddAIModelModal edit payload', () => {
     expect((el as any)._formError).to.equal(null);
   });
 
-  it('keeps a stored gateway URL when the edit is saved', async () => {
+  it('keeps a custom gateway alias and URL when the edit is saved', async () => {
     // `preloop agents onboard` stamps the URL the runtime can reach. Saving
     // an unrelated edit in the console used to rebuild meta_data.gateway from
     // three fields and drop the URL with it, silently re-routing the model.
@@ -994,7 +1026,7 @@ describe('AddAIModelModal edit payload', () => {
               gateway: {
                 enabled: true,
                 url: 'https://gateway.example/openai/v1',
-                model_alias: 'moonshot/kimi-k3',
+                model_alias: 'moonshot/kimi-k3-api',
               },
             },
           } as any
@@ -1013,7 +1045,9 @@ describe('AddAIModelModal edit payload', () => {
       'https://gateway.example/openai/v1'
     );
     expect(payload.meta_data.gateway.provider_adapter).to.equal('preloop');
-    expect(payload.meta_data.gateway.model_alias).to.equal('moonshot/kimi-k3');
+    expect(payload.meta_data.gateway.model_alias).to.equal(
+      'moonshot/kimi-k3-api'
+    );
   });
 
   it('invents no gateway URL for a model that has none', async () => {

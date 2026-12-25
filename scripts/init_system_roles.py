@@ -112,6 +112,10 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
             "description": "View policy-as-code versions and diffs",
         },
         {
+            "name": "propose_rule_changes",
+            "description": "Propose rule changes for any caller for policy manager review",
+        },
+        {
             "name": "manage_policies",
             "description": "Upload, save, rollback, and prune policy versions",
         },
@@ -126,13 +130,17 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
             "description": "Approve or decline pending approval requests",
         },
         {
-            "name": "manage_approval_workflows",
-            "description": "Create and configure approval workflows",
+            "name": "manage_approval_routes",
+            "description": "Create and configure approval routes",
         },
     ],
     "mcp_servers": [
         {"name": "view_mcp_servers", "description": "View MCP servers"},
         {"name": "create_mcp_servers", "description": "Create new MCP servers"},
+        {
+            "name": "manage_own_mcp_servers",
+            "description": "Edit, connect, scan and delete servers you created",
+        },
         {"name": "edit_mcp_servers", "description": "Edit existing MCP servers"},
         {"name": "delete_mcp_servers", "description": "Delete MCP servers"},
         {
@@ -327,7 +335,7 @@ _CONFIGURE_CONTROL_PLANE = [
     "execute_tools",
     "manage_policies",
     "decide_approvals",
-    "manage_approval_workflows",
+    "manage_approval_routes",
     "create_mcp_servers",
     "edit_mcp_servers",
     "delete_mcp_servers",

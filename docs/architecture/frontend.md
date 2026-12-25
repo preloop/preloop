@@ -57,6 +57,29 @@ The `Preloop Console` application is structured around a component-based archite
 *   **`vite.config.ts`**: Configuration for the Vite build tool.
 *   **`package.json`**: Defines project metadata, dependencies, and scripts for development, building, and testing.
 
+### Find and Add
+
+The console shell waits for the personal frame choice, membership and navigation
+permissions before loading `GET /api/v1/actions`. Add and Find intersect this
+catalogue with the forms available in the current navigation. The server supplies
+titles, phrases and permitted aliases. The console owns the links. Selecting a
+form opens its page and the domain handler checks permission again on save.
+
+A member without directory access can open personal sign-in from Home, Add
+or Find. The form reads the member's own connections and available tool sets.
+Opening it creates no credential. When the management form is available, the
+catalogue shows a single Connect action.
+
+Find sends name searches in the body of `POST /api/v1/console/search`.
+The invitation form keeps any draft address in memory until the form closes.
+Find sends session searches in the body of `POST /api/v1/sessions/query` and
+requests up to eight matches without transcript excerpts. A hosted result opens
+its conversation. A runtime result opens its exact session. Switching back,
+signing out or changing scope clears the launcher data and cancels pending reads.
+
+The [management bridge](mcp.md#management-bridge) reviews API operations
+independently of these menu entries.
+
 ### Route loading and refreshes
 
 The console uses the in-house router in `src/router` rather than
@@ -143,6 +166,83 @@ A computed null subscription block means no subscription traffic; an omitted
 block is unavailable. Fresh zero or unpriced results replace the previous value.
 These view-local snapshots clear on account cache invalidation and disposal.
 
+#### Reads refused by a busy server
+
+`fetchWithAuth` asks again for a `GET` or `HEAD` that got `503` with
+`Preloop-Refusal: dashboard-read` (`src/utils/read-retry.ts`). The server did not
+start that read. Other errors and all writes go to the caller at once.
+
+- At most four retries, never sooner than `Retry-After`, with a random spread
+  that doubles each time.
+- The retry is part of the read. A second caller joins it, and
+  `ActivityRefresh` starts nothing until it settles. A passive read that cannot
+  join gives way to one already waiting.
+- A read with a signal ends with its signal. Any other read ends when its page is
+  left, unless it sets `outlivesPage` because it serves the console frame. Signing
+  out or switching account ends all of them.
+
+#### Live updates
+
+A live message says that something changed, usually elsewhere. It must never
+abort a read in flight. Every page that reads again because of a message uses
+one `ActivityRefresh` (`src/utils/activity-refresh.ts`):
+
+- `request()` is for passive activity: at most one read every 30 seconds.
+- `prompt()` is for news somebody waits for, such as an approval: at most one
+  read every five seconds. Totals and statistics (`totals()`) still wait for
+  30 seconds.
+- `run()` wraps every read of the list, so messages wait until it has settled
+  and a slow server rests for as long as the read took.
+
+A person's own change calls the read directly. Use `ConsolePager.revalidate`
+and `ConsoleReadCache.expire` for live messages, and `refresh` and
+`invalidate`, which abort, only for a person's change. When a message carries
+the new state, patch the row (`ConsolePager.patch`) instead of reading it.
+`src/test-helpers/live-reads.ts` checks these bounds for each such page; add
+new pages there.
+
+A main page paints its last answer from `ConsoleReadCache` at once and
+refreshes behind it. Its first page can also be read ahead of the visit
+(`src/console-warm.ts`):
+
+- Resting on a menu link for 80 ms starts the read. Each reader checks the
+  page's permission and uses the page's own cache key, so the visit paints
+  from the cache or joins the read.
+- One read runs at a time. Only the latest link waits, and leaving it, resting
+  on another link or changing the scope drops it.
+- A refused read ahead does not end the scope. A page that joined it asks
+  again and handles its own 403.
+- Page modules load while the browser is idle. Data is never read on idle.
+
+Models and Flows show names first: `CursorSource.preview` asks their list with
+`include_usage=false`, which the page replaces in place. It is never cached.
+The Models endpoint refuses `include_usage=false` with a 422 when the sort,
+filter, grouping or count needs usage.
+
+`src/console-repeat-visit.test.ts` checks each main page; add new pages there.
+
+Shell reads that nothing on screen waits for go through `whenQuiet`, after the
+page's own reads. `console-reload-notice` offers a reload when the server
+serves a newer build than the tab runs. It never reloads by itself.
+
+#### Motion and following
+
+`src/console-motion.ts` holds the one motion for things that open, close or
+switch. Its duration and easing are `MOTION` in `src/motion-tokens.ts`, with the
+same values as CSS variables in `console-surfaces.css`.
+
+- Render content that opens with `disclose(open, () => html...)`. It leaves the
+  page once closed.
+- The shell calls `installConsoleMotion()` once. It covers `<details>`, tabs,
+  Shoelace overlays, and panels named by a toggle's `aria-controls`.
+- Only a person's click or key moves anything. It is instant with reduced
+  motion, in Classic, and when the list or table around a row has more than
+  2,000 elements.
+- Before scrolling to something just opened, wait for `motionSettled(element)`.
+
+`src/controllers/follow-latest.ts` keeps a live log or transcript at its newest
+item. Only the reader pauses it. Scrolling back to the end resumes.
+
 ### Capability-gated account views (`src/capabilities.ts`, `src/components/capability-extension.ts`)
 
 Views served by an extension plugin (account switcher, subaccounts, access
@@ -201,21 +301,223 @@ The Sessions page opts into the observer's `serverOrdered` and
 `mobileListDetail` properties. Other hosts retain activity ordering and stacked
 phone panes. Toolbar actions use a separate slot from the live result count.
 
+In the opt-in frame, the session case keeps Live, Replay and Optimize in one
+view. Opening Optimize reads the retained turns, prior results and applied
+changes. Only Generate starts an analysis. The server scopes each job to the
+reader, frozen turn selection and model. Apply rebuilds the proposed settings
+and tool access samples under current permissions before accepting the review.
+Verification separately requires one-use consent to send the selected recorded
+request again. Playback of recorded events makes no model calls.
+
+A hosted conversation opens in Live. The server identifies built-in agent
+threads after checking the member and account. Only these threads can mount
+the enabled agent panel's activity and dictation controls. Session windows
+exchange revision hints and reread the authorized thread. Held calls, reviewed
+examples and Undo receipts come from the server. Dictation fills a draft
+that the person can edit before sending.
+
+The panel can suggest one page or one prefilled draft under the latest
+answered turn (`src/components/agent-suggestion.ts`,
+`backend/preloop/services/agent_suggestions.py`). The server derives it from
+the person's own words, never from the reply, and only when the person holds
+the destination's permissions. A suggestion names a destination from a fixed
+list and only that form's non-sensitive fields; it carries no address,
+identifier, role or credential, and the console resolves the route itself.
+Supported today: Home, Inbox, Approvals, Sessions, Audit log, Agents, Flows,
+Rules, Models, Tools and People; an invitation with the email filled in (role
+left for the person); and Set up review with the repository search and the
+trigger filled in (no repository, tracker or model is selected). Opening needs
+a press. The panel rereads the conversation and requires the same suggestion
+for the same access revision, the shell rereads navigation and the Add
+catalogue, an open dialog or form page is never replaced, and the draft is
+handed over once, in the same session scope. Navigation adds a history entry,
+so Back returns. Opening writes nothing; the form's own Save, Send or Enable
+and every approval gate stay as they were. Other Add forms, model and server
+drafts, and suggestions from the reply itself are not supported. Set up
+review is offered for the imperative ("Set up code review for example-org/web
+on every update") and for the plain question ("How do I set up code
+review?"); any extra word, role, URL or path makes the request unsupported.
+
+An Ask from Find or Start starts a new conversation. Unsent words already in
+the field are set aside in memory, newest first, with the conversation they
+belong to (at most five; at the limit a new Ask is refused with a notice
+instead of replacing anything). Put them back restores the words and their
+conversation and sets the current words aside, so it can be undone; Discard
+drops one set on request. Asks made before the panel mounts wait in a small
+queue, so Asks in the same tick all arrive. Nothing is stored or sent, and a
+change of account or person clears the list.
+
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
+
+### Page frame of the new console (`src/styles/page-frame.ts`)
+
+Every new-console page opens with one block: breadcrumb (detail pages only),
+title and state sentence, actions, tabs, then a `.page-bar` with search, filters
+and count. `pageFrameStyles` holds the positions and the one control height;
+`view-header` and `console-route-skeleton` draw the same block, so nothing moves
+when a page replaces its placeholder. `page-crumb.ts` renders the breadcrumb,
+`page-filters.ts` folds filters and sort behind one button on a phone, and
+`explained-value.ts` puts the reason for an incomplete figure on the figure.
+Links to related pages go in the header's More menu. A new page adds the styles
+last in `static styles`. `tests/csp/page-frame.spec.ts` walks the routes at 1440
+and 390 pixels and fails when a page leaves the frame.
+
+From 768 pixels up the shell's `.frame-nav-toggle`, the first item of the top
+bar, hides and shows the sidebar or the rail. `utils/console-nav-choice.ts` keeps the choice in this browser, and
+the shell reads it before its first render. A hidden navigation is inert, has no
+width and sets `--console-main-offset` to 0; the page keeps its maximum width and
+stays centred. The width moves only after a click, with the console motion
+tokens.
+
+### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
+
+Each person can switch to the new console frame from the person menu
+(`console-frame-switch`). The choice is stored per person, never per browser,
+and the old frame stays the default. The router and shell share one in-memory
+read of the choice, profile and features. Only a verified member who opted
+in starts the navigation and account label reads. The opening page can reuse
+a matching account response once.
+
+After the server confirms the new console, the browser keeps a small hint for
+that person and account (`preloop.console.frame`). The next visit opens the
+new frame from the hint and confirms it in the background. An answer never
+swaps the frame on screen: a saved Classic applies at the next navigation.
+Sign-out, another person or account, impersonation and an account without the
+new frame ignore or clear the hint, and `ui=classic` always wins. Without a
+hint the console waits up to ten seconds, then offers either frame for the
+visit. A server that does not offer the choice opens Classic. While the frame
+is being selected,
+the console shows a neutral loading header. This matters on a direct link to
+`/console/sessions`, which opens runtime sessions in the new frame and
+conversations in the previous one. Explicit `view=continue`, `view=all` and
+session links keep their meaning in either frame.
+Switching back from Start or Rollout plan returns to the classic dashboard.
+
+- **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
+  and active runs over the current page. Help is in the same menu.
+  `GET /api/v1/console/inbox/count` returns a scoped waiting total, the
+  decision preview subtotal and the next deadline. The server counts each
+  routed source once. The preview uses `inbox=true` to exclude expired
+  requests and prior votes. A member can still decline a desktop request
+  in Inbox when only another administrator can approve it.
+- **Find** (Cmd/Ctrl+K) searches permitted pages, tabs, previous names and Add
+  actions locally. It looks up permitted agent, flow, server, model and member
+  names and session titles. Selecting a session focuses its title.
+  Selecting an action opens its destination for review.
+- `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
+  entries, the entries moved to More (`hidden`) and Show everything.
+  `PATCH /api/v1/console/me` saves sparse changes. **Edit sidebar** in More
+  moves a shown entry to More; Pin brings it back. Home, Inbox and Audit log
+  always stay. Writes made while impersonating are refused, and those changes
+  last only for the session.
+- `GET /api/v1/console/navigation` returns the permitted destinations,
+  content indicators, saved account outcomes and a `basis`. A person who can
+  set the account up reads `account` evidence; anyone else reads `personal`
+  evidence (their own devices, flows, runs and deliveries) and starts with
+  Agents, Tools and Sessions. The default approval route every account
+  gets does not count as rules. The sidebar can reveal a destination for a
+  saved outcome only when the membership can open it. Opening a group's
+  page does not open the group; the open group marks the current sub-page.
+- Settings lists Single sign-on when the plugin is on and the person can
+  manage the account. Find also answers to common names for security
+  settings (SSO, SAML, 2FA, MFA, passkey, API key, token).
+- Start saves choices through `PUT /api/v1/console/outcomes`. Home and
+  Rollout plan share `GET /api/v1/console/plan`. A handoff to a new person
+  requires a separate invitation and a revision-checked assignment to the
+  returned invitation ID. A tab can resume the confirmation using that ID
+  and step revision within its original membership and permission scope.
+  Acceptance checks the recipient again before changing ownership.
+  Handing a step over never grants access: the people search marks who
+  lacks it, and a member reading the plan receives only the number and
+  title of steps they do not own. The owner can hand a step back to the
+  person who gave it, with a reason, from the plan or the Inbox.
+  The handoff picker marks the signed-in member, and the member receipt
+  shows the current owner from the saved plan. The Audit log resolves
+  recorded step and outcome identifiers to their display names.
+- Start reads `GET /api/v1/console/plan/preview` (admins only) to show what
+  is already in place before anything is chosen. The preview derives
+  states and writes nothing; Start gives up after five seconds and offers
+  a retry. `DELETE /api/v1/console/outcomes/{choice}?revision=` stops
+  tracking one outcome. Nothing set up changes, and owners and skip
+  reasons return if the outcome is chosen again.
+- On Home, each setup rail can select an existing resource from
+  `GET /api/v1/console/plan/targets/{choice}`. The server filters and pages
+  choices, then rechecks the resource on save and on every read. Outcome
+  selections merge, while changing a target requires the current revision.
+  Personal Home uses the signed-in membership for its provider connections,
+  assigned tool sets and effective-access examples.
+- A plan step opens its dialog on the page that owns it, with
+  `plan=<outcome>` in the address (`src/utils/plan-return.ts`). The dialog's
+  receipt leads to the next open step or back to the plan. Provider sign-in
+  leaves the page, so the outcome is also kept in session storage.
+- A finished step stays finished: the plan reads lasting, account-scoped
+  evidence (a scanned server, a recorded sign-in). A revoked agent does not
+  count.
+- `/api/v1/server-requests` holds the servers members ask for
+  (`server_request` table). A member reads and withdraws their own requests.
+  Deciding needs `create_mcp_servers`. The Inbox shows one row per server.
+- The server list is `backend/preloop/catalog/mcp_servers.yaml`. Every entry
+  names its publisher, sign-in type, main tools and the day they were checked
+  against the vendor's own documentation.
+- The Inbox, Home and navigation badge share the routed waiting count.
+  `GET /api/v1/console/inbox/count` reports a partial result when a bounded
+  source has more rows. Direct links to server findings also work on
+  installations that expose them through the optional findings API.
+- Home reads three live sessions once for its "working now" line
+  (`src/components/working-now.ts`) and again only when the person returns to
+  the page after a minute. It needs `view_runtime_sessions`.
+- **All runs** (`/console/runs?group=all`, `src/views/authed/all-runs.ts`)
+  pages every run newest first. Sorting by another column orders the loaded
+  rows only, and the page says so.
+- Emergency stop compares example requests before a resume as evidence. The
+  comparison never blocks the resume; the page and the confirmation name what
+  was not checked.
+- Old addresses keep working. The route table selects the Inbox, Home and
+  Sessions views for the active frame before applying aliases.
+
+- In the new frame the shell publishes a `ConsoleSession`
+  (`src/console-session.ts`) with a `ConsoleReadCache` scoped to the person,
+  account, scope, impersonation and permissions. Changing any of these
+  replaces the cache. A token refresh only drops its saved reads. Sign-out or
+  a new identity disposes it.
+- On Flows the new frame keeps the full table (search, type, status, range,
+  sorting, columns, density, cards, selection) and adds a grouping choice
+  (`src/views/authed/grouped-flows.ts`). Grouped by preset, tracker, runner
+  pool or state, groups start closed with counts from `/flows/groups` and
+  `/flows/count`, and open in place with their own cursor. Retired flows are
+  listed only when the Retired status is chosen. Pausing, resuming, retiring
+  or restoring many flows goes through a work selection
+  (`src/components/work-selection.ts`). The server freezes the exact list
+  and reports one receipt per flow. Group counts, member pages and selection
+  previews share the search, type, status and statistics window. Apply
+  rechecks the original group and filters for each batch of frozen IDs.
+  Saved presets and shared flows count in the catalogue. The review explains
+  why they cannot be paused, resumed or retired.
+  The grouped view leaves the flat list idle.
+- Flow detail reads the first run, lifetime totals and one page of recent
+  cases independently. An individual case can retain a saved estimate even
+  when there is no metered flow total. The review cost view only reports a
+  per-review average for complete pricing and a nonzero posted count.
+- A flow edit previews the proposed configuration against the execution
+  owner and tool limits. Review refreshes before the conditional save. The
+  server checks the current editor and revision again under the write lock.
+- Home keeps outcome targets and personal views within the current membership.
+  The six Briefing reads under `/api/v1/console/briefing` return only permitted
+  data with explicit units. Inventory pages use the same scope as their counts.
 
 ### Tools Page (`src/views/authed/tools-view.ts`)
 
 The Tools page has three tabs. MCP and Native use a summary strip of filterable counts and the shared `list-toolbar`.
 
-*   **Tabs:** MCP (proxied and built-in tools) is the default, restored from `?tab=` or `localStorage`. Native is the agent-source catalogue (Bash, Edit, Write, and others), grouped by agent adapter, with the same sort, ranked search, filter chips and URL state as MCP, below the Native defaults card. The Approval workflows tab lists workflows and opens the same editor as the workflow links on rules.
+*   **Tabs:** MCP (proxied and built-in tools) is the default, restored from `?tab=` or `localStorage`. Native is the agent-source catalogue (Bash, Edit, Write, and others), grouped by agent adapter, with the same sort, ranked search, filter chips and URL state as MCP, below the Native defaults card. Connected clients shows apps using the gateway. The Approval routes link opens the same editor as the links on rules. In Classic, open Audit → Approvals → Approval routes. In the new console, open Inbox → Approval routes. Bookmarks for the old Tools tab and Rules path redirect to `/console/inbox/approval-routes`.
 *   **Summary strip:** Clickable counts (total, "N of M enabled", with rules, require approval, unavailable). Each button is `aria-pressed` and toggles a single filter. The count slot is `aria-live="polite"`. Unavailable reasons stay in the tool-row tooltip. "Enabled" means enabled and available on this instance, and the strip and every server header use the same `countTools` helper (`src/utils/tools-organisation.ts`), so the headers add up to the strip.
 *   **Servers are the unit:** `tools-editor-component.ts` renders one collapsible section per server. The Tools directory starts with compact server cards, including a link to the connection at `/console/tools?server=<id>`. The detail shows connection status, the creator from the account’s creation audit event when available, the creation date and tool search. Returning to the directory restores its filters. A separate disclosure previews tools inline and remembers the choice for the signed-in user. The Actions menu holds the server commands. Each header shows where the server came from when recorded, its connection state, "N of M enabled" and its rule totals. Your own servers come first (newest first, then by name), then imported ones, then Built-in, which starts collapsed when another section exists. Imported servers are matched through each agent's `managed_mcp_servers`. Those with a placeholder URL, or a loopback URL while the console is served from a public host, are grouped under their agent as unreachable, with one "Remove all". In scoped embeds (flow, API key, agent) the header totals and ordering use the scope's own rules.
 *   **Connect a server:** The searchable picker reads the remote server catalog from `backend/preloop/catalog/mcp_servers.yaml`. A successful connection opens a persistent tool-access choice. A server with enabled tools and no active rules continues to show its effective account default. Saving an explicit allow or approval choice writes rules for the displayed tools through the existing bulk rule endpoint.
 *   **Inside a section:** Tools are sorted Rules first (default), Name (natural order) or Most used (30-day calls). Unavailable tools fold under one line, and a section lists 25 tools before "Show all N". For longer lists, Show all opens a scrollable window that mounts rows as they approach the viewport. The server list pages 40 servers at a time only above 40 (`SERVER_PAGE_THRESHOLD`, measured at 4× CPU throttle).
 *   **Search:** Ranks name prefix, then name substring, then section name, then description. Description-only hits are marked "mentioned in description", matches are highlighted, and sections with a match open (even if closed on an earlier visit).
-*   **Toolbar:** Search plus Status, Server, Rules, Workflow and Sort on `list-toolbar` (behind "Filters" at every viewport width). Active filters also show as removable chips with "Clear all". `/` focuses search, and the arrow keys move between rows. The List/Cards toggle is hidden (`views=['cards']`) until the flat table lands, so a stored view choice cannot change the page.
+*   **Toolbar:** Search plus Status, Server, Rules, Route and Sort on `list-toolbar` (behind "Filters" at every viewport width). Active filters also show as removable chips with "Clear all". `/` focuses search, and the arrow keys move between rows. The List/Cards toggle is hidden (`views=['cards']`) until the flat table lands, so a stored view choice cannot change the page.
 *   **URL state:** `mcp_q`, `mcp_status`, `mcp_server`, `mcp_rule`, `mcp_workflow`, `mcp_sort`, `mcp_open` and `mcp_closed` (and the `native_*` equivalents) keep search, filters, sort and open sections across reloads and shared links.
 *   **Import/Export:** Full configuration export/import as YAML.
 *   **Key components:**
@@ -223,7 +525,7 @@ The Tools page has three tabs. MCP and Native use a summary strip of filterable 
     *   `tool-rule-ladder.ts` shows first-match order and the fallback. Drag a rule or use Alt + Up or Down to change priority.
     *   `views/authed/tool-rule-page.ts` shares scope, conditions, decision and review across Tools, Policies, approvals and Fleet activity. Each step has a URL. Breadcrumbs and browser history keep the draft. Scoped overrides use the same component inside the owning form.
     *   `rule-call-preview.ts` replays recorded calls against a draft when policy simulation is enabled and the viewer has `view_policies`. For multiple tools, only the expanded tool runs a preview.
-    *   `approval-workflow-dialog.ts`: Dialog for creating/editing approval workflows.
+    *   `approval-workflow-dialog.ts`: Dialog for creating/editing approval routes.
 *   **Access rule UI semantics:** Actions use semantic icons and colors, Deny (red, `x-octagon-fill`), Require Approval (blue/primary, `shield-lock-fill`), Allow (green, `check-circle-fill`).
 
 ### Cost Analytics Area (`src/views/authed/cost-*`)

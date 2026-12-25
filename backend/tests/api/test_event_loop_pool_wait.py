@@ -78,6 +78,16 @@ CONSOLE_HOT_PATHS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/runtime-sessions/{runtime_session_id}/gateway-events"),
     ("GET", "/api/v1/runtime-sessions/{runtime_session_id}/interactions"),
     ("GET", "/api/v1/runtime-sessions/{runtime_session_id}/requests"),
+    ("GET", "/api/v1/work/installations/{installation_id}/projects"),
+    ("PATCH", "/api/v1/work/compliance/{issue_id}"),
+    ("POST", "/api/v1/auth/oauth-consent/allow"),
+    ("POST", "/api/v1/flows/executions/{execution_id}/repair"),
+    ("POST", "/api/v1/mcp-servers/check"),
+    ("POST", "/api/v1/mcp-servers/{server_id}/impact"),
+    ("POST", "/api/v1/work/link"),
+    ("POST", "/api/v1/work/resolve"),
+    ("POST", "/api/v1/work/trackers/{tracker_id}/hooks"),
+    ("POST", "/api/v1/work/trackers/{tracker_id}/hooks/{project_id}"),
     ("GET", "/api/v1/version"),
 )
 
@@ -88,7 +98,7 @@ OFFLOAD_MARKERS = ("run_db_off_loop", "run_in_threadpool", "run_db_async")
 # safe in practice (single cheap query, rarely called), but every one of them
 # is a latent liveness risk, so the count is ratcheted: it may shrink, never
 # grow. Lower this number when you convert more handlers.
-ASYNC_SYNC_SESSION_ROUTE_BUDGET = 128
+ASYNC_SYNC_SESSION_ROUTE_BUDGET = 112
 
 # Sockets that already take a synchronous session. Included routers wrap
 # them so the effective context has no endpoint or dependant; the original
@@ -219,8 +229,10 @@ def test_console_hot_paths_keep_pool_waits_off_the_loop(app: FastAPI) -> None:
 def test_async_sync_session_route_count_does_not_grow(app: FastAPI) -> None:
     """Ratchet the number of async handlers holding a synchronous session."""
     routes, sockets = _sync_session_routes(app)
-    assert len(routes) <= ASYNC_SYNC_SESSION_ROUTE_BUDGET, (
-        f"{len(routes)} async routes depend on get_db_session, budget is "
+    # A deprecated path on the same handler adds no new blocking code.
+    handlers = {_endpoint_for(app, method, path) for method, path in routes}
+    assert len(handlers) <= ASYNC_SYNC_SESSION_ROUTE_BUDGET, (
+        f"{len(handlers)} async handlers depend on get_db_session, budget is "
         f"{ASYNC_SYNC_SESSION_ROUTE_BUDGET}. New async handlers should take an "
         "async session or offload with run_db_off_loop."
     )

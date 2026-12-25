@@ -3,6 +3,7 @@ import { expect } from '@open-wc/testing';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalDecisionCause,
+  approvalOutcomeLabel,
   approvalStatusLabel,
   approvalStatusVariant,
   decisionOutcome,
@@ -182,6 +183,35 @@ describe('approvalStatusLabel', () => {
     expect(approvalStatusLabel('declined')).to.equal('Denied');
     expect(approvalStatusLabel('expired')).to.equal('Timed out');
     expect(approvalStatusLabel('cancelled')).to.equal('Cancelled');
+  });
+});
+
+describe('approvalDecisionCause', () => {
+  it("names the setting that answers Claude Code's own prompts", () => {
+    const cause = approvalDecisionCause({
+      status: 'approved',
+      auto_approved_reason: 'claude_code_prompts_auto',
+    } as never);
+    expect(cause.label).to.equal('Approved automatically');
+    expect(cause.description).to.equal(
+      "Auto-approved by the setting for Claude Code's own prompts. No person reviewed this call."
+    );
+  });
+});
+
+describe('approvalOutcomeLabel', () => {
+  const run = { at: '2026-01-01T00:00:00Z', status: 'executed' as const };
+  it('claims no timeout where Claude Code also asked in its terminal', () => {
+    const asked = { asked_locally_on_expiry: true };
+    for (const [status, rule_context, label] of [
+      ['expired', asked, 'Not answered in Preloop'],
+      ['expired', { ...asked, local_run: run }, 'Allowed in the terminal'],
+      ['expired', null, 'Timed out'],
+      ['expired', {}, 'Timed out'],
+      ['approved', asked, 'Approved'],
+      ['declined', asked, 'Denied'],
+    ] as const)
+      expect(approvalOutcomeLabel({ status, rule_context })).to.equal(label);
   });
 });
 

@@ -105,13 +105,13 @@ preloop agents starter-policy github --apply --dry-run # validate only
    and inspect the generated YAML. You can revise the description and try again.
 3. To write the condition yourself, use **Conditions** or **Expression**.
    Choose **Every call** only if you intend to cover all calls to this tool.
-4. Choose the decision and, for approval, the workflow. Select **Check rule**
+4. Choose the decision and, for approval, the route. Select **Check rule**
    to review the result. Use the breadcrumbs to revise an earlier step.
 5. Choose **Save rule** to return to the page where you started.
 
 ### Describe a policy change
 
-1. Open **Policies** and click **Describe a change**.
+1. Open **Rules** and click **Describe a change**.
 2. Choose **From Description** or **From Audit Logs**.
 3. Say what should happen, for example "any refunds on stripe should require
    human approval", or pick an optional start and end date
@@ -125,14 +125,40 @@ preloop agents starter-policy github --apply --dry-run # validate only
    are listed first. "Everything else: unchanged." appears only when a
    comparison with the current rules confirmed it. When the rule asks for
    approval, one line says where requests go ("Approvals go to Default
-   Approval Workflow: the console and email.") with **Add Slack** when the
-   workflow does not post to Slack. The exact rule and the YAML are under
+   Approval Route: the console and email.") with **Add Slack** when the
+   route does not post to Slack. The exact rule and the YAML are under
    **Exact rule and YAML** (**Download** saves the file)
-6. Check the target, scope and action. An approval workflow with no conditions
+6. Check the target, scope and action. An approval route with no conditions
    asks for approval on every call to that tool. Confirm unrestricted scope
    only if you intend it. Otherwise revise the prompt and generate a new draft.
 7. Click **Save**. The rule applies to the next call, and the confirmation
    repeats where approvals go
+
+For a request such as "Allow read-only tools on Demo MCP, require approval
+for anything that changes data", Preloop uses the server's read-only preset
+when the server supplies read-only hints. Only tools explicitly marked
+read-only can run without approval. Destructive tools and tools with missing
+hints require approval. On servers without read-only hints, Preloop checks
+destructive hints and tool names. Write verbs take priority over read verbs,
+and unknown tools require approval.
+
+For simple requests that name tools, such as "Allow pay and send_money on
+Demo MCP", Preloop checks each decision against the preview without another
+model call. A notice above the preview lists differences, missing tools and
+decisions omitted from the summary. Choose **Apply requested decisions** to
+revise the affected tools for every call, or **Keep draft**. A tool missing
+from the server cannot be added this way. Review any write warnings and
+confirm the scope before saving.
+
+Review the tool list before saving. It includes every tool on each targeted
+server, with the configured server name and any tool prefix. **Disabled**
+tools stay disabled. The decision shown applies when you enable them.
+**Name conflict** marks tools hidden by another server with the same tool name.
+**No matching rule** means the draft leaves that tool without an explicit
+rule. **May change data** flags an allow when the server reports a write or
+the name contains a write verb, even when the server labels the tool read-only.
+Conditions can further limit which calls match. Newly discovered tools need
+a fresh review.
 
 While the model works the box shows its steps ("Reading Stripe's tools and
 current rules", "Writing the rule", "Checking it against example calls");
@@ -215,6 +241,9 @@ POST /api/v1/policies/generate-from-audit
 
 ### Response
 
+This example assumes the account has a route named `Refund review`. Use the exact
+name of a route defined in your policy or account.
+
 ```json
 {
   "yaml": "version: \"1.0\"\nmetadata:\n  name: ...",
@@ -226,13 +255,13 @@ POST /api/v1/policies/generate-from-audit
       "tool": "stripe_api_write",
       "sentences": [
         "Changes: refunds up to 50.00 no longer need approval.",
-        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Workflow."
+        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Refund review."
       ],
       "rules": [
         {
           "expression": "args.stripe_api_operation_id in [\"PostRefunds\", ...] && args.parameters.amount > 5000",
           "action": "require_approval",
-          "approval_workflow": "Default Approval Workflow",
+          "approval_route": "Refund review",
           "new": true,
           "summary": "When any agent calls Stripe stripe_api_write for a refund when ..."
         }
@@ -340,7 +369,7 @@ cannot settle, using their names, descriptions and schemas.
 Search the preview to see which tools will get approval rules and why others
 were left out. Untick any exceptions before saving. Other calls follow the
 existing rules and account defaults. The save confirmation links to the
-server's coverage and rules on **Policies**.
+server's coverage and rules on **Rules**.
 
 For a specific set, choose **Choose tools manually**, filter by name, select
 the tools and choose an action. This can add a rule or change a tool's sole

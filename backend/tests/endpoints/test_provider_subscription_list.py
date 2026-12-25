@@ -97,6 +97,28 @@ def test_each_login_once_with_bounded_queries(
         }
     assert 4 <= len(queries) <= 12
 
+    path = "/api/v1/account/subscriptions/seats"
+    assert client.get(path + "/count").json() == {"matched": 198, "total": 198}
+    assert client.get(path + "/count", params={"q": test_user.email}).json() == {
+        "matched": 1,
+        "total": 198,
+    }
+    filtered = client.get(path, params={"q": test_user.email, "limit": 1}).json()
+    assert len(filtered["subscriptions"]) == 3
+    assert filtered["provider_subscriptions"][0]["seats"] == actual["seats"]
+    paged = []
+    for offset in range(0, 200, 50):
+        page = client.get(path, params={"offset": offset, "limit": 50})
+        assert page.is_success
+        paged.extend(row["id"] for row in page.json()["subscriptions"])
+    assert len(paged) == 200 and set(paged) == ids
+    initial = client.get(path, params={"limit": 50}).json()
+    last = initial["provider_subscriptions"][-1]["seats"][-1]["id"]
+    following = client.get(path, params={"limit": 50, "cursor": last}).json()
+    assert [
+        r["id"] for r in initial["subscriptions"] + following["subscriptions"]
+    ] == paged[: len(initial["subscriptions"]) + len(following["subscriptions"])]
+
 
 def test_view_cost_denial_hides_identity(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -120,6 +142,10 @@ def test_view_cost_denial_hides_identity(
     response = client.get("/api/v1/account/subscriptions")
     assert response.status_code == 403
     assert "view_cost" in seen
+    for route in ("seats", "seats/count"):
+        denied = client.get(f"/api/v1/account/subscriptions/{route}")
+        assert denied.status_code == 403
+        assert "email" not in denied.text
     assert (
         "email" not in response.text and "provider_subscriptions" not in response.text
     )
@@ -256,3 +282,37 @@ def test_org_seat_with_gateway_traffic_is_not_duplicated(
     ]
     assert sorted(emails) == ["jane.doe@example.com", "john.doe@example.com"]
     assert [s["email"] for s in _org_seats(data)] == ["john.doe@example.com"]
+    path = "/api/v1/account/subscriptions/seats"
+    assert client.get(path + "/count").json() == {"matched": 2, "total": 2}
+    assert len(_org_seats(client.get(path + "?offset=1").json())) == 1
+
+
+def test_seat_page_does_not_enumerate_device_directory(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preserve the device owner, verified evidence and literal search terms."""
+    from preloop.models.crud import claude_org_seat
+
+    connection = _org_connection(db_session, test_user)
+    first = _org_device(db_session, connection, "a", "seat_1@example.com", test_user)
+    first.identity_state = "verified"
+    latest = _org_device(db_session, connection, "b", " SEAT_1@example.com ")
+    _org_device(db_session, connection, "c", "seat21@example.com")
+    excluded = _org_device(db_session, connection, "d", "excluded@example.com")
+    excluded.identity_state = "rejected"
+    db_session.flush()
+
+    def fail_enumeration(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A seat page loaded all enrolled devices")
+
+    monkeypatch.setattr(claude_org_seat, "enrolled_seats", fail_enumeration)
+    path = "/api/v1/account/subscriptions/seats"
+    assert client.get(path + "/count?q=_1").json() == {"matched": 1, "total": 2}
+    (seat,) = _org_seats(client.get(path + "?q=_1&limit=1").json())
+    assert seat["id"] == f"claude-org-device:{latest.id}"
+    assert seat["device_count"] == 2 and seat["identity_source"] == "verified"
+    assert seat["assigned_user"]["id"] == str(test_user.id)
+    assert client.get(path + "/count?q=%25").json()["matched"] == 0

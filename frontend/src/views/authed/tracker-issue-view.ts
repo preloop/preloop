@@ -1,3 +1,10 @@
+import { keyed } from 'lit/directives/keyed.js';
+import './tracker-work';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
+import { consoleHref } from '../../console-route-aliases';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -103,8 +110,16 @@ export class TrackerIssueView extends LitElement {
     unsafeCSS(markdownBodyCss),
   ];
 
-  connectedCallback() {
+  onAfterEnter(): void {
+    // The router reuses a leaf when only the tab or route parameters change.
+    if (this.workEnabled) this.requestUpdate();
+  }
+
+  @state() private workEnabled = currentConsoleSession()?.enabled ?? false;
+  async connectedCallback() {
     super.connectedCallback();
+    this.workEnabled = (await consoleSessionReady())?.enabled ?? false;
+    if (!this.isConnected || this.workEnabled) return;
     const params = (this as { location?: { params?: Record<string, string> } })
       .location?.params;
     this._trackerId = params?.trackerId || '';
@@ -171,7 +186,9 @@ export class TrackerIssueView extends LitElement {
   private _similarIssuesHref(): string {
     const projectId = this._issue?.project_id || '';
     const shortId = projectId.split('-')[0];
-    return shortId ? `/console/issues?projects=${shortId}` : '/console/issues';
+    return shortId
+      ? consoleHref(`/console/issues?projects=${shortId}`)
+      : consoleHref('/console/issues');
   }
 
   private async _load() {
@@ -200,6 +217,19 @@ export class TrackerIssueView extends LitElement {
   }
 
   render() {
+    if (this.workEnabled) {
+      const params = (
+        this as { location?: { params?: Record<string, string> } }
+      ).location?.params;
+      return keyed(
+        location.href,
+        html`<tracker-work
+          page="issue"
+          .tracker=${params?.trackerId ?? ''}
+          .issue=${params?.issueId ?? ''}
+        ></tracker-work>`
+      );
+    }
     if (this._loading) {
       return html`
         <div class="spinner-container">
@@ -210,12 +240,22 @@ export class TrackerIssueView extends LitElement {
 
     if (this._error || !this._issue) {
       return html`
-        <view-header headerText="Issue" width="narrow">
+        <view-header
+          headerText="Issue"
+          width="narrow"
+          .crumbs=${[
+            { label: 'Trackers', href: consoleHref('/console/trackers') },
+            {
+              label: 'Tracker',
+              href: consoleHref(`/console/trackers/${this._trackerId}`),
+            },
+          ]}
+        >
           <div slot="top">
             <sl-button
               variant="text"
               size="small"
-              href="/console/trackers/${this._trackerId}"
+              href=${consoleHref(`/console/trackers/${this._trackerId}`)}
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon>
               Back to tracker
@@ -236,11 +276,23 @@ export class TrackerIssueView extends LitElement {
     const body = renderMarkdown(issue.description);
 
     return html`
-      <view-header headerText=${issue.title} width="narrow">
+      <view-header
+        headerText=${issue.title}
+        width="narrow"
+        .crumbs=${[
+          { label: 'Trackers', href: consoleHref('/console/trackers') },
+          {
+            label: trackerName,
+            href: consoleHref(`/console/trackers/${this._trackerId}`),
+          },
+        ]}
+      >
         <div slot="top" class="breadcrumb">
-          <a href="/console/trackers">Trackers</a>
+          <a href=${consoleHref('/console/trackers')}>Trackers</a>
           <span>/</span>
-          <a href="/console/trackers/${this._trackerId}">${trackerName}</a>
+          <a href=${consoleHref(`/console/trackers/${this._trackerId}`)}
+            >${trackerName}</a
+          >
           <span>/</span>
           <span>${issue.key}</span>
         </div>

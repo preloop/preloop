@@ -638,3 +638,83 @@ async def test_authorized_triage_preserves_provider_outcome_on_cache_failure(
     assert arguments["request"].expected_revision == TRIAGE_WRITE["expected_revision"]
     # Actual durable receipt/cache failure and no-packet recovery are exercised
     # with PostgreSQL in test_issue_triage_controller.py.
+
+
+@pytest.mark.asyncio
+async def test_github_reviewer_ignores_placeholder_writes(
+    mcp_server: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from preloop.services.dynamic_fastmcp import github_reviewer_tool
+
+    tool = await mcp_server.get_tool("update_pull_request")
+    scoped = github_reviewer_tool(tool)
+    assert set(scoped.parameters["properties"]) == {
+        "pull_request",
+        "project",
+        "review_action",
+        "review_body",
+        "review_comments",
+        "description",
+    }
+    assert "title" in tool.parameters["properties"]
+    router = AsyncMock()
+    approval = AsyncMock(return_value=(True, None))
+    monkeypatch.setattr(mcp_router, "update_pull_request", router)
+    monkeypatch.setattr(
+        "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+        lambda: SimpleNamespace(account_id="authorized-account", github_reviewer=True),
+    )
+    monkeypatch.setattr("preloop.services.initialize_mcp.require_approval", approval)
+    from fastmcp.exceptions import ToolError
+
+    comment_tool = await mcp_server.get_tool("add_comment")
+    with pytest.raises(ToolError, match="get_pull_request"):
+        await comment_tool.fn(target="7", comment="Starting review")
+    with pytest.raises(ToolError, match="get_pull_request"):
+        await tool.fn(pull_request="7", title="Existing PR title")
+    for _ in range(3):
+        with pytest.raises(ToolError, match="get_pull_request"):
+            await tool.fn(pull_request="7", title="", description="null")
+    approval.assert_not_awaited()
+    router.assert_not_awaited()
+    router.return_value = MagicMock()
+    await tool.fn(
+        pull_request="7",
+        title="",
+        add_reaction="eyes",
+        review_action="approve",
+        review_body="Looks good",
+    )
+    assert router.await_args.kwargs["review_action"] == "approve"
+    assert (
+        router.await_args.kwargs["title"]
+        is router.await_args.kwargs["add_reaction"]
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_gitlab_approval_rejection_tool_error(
+    mcp_server: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expected upstream rejection is a tool error with actionable guidance."""
+    import logging
+    from fastmcp.exceptions import ToolError
+
+    tool = await mcp_server.get_tool("update_pull_request")
+    monkeypatch.setattr(
+        mcp_router,
+        "update_pull_request",
+        AsyncMock(side_effect=mcp_router.GitLabApprovalDenied()),
+    )
+    monkeypatch.setattr(
+        "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+        lambda: SimpleNamespace(account_id="authorized-account"),
+    )
+    monkeypatch.setattr(
+        "preloop.services.initialize_mcp.require_approval",
+        AsyncMock(return_value=(True, None)),
+    )
+    with pytest.raises(ToolError, match="GitLab denied") as caught:
+        await tool.fn(pull_request="7", review_action="approve")
+    assert caught.value.log_level == logging.WARNING

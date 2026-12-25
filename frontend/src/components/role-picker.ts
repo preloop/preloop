@@ -2,6 +2,7 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import { canonicalPermission } from '../permissions';
 import type { Role } from '../types';
 import {
   roleLabel,
@@ -12,23 +13,25 @@ import {
 
 // Labels describe individual grants. Never infer a grant from a role's name.
 // Tool set writes check manage_account (tool_sets.can_manage).
-const groups: Record<string, Record<string, string>> = {
+export const permissionGroups: Record<string, Record<string, string>> = {
   Tools: { execute_tools: 'Use tools', view_tools: 'View tools' },
   Approvals: {
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
+    manage_approval_routes: 'Manage approval routes',
   },
   Rules: {
-    manage_tools: 'Change tool rules',
-    manage_policies: 'Change policies',
-    manage_approval_workflows: 'Change approval workflows',
-    view_policies: 'View policies',
+    manage_tools: 'Manage tools (writes also require Change rules)',
+    propose_rule_changes: 'Propose rule changes',
+    manage_policies: 'Change rules',
+    view_policies: 'View rules',
   },
   'Servers and tool sets': {
     create_mcp_servers: 'Create servers',
-    edit_mcp_servers: 'Edit servers',
-    delete_mcp_servers: 'Delete servers',
-    manage_mcp_servers: 'Manage and scan servers',
+    manage_own_mcp_servers: 'Edit, connect, scan and delete your own servers',
+    edit_mcp_servers: 'Edit any server',
+    delete_mcp_servers: 'Delete any server',
+    manage_mcp_servers: 'Scan any server',
     manage_account: 'Manage tool sets and account settings',
     view_mcp_servers: 'View servers',
   },
@@ -82,8 +85,36 @@ const groups: Record<string, Record<string, string>> = {
   },
 };
 
+type PermissionChoice = { name: string; label: string };
+
+/** Use the same group, label and catalogue fallbacks on both access pages. */
+export function groupPermissions(
+  permissions: readonly {
+    name: string;
+    category: string;
+    description?: string;
+  }[]
+): Map<string, PermissionChoice[]> {
+  const groups = new Map<string, PermissionChoice[]>();
+  for (const permission of permissions) {
+    const p = { ...permission, name: canonicalPermission(permission.name) };
+    const entry = Object.entries(permissionGroups).find(([, labels]) =>
+      Object.prototype.hasOwnProperty.call(labels, p.name)
+    );
+    const title = entry?.[0] ?? roleLabel(p.category);
+    const choices = groups.get(title) ?? [];
+    if (choices.some((choice) => choice.name === p.name)) continue;
+    choices.push({
+      name: p.name,
+      label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
+    });
+    groups.set(title, choices);
+  }
+  return groups;
+}
+
 const actions = new Map(
-  Object.values(groups).flatMap((group) => Object.entries(group))
+  Object.values(permissionGroups).flatMap((group) => Object.entries(group))
 );
 // Prefer the most consequential grants in the one-line preview.
 const highlights = [
@@ -92,8 +123,10 @@ const highlights = [
   'manage_account',
   'manage_tools',
   'manage_policies',
+  'propose_rule_changes',
   'manage_agents',
   'manage_own_agents',
+  'manage_own_mcp_servers',
   'manage_trackers',
   'view_audit_logs',
   'run_compliance',
@@ -111,7 +144,13 @@ const highlights = [
 export function permissionNames(role: Role): string[] {
   return (role.permissions || [])
     .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
-    .filter((name): name is string => Boolean(name));
+    .filter((name): name is string => Boolean(name))
+    .map(canonicalPermission);
+}
+
+/** One plain sentence naming a role's most consequential grants. */
+export function roleSummary(role: Role): string {
+  return summary(new Set(permissionNames(role)));
 }
 
 function summary(grants: Set<string>): string {
@@ -141,7 +180,7 @@ function permissions(grants: Set<string>): TemplateResult {
       </div>
     </div>`;
   return html`
-    ${Object.entries(groups).map(([title, labels]) => {
+    ${Object.entries(permissionGroups).map(([title, labels]) => {
       const can: string[] = [],
         cannot: string[] = [];
       for (const [key, label] of Object.entries(labels)) {
@@ -154,6 +193,7 @@ function permissions(grants: Set<string>): TemplateResult {
 }
 
 interface Selection {
+  title?: (role: Role) => string;
   ids: string[];
   disabled: boolean;
   toggle: (id: string, checked: boolean, box: HTMLInputElement) => void;
@@ -164,12 +204,13 @@ export function renderRoles(
   roles: Role[],
   selection?: Selection
 ): TemplateResult {
+  const title = selection?.title ?? roleTitle;
   const sorted = orderedRoles(roles);
   const more = sorted.filter(moreRole);
   const selectedMore = more.filter((role) => selection?.ids.includes(role.id));
   const renderItem = (role: Role): TemplateResult => {
     const grants = new Set(permissionNames(role));
-    const label = html`<span class="role-name">${roleTitle(role)}</span>`;
+    const label = html`<span class="role-name">${title(role)}</span>`;
     return html`<div class="role-item">
       ${
         selection
@@ -188,7 +229,7 @@ export function renderRoles(
         Array.isArray(role.permissions)
           ? html` <span class="role-summary">${summary(grants)}</span>
               <details>
-                <summary aria-label="What ${roleTitle(role)} can and cannot do">
+                <summary aria-label="What ${title(role)} can and cannot do">
                   Can / cannot
                 </summary>
                 ${permissions(grants)}
@@ -221,7 +262,7 @@ export function renderRoles(
               More
               roles${
                 selectedMore.length
-                  ? ` · ${selectedMore.map(roleTitle).join(', ')} selected`
+                  ? ` · ${selectedMore.map(title).join(', ')} selected`
                   : ''
               }
             </summary>

@@ -8,19 +8,20 @@ holding AccessShareLock on those tables, and a migration that needs ACCESS
 EXCLUSIVE on ``flow_execution`` failed every attempt on ``lock_timeout``.
 """
 
+import json
 from types import SimpleNamespace
 from typing import List
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.orm import Session
 
 from preloop.agents import AgentStatus
-from preloop.models import models
 from preloop.models.crud import crud_account, crud_flow_execution
 from preloop.services import flow_orchestrator as orchestrator_module
 from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+from tests.flow_fixtures import flow_run
 
 
 def _orchestrator(db_session: Session) -> FlowExecutionOrchestrator:
@@ -159,6 +160,7 @@ async def test_park_releases_before_artifact_capture(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("realtime_reads")
 async def test_release_does_not_expire_execution_before_publish(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -171,23 +173,15 @@ async def test_release_does_not_expire_execution_before_publish(
     account = crud_account.create(
         db_session, obj_in={"organization_name": f"Idle txn {uuid4().hex[:8]}"}
     )
-    flow = models.Flow(
-        account_id=account.id,
-        name="Idle transaction flow",
-        prompt_template="Example",
-        agent_config={},
-    )
-    db_session.add(flow)
-    db_session.flush()
-    execution = models.FlowExecution(flow_id=flow.id)
-    db_session.add(execution)
+    flow, execution = flow_run(db_session, account.id, "Idle transaction flow")
+    account_id = str(account.id)
     db_session.commit()
 
     nats = AsyncMock()
     nats.is_connected = True
     seen: List[bool] = []
 
-    async def publish(*_args, **_kwargs) -> None:
+    async def publish(_subject: str, _payload: bytes) -> None:
         seen.append(db_session.in_transaction())
 
     nats.publish = AsyncMock(side_effect=publish)
@@ -197,12 +191,22 @@ async def test_release_does_not_expire_execution_before_publish(
         trigger_event_data={"source": "test", "type": "test", "payload": {}},
         nats_client=nats,
     )
-    orchestrator.execution_log = execution
+    orchestrator.flow = flow
+    monkeypatch.setattr(orchestrator, "execution_log", execution)
+    from preloop.models.crud import realtime_visibility
+
+    scope = realtime_visibility.execution_scope(db_session, UUID(str(execution.id)))
+    assert scope == (account.id, flow.id)
     orchestrator.tool_calls_count = -1
     monkeypatch.setattr(orchestrator, "_persist_live_metrics", AsyncMock())
 
     await orchestrator._sync_runtime_tool_activity_metrics()
 
-    assert seen and not any(seen)
+    assert seen == [False]
     assert not db_session.in_transaction()
     assert db_session.expire_on_commit is True
+    event = json.loads(nats.publish.await_args.args[1])
+    assert event["account_id"] == account_id
+    assert event["execution_id"] == str(execution.id)
+    assert event["type"] == "tool_calls_update"
+    assert event["seq"] == 1

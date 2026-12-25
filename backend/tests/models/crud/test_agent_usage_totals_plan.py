@@ -15,13 +15,17 @@ import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Iterator
+from unittest.mock import Mock
 
 import pytest
 
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.orm import Session
 
-from preloop.models.crud.managed_agent import _usage_aggregates_for_principals
+from preloop.models.crud.managed_agent import (
+    _AgentSessionOwnership,
+    _usage_aggregates_for_principals,
+)
 
 INDEX = "ix_api_usage_principal_totals"
 SUBSCRIPTION_INDEX = "ix_api_usage_principal_subscription"
@@ -57,6 +61,27 @@ def _literal(value: object) -> str:
     if isinstance(value, (int, float)):
         return repr(value)
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def test_windowed_usage_reads_subscription_rows_once() -> None:
+    """Inventory computes coverage and the subscription estimate in one scan."""
+    db = Mock(spec=Session)
+    db.execute.return_value.all.return_value = []
+    _usage_aggregates_for_principals(
+        db,
+        account_id=ACCOUNT,
+        principals=PRINCIPALS,
+        start_date=datetime(2026, 1, 1, tzinfo=UTC),
+        ownership=_AgentSessionOwnership(),
+        include_latest_model=False,
+    )
+    statements = [str(call.args[0]) for call in db.execute.call_args_list]
+    scans = [s for s in statements if "api_usage.cost_source = 'subscription'" in s]
+    assert len(scans) == 1
+    statement = scans[0]
+    assert statement.count("api_usage.cost_source = 'subscription'") == 1
+    assert "covered_null_cost" in statement
+    assert "sub_equivalent" in statement
 
 
 def test_gateway_predicate_is_a_literal(db_session: Session) -> None:
@@ -242,7 +267,7 @@ def test_principal_totals_plan_is_index_only(
 
 
 def test_subscription_price_reuses_numeric_filter(db_session: Session) -> None:
-    """Coverage and sum need two JSON reads, without a third type-check read."""
+    """Coverage and sum must share a single numeric JSON projection."""
     statement, _ = _captured_usage_select(db_session)
-    assert statement.count("jsonb_path_query_first(") == 2
+    assert statement.count("jsonb_path_query_first(") == 1
     assert "jsonb_typeof(" not in statement

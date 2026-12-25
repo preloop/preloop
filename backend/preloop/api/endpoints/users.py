@@ -2,24 +2,15 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Annotated, Any, List, Optional
+from typing import Annotated, Any, List, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from preloop.api.auth.identity import require_session_profile_edit
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.identity import require_session_profile_edit
 from preloop.api.auth.jwt import get_current_active_user
-from preloop.schemas.user import (
-    AdminUserCreate,
-    UserListResponse,
-    UserPasswordUpdate,
-    AdminUserResponse,
-    UserSummary,
-    AdminUserUpdate,
-    MemberMachineCredential,
-)
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_person, crud_user
 from preloop.models.crud.identity_directory import (
@@ -27,18 +18,28 @@ from preloop.models.crud.identity_directory import (
     identity_directory,
 )
 from preloop.models.crud.person import IdentityConflictError, IdentityUnavailableError
-
-from preloop.services.multiuser import email_exists
 from preloop.models.db.session import get_db_session
-from preloop.utils.permissions import require_permission
+from preloop.route_fields import RouteFields
+from preloop.schemas.user import (
+    AdminUserCreate,
+    AdminUserResponse,
+    AdminUserUpdate,
+    MemberMachineCredential,
+    UserListResponse,
+    UserPasswordUpdate,
+    UserSummary,
+)
+from preloop.services import multiuser
 from preloop.services.membership_lifecycle import (
     offboard_membership,
     reactivate_membership,
 )
-from preloop.services import multiuser
-
-from preloop.services.multiuser import enforce_seat_available
-from preloop.services.multiuser import ensure_can_remove_member
+from preloop.services.multiuser import (
+    email_exists,
+    enforce_seat_available,
+    ensure_can_remove_member,
+)
+from preloop.utils.permissions import require_permission
 
 User = models.User
 
@@ -326,6 +327,278 @@ def list_users(
         "skip": skip,
         "limit": limit,
     }
+
+
+class MemberSignIn(BaseModel):
+    """The same membership facts as Users, only for available profiles."""
+
+    user_source: str
+    oauth_provider: str | None
+    email_verified: bool | None
+    last_login: datetime | None
+
+
+class PersonRow(RouteFields):
+    """One member or invitation on the People page.
+
+    ``key`` is ``m:<member id>`` or ``i:<invitation id>`` and stays stable
+    when an invitation is accepted (the accepted member gets its own key).
+    An invitation carries planned access, never a live grant.
+    """
+
+    key: str
+    kind: str
+    id: str
+    name: str | None
+    email: str | None
+    state: str
+    role: dict[str, Any]
+    teams: list[dict[str, str]]
+    tool_set_id: str | None = None
+    tool_set_name: str | None = None
+    last_activity: datetime | None = None
+    sign_in: MemberSignIn | None = None
+    expires_at: datetime | None = None
+    sent_at: datetime | None = None
+    accepted_at: datetime | None = None
+    invited_by: str | None = None
+    accepted_user_id: str | None = None
+    workflow_name: str | None = None
+
+
+class PeopleResponse(BaseModel):
+    """A page of people, the next cursor and counts independent of the page."""
+
+    items: list[PersonRow]
+    next_cursor: str | None
+    counts: dict[str, int]
+    role_origins: dict[UUID, bool] | None = None
+
+
+def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, Any]:
+    """Project members with canonical profiles, labels, teams and sets."""
+    from preloop.models.crud import people_directory, tool_sets
+
+    users = {
+        u.id: u
+        for u in crud_user.get_by_ids(db, account_id=str(account_id), user_ids=ids)
+    }
+    if not users:
+        return {}
+    profiles, roles = identity_directory.projections_for_memberships(
+        db, membership_ids=list(users)
+    )
+    identities = people_directory.role_identities(
+        db,
+        account_id,
+        {r["id"] for direct, inherited in roles.values() for r in direct + inherited},
+    )
+    details = people_directory.member_details(db, account_id, list(users))
+    names = tool_sets.set_names(
+        db, account_id, {u.tool_set_id for u in users.values() if u.tool_set_id}
+    )
+    controls = multiuser.access_control() is not None
+    rows: dict[UUID, Any] = {}
+    for member_id, user in users.items():
+        profile = profiles[member_id]
+        direct, inherited = roles[member_id]
+        visible = profile.identity_status != "quarantined"
+        rows[member_id] = PersonRow(
+            key=f"m:{member_id}",
+            kind="member",
+            id=str(member_id),
+            name=profile.full_name or profile.username,
+            email=profile.email,
+            state="active" if user.is_active else "inactive",
+            role=people_directory.role_label(
+                [
+                    identities[r["id"]]
+                    for r in direct + inherited
+                    if r["id"] in identities
+                ],
+                approver=details[member_id]["approver"],
+                role_controls=controls,
+            ),
+            teams=details[member_id]["teams"],
+            tool_set_id=str(user.tool_set_id) if user.tool_set_id else None,
+            tool_set_name=names.get(user.tool_set_id) if user.tool_set_id else None,
+            last_activity=user.last_login if visible else None,
+            sign_in=MemberSignIn(
+                user_source=user.user_source,
+                oauth_provider=user.oauth_provider
+                if user.user_source == "oauth"
+                else None,
+                email_verified=profile.email_verified if profile.email else None,
+                last_login=user.last_login,
+            )
+            if visible
+            else None,
+        )
+    return rows
+
+
+def _invitation_rows(
+    db: Session, account_id: UUID, ids: list[UUID], now: datetime
+) -> dict[UUID, Any]:
+    """Project invitations with their planned role, teams and set."""
+    from preloop.models.crud import people_directory, tool_sets
+
+    invitations = people_directory.invitations_by_id(db, account_id, ids)
+    team_ids: set[UUID] = set()
+    role_ids: set[UUID] = set()
+    set_ids: set[UUID] = set()
+    for row in invitations.values():
+        team_ids.update(people_directory.parse_ids(row.team_ids))
+        role_ids.update(people_directory.parse_ids(row.role_ids))
+        set_id = getattr(row, "tool_set_id", None)
+        if set_id:
+            set_ids.add(set_id)
+    teams = people_directory.team_names(db, account_id, team_ids)
+    roles = people_directory.role_identities(db, account_id, role_ids)
+    sets = tool_sets.set_names(db, account_id, set_ids)
+    controls = multiuser.access_control() is not None
+    rows: dict[UUID, Any] = {}
+    for invitation_id, row in invitations.items():
+        state = row.status
+        if state == "pending" and row.expires_at <= now:
+            state = "expired"
+        set_id = getattr(row, "tool_set_id", None)
+        workflow_id = getattr(row, "workflow_id", None)
+        rows[invitation_id] = PersonRow(
+            key=f"i:{invitation_id}",
+            kind="invitation",
+            id=str(invitation_id),
+            name=None,
+            email=row.email,
+            state=state,
+            role=people_directory.role_label(
+                [
+                    roles[r]
+                    for r in people_directory.parse_ids(row.role_ids)
+                    if r in roles
+                ],
+                approver=workflow_id is not None,
+                role_controls=controls,
+            ),
+            teams=[
+                {"id": str(t), "name": teams[t]}
+                for t in people_directory.parse_ids(row.team_ids)
+                if t in teams
+            ],
+            tool_set_id=str(set_id) if set_id else None,
+            tool_set_name=sets.get(set_id) if set_id else None,
+            expires_at=row.expires_at,
+            sent_at=row.created_at,
+            accepted_at=row.accepted_at,
+            invited_by=str(row.invited_by),
+            accepted_user_id=str(row.accepted_by) if row.accepted_by else None,
+        )
+    return rows
+
+
+@router.get("/people", response_model=PeopleResponse)
+@require_permission("view_users")
+def list_people(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db_session),
+    q: str | None = None,
+    state: Annotated[list[str] | None, Query()] = None,
+    team_id: UUID | None = None,
+    tool_set_id: UUID | None = None,
+    role: str | None = None,
+    role_origin: Annotated[list[UUID] | None, Query(max_length=50)] = None,
+    part: Literal["page", "count", "both"] = "both",
+    descending: bool = False,
+    cursor: str | None = None,
+    limit: int = 50,
+) -> Any:
+    """Members and invitations in one sorted list with separate counts.
+
+    Args:
+        current_user: Current authenticated user.
+        db: Database session.
+        q: Search names and email addresses.
+        state: Any of active, inactive, pending, expired, accepted, cancelled,
+            or ``history`` for accepted and cancelled invitations. Defaults to
+            active, inactive, pending and expired.
+        team_id: Members of, or invitations planned for, this team.
+        tool_set_id: Members assigned, or invitations planned with, this set.
+        role: ``admin``, ``member`` or ``approver``.
+        role_origin: Check stored origins for IDs from the installed role
+            catalogue. Returns no members, permissions or additional IDs.
+        part: Page or count only. Defaults to both for existing readers.
+        descending: List names in reverse alphabetical order.
+        cursor: ``next_cursor`` of the previous page.
+        limit: Page size, at most 200.
+
+    Returns:
+        PeopleResponse: Rows, the next cursor and independent counts.
+
+    Raises:
+        HTTPException: 422 for an unknown state, role or a bad cursor.
+    """
+    from preloop.models.crud import people_directory
+
+    controls = multiuser.access_control() is not None
+    if role_origin:
+        origins = None
+        if controls:
+            identities = people_directory.role_identities(
+                db, current_user.account_id, set(role_origin)
+            )
+            origins = {key: role.system for key, role in identities.items()}
+        return PeopleResponse(
+            items=[], next_cursor=None, counts={}, role_origins=origins
+        )
+    states: list[str] = []
+    for value in state or []:
+        states.extend(
+            people_directory.HISTORY_STATES if value == "history" else [value]
+        )
+    allowed = people_directory.MEMBER_STATES | people_directory.INVITATION_STATES
+    if any(s not in allowed for s in states):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown state")
+    if role is not None and role not in {"admin", "member", "approver"}:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown role")
+    flt = people_directory.PeopleFilter(
+        search=(q or "").strip() or None,
+        states=tuple(states) or people_directory.DEFAULT_STATES,  # type: ignore[arg-type]
+        team_id=team_id,
+        tool_set_id=tool_set_id,
+        role=role,  # type: ignore[arg-type]
+        role_controls=controls,
+    )
+    now = datetime.now(timezone.utc)
+    try:
+        page = people_directory.list_people(
+            db,
+            account_id=current_user.account_id,
+            flt=flt,
+            part=part,
+            descending=descending,
+            cursor=cursor,
+            limit=limit,
+            now=now,
+        )
+    except people_directory.CursorError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    if part == "count":
+        return PeopleResponse(items=[], next_cursor=None, counts=page.counts)
+    account_id = current_user.account_id
+    members = _member_rows(
+        db, account_id, [i for kind, i in page.keys if kind == "member"]
+    )
+    invitations = _invitation_rows(
+        db, account_id, [i for kind, i in page.keys if kind == "invitation"], now
+    )
+    items = [
+        (members if kind == "member" else invitations).get(i) for kind, i in page.keys
+    ]
+    return PeopleResponse(
+        items=[item for item in items if item is not None],
+        next_cursor=page.next_cursor,
+        counts=page.counts,
+    )
 
 
 @router.get("/users/{user_id}", response_model=AdminUserResponse)

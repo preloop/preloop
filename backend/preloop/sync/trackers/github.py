@@ -1389,6 +1389,14 @@ class GitHubTracker(BaseTracker):
             for repo in repos_data:
                 projects.append(
                     {
+                        # Repository roles can rule out rights, but do not prove
+                        # that a fine-grained token carries the matching scope.
+                        "can_register_hook": False
+                        if (repo.get("permissions") or {}).get("admin") is False
+                        else None,
+                        "can_post_review": False
+                        if (repo.get("permissions") or {}).get("pull") is False
+                        else None,
                         "id": str(repo["id"]),
                         "identifier": str(repo["id"]),
                         "name": repo["name"],
@@ -2142,11 +2150,79 @@ class GitHubTracker(BaseTracker):
                     checks.append({"state": "unknown"})
         return checks
 
-    async def get_pull_request(self, pr_identifier: str) -> Dict[str, Any]:
+    async def _head_reviews(self, pr_path: str, sha: str) -> Optional[List[dict]]:
+        """Return formal reviews of this head, or None for uncertain history."""
+        try:
+            rows, headers = await self._request_with_headers(
+                "GET", f"{pr_path}/reviews", params={"per_page": 100}
+            )
+        except (
+            TrackerAuthenticationError,
+            TrackerConnectionError,
+            TrackerRateLimitError,
+            TrackerResponseError,
+            TrackerPermissionError,
+            httpx.HTTPError,
+        ):
+            return None
+        if not isinstance(rows, list) or any(
+            key.lower() == "link" and 'rel="next"' in value
+            for key, value in headers.items()
+        ):
+            return None
+        reviews = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("commit_id"):
+                return None
+            if row["commit_id"] != sha:
+                continue
+            author = row.get("user")
+            if (
+                not isinstance(author, dict)
+                or not author.get("login")
+                or not row.get("state")
+            ):
+                return None
+            reviews.append(
+                {
+                    "id": str(row.get("id") or ""),
+                    "author": author["login"],
+                    "state": row["state"],
+                }
+            )
+        return reviews
+
+    async def approval_still_stands(
+        self, number: str, sha: str, review_id: str
+    ) -> bool:
+        """Check the exact prior review against GitHub's chronological history."""
+        if not number.isdigit() or not review_id:
+            return False
+        pr = await self.get_pull_request(number, metadata_only=True)
+        if pr.get("head_sha") != sha:
+            return False
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        rows = await self._head_reviews(f"/repos/{owner}/{repo}/pulls/{number}", sha)
+        if not rows:
+            return False
+        for index, row in enumerate(rows):
+            if row["id"] == review_id:
+                return row["state"] == "APPROVED" and not any(
+                    later["author"] == row["author"]
+                    and later["state"] in {"CHANGES_REQUESTED", "DISMISSED"}
+                    for later in rows[index + 1 :]
+                )
+        return False
+
+    async def get_pull_request(
+        self, pr_identifier: str, *, metadata_only: bool = False
+    ) -> Dict[str, Any]:
         """
         Get details of a GitHub pull request.
 
         Args:
+            metadata_only: Read identity and revision without comments or diff.
             pr_identifier: PR identifier (number, slug, or URL)
 
         Returns:
@@ -2171,6 +2247,14 @@ class GitHubTracker(BaseTracker):
             # Get PR details
             pr_path = f"/repos/{owner}/{repo}/pulls/{pr_number}"
             pr_data = await self._request("GET", pr_path)
+
+            if metadata_only:
+                return {
+                    "url": pr_data["html_url"],
+                    "state": pr_data["state"],
+                    "head_sha": pr_data["head"]["sha"],
+                    "target_branch": pr_data["base"]["ref"],
+                }
 
             # Get PR comments (review comments + issue comments)
             comments_path = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"
@@ -2265,6 +2349,15 @@ class GitHubTracker(BaseTracker):
                 "merged_at": pr_data.get("merged_at"),
                 "head_sha": head_sha,
                 "checks": checks,
+                "head_reviews": (
+                    await self._head_reviews(pr_path, head_sha)
+                    if head_sha
+                    and any(
+                        "<!-- preloop-review:" in (comment.get("body") or "")
+                        for comment in issue_comments
+                    )
+                    else None
+                ),
                 "merge_commit_sha": pr_data.get("merge_commit_sha"),
                 "is_draft": pr_data.get("draft", False),
                 "comments": all_comments,
@@ -2567,13 +2660,16 @@ class GitHubTracker(BaseTracker):
 
             pr_path = f"/repos/{owner}/{repo}/pulls/{pr_number}"
 
-            # Only PATCH the PR if there's data to update
-            # An empty PATCH can result in 422 errors
-            if update_data:
-                pr_data = await self._request("PATCH", pr_path, data=update_data)
-            else:
-                # Just fetch current PR data for assignee/reviewer updates
-                pr_data = await self._request("GET", pr_path)
+            # Reviewers sometimes echo the existing title and state alongside
+            # a review. Avoid generating a PR edit event for unchanged fields.
+            pr_data = await self._request("GET", pr_path)
+            changes = {
+                key: value
+                for key, value in update_data.items()
+                if value != pr_data.get(key)
+            }
+            if changes:
+                pr_data = await self._request("PATCH", pr_path, data=changes)
 
             # Update assignees if provided
             # Note: GitHub's POST endpoint only adds assignees, it doesn't replace.
@@ -2661,6 +2757,9 @@ class GitHubTracker(BaseTracker):
             # Return updated PR data
             return {
                 "id": str(pr_data["id"]),
+                # List operations have their own provider calls below the PATCH.
+                "metadata_unchanged": not changes
+                and all(value is None for value in (assignees, reviewers, labels)),
                 "number": pr_data["number"],
                 "title": pr_data["title"],
                 "description": pr_data.get("body", ""),
@@ -3932,12 +4031,32 @@ class GitHubTracker(BaseTracker):
                     "id": data.get("id"),
                     "content": data.get("content"),
                     "user": data.get("user", {}).get("login"),
+                    "created": response.status_code == HTTP_STATUS_CREATED,
                 }
             else:
                 error_msg = response.text
                 logger.error("Failed to add reaction: issue_number=%s", issue_number)
                 raise TrackerResponseError(
                     f"Failed to add reaction: {response.status_code} - {error_msg}"
+                )
+
+    async def delete_issue_reaction_by_id(
+        self, issue_number: str, reaction_id: int
+    ) -> None:
+        """Delete the reaction returned by a successful create, including for App tokens."""
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        url = f"{self.API_BASE_URL}/repos/{owner}/{repo}/issues/{issue_number}/reactions/{reaction_id}"
+        async with httpx.AsyncClient() as client:
+            response = await client.delete(
+                url, headers=await self._get_auth_headers(), timeout=5.0
+            )
+            if response.status_code not in (
+                HTTP_STATUS_NO_CONTENT,
+                HTTP_STATUS_NOT_FOUND,
+            ):
+                raise TrackerResponseError(
+                    f"Failed to delete reaction: {response.status_code}"
                 )
 
     @async_retry()

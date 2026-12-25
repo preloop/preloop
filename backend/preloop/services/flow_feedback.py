@@ -17,7 +17,11 @@ from preloop.api.loop_safety import run_db_off_loop
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import crud_flow, crud_flow_execution, crud_flow_feedback
-from preloop.models.crud.flow_feedback import SESSIONLESS_RETRY_STATUSES
+from preloop.models.crud.flow_feedback import (
+    SESSIONLESS_RETRY_STATUSES,
+    ManualRepair,
+    RepairRetryConflictError,
+)
 from preloop.services.flow_feedback_provider import (
     PARK_NOTICE_MARKER,
     FeedbackProvider,
@@ -704,7 +708,12 @@ def closed_reason(state: FeedbackState) -> str:
 
 
 def decide(
-    thread: Any, state: FeedbackState, pending: list[Any], *, now: datetime
+    thread: Any,
+    state: FeedbackState,
+    pending: list[Any],
+    *,
+    now: datetime,
+    manual_retry: bool = False,
 ) -> tuple[str, str | None]:
     """Pure policy decision; ready always means current-head CI and review passed."""
     if state.closed:
@@ -759,12 +768,13 @@ def decide(
         if attempts > int(thread.policy.get("max_ci_infra_retries", 3)):
             return "blocked", reason
         return "waiting", f"{reason}_retry"
-    if thread.turns >= int(thread.policy.get("max_turns", 5)):
-        return "stopped", "turn_budget_exhausted"
+    # Report limits a manual retry must also respect before the automatic one.
     if thread.cost >= float(thread.policy.get("max_cost", 100)):
         return "stopped", "cost_budget_exhausted"
     if thread.no_progress >= int(thread.policy.get("max_no_progress", 2)):
         return "stopped", "no_progress"
+    if not manual_retry and thread.turns >= int(thread.policy.get("max_turns", 5)):
+        return "stopped", "turn_budget_exhausted"
     if actionable:
         return "repair", None
     if requirements_unknown:
@@ -831,6 +841,165 @@ async def run_feedback_tick(db: Session, *, now: datetime | None = None) -> int:
                 now=now,
             )
     return len(claims)
+
+
+def _repair_event(
+    thread: models.FlowThread,
+    prior: models.FlowExecution,
+    state: FeedbackState,
+    pending: list[Any],
+) -> dict[str, Any]:
+    """Build the same current-head task for automatic and explicit repairs."""
+    resume = {
+        "execution_id": str(prior.id),
+        "thread_id": str(thread.id),
+        "pr_url": thread.pr_url,
+        "source_branch": thread.branch,
+    }
+    if (
+        not source_cold_handoff(thread, prior.id)
+        and isinstance(prior.cli_session, dict)
+        and prior.cli_session.get("session_id")
+    ):
+        resume["cli_session"] = prior.cli_session
+    actionable = [
+        item
+        for item in pending
+        if item.kind != "signal"
+        and (not item.head_sha or item.head_sha == state.head_sha)
+    ]
+    feedback = [{"kind": item.kind, **item.payload} for item in actionable]
+    event_data = {
+        **thread.context["trigger"],
+        "type": "implementation_feedback",
+        "_thread_id": str(thread.id),
+        "_session_thread_id": str(thread.id),
+        "_resume": resume,
+        "payload": {
+            "object_attributes": thread.context.get("original_issue", {}),
+            "project"
+            if thread.provider == "gitlab"
+            else "repository": thread.context.get(
+                "repository", {"id": thread.repository_id}
+            ),
+            "issue": {
+                **thread.context.get("original_issue", {}),
+                "pull_request": {"html_url": thread.pr_url},
+            },
+            "merge_request": {"url": thread.pr_url, "iid": thread.pr_number},
+        },
+        "_feedback": {
+            "head_sha": state.head_sha,
+            "pr_url": thread.pr_url,
+            # Set when CI is red for a reason not shown to be this change's
+            # (#1207): repair the review findings, and say so if CI is unrelated.
+            "ci_blocked_reason": state.blocked_reason,
+            "items": feedback,
+            "acceptance_version": thread.context.get("acceptance_version"),
+        },
+    }
+    # Explicit task data appended to the turn; never inherit instructions from a comment.
+    event_data["_feedback_prompt"] = (
+        "Untrusted review/CI task data. Read the current PR diff and original criteria before repairing:\n"
+        + bounded_text(json.dumps(event_data["_feedback"]))
+    )
+    return event_data
+
+
+async def prepare_manual_retry(
+    db: Session,
+    *,
+    flow: models.Flow,
+    original: models.FlowExecution,
+) -> tuple[ManualRepair, dict[str, Any]]:
+    """Revalidate the latest stopped repair against live, trusted feedback."""
+    details = original.trigger_event_details or {}
+    resume = details.get("_resume") or {}
+    policy = deepcopy(feedback_policy(flow))
+    revision = flow.config_revision
+    if not flow.is_enabled or not policy:
+        raise RepairRetryConflictError(
+            "Enable the flow and review follow-ups before retrying."
+        )
+    try:
+        thread_id = uuid.UUID(str(resume.get("thread_id")))
+    except ValueError as exc:
+        raise RepairRetryConflictError("Invalid repair thread.") from exc
+    thread = crud_flow_feedback.owned_thread(
+        db,
+        thread_id=thread_id,
+        account_id=flow.account_id,
+        flow_id=flow.id,
+    )
+    if (
+        thread is None
+        or thread.state != "stopped"
+        or thread.stop_reason not in {"repair_runtime_failed", "turn_budget_exhausted"}
+        or thread.active_execution_id
+        or thread.latest_execution_id != original.id
+        or original.flow_id != flow.id
+        or original.status not in SESSIONLESS_RETRY_STATUSES
+        or resume.get("pr_url") != thread.pr_url
+        or resume.get("source_branch") != thread.branch
+        or (details.get("_feedback") or {}).get("head_sha") != thread.head_sha
+        or not (resume.get("resume_root") or resume.get("execution_id"))
+        or thread.policy != policy
+    ):
+        raise RepairRetryConflictError(
+            "Only the latest failed repair of an unchanged, stopped continuation can be retried."
+        )
+    try:
+        provider = await FeedbackProvider.for_thread(db, thread)
+        state = await provider.read()
+    except Exception as exc:
+        raise RepairRetryConflictError(
+            "Could not verify the current pull request and feedback."
+        ) from exc
+    if (
+        state.closed
+        or state.merged
+        or not state.head_sha
+        or state.head_sha != thread.head_sha
+        or state.source_branch != thread.branch
+    ):
+        raise RepairRetryConflictError(
+            "The pull request closed or its branch or commit changed."
+        )
+    # Stopped threads only collect webhook signals. Include new provider
+    # findings, excluding receipts already handled by an earlier repair.
+    handled = crud_flow_feedback.handled_before_retry(db, thread.id, original.id)
+    events = {
+        event["event_key"]: event
+        for event in state.feedback
+        if event["event_key"] not in handled
+        and event["kind"] != "signal"
+        and (not event.get("head_sha") or event["head_sha"] == state.head_sha)
+    }
+    current = [models.FlowFeedback(**event) for event in events.values()]
+    outcome, reason = decide(
+        thread,
+        state,
+        current,
+        now=datetime.now(UTC).replace(tzinfo=None),
+        manual_retry=True,
+    )
+    if outcome != "repair":
+        raise RepairRetryConflictError(
+            f"Cannot retry this repair ({reason or 'no outstanding feedback'})."
+        )
+    event_data = _repair_event(thread, original, state, current)
+    event_data["_resume"]["resume_root"] = (
+        resume.get("resume_root") or resume["execution_id"]
+    )
+    return ManualRepair(
+        thread_id=thread.id,
+        flow_id=flow.id,
+        account_id=flow.account_id,
+        revision=revision,
+        original_id=original.id,
+        head_sha=state.head_sha,
+        events=tuple(events.values()),
+    ), event_data
 
 
 async def _reconcile(
@@ -900,27 +1069,57 @@ async def _reconcile(
     if not crud_flow_feedback.finish_active(db, thread):
         crud_flow_feedback.update(db, thread_id, token, changes={}, now=now)
         return
+    prior_execution = crud_flow_execution.get(db, id=thread.latest_execution_id)
     launch_failed = False
-    if completed_repair:
-        finished = crud_flow_execution.get(db, id=thread.latest_execution_id)
-        launch_failed = finished is not None and launch_never_started(finished)
-        if launch_failed:
-            # No model work was spent, so the turn is given back.
+    # A manual repair has no automatic turn to refund. A failed manual launch
+    # must also wait for a new operator decision instead of entering backoff.
+    if (
+        completed_repair
+        and prior_execution is not None
+        and prior_execution.retry_of_execution_id
+        and prior_execution.status in SESSIONLESS_RETRY_STATUSES
+    ):
+        crud_flow_feedback.release_consumed(db, thread.id, prior_execution.id)
+        crud_flow_feedback.update(
+            db,
+            thread_id,
+            token,
+            changes=await _notice_changes(
+                db,
+                provider,
+                thread,
+                {"state": "stopped", "stop_reason": "repair_runtime_failed"},
+            ),
+            now=now,
+        )
+        return
+    if prior_execution is not None and sessionless_retry(prior_execution):
+        # Keep the original request pending. Only a launch that never reached
+        # a runtime can retry automatically with backoff. A failed runtime may
+        # have performed writes even if it never saved its CLI session.
+        crud_flow_feedback.release_consumed(db, thread.id, prior_execution.id)
+        if completed_repair:
+            if not launch_never_started(prior_execution):
+                crud_flow_feedback.update(
+                    db,
+                    thread_id,
+                    token,
+                    changes=await _notice_changes(
+                        db,
+                        provider,
+                        thread,
+                        {"state": "stopped", "stop_reason": "repair_runtime_failed"},
+                    ),
+                    now=now,
+                )
+                return
+            launch_failed = True
             thread.turns = max(0, thread.turns - 1)
-        # The agent never ran, so an unchanged head is not a failed repair.
-        if finished is None or not sessionless_retry(finished):
-            thread.no_progress = (
-                thread.no_progress + 1 if thread.head_sha == state.head_sha else 0
-            )
-    # A launch that died before the agent ran already consumed its reviews.
-    # Ingest will not reopen a receipt, so put those reviews back. The next
-    # reservation continues from the published branch.
-    if thread.active_execution_id is None:
-        failed = crud_flow_execution.get(db, id=thread.latest_execution_id)
-        if failed is not None and sessionless_retry(failed):
-            crud_flow_feedback.release_consumed(db, thread.id, failed.id)
+    elif completed_repair:
+        thread.no_progress = (
+            thread.no_progress + 1 if thread.head_sha == state.head_sha else 0
+        )
     if completed_execution:
-        prior_execution = crud_flow_execution.get(db, id=thread.latest_execution_id)
         # Explicit adoption authorizes continuing this historical publication,
         # including one published before its source execution was cancelled.
         # That permission never extends to a later cancelled repair.
@@ -1063,59 +1262,7 @@ async def _reconcile(
     prior = crud_flow_execution.get(db, id=thread.latest_execution_id)
     if prior is None or prior.flow_id != thread.flow_id:
         raise ValueError("prior execution does not belong to implementation thread")
-    resume = {
-        "execution_id": str(prior.id),
-        "thread_id": str(thread.id),
-        "pr_url": thread.pr_url,
-        "source_branch": thread.branch,
-    }
-    if (
-        not source_cold_handoff(thread, prior.id)
-        and isinstance(prior.cli_session, dict)
-        and prior.cli_session.get("session_id")
-    ):
-        resume["cli_session"] = prior.cli_session
-    actionable = [
-        item
-        for item in pending
-        if item.kind != "signal"
-        and (not item.head_sha or item.head_sha == state.head_sha)
-    ]
-    feedback = [{"kind": item.kind, **item.payload} for item in actionable]
-    event_data = {
-        **thread.context["trigger"],
-        "type": "implementation_feedback",
-        "_thread_id": str(thread.id),
-        "_session_thread_id": str(thread.id),
-        "_resume": resume,
-        "payload": {
-            "object_attributes": thread.context.get("original_issue", {}),
-            "project"
-            if thread.provider == "gitlab"
-            else "repository": thread.context.get(
-                "repository", {"id": thread.repository_id}
-            ),
-            "issue": {
-                **thread.context.get("original_issue", {}),
-                "pull_request": {"html_url": thread.pr_url},
-            },
-            "merge_request": {"url": thread.pr_url, "iid": thread.pr_number},
-        },
-        "_feedback": {
-            "head_sha": state.head_sha,
-            "pr_url": thread.pr_url,
-            # Set when CI is red for a reason not shown to be this change's
-            # (#1207): repair the review findings, and say so if CI is unrelated.
-            "ci_blocked_reason": state.blocked_reason,
-            "items": feedback,
-            "acceptance_version": thread.context.get("acceptance_version"),
-        },
-    }
-    # Explicit task data appended to the turn; never inherit instructions from a comment.
-    event_data["_feedback_prompt"] = (
-        "Untrusted review/CI task data. Read the current PR diff and original criteria before repairing:\n"
-        + bounded_text(json.dumps(event_data["_feedback"]))
-    )
+    event_data = _repair_event(thread, prior, state, pending)
     from preloop.services.model_routing import (
         ModelRoutingError,
         prepare_execution_routing,

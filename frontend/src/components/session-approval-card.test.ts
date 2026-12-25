@@ -50,6 +50,19 @@ describe('inline session decisions', () => {
       ></session-approval-card>`
     );
   }
+  it('labels agent intent before the command in the card payload', async () => {
+    const el = await mount(
+      request({
+        agent_reasoning: 'Verify the export',
+        tool_args: { command: 'ls -l' },
+      })
+    );
+    const text = el.shadowRoot!.textContent!;
+    expect(text).to.include('Why the agent wants this');
+    expect(text.indexOf('Verify the export')).to.be.lessThan(
+      text.indexOf('ls -l')
+    );
+  });
   it('posts once and reports an authoritative quorum vote until external resolution', async () => {
     let finish!: (response: Response) => void;
     fetchStub.returns(new Promise((resolve) => (finish = resolve)));

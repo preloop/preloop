@@ -115,7 +115,7 @@ def test_export_renders_a_workflow_the_schema_rejects(
     content = export_policy_to_yaml(policy, account_name="Acme")
 
     data = yaml.safe_load(content)
-    assert data["approval_workflows"][0]["name"] == "Default approval"
+    assert data["approval_routes"][0]["name"] == "Default approval"
 
 
 def test_export_renders_an_mcp_server_the_schema_rejects(
@@ -144,6 +144,7 @@ def _tool_config(**overrides: Any) -> MagicMock:
     rule = MagicMock()
     rule.condition_type = "simple"
     rule.approval_workflow_id = None
+    rule.approval_behavior = None
     rule.priority = 0
     rule.is_enabled = True
     rule.condition_expression = "   "

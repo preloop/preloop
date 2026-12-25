@@ -106,6 +106,12 @@ describe('TrackersView', () => {
     window.history.replaceState({}, '', window.location.pathname);
   });
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    element = await fixture(html`<trackers-view></trackers-view>`);
+    expect(document.title).to.match(/^Trackers( · .+)?$/);
+  });
+
   it('keeps failures visible and folds only long diagnostics', async () => {
     const message = 'Verify the callback address. '.repeat(8);
     Object.assign(element, {
@@ -420,6 +426,19 @@ describe('TrackersView managed Bitbucket callback (issue #1065)', () => {
     await el.updateComplete;
     return el;
   }
+
+  it('consumes only the GitHub callback and keeps project and anchor on the Flows path', async () => {
+    sessionStorage.setItem('github_oauth_state', 'test-state');
+    history.replaceState(
+      {},
+      '',
+      '/console/flows/trackers?project=p&github_installation_id=1&state=test-state&target_login=example#issues'
+    );
+    const el = await mount();
+    expect(el['githubInstallationId']).to.equal('1');
+    expect(location.search + location.hash).to.equal('?project=p#issues');
+    expect(sessionStorage.getItem('github_oauth_state')).to.equal(null);
+  });
 
   it('opens the modal with the opaque handle and clears every callback parameter', async () => {
     window.history.replaceState(

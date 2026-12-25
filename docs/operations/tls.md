@@ -92,6 +92,9 @@ server {
 
     location /api/ {
         proxy_pass http://127.0.0.1:8000;
+        proxy_buffer_size 32k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

@@ -46,7 +46,7 @@ REFUND_CONDITION = REFUND_HINT.condition()  # type: ignore[union-attr]
 
 WORKFLOWS = """\
 approval_workflows:
-  - name: Default Approval Workflow
+  - name: Default Approval Route
     timeout_seconds: 300
     is_default: true
 """
@@ -88,7 +88,7 @@ REFUND_RULE_YAML = f"""\
 tools:
   - name: stripe_api_write
     source: stripe
-    approval_workflow: Default Approval Workflow
+    approval_workflow: Default Approval Route
     conditions:
       - expression: '{REFUND_CONDITION}'
         action: require_approval
@@ -99,7 +99,7 @@ INVENTED_TOOL_YAML = """\
 tools:
   - name: create_refund
     source: stripe
-    approval_workflow: Default Approval Workflow
+    approval_workflow: Default Approval Route
     conditions:
       - expression: 'true'
         action: require_approval
@@ -149,7 +149,7 @@ class TestCatalog:
 class TestInventoryBlock:
     def test_lists_real_tools_schemas_and_hints(self) -> None:
         block = render_inventory_block(stripe_inventory())
-        assert "MCP server `stripe` (Stripe)" in block
+        assert "MCP server `stripe`" in block
         assert "tool `stripe_api_write`" in block
         assert "stripe_api_operation_id" in block
         assert "livemode" in block
@@ -248,8 +248,8 @@ class TestPlainWords:
             proposal(REFUND_RULE_YAML), current_policy(), stripe_inventory()
         )
         assert change["sentences"] == [
-            "When any agent calls Stripe stripe_api_write for a refund: ask for "
-            "approval using Default Approval Workflow."
+            "When any agent calls stripe stripe_api_write for a refund: ask for "
+            "approval using Default Approval Route."
         ]
         [rule] = change["rules"]
         assert rule["expression"] == REFUND_CONDITION
@@ -348,7 +348,7 @@ class TestGenerateWithFakeModel:
         names = [t["name"] for t in yaml.safe_load(result["yaml"])["tools"]]
         assert names == ["stripe_api_write"]
         assert result["changes"][0]["sentences"][0].endswith(
-            "for a refund: ask for approval using Default Approval Workflow."
+            "for a refund: ask for approval using Default Approval Route."
         )
 
     def test_invented_tool_twice_is_never_returned(
@@ -413,10 +413,10 @@ class TestAmounts:
         )
         [change] = result["changes"]
         assert change["sentences"] == [
-            "When any agent calls Stripe stripe_api_write for a refund when the "
+            "When any agent calls stripe stripe_api_write for a refund when the "
             "amount is over 50.00 in the payment's currency (5000 cents) or "
             "when no amount is provided: ask for approval using "
-            "Default Approval Workflow."
+            "Default Approval Route."
         ]
 
 

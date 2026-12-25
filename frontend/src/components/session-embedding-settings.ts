@@ -1,7 +1,7 @@
 import { parseUTCDate } from '../utils/date';
 import { formatUsd } from '../utils/money';
 import { LitElement, css, html, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -81,6 +81,11 @@ function formatCount(value: number): string {
  */
 @customElement('session-embedding-settings')
 export class SessionEmbeddingSettings extends LitElement {
+  /**
+   * Say so while reading and when the setting cannot be read, instead of
+   * rendering nothing. Set where the card is the whole content of a panel.
+   */
+  @property({ type: Boolean, reflect: true }) explain = false;
   @state() private setting: SessionEmbeddingSetting | null = null;
   @state() private canManage = false;
   @state() private loaded = false;
@@ -99,6 +104,21 @@ export class SessionEmbeddingSettings extends LitElement {
   static styles = css`
     :host {
       display: block;
+    }
+    :host([explain]) sl-card {
+      width: 100%;
+    }
+    :host([explain]) sl-card::part(base) {
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+    :host([explain]) sl-card::part(header),
+    :host([explain]) sl-card::part(body) {
+      padding-inline: 0;
+    }
+    :host([explain]) sl-card::part(header) {
+      padding-top: 0;
     }
     .header {
       display: flex;
@@ -361,14 +381,24 @@ export class SessionEmbeddingSettings extends LitElement {
   render() {
     const setting = this.setting;
     if (!this.loaded || !setting) {
-      return nothing;
+      if (!this.explain) return nothing;
+      return this.loaded
+        ? html`<p class="note" data-testid="embedding-unavailable">
+            Semantic search settings are not available to you on this account.
+            Keyword search still covers every session.
+          </p>`
+        : html`<p class="note" role="status">Loading…</p>`;
     }
     const readOnly = !this.canManage;
     const deploymentCap = formatUsd(setting.deployment_daily_cap_usd);
     return html`
       <sl-card data-testid="embedding-card">
         <div slot="header" class="header">
-          <h2>Semantic search</h2>
+          ${
+            this.explain
+              ? html`<span class="note">This account</span>`
+              : html`<h2>Semantic search</h2>`
+          }
           <sl-badge
             data-testid="embedding-status"
             variant=${setting.enabled ? 'success' : 'neutral'}

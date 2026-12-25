@@ -1,3 +1,17 @@
+import { pinControl } from '../../../components/pin-view';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import { ApiError, getUserProfile } from '../../../api';
+import { settingsPager, settingsRows } from './settings-list';
+import { settingsBadge, settingsStyles } from './settings-sections';
+import type { ConsolePager } from '../../../console-paging';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/chat-setup-wizard';
 import {
   createFlow,
@@ -23,6 +37,8 @@ import {
   createChatLinkCode,
   deliveryFailureText,
   confirmSlackLink,
+  previewSlackLink,
+  type SlackPreview,
   testSlackDelivery,
   listChatConnections,
   linkCommand,
@@ -80,6 +96,29 @@ function deliveryDescription(delivery: ChatDelivery): string {
   return details.filter(Boolean).join(' · ');
 }
 
+/** The newest approval message did not arrive, or nobody can say it did. */
+function lastDeliveryFailed(connection: ChatConnection): boolean {
+  const health = connection.approval_delivery;
+  return (
+    !!health?.last_failed_at &&
+    (!health.last_delivered_at ||
+      Date.parse(health.last_failed_at) >= Date.parse(health.last_delivered_at))
+  );
+}
+
+function failureWords(connection: ChatConnection): string {
+  return connection.approval_delivery?.last_failure_status === 'uncertain'
+    ? 'Delivery unconfirmed'
+    : 'Delivery failed';
+}
+
+function workerWords(connection: ChatConnection): string {
+  if (connection.worker_ready) return 'Worker ready';
+  return connection.worker_status === 'reconnecting'
+    ? 'Worker reconnecting'
+    : 'Waiting for worker';
+}
+
 @customElement('chat-connections-view')
 export class ChatConnectionsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -106,14 +145,115 @@ export class ChatConnectionsView extends LitElement {
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
+  private directory?: ConsolePager<ChatConnection>;
+  private receipts?: ConsolePager<ChatDelivery>;
+  private release?: () => void;
+  @state() private selected = '';
+  @state() private search = '';
+  @state() private unavailable = false;
+  @state() private moreAgents = false;
+  @state() private loadingAgents = false;
+  private agentOffset = 0;
+  private choiceRequest = 0;
+  private presetRequest = 0;
+
+  private async openDirectory(): Promise<void> {
+    const session = currentConsoleSession();
+    if (!session?.enabled) return;
+    this.directory?.disconnect();
+    this.directory = settingsPager<
+      ChatConnection,
+      { connections: ChatConnection[]; can_manage: boolean }
+    >(session.cache, {
+      resource: 'chat',
+      path: '/chat/connections',
+      filters: { q: this.search.trim() },
+      project: (data) => {
+        this.canManage = data.can_manage;
+        if (this.canManage && this.connectSlack) this.showForm = true;
+        if (!this.canManage) {
+          this.choiceRequest++;
+          this.presetRequest++;
+          this.showForm = false;
+          this.channels = {};
+          this.tests = {};
+          this.chatFlows = this.presets = this.agents = [];
+          this.choicesReady = false;
+        }
+        return data.connections;
+      },
+      changed: () => {
+        if (this.directory) this.updateConnections(this.directory.rows);
+        this.requestUpdate();
+      },
+      missing: this.clear,
+    });
+    const directory = this.directory;
+    const generation = this.generation;
+    await directory.refresh();
+    if (this.directory !== directory || generation !== this.generation) return;
+    this.loading = false;
+    this.scheduleStatusRefresh();
+    const selected = this.connections.find((row) => row.id === this.selected);
+    if (selected) void this.loadChoices(selected);
+  }
+
+  /** Resolve setup choices only for an open, manageable workspace. */
+  private async loadChoices(row: ChatConnection): Promise<void> {
+    if (!this.canManage) return;
+    const generation = this.generation;
+    const request = ++this.choiceRequest;
+    const current = (): boolean =>
+      this.canManage &&
+      request === this.choiceRequest &&
+      this.selected === row.id &&
+      generation === this.generation;
+    try {
+      if (!this.choicesReady) {
+        const flows = await getFlowChoices('chat');
+        if (!current()) return;
+        this.chatFlows = flows.filter((flow) => flow.chat_alias);
+        this.choicesReady = true;
+      }
+      if (row.provider === 'slack' && row.enabled && !this.presets.length)
+        await this.loadPresets(generation);
+    } catch {
+      if (current())
+        this.error = 'Could not load chat setup choices. Refresh to try again.';
+    }
+  }
+
+  private invalidate(): void {
+    currentConsoleSession()?.cache.invalidate(
+      'chat',
+      'chat.count',
+      'settings:Chat',
+      'home'
+    );
+  }
+
   connectedCallback() {
     super.connectedCallback();
     void this.load();
+    if (this.slackOffer) void this.previewOffer(this.slackOffer);
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.clear();
+  }
+
+  private clear = (): void => {
     this.generation++;
+    this.release?.();
+    this.directory?.disconnect();
+    this.receipts?.disconnect();
+    this.directory = this.receipts = undefined;
+    this.unavailable = true;
+    this.selected = this.search = this.targetAgent = '';
+    this.chatFlows = this.presets = this.agents = [];
+    this.slackOffer = undefined;
+    this.loadingAgents = this.moreAgents = this.choicesReady = false;
     clearTimeout(this.statusTimer);
     this.canManage = false;
     this.busy = false;
@@ -125,7 +265,7 @@ export class ChatConnectionsView extends LitElement {
     this.clearCode();
     this.connections = [];
     this.deliveries = [];
-  }
+  };
 
   private clearCode() {
     clearTimeout(this.expiryTimer);
@@ -159,6 +299,13 @@ export class ChatConnectionsView extends LitElement {
           !this.loading
         ) {
           const version = this.actionVersion;
+          if (this.directory) {
+            await Promise.all([
+              this.directory.refresh(),
+              this.refreshReceipts(generation, version),
+            ]);
+            return;
+          }
           const [result] = await Promise.all([
             listChatConnections(),
             this.refreshReceipts(generation, version),
@@ -171,6 +318,7 @@ export class ChatConnectionsView extends LitElement {
           ) {
             this.updateConnections(result.connections);
             this.canManage = result.can_manage;
+            if (this.canManage && this.connectSlack) this.showForm = true;
           }
         }
       } catch {
@@ -183,6 +331,21 @@ export class ChatConnectionsView extends LitElement {
 
   private async load() {
     const generation = this.generation;
+    const session = await consoleSessionReady();
+    if (!this.isConnected || generation !== this.generation) return;
+    if (session?.enabled) {
+      this.release?.();
+      this.unavailable = false;
+      this.error = '';
+      this.release = session.cache.onDispose(this.clear);
+      this.choiceRequest++;
+      this.presetRequest++;
+      this.chatFlows = this.presets = this.agents = [];
+      this.choicesReady = false;
+      await this.openDirectory();
+      return;
+    }
+    if (isNewConsole()) return;
     this.loading = true;
     this.choicesReady = false;
     this.chatFlows = [];
@@ -193,6 +356,7 @@ export class ChatConnectionsView extends LitElement {
       if (!this.isConnected || generation !== this.generation) return;
       this.updateConnections(result.connections);
       this.canManage = result.can_manage;
+      if (this.canManage && this.connectSlack) this.showForm = true;
       this.scheduleStatusRefresh();
       if (this.canManage) {
         const flows = await getFlowChoices('chat');
@@ -217,11 +381,25 @@ export class ChatConnectionsView extends LitElement {
   }
 
   private async loadPresets(generation: number) {
+    const request = ++this.presetRequest;
     const [presets, agents] = await Promise.all([
       getFlowPresets(),
-      getAccountAgents({ limit: 100 }).catch(() => ({ items: [] })),
+      getAccountAgents({ limit: isNewConsole() ? 50 : 100 }).catch(() => {
+        if (
+          isNewConsole() &&
+          request === this.presetRequest &&
+          generation === this.generation &&
+          this.canManage
+        )
+          this.error = 'Could not load agents. Refresh to try again.';
+        return { items: [], total: 0 };
+      }),
     ]);
     if (!this.isConnected || generation !== this.generation) return;
+    if (isNewConsole() && (!this.canManage || request !== this.presetRequest))
+      return;
+    this.agentOffset = agents.items?.length || 0;
+    this.moreAgents = this.agentOffset < agents.total;
     this.presets = Array.isArray(presets)
       ? presets.filter(
           (p) => p.slug === 'ask-preloop' || p.slug === 'ask-agent'
@@ -234,7 +412,35 @@ export class ChatConnectionsView extends LitElement {
       this.targetAgent = this.agents[0]?.id || '';
   }
 
+  private async nextAgents(): Promise<void> {
+    if (this.loadingAgents || !this.canManage) return;
+    const generation = this.generation;
+    const request = this.presetRequest;
+    this.loadingAgents = true;
+    try {
+      const page = await getAccountAgents({
+        offset: this.agentOffset,
+        limit: 50,
+      });
+      if (generation !== this.generation || !this.canManage) return;
+      if (request !== this.presetRequest) return;
+      this.agentOffset += page.items.length;
+      this.moreAgents = page.items.length > 0 && this.agentOffset < page.total;
+      this.agents = [
+        ...this.agents,
+        ...page.items.filter((a) => getAgentControlState(a).enabled),
+      ];
+      this.targetAgent ||= this.agents[0]?.id || '';
+    } catch {
+      if (generation === this.generation)
+        this.error = 'Could not load more agents. Try again.';
+    } finally {
+      if (generation === this.generation) this.loadingAgents = false;
+    }
+  }
+
   private async installPreset(connection: ChatConnection, preset: Flow) {
+    const generation = this.generation;
     const relay = preset.slug === 'ask-agent';
     await this.act(async () => {
       const flow = await createFlow({
@@ -254,9 +460,11 @@ export class ChatConnectionsView extends LitElement {
         allowed_mcp_servers: [],
         allowed_mcp_tools: [],
       });
+      if (generation !== this.generation || !this.canManage) return;
       this.chatFlows = [...this.chatFlows, flow];
       if (!connection.default_flow_id) {
         const updated = await setChatDefaultFlow(connection.id, flow.id);
+        if (generation !== this.generation) return;
         this.connections = this.connections.map((c) =>
           c.id === updated.id ? updated : c
         );
@@ -271,6 +479,7 @@ export class ChatConnectionsView extends LitElement {
   }
 
   private async act(action: () => Promise<void>) {
+    if (this.busy) return;
     this.actionVersion++;
     const generation = this.generation;
     this.busy = true;
@@ -278,9 +487,16 @@ export class ChatConnectionsView extends LitElement {
     try {
       await action();
       if (generation !== this.generation) return;
+      if (this.directory) {
+        this.invalidate();
+        await this.directory.refresh();
+      }
     } catch (error) {
-      if (this.isConnected && generation === this.generation)
-        this.error = this.errorText(error);
+      if (this.isConnected && generation === this.generation) {
+        if (this.directory && error instanceof ApiError && error.status === 403)
+          this.clear();
+        else this.error = this.errorText(error);
+      }
     } finally {
       if (generation === this.generation) this.busy = false;
     }
@@ -310,7 +526,7 @@ export class ChatConnectionsView extends LitElement {
       await unlinkChatIdentity(connection.id);
       if (!this.isConnected || generation !== this.generation) return;
       this.clearCode();
-      await this.load();
+      if (!this.directory) await this.load();
     });
   }
 
@@ -344,6 +560,32 @@ export class ChatConnectionsView extends LitElement {
   }
 
   private async showDeliveries(connection: ChatConnection) {
+    const session = currentConsoleSession();
+    if (session?.enabled) {
+      this.receipts?.disconnect();
+      this.deliveryConnectionId = connection.id;
+      this.receipts = settingsPager<
+        ChatDelivery,
+        { deliveries: ChatDelivery[] }
+      >(session.cache, {
+        resource: 'chat-receipts',
+        path:
+          '/chat/connections/' +
+          encodeURIComponent(connection.id) +
+          '/deliveries',
+        scope: connection.id,
+        project: (data) => data.deliveries,
+        changed: () => this.requestUpdate(),
+        missing: () => {
+          this.receipts?.disconnect();
+          this.deliveryConnectionId = '';
+          this.error = 'Delivery history is unavailable.';
+        },
+      });
+      this.scheduleStatusRefresh();
+      await this.receipts.refresh();
+      return;
+    }
     const generation = this.generation;
     await this.act(async () => {
       const result = await listChatDeliveries(connection.id);
@@ -360,12 +602,14 @@ export class ChatConnectionsView extends LitElement {
       this.generation === generation &&
       this.actionVersion === version;
     const historyId = this.deliveryConnectionId;
-    const history = historyId
-      ? listChatDeliveries(historyId).then(({ deliveries }) => {
-          if (current() && this.deliveryConnectionId === historyId)
-            this.deliveries = deliveries;
-        })
-      : undefined;
+    const history = this.receipts
+      ? this.receipts.refresh()
+      : historyId
+        ? listChatDeliveries(historyId).then(({ deliveries }) => {
+            if (current() && this.deliveryConnectionId === historyId)
+              this.deliveries = deliveries;
+          })
+        : undefined;
     const tests = Object.entries(this.tests).filter(
       ([, test]) => test.receiptId
     );
@@ -438,13 +682,23 @@ export class ChatConnectionsView extends LitElement {
     });
   }
 
+  private connectSlack =
+    new URLSearchParams(location.search).get('connect') === 'slack';
+
   private renderForm() {
     return html`<chat-setup-wizard
+      .provider=${this.connectSlack ? 'slack' : ''}
       @chat-connection-created=${(
         event: CustomEvent<ChatConnection & { replaced_connection_id?: string }>
       ) => {
+        this.connectSlack = false;
         const { replaced_connection_id: replacedId, ...connection } =
           event.detail;
+        if (this.directory) {
+          this.invalidate();
+          this.search = '';
+          void this.openDirectory();
+        }
         this.connections = [
           ...this.connections
             .filter((row) => row.id !== connection.id)
@@ -456,13 +710,14 @@ export class ChatConnectionsView extends LitElement {
         if (replacedId && this.linkCode?.connectionId === replacedId)
           this.clearCode();
         this.scheduleStatusRefresh();
-        if (event.detail.provider === 'slack')
+        if (!isNewConsole() && event.detail.provider === 'slack')
           void this.loadPresets(this.generation).catch((e) => {
             this.error = this.errorText(e);
           });
         this.showForm = false;
       }}
       @chat-setup-cancel=${() => {
+        this.connectSlack = false;
         this.showForm = false;
       }}
     ></chat-setup-wizard>`;
@@ -473,6 +728,135 @@ export class ChatConnectionsView extends LitElement {
   @state() private slackOffer = new URLSearchParams(location.hash.slice(1))
     .get('slack-link')
     ?.split('.');
+
+  @state() private preview?: SlackPreview;
+  @state() private offerMessage = '';
+  @state() private sending = false;
+  private member = '';
+  private subscribe = false;
+
+  private async previewOffer(offer: string[]): Promise<void> {
+    const [id, user, proof] = offer;
+    try {
+      const [preview, profile] = await Promise.all([
+        previewSlackLink(id, user, proof),
+        getUserProfile(),
+      ]);
+      if (offer !== this.slackOffer) return;
+      this.selected = id;
+      this.member = profile.full_name || profile.username;
+      if (!this.member || preview.slack_user_id !== user) throw new Error();
+      if (preview.already_linked)
+        this.offerMessage =
+          preview.already_linked === 'this'
+            ? `Your account is already linked to ${preview.slack_user_label || user}.`
+            : 'Your Preloop user is linked to another Slack account. Unlink it in Chat first.';
+      else this.preview = preview;
+    } catch (error) {
+      if (this.slackOffer === offer)
+        this.offerMessage =
+          error instanceof ApiError && error.status === 404
+            ? 'This link belongs to another account.'
+            : 'This Slack link has expired or was used. Press the button in Slack again for a new one.';
+    }
+  }
+
+  private clearFragment(): void {
+    history.replaceState(
+      history.state,
+      '',
+      location.pathname + location.search
+    );
+  }
+  private closeOffer(): void {
+    this.clearFragment();
+    this.slackOffer = undefined;
+    this.preview = undefined;
+    this.offerMessage = '';
+    this.shadowRoot?.querySelector<HTMLElement>('main')?.focus();
+  }
+  private async acceptOffer(): Promise<void> {
+    const offer = this.slackOffer;
+    if (!offer || !this.preview || this.sending) return;
+    this.sending = true;
+    try {
+      await confirmSlackLink(offer[0], offer[1], offer[2], this.subscribe);
+      if (offer !== this.slackOffer) return;
+      this.clearFragment();
+      this.offerMessage =
+        'Linked. Go back to Slack and press the button again.';
+      this.invalidate();
+      if (this.directory) await this.directory.refresh();
+      else await this.load();
+    } catch (error) {
+      if (offer === this.slackOffer && !this.offerMessage)
+        this.offerMessage =
+          error instanceof ApiError
+            ? error.message
+            : 'Could not link Slack. Try again.';
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  private renderOffer() {
+    if (!this.slackOffer) return nothing;
+    const p = this.preview;
+    const url = this.connections.find(
+      (row) => row.id === this.slackOffer?.[0]
+    )?.open_dm_url;
+    return html`<sl-dialog
+      open
+      label=${p && !this.offerMessage ? `Link Slack account ${p.slack_user_label || p.slack_user_id} to your Preloop user?` : 'Link Slack account'}
+      @sl-request-close=${(event: Event) => {
+        if (this.sending) event.preventDefault();
+      }}
+      @sl-after-hide=${(event: Event) => {
+        if (event.target === event.currentTarget) this.closeOffer();
+      }}
+    >
+      ${
+        this.offerMessage
+          ? html`<p role="status">${this.offerMessage}</p>`
+          : p
+            ? html`<p>
+                  Workspace ${p.workspace_name} (${p.workspace_id}). Slack
+                  member ID ${p.slack_user_id}. You opened this from a button in
+                  Slack.
+                </p>
+                <p>
+                  Anyone using this Slack account will be able to decide
+                  requests as ${this.member}. Link only an account that is
+                  yours.
+                </p>
+                <sl-checkbox
+                  @sl-change=${(e: Event) => (this.subscribe = (e.target as HTMLInputElement).checked)}
+                  >Also send me requests as a direct message in
+                  Slack.</sl-checkbox
+                >
+                <p>
+                  This link expires at
+                  ${new Date(p.expires_at).toLocaleTimeString()}.
+                </p>
+                <sl-button
+                  slot="footer"
+                  variant="primary"
+                  ?loading=${this.sending}
+                  @click=${this.acceptOffer}
+                  >Link Slack account</sl-button
+                >`
+            : html`<sl-skeleton></sl-skeleton>`
+      }
+      ${this.offerMessage.startsWith('Linked.') && url ? html`<sl-button slot="footer" href=${url} target="_blank">Open Slack</sl-button>` : nothing}
+      <sl-button
+        slot="footer"
+        autofocus
+        ?disabled=${this.sending}
+        @click=${this.closeOffer}
+        >${this.offerMessage ? 'Close' : 'Cancel'}</sl-button
+      >
+    </sl-dialog>`;
+  }
 
   private renderConnection(connection: ChatConnection) {
     const ingressUrl = new URL(connection.ingress_url, window.location.origin)
@@ -491,18 +875,14 @@ export class ChatConnectionsView extends LitElement {
     const channel = this.channels[connection.id] || '';
     const test = this.tests[connection.id];
     const health = connection.approval_delivery;
-    const failure =
-      health?.last_failed_at &&
-      (!health.last_delivered_at ||
-        Date.parse(health.last_failed_at) >=
-          Date.parse(health.last_delivered_at));
+    const failure = lastDeliveryFailed(connection);
     return html`<article aria-label=${connection.name}>
       <div class="heading">
         <h2>${connection.name}</h2>
         <sl-badge variant=${connection.enabled ? 'success' : 'neutral'}
           >${connection.enabled ? 'Enabled' : 'Disabled'}</sl-badge
         >
-        ${failure ? html`<sl-badge variant="danger">${health?.last_failure_status === 'uncertain' ? 'Delivery unconfirmed' : 'Delivery failed'}</sl-badge>` : nothing}
+        ${failure ? html`<sl-badge variant="danger">${failureWords(connection)}</sl-badge>` : nothing}
       </div>
       ${failure ? html`<p class="delivery-error">${health!.last_failure_destination ? `${health!.last_failure_destination} · ` : nothing}${parseUTCDate(health!.last_failed_at!).toLocaleString()} · ${deliveryFailureText(health!.last_failure || 'Check delivery history for details.')}</p>` : nothing}
       <p>
@@ -510,9 +890,7 @@ export class ChatConnectionsView extends LitElement {
         ${connection.workspace_id}${showSlackAppId ? html` · App ID ${connection.slack_app_id}` : nothing}
       </p>
       <p role="status">
-        Configured ·
-        ${connection.worker_ready ? 'Worker ready' : connection.worker_status === 'reconnecting' ? 'Worker reconnecting' : 'Waiting for worker'}
-        ·
+        Configured · ${workerWords(connection)} ·
         ${connection.callback_seen ? 'Provider event received' : connection.transport === 'direct_message' ? 'Direct messages' : 'Awaiting provider callback'}
       </p>
       <p>
@@ -523,7 +901,8 @@ export class ChatConnectionsView extends LitElement {
           ? html`<p>
               Approval DMs to ${connection.external_user_id} are
               ${connection.approval_notifications ? 'on' : 'off'}.
-              <a href="/console/settings/notification-preferences"
+              <a
+                href=${consoleHref('/console/settings/notification-preferences')}
                 >Notification preferences</a
               >
             </p>`
@@ -549,30 +928,6 @@ export class ChatConnectionsView extends LitElement {
         connection.provider === 'slack' && connection.enabled
           ? html`
               ${
-                this.slackOffer?.[0] === connection.id && !connection.linked
-                  ? html`<sl-button
-                      variant="primary"
-                      @click=${() =>
-                        this.act(async () => {
-                          await confirmSlackLink(
-                            connection.id,
-                            this.slackOffer![1],
-                            this.slackOffer![2]
-                          );
-                          this.slackOffer = undefined;
-                          history.replaceState(
-                            null,
-                            '',
-                            location.pathname + location.search
-                          );
-                          await this.load();
-                        })}
-                      >Link my Preloop account to Slack user
-                      ${this.slackOffer[1]}</sl-button
-                    >`
-                  : nothing
-              }
-              ${
                 this.canManage
                   ? this.presets
                       .filter(
@@ -589,13 +944,14 @@ export class ChatConnectionsView extends LitElement {
                           ${
                             p.slug === 'ask-agent'
                               ? html`<sl-select
-                                  label="Onboarded agent"
-                                  .value=${this.targetAgent}
-                                  help-text=${this.agents.length ? 'The selected agent receives each question.' : 'Connect an agent with Agent Control to enable this preset.'}
-                                  @sl-change=${(e: Event) => (this.targetAgent = (e.target as HTMLSelectElement).value)}
-                                >
-                                  ${this.agents.map((a) => html`<sl-option value=${a.id}>${a.display_name || a.id}</sl-option>`)}
-                                </sl-select>`
+                                    label="Onboarded agent"
+                                    .value=${this.targetAgent}
+                                    help-text=${this.agents.length ? 'The selected agent receives each question.' : 'Connect an agent with Agent Control to enable this preset.'}
+                                    @sl-change=${(e: Event) => (this.targetAgent = (e.target as HTMLSelectElement).value)}
+                                  >
+                                    ${this.agents.map((a) => html`<sl-option value=${a.id}>${a.display_name || a.id}</sl-option>`)}
+                                  </sl-select>
+                                  ${isNewConsole() && this.moreAgents ? html`<sl-button ?loading=${this.loadingAgents} @click=${() => this.nextAgents()}>Load more agents</sl-button>` : nothing}`
                               : nothing
                           }
                           <sl-button
@@ -690,11 +1046,25 @@ export class ChatConnectionsView extends LitElement {
           ? html`<div class="delivery-history" aria-label="My delivery history">
               <h3>My delivery history</h3>
               ${
-                this.deliveries.length
-                  ? html`<ul>
-                      ${this.deliveries.map((delivery) => html`<li>${deliveryDescription(delivery)}</li>`)}
-                    </ul>`
-                  : html`<p>No deliveries yet.</p>`
+                this.receipts
+                  ? settingsRows(
+                      this.receipts,
+                      'receipts',
+                      'No deliveries yet.',
+                      (delivery) =>
+                        html`<div
+                          class="entry-body"
+                          tabindex="-1"
+                          data-row-focus
+                        >
+                          ${deliveryDescription(delivery)}
+                        </div>`
+                    )
+                  : this.deliveries.length
+                    ? html`<ul>
+                        ${this.deliveries.map((delivery) => html`<li>${deliveryDescription(delivery)}</li>`)}
+                      </ul>`
+                    : html`<p>No deliveries yet.</p>`
               }
             </div>`
           : nothing
@@ -702,51 +1072,166 @@ export class ChatConnectionsView extends LitElement {
     </article>`;
   }
 
-  render() {
-    return html`<view-header headerText="Chat connections"></view-header>
-      <main>
-        <p>
-          Ask Preloop about your agents and spend, receive approval requests,
-          and send notes to running sessions from your team's chat.
-        </p>
-        <p>
-          Link your own account to use your existing permissions. Slack
-          workflows can send approval requests to a channel, to approvers’ DMs,
-          or both.
-          <a href="/console/settings/notification-preferences"
-            >Personal notification preferences</a
+  private filterWorkspaces(value: string): void {
+    this.search = value;
+    this.selected = this.deliveryConnectionId = this.error = '';
+    this.receipts?.disconnect();
+    this.receipts = undefined;
+    this.clearCode();
+    void this.openDirectory();
+  }
+
+  private renderDirectory() {
+    if (this.unavailable)
+      return html`<p role="alert">Chat is unavailable in this scope.</p>`;
+    return html`<div class="settings-controls">
+        <input
+          type="search"
+          aria-label="Find a workspace"
+          placeholder="Workspace or provider"
+          maxlength="200"
+          .value=${this.search}
+          @input=${(event: Event) => this.filterWorkspaces((event.target as HTMLInputElement).value)}
+        />
+        ${pinControl('chat', {})}
+        ${this.search ? html`<sl-button size="small" @click=${() => this.filterWorkspaces('')}>Clear filters</sl-button>` : nothing}
+        <sl-button size="small" ?disabled=${this.busy} @click=${this.load}
+          >Refresh</sl-button
+        >
+      </div>
+      ${this.showForm && this.canManage ? this.renderForm() : nothing}
+      ${settingsRows(
+        this.directory,
+        'workspaces',
+        this.search
+          ? 'No matching workspaces.'
+          : 'No chat services are connected.',
+        (row) =>
+          html` <details
+            .open=${this.selected === row.id}
+            @toggle=${(event: Event) => {
+              const open = (event.target as HTMLDetailsElement).open;
+              if (
+                (!open && this.selected !== row.id) ||
+                (open && this.selected === row.id)
+              )
+                return;
+              this.selected = open ? row.id : '';
+              this.deliveryConnectionId = '';
+              this.receipts?.disconnect();
+              this.receipts = undefined;
+              this.clearCode();
+              if (open) void this.loadChoices(row);
+            }}
           >
-        </p>
+            <summary class="entry">
+              <strong>${row.name}</strong>
+              ${row.enabled && lastDeliveryFailed(row) ? settingsBadge(failureWords(row), 'danger') : row.enabled && !row.worker_ready ? settingsBadge(workerWords(row), 'warning') : settingsBadge(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : 'neutral')}
+              <small
+                >${row.provider} ·
+                ${row.linked ? row.external_user_id || 'Linked' : 'Not linked'}</small
+              >
+            </summary>
+            ${this.selected === row.id ? html`<div class="entry-body">${this.renderConnection(row)}</div>` : nothing}
+          </details>`
+      )} `;
+  }
+
+  render() {
+    return html`${this.renderOffer()}<view-header
+        headerText=${isNewConsole() ? 'Chat' : 'Chat connections'}
+        description=${isNewConsole() ? 'Link an identity and check which messages reach your workspace.' : ''}
+      >
+        ${
+          isNewConsole() && this.loading && !this.canManage && !this.unavailable
+            ? html`<sl-skeleton
+                slot="main-column"
+                effect="none"
+                aria-hidden="true"
+              ></sl-skeleton>`
+            : isNewConsole() && this.canManage && !this.showForm
+              ? html`
+                  <sl-button
+                    size="small"
+                    slot="main-column"
+                    data-action="create"
+                    variant="primary"
+                    ?disabled=${this.busy}
+                    @click=${() => (this.showForm = true)}
+                    >Connect chat</sl-button
+                  >
+                `
+              : nothing
+        }
+      </view-header>
+      <main tabindex="-1" class=${isNewConsole() ? 'workspace' : ''}>
+        ${
+          isNewConsole()
+            ? html`
+                <h2>Workspaces</h2>
+                <p>
+                  Link your account to receive messages. Choose alerts in
+                  <a href="/console/settings/personal/notifications"
+                    >Notifications</a
+                  >
+                </p>
+                <details>
+                  <summary>What this allows</summary>
+                  <p>
+                    The assistant can read flows you can see. Starting a flow
+                    needs an explicit command and permission. A message cannot
+                    grant a decision outside your assignment.
+                  </p>
+                </details>
+              `
+            : html`<p>
+                  Ask Preloop about your agents and spend, receive approval
+                  requests, and send notes to running sessions from your team's
+                  chat.
+                </p>
+                <p>
+                  Link your own account to use your existing permissions. Slack
+                  approval routes can send approval requests to a channel, to
+                  approvers’ DMs, or both.
+                  <a
+                    href=${consoleHref('/console/settings/notification-preferences')}
+                    >Personal notification preferences</a
+                  >
+                </p>`
+        }
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
         ${
-          this.loading
-            ? html`<p role="status">Loading chat connections…</p>`
-            : html`
-                <div class="actions">
-                  <sl-button ?disabled=${this.busy} @click=${this.load}
-                    >Refresh</sl-button
-                  >${
-                    this.canManage
-                      ? html`<sl-button
-                          data-action="create"
-                          variant="primary"
-                          ?disabled=${this.busy}
-                          @click=${() => {
-                            this.showForm = true;
-                          }}
-                          >Add connection</sl-button
-                        >`
-                      : nothing
-                  }
-                </div>
-                ${this.showForm && this.canManage ? this.renderForm() : nothing}
-                ${this.connections.length ? this.connections.map((row) => this.renderConnection(row)) : html`<p>No chat services are connected.${!this.canManage ? ' Ask an administrator to add one.' : ''}</p>`}
-              `
+          isNewConsole()
+            ? this.renderDirectory()
+            : this.loading
+              ? html`<p role="status">Loading chat connections…</p>`
+              : html`
+                  <div class="actions">
+                    <sl-button ?disabled=${this.busy} @click=${this.load}
+                      >Refresh</sl-button
+                    >${
+                      this.canManage && !isNewConsole()
+                        ? html`<sl-button
+                            data-action="create"
+                            variant="primary"
+                            ?disabled=${this.busy}
+                            @click=${() => {
+                              this.showForm = true;
+                            }}
+                            >Add connection</sl-button
+                          >`
+                        : nothing
+                    }
+                  </div>
+                  ${this.showForm && this.canManage ? this.renderForm() : nothing}
+                  ${this.connections.length ? this.connections.map((row) => this.renderConnection(row)) : html`<p>No chat services are connected.${!this.canManage ? ' Ask an administrator to add one.' : ''}</p>`}
+                `
         }
       </main>`;
   }
 
   static styles = [
+    settingsStyles,
     css`
       ${unsafeCSS(consoleStyles)}
     `,
@@ -756,6 +1241,36 @@ export class ChatConnectionsView extends LitElement {
       }
       a {
         color: var(--sl-color-primary-700);
+      }
+      sl-skeleton[slot='main-column'] {
+        min-width: 7rem;
+        min-height: var(--sl-input-height-small);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .workspace sl-button::part(base),
+        .workspace summary,
+        sl-button[data-action='create']::part(base),
+        sl-skeleton[slot='main-column'] {
+          min-height: 44px;
+        }
+      }
+      main.workspace {
+        max-width: none;
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-medium);
+        overflow-wrap: anywhere;
+      }
+      .workspace h2 {
+        margin-top: 0;
+        font-size: var(--console-text-card-title);
+      }
+      .workspace details {
+        margin-block: var(--sl-spacing-medium);
+      }
+      .workspace summary {
+        cursor: pointer;
       }
       main {
         max-width: 850px;

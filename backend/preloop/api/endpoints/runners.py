@@ -12,6 +12,7 @@ import secrets
 import weakref
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 from string import ascii_letters, digits
 from typing import Any, Dict, List, Literal, Mapping, Optional
 from uuid import UUID, uuid4, uuid5
@@ -34,6 +35,7 @@ from preloop.agents.runner_launch import (
     prepare_runner_delivery,
 )
 from preloop.api.auth import get_current_active_user
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.models import models, schemas
 from preloop.models.crud import (
@@ -44,6 +46,9 @@ from preloop.models.crud import (
     crud_flow_execution,
     crud_flow_execution_log,
     crud_user,
+)
+from preloop.api.endpoints.console_work import (
+    runner_router as _console_runner_router,
 )
 from preloop.models.crud.flow_runner import RunnerHasLeasesError, crud_flow_runner
 from preloop.models.db.session import get_db_session as get_db
@@ -110,11 +115,15 @@ from preloop.schemas.ai_model import AIModelCreate, AIModelRead
 from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
+from preloop.services.realtime_visibility import execution_scope
 
 FlowRunner = models.FlowRunner
 User = models.User
 
 router = APIRouter()
+# Runner grouping, retirement and impact (console work-02), before the
+# ``/runners/{runner_id}`` routes so ``/runners/groups`` is not an id.
+router.include_router(_console_runner_router)
 logger = logging.getLogger(__name__)
 
 # runner_id -> live websocket (this process only)
@@ -129,6 +138,7 @@ RUNNER_LOG_BROADCAST_TIMEOUT = 1.0
 #: revoked. The CLI treats any error frame as fatal and exits.
 RUNNER_DELETED_ERROR = "Runner was deleted"
 RUNNER_TOKEN_ROTATED_ERROR = "Runner token was rotated"
+RUNNER_RETIRED_ERROR = "Runner was retired"
 #: How long a delete or rotate waits for the goodbye frames to a live
 #: runner. A half-open socket can stall a send for minutes; past this the
 #: socket is already out of ``_live`` and ends on its next frame anyway.
@@ -727,6 +737,23 @@ def runner_fleet_summary(
     )
 
 
+def _check_expected_revision(row: FlowRunner, expected: Optional[int]) -> None:
+    """Refuse a change previewed against an older runner revision.
+
+    Raises:
+        HTTPException: 409 ``runner_changed`` when the revision moved.
+    """
+    if expected is not None and int(row.revision or 1) != expected:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "runner_changed",
+                "message": "This runner changed. Review the impact again.",
+                "revision": int(row.revision or 1),
+            },
+        )
+
+
 @router.patch("/runners/{runner_id}/consent", response_model=schemas.RunnerResponse)
 @require_permission("execute_flows")
 def update_runner_consent(
@@ -737,7 +764,7 @@ def update_runner_consent(
 ) -> schemas.RunnerResponse:
     """Let the runner owner decide when flows may execute on their machine."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if row is None:
@@ -751,8 +778,11 @@ def update_runner_consent(
         raise HTTPException(
             status_code=403, detail="Only the runner owner can change consent"
         )
+    _check_expected_revision(row, body.expected_revision)
     previous = row.flow_execution_consent
-    row = crud_flow_runner.update(db, db_obj=row, obj_in=body.model_dump())
+    row = crud_flow_runner.update(
+        db, db_obj=row, obj_in=body.model_dump(exclude={"expected_revision"})
+    )
     crud_audit_log.log_action(
         db,
         account_id=current_user.account_id,
@@ -780,12 +810,13 @@ def update_runner_scheduling(
 ) -> schemas.RunnerResponse:
     """Pause new leases or opt into jobs without tags."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if not row:
         raise HTTPException(status_code=404, detail="Runner not found")
-    updates = body.model_dump(exclude_none=True)
+    _check_expected_revision(row, body.expected_revision)
+    updates = body.model_dump(exclude_none=True, exclude={"expected_revision"})
     row = crud_flow_runner.update(db, db_obj=row, obj_in=updates)
     emit_runner_updated(row, db)
     return _to_response(row, db, current_user)
@@ -806,11 +837,12 @@ def update_runner_concurrency(
     not make someone's laptop run more than that process agreed to.
     """
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if not row:
         raise HTTPException(status_code=404, detail="Runner not found")
+    _check_expected_revision(row, body.expected_revision)
     row = crud_flow_runner.set_concurrency(db, runner=row, concurrency=body.concurrency)
     emit_runner_updated(row, db)
     return _to_response(row, db, current_user)
@@ -950,7 +982,7 @@ async def _publish_flow_update(execution_id: str, payload: Dict[str, Any]) -> No
             f"flow-updates.{execution_id}", json.dumps(payload).encode("utf-8")
         )
     except Exception as exc:
-        logger.debug("runner log NATS publish skipped: %s", exc)
+        logger.debug("runner log NATS publish skipped: %s", type(exc).__name__)
 
 
 async def persist_runner_logs(
@@ -1000,11 +1032,19 @@ async def persist_runner_logs(
     await run_in_threadpool(crud_flow_execution_log.append_logs, db, entries)
 
     async def broadcast() -> None:
+        # Resolve once per committed batch. Older relays rely on the envelope
+        # for account isolation, even for an execution-specific subject.
+        scope = await execution_scope(execution_id)
+        if scope is None:
+            return
+        account_id, flow_id = scope
         for _, entry in entries:
             await _publish_flow_update(
                 str(execution_id),
                 {
                     "execution_id": str(execution_id),
+                    "account_id": str(account_id),
+                    "flow_id": str(flow_id),
                     "type": "agent_log_line",
                     "log_id": entry["_persistence_id"],
                     "payload": entry["payload"],
@@ -1046,6 +1086,9 @@ def _authenticate_runner(db: Session, runner_id: UUID, token: str) -> FlowRunner
         str(row.token_hash or ""), hash_runner_token(token)
     ):
         raise HTTPException(status_code=401, detail="Invalid runner credentials")
+    if crud_flow_runner.refuses_connection(row):
+        # Retired, and nothing assigned is left to finish (work_39).
+        raise HTTPException(status_code=403, detail=RUNNER_RETIRED_ERROR)
     return row
 
 
@@ -1159,14 +1202,348 @@ async def _deliver_session_messages(
     db: Session, websocket: WebSocket, runner: FlowRunner
 ) -> None:
     """Send pending remote session frames, enforcing the kill switch first."""
-    if flows_or_tools_halted(db, runner.account_id):
-        end_sessions_for_kill_switch(db, runner.account_id)
     from preloop.services.herdr_commands import pending_messages
 
-    messages = pending_runner_messages(db, runner) + pending_messages(db, runner)
-    release_transaction(db)
-    for message in messages:
+    def collect() -> List[Dict[str, Any]]:
+        if flows_or_tools_halted(db, runner.account_id):
+            end_sessions_for_kill_switch(db, runner.account_id)
+        messages = pending_runner_messages(db, runner) + pending_messages(db, runner)
+        release_transaction(db)
+        return messages
+
+    for message in await run_db_off_loop(collect, session=db):
         await websocket.send_json(message)
+
+
+def _record_runner_heartbeat(
+    db: Session, runner: FlowRunner, raw: Dict[str, Any], connection_id: str
+) -> Optional[List[UUID]]:
+    """Store what a heartbeat says about the connection and its capacity.
+
+    Args:
+        db: The socket's session. Runs in a worker thread.
+        runner: The connected runner.
+        raw: The heartbeat frame.
+        connection_id: The connection this socket was admitted with.
+
+    Returns:
+        Executions with a halt requested, or None when another connection has
+        replaced this one.
+    """
+    capability = raw.get("publication_capabilities") or {}
+    ready = (
+        isinstance(capability, dict)
+        and type(capability.get("version")) is int
+        and capability.get("version") == 1
+        and capability.get("helper_ready") is True
+        and _valid_publication_helper_image(capability.get("helper_image"))
+    )
+    updated_capability = crud_flow_runner.set_publication_capabilities(
+        db,
+        runner_id=runner.id,
+        expected_connection_id=connection_id,
+        capabilities={
+            "connection_id": connection_id,
+            **(
+                {
+                    "version": 1,
+                    "helper_ready": True,
+                    "helper_image": capability["helper_image"],
+                }
+                if ready
+                else {}
+            ),
+        },
+    )
+    if not updated_capability:
+        return None
+    reported = raw.get("concurrency")
+    declared = (
+        reported
+        if isinstance(reported, int) and not isinstance(reported, bool)
+        else None
+    )
+    crud_flow_runner.set_reported_concurrency(db, runner=runner, reported=declared)
+    if raw.get("ephemeral") is True and not runner.ephemeral:
+        crud_flow_runner.mark_ephemeral(db, runner_id=runner.id)
+        db.refresh(runner)
+    return [
+        assignment.execution_id
+        for assignment in list(runner.assignments or [])
+        if assignment.halt_requested
+    ]
+
+
+def _build_heartbeat_reply(
+    db: Session, runner: FlowRunner, raw: Dict[str, Any]
+) -> tuple[Dict[str, Any], List[tuple[Dict[str, Any], bool]]]:
+    """Apply the rest of a heartbeat and build its reply.
+
+    Args:
+        db: The socket's session. Runs in a worker thread.
+        runner: The connected runner.
+        raw: The heartbeat frame.
+
+    Returns:
+        The reply without its jobs, and each job with whether its launch still
+        has to be prepared.
+    """
+    discovery_changed = False
+    if any(
+        key in raw
+        for key in (
+            "host_exec_profiles",
+            "authorized_directories",
+            "docker_available",
+            "discovery_failure",
+            "discovery_status",
+        )
+    ):
+        # Each advertisement replaces only its own key: a
+        # heartbeat that carries one must not drop the other.
+        merged = dict(runner.capabilities or {})
+        discovery_changed = _merge_discovery_failure(merged, raw)
+        discovery_changed = _merge_discovery_status(merged, raw) or discovery_changed
+        if "host_exec_profiles" in raw:
+            merged.update(normalize_host_exec_advertisements(raw))
+        if "authorized_directories" in raw:
+            merged["authorized_directories"] = normalize_authorized_directories(raw)
+        if "docker_available" in raw:
+            merged["docker_available"] = raw["docker_available"] is True
+        crud_flow_runner.update(db, db_obj=runner, obj_in={"capabilities": merged})
+    _record_runner_fingerprint(db, runner, raw.get("workstation_fingerprint"))
+    # Harness inventory (#1480): every heartbeat names its hash,
+    # the body comes only when it changed or we asked for it.
+    inventory_wanted = False
+    inventory_changed = False
+    if isinstance(raw.get("harness_inventory"), dict):
+        inventory_changed = record_harness_inventory(
+            db, runner, raw["harness_inventory"]
+        )
+    elif "harness_inventory_hash" in raw:
+        inventory_wanted = not inventory_hash_known(
+            runner, raw.get("harness_inventory_hash")
+        )
+    if "herdr_inventory" in raw:
+        inventory_changed = (
+            record_herdr_inventory(db, runner, raw["herdr_inventory"])
+            or inventory_changed
+        )
+    else:
+        inventory_changed = (
+            reconcile_cached_herdr_inventory(db, runner) or inventory_changed
+        )
+    # Busy means no free slot, not "holds a job": a runner with
+    # spare capacity must stay dispatchable while it works.
+    crud_flow_runner.touch_heartbeat(
+        db, runner, status="busy" if runner.free_slots <= 0 else "online"
+    )
+    db.refresh(runner)
+    # Presence (#1506): a heartbeat means awake; OS idle time is
+    # optional and only replaced when the runner sends it.
+    presence_signals: Dict[str, Any] = {"sleeping": False}
+    if "os_idle_seconds" in raw:
+        presence_signals["os_idle_seconds"] = parse_idle_seconds(
+            raw.get("os_idle_seconds")
+        )
+    crud_flow_runner.set_presence_signals(db, runner, **presence_signals)
+    presence_changed = _refresh_presence(db, runner)
+    evaluate_fleet_findings(db, account_id=runner.account_id)
+    reply: Dict[str, Any] = {"type": "ack", "concurrency": runner.capacity}
+    if runner.registered_by_user_id:
+        from preloop.models.crud.runner_notice import recent
+
+        reply["owner_notices"] = recent(
+            db,
+            account_id=runner.account_id,
+            owner_user_id=runner.registered_by_user_id,
+            runner_id=runner.id,
+            host_only=True,
+        )
+    if inventory_wanted:
+        reply["inventory_wanted"] = True
+    if inventory_changed or presence_changed or discovery_changed:
+        emit_runner_updated(runner, db)
+    jobs: List[tuple[Dict[str, Any], bool]] = []
+    halts = []
+    for assignment in list(runner.assignments or []):
+        if assignment.halt_requested:
+            halts.append(str(assignment.execution_id))
+        job = job_for_heartbeat_ack(
+            db,
+            assignment,
+            publication_capabilities=runner.publication_capabilities,
+        )
+        if job is not None:
+            jobs.append((job, runner_needs_lease_token(assignment)))
+    if halts:
+        reply["halt"] = True
+        reply["halt_execution_id"] = halts[0]
+        reply["halt_execution_ids"] = halts
+    return reply, jobs
+
+
+def _finish_runner_heartbeat(db: Session, runner: FlowRunner) -> None:
+    """Recheck live sessions, then end the transaction before the reply."""
+    # A revoked share stops the grantee's sessions on this beat:
+    # the stop frames go out with the session messages below.
+    try:
+        reauthorize_live_sessions(db, runner)
+    except Exception:  # noqa: BLE001 - liveness must not drop
+        logger.error("Runner session re-authorization failed for %s", runner.id)
+        db.rollback()
+    # The reply is fully built, and a stalled peer can park this
+    # send for as long as the keepalive allows. Same reason as the
+    # release before `receive_json`.
+    release_transaction(db)
+
+
+def _check_runner_connection(
+    db: Session,
+    runner_id: UUID,
+    authenticated_hash: Optional[str],
+    connection_id: str,
+) -> tuple[Optional[FlowRunner], Optional[str]]:
+    """Recheck, for every frame, that this socket may still speak for the runner.
+
+    Args:
+        db: The socket's session. Runs in a worker thread.
+        runner_id: The connected runner.
+        authenticated_hash: The credential the socket was admitted with.
+        connection_id: The connection the socket was admitted with.
+
+    Returns:
+        The current runner row, or None and why the session ends.
+    """
+    runner = crud_flow_runner.get(db, id=runner_id)
+    if not runner:
+        return None, "gone"
+    if authenticated_hash is not None and not hmac.compare_digest(
+        str(getattr(runner, "token_hash", None) or ""), authenticated_hash
+    ):
+        return None, RUNNER_TOKEN_ROTATED_ERROR
+    if crud_flow_runner.refuses_connection(runner):
+        # Retired and its assigned work has finished: end the session.
+        return None, RUNNER_RETIRED_ERROR
+    if (runner.publication_capabilities or {}).get("connection_id") != connection_id:
+        return None, "Runner connection was replaced"
+    return runner, None
+
+
+def _build_runner_hello(
+    db: Session, runner: FlowRunner
+) -> tuple[List[tuple[UUID, Dict[str, Any]]], Dict[str, Any], List[Dict[str, Any]]]:
+    """Mark the runner online and build its hello frame.
+
+    Args:
+        db: The socket's session. Runs in a worker thread.
+        runner: The runner that just connected.
+
+    Returns:
+        Publication state per held execution, the hello without its jobs, and
+        the held jobs whose launch still has to be prepared.
+    """
+    publications = [
+        (assignment.execution_id, state)
+        for assignment in list(runner.assignments or [])
+        if (state := (assignment.pending_job or {}).get("_publication"))
+    ]
+    crud_flow_runner.touch_heartbeat(db, runner, status="online")
+    # Reconnecting means the machine is awake again.
+    crud_flow_runner.set_presence_signals(db, runner, sleeping=False)
+    _refresh_presence(db, runner)
+    hello: Dict[str, Any] = {
+        "type": "hello",
+        "runner_id": str(runner.id),
+        "log_acknowledgements": True,
+        # Echoed so a one-shot CI runner can tell an old control plane (which
+        # would keep its row offline forever) from one that deletes it.
+        "ephemeral": bool(runner.ephemeral),
+    }
+    db.refresh(runner)
+    hello["concurrency"] = runner.capacity
+    emit_runner_updated(runner, db)
+    jobs = []
+    halts = []
+    for assignment in list(runner.assignments or []):
+        if assignment.halt_requested:
+            halts.append(str(assignment.execution_id))
+        job = assignment.pending_job
+        if job and not job.get("_publication"):
+            jobs.append(job_for_runner_replay(db, pending_job=job, mint_token=True))
+    if halts:
+        hello["halt"] = True
+        hello["halt_execution_id"] = halts[0]
+        hello["halt_execution_ids"] = halts
+    return publications, hello, jobs
+
+
+def _apply_runner_status(db: Session, runner: FlowRunner, raw: Dict[str, Any]) -> None:
+    """Store a progress status for an execution this runner holds."""
+    execution_id = _parse_runner_execution_id(raw.get("execution_id"))
+    assignment = (
+        runner.assignment_for(execution_id) if execution_id is not None else None
+    )
+    status = str(raw.get("status") or "RUNNING").upper()
+    if assignment is None or status not in {"PENDING", "STARTING", "RUNNING"}:
+        return
+    assignment.reported_status = status
+    execution = crud_flow_execution.get_for_runner(db, id=execution_id)
+    if execution:
+        execution.status = status
+        db.add(execution)
+    db.add(assignment)
+    db.commit()
+
+
+def _record_runner_markers(
+    db: Session,
+    runner: FlowRunner,
+    assignment: Any,
+    execution_id: Optional[UUID],
+    lines: List[str],
+) -> None:
+    """Record what the log lines of a leased execution hand off."""
+    execution = crud_flow_execution.get_for_runner(
+        db, id=execution_id, account_id=str(runner.account_id)
+    )
+    if execution is not None:
+        for line in lines:
+            record_runner_handoff_markers(
+                db,
+                execution,
+                line,
+                isolated_publication=bool(
+                    (assignment.pending_job or {}).get("_publication")
+                ),
+            )
+    # Marker helpers may flush or commit. End even a read-only
+    # lookup transaction before waiting on network input again.
+    db.commit()
+
+
+def _record_runner_sleep(db: Session, runner: FlowRunner) -> None:
+    """Store that the host is about to suspend."""
+    crud_flow_runner.set_presence_signals(db, runner, sleeping=True)
+    if _refresh_presence(db, runner):
+        emit_runner_updated(runner, db)
+    _mark_sessions_away(db, runner)
+    release_transaction(db)
+
+
+def _record_runner_offline(db: Session, runner_id: UUID, connection_id: str) -> None:
+    """Mark the runner offline unless a newer connection has replaced this one."""
+    if crud_flow_runner.set_publication_capabilities(
+        db,
+        runner_id=runner_id,
+        capabilities={},
+        expected_connection_id=connection_id,
+        offline=True,
+    ):
+        row = crud_flow_runner.get_fresh(db, runner_id=runner_id)
+        if row:
+            _refresh_presence(db, row)
+            emit_runner_updated(row, db)
 
 
 @router.websocket("/runners/{runner_id}/ws")
@@ -1181,13 +1558,17 @@ async def runner_ws(
         "x-runner-token", ""
     )
     try:
-        runner = _authenticate_runner(db, runner_id, token)
+        runner = await run_db_off_loop(
+            lambda: _authenticate_runner(db, runner_id, token), session=db
+        )
     except HTTPException:
         await websocket.send_json({"type": "error", "error": "unauthorized"})
         await websocket.close(code=1008)
         return
 
-    if is_inventory_only_runner(runner) and _org_runner_offboarding(db, runner):
+    if is_inventory_only_runner(runner) and await run_db_off_loop(
+        partial(_org_runner_offboarding, db, runner), session=db
+    ):
         await websocket.send_json({"type": "offboard"})
         await websocket.close(code=1000)
         return
@@ -1202,17 +1583,23 @@ async def runner_ws(
     if previous_models is not None:
         await previous_models.close()
     connection_id = secrets.token_hex(32)
-    crud_flow_runner.set_publication_capabilities(
-        db, runner_id=runner.id, capabilities={"connection_id": connection_id}
-    )
+
+    def claim_connection() -> tuple[UUID, bool]:
+        crud_flow_runner.set_publication_capabilities(
+            db, runner_id=runner.id, capabilities={"connection_id": connection_id}
+        )
+        capabilities = getattr(runner, "capabilities", None) or {}
+        return runner.account_id, capabilities.get("model_proxy_version") == 1
+
+    account_id, proxies_models = await run_db_off_loop(claim_connection, session=db)
     model_connection = RunnerModelConnection(
         websocket,
-        str(runner.account_id),
+        str(account_id),
         runner_key,
         credential_hash=authenticated_hash,
         connection_id=connection_id,
     )
-    if (getattr(runner, "capabilities", None) or {}).get("model_proxy_version") == 1:
+    if proxies_models:
         try:
             await asyncio.wait_for(model_connection.start(), timeout=3)
         except Exception:
@@ -1231,8 +1618,8 @@ async def runner_ws(
         if controller is None:
             controller = PrivatePublicationController(
                 db,
-                runner_id=runner.id,
-                account_id=runner.account_id,
+                runner_id=runner_id,
+                account_id=account_id,
                 connection_id=connection_id,
             )
             publications[key] = controller
@@ -1251,52 +1638,23 @@ async def runner_ws(
             if controller is not None:
                 await controller.close()
 
-    for assignment in list(runner.assignments or []):
-        state = (assignment.pending_job or {}).get("_publication")
-        if state:
-            controller = publication_for(assignment.execution_id)
-            controller.execution_id = assignment.execution_id
-            controller.nonce = state["nonce"]
-    crud_flow_runner.touch_heartbeat(db, runner, status="online")
-    # Reconnecting means the machine is awake again.
-    crud_flow_runner.set_presence_signals(db, runner, sleeping=False)
-    _refresh_presence(db, runner)
-    hello: Dict[str, Any] = {
-        "type": "hello",
-        "runner_id": runner_key,
-        "log_acknowledgements": True,
-        # Echoed so a one-shot CI runner can tell an old control plane (which
-        # would keep its row offline forever) from one that deletes it.
-        "ephemeral": bool(runner.ephemeral),
-    }
-    db.refresh(runner)
-    hello["concurrency"] = runner.capacity
-    emit_runner_updated(runner, db)
+    held_publications, hello, held_jobs = await run_db_off_loop(
+        partial(_build_runner_hello, db, runner), session=db
+    )
+    for held_id, state in held_publications:
+        controller = publication_for(held_id)
+        controller.execution_id = held_id
+        controller.nonce = state["nonce"]
     # Replay every held job. ``job`` is the first one so a single-slot CLI
     # that predates concurrency still resumes; ``jobs`` carries them all.
-    replays = []
-    halts = []
-    for assignment in list(runner.assignments or []):
-        if assignment.halt_requested:
-            halts.append(str(assignment.execution_id))
-        job = assignment.pending_job
-        if job and not job.get("_publication"):
-            replays.append(
-                await prepare_runner_delivery(
-                    db, job_for_runner_replay(db, pending_job=job, mint_token=True)
-                )
-            )
+    replays = [await prepare_runner_delivery(db, job) for job in held_jobs]
     if replays:
         hello["job"] = replays[0]
         hello["jobs"] = replays
-    if halts:
-        hello["halt"] = True
-        hello["halt_execution_id"] = halts[0]
-        hello["halt_execution_ids"] = halts
     # Sending is a network wait too. A runner that is connected but not reading
     # (a closed laptop) applies backpressure here, so the reads that built this
     # payload must not still be holding their locks while we block on the peer.
-    release_transaction(db)
+    await run_db_off_loop(partial(release_transaction, db), session=db)
     await websocket.send_json(hello)
     # Remote session commands written while the runner was away (or by a
     # replica that does not hold this socket). Same path as every heartbeat,
@@ -1311,7 +1669,8 @@ async def runner_ws(
             # otherwise keep AccessShareLock on those tables for the whole
             # quiet gap, which is long enough to block an `ALTER TABLE` during
             # a rolling upgrade and, through it, every query behind it.
-            release_transaction(db)
+            if db.in_transaction():
+                await run_db_off_loop(partial(release_transaction, db), session=db)
             raw = await websocket.receive_json()
             if websocket in _evicted:
                 # Closed by a delete or a token rotation while waiting.
@@ -1325,31 +1684,26 @@ async def runner_ws(
                 if _live.get(runner_key) is websocket:
                     model_connection.response(raw)
                 continue
-            runner = crud_flow_runner.get(db, id=runner_id)
-            if not runner:
-                await websocket.send_json({"type": "error", "error": "gone"})
+            admitted, refusal = await run_db_off_loop(
+                partial(
+                    _check_runner_connection,
+                    db,
+                    runner_id,
+                    authenticated_hash,
+                    connection_id,
+                ),
+                session=db,
+            )
+            if admitted is None:
+                await websocket.send_json({"type": "error", "error": refusal})
                 break
-            if authenticated_hash is not None and not hmac.compare_digest(
-                str(getattr(runner, "token_hash", None) or ""), authenticated_hash
-            ):
-                await websocket.send_json(
-                    {"type": "error", "error": RUNNER_TOKEN_ROTATED_ERROR}
-                )
-                break
-
-            if (runner.publication_capabilities or {}).get(
-                "connection_id"
-            ) != connection_id:
-                await websocket.send_json(
-                    {"type": "error", "error": "Runner connection was replaced"}
-                )
-                break
+            runner = admitted
             if msg_type.startswith("publication_"):
                 execution_id = _parse_runner_execution_id(raw.get("execution_id"))
                 controller = publication_for(execution_id)
                 try:
-                    reply = await controller.handle(raw)
-                    await websocket.send_json(reply)
+                    publication_reply = await controller.handle(raw)
+                    await websocket.send_json(publication_reply)
                 except (PublicationError, ValueError):
                     await close_publication(execution_id)
                     await websocket.send_json(
@@ -1363,177 +1717,36 @@ async def runner_ws(
             if (
                 msg_type == "heartbeat"
                 and is_inventory_only_runner(runner)
-                and _org_runner_offboarding(db, runner)
+                and await run_db_off_loop(
+                    partial(_org_runner_offboarding, db, runner), session=db
+                )
             ):
                 # Older CLIs ignore the frame; they learn through 410 and
                 # the revoked credential instead.
                 await websocket.send_json({"type": "offboard"})
                 break
             if msg_type == "heartbeat":
-                capability = raw.get("publication_capabilities")
-                ready = (
-                    isinstance(capability, dict)
-                    and type(capability.get("version")) is int
-                    and capability.get("version") == 1
-                    and capability.get("helper_ready") is True
-                    and _valid_publication_helper_image(capability.get("helper_image"))
+                halted = await run_db_off_loop(
+                    partial(_record_runner_heartbeat, db, runner, raw, connection_id),
+                    session=db,
                 )
-                updated_capability = crud_flow_runner.set_publication_capabilities(
-                    db,
-                    runner_id=runner.id,
-                    expected_connection_id=connection_id,
-                    capabilities={
-                        "connection_id": connection_id,
-                        **(
-                            {
-                                "version": 1,
-                                "helper_ready": True,
-                                "helper_image": capability["helper_image"],
-                            }
-                            if ready
-                            else {}
-                        ),
-                    },
-                )
-                if not updated_capability:
+                if halted is None:
                     break
-                reported = raw.get("concurrency")
-                declared = (
-                    reported
-                    if isinstance(reported, int) and not isinstance(reported, bool)
-                    else None
+                for halted_id in halted:
+                    await close_publication(halted_id)
+                reply, jobs = await run_db_off_loop(
+                    partial(_build_heartbeat_reply, db, runner, raw), session=db
                 )
-                crud_flow_runner.set_reported_concurrency(
-                    db, runner=runner, reported=declared
-                )
-                if raw.get("ephemeral") is True and not runner.ephemeral:
-                    crud_flow_runner.mark_ephemeral(db, runner_id=runner.id)
-                    db.refresh(runner)
-                for assignment in list(runner.assignments or []):
-                    if assignment.halt_requested:
-                        await close_publication(assignment.execution_id)
-                discovery_changed = False
-                if any(
-                    key in raw
-                    for key in (
-                        "host_exec_profiles",
-                        "authorized_directories",
-                        "docker_available",
-                        "discovery_failure",
-                        "discovery_status",
-                    )
-                ):
-                    # Each advertisement replaces only its own key: a
-                    # heartbeat that carries one must not drop the other.
-                    merged = dict(runner.capabilities or {})
-                    discovery_changed = _merge_discovery_failure(merged, raw)
-                    discovery_changed = (
-                        _merge_discovery_status(merged, raw) or discovery_changed
-                    )
-                    if "host_exec_profiles" in raw:
-                        merged.update(normalize_host_exec_advertisements(raw))
-                    if "authorized_directories" in raw:
-                        merged["authorized_directories"] = (
-                            normalize_authorized_directories(raw)
-                        )
-                    if "docker_available" in raw:
-                        merged["docker_available"] = raw["docker_available"] is True
-                    crud_flow_runner.update(
-                        db, db_obj=runner, obj_in={"capabilities": merged}
-                    )
-                _record_runner_fingerprint(
-                    db, runner, raw.get("workstation_fingerprint")
-                )
-                # Harness inventory (#1480): every heartbeat names its hash,
-                # the body comes only when it changed or we asked for it.
-                inventory_wanted = False
-                inventory_changed = False
-                if isinstance(raw.get("harness_inventory"), dict):
-                    inventory_changed = record_harness_inventory(
-                        db, runner, raw["harness_inventory"]
-                    )
-                elif "harness_inventory_hash" in raw:
-                    inventory_wanted = not inventory_hash_known(
-                        runner, raw.get("harness_inventory_hash")
-                    )
-                if "herdr_inventory" in raw:
-                    inventory_changed = (
-                        record_herdr_inventory(db, runner, raw["herdr_inventory"])
-                        or inventory_changed
-                    )
-                else:
-                    inventory_changed = (
-                        reconcile_cached_herdr_inventory(db, runner)
-                        or inventory_changed
-                    )
-                # Busy means no free slot, not "holds a job": a runner with
-                # spare capacity must stay dispatchable while it works.
-                crud_flow_runner.touch_heartbeat(
-                    db, runner, status="busy" if runner.free_slots <= 0 else "online"
-                )
-                db.refresh(runner)
-                # Presence (#1506): a heartbeat means awake; OS idle time is
-                # optional and only replaced when the runner sends it.
-                presence_signals: Dict[str, Any] = {"sleeping": False}
-                if "os_idle_seconds" in raw:
-                    presence_signals["os_idle_seconds"] = parse_idle_seconds(
-                        raw.get("os_idle_seconds")
-                    )
-                crud_flow_runner.set_presence_signals(db, runner, **presence_signals)
-                presence_changed = _refresh_presence(db, runner)
-                evaluate_fleet_findings(db, account_id=runner.account_id)
-                reply: Dict[str, Any] = {"type": "ack", "concurrency": runner.capacity}
-                if runner.registered_by_user_id:
-                    from preloop.models.crud.runner_notice import recent
-
-                    reply["owner_notices"] = recent(
-                        db,
-                        account_id=runner.account_id,
-                        owner_user_id=runner.registered_by_user_id,
-                        runner_id=runner.id,
-                        host_only=True,
-                    )
-                if inventory_wanted:
-                    reply["inventory_wanted"] = True
-                if inventory_changed or presence_changed or discovery_changed:
-                    emit_runner_updated(runner, db)
-                heartbeat_jobs = []
-                halts = []
-                for assignment in list(runner.assignments or []):
-                    if assignment.halt_requested:
-                        halts.append(str(assignment.execution_id))
-                    heartbeat_job = job_for_heartbeat_ack(
-                        db,
-                        assignment,
-                        publication_capabilities=runner.publication_capabilities,
-                    )
-                    if heartbeat_job is None:
-                        continue
-                    heartbeat_jobs.append(
-                        await prepare_runner_delivery(db, heartbeat_job)
-                        if runner_needs_lease_token(assignment)
-                        else heartbeat_job
-                    )
+                heartbeat_jobs = [
+                    await prepare_runner_delivery(db, job) if unstarted else job
+                    for job, unstarted in jobs
+                ]
                 if heartbeat_jobs:
                     reply["job"] = heartbeat_jobs[0]
                     reply["jobs"] = heartbeat_jobs
-                if halts:
-                    reply["halt"] = True
-                    reply["halt_execution_id"] = halts[0]
-                    reply["halt_execution_ids"] = halts
-                # A revoked share stops the grantee's sessions on this beat:
-                # the stop frames go out with the session messages below.
-                try:
-                    reauthorize_live_sessions(db, runner)
-                except Exception:  # noqa: BLE001 - liveness must not drop
-                    logger.error(
-                        "Runner session re-authorization failed for %s", runner.id
-                    )
-                    db.rollback()
-                # The reply is fully built, and a stalled peer can park this
-                # send for as long as the keepalive allows. Same reason as the
-                # release before `receive_json`.
-                release_transaction(db)
+                await run_db_off_loop(
+                    partial(_finish_runner_heartbeat, db, runner), session=db
+                )
                 await websocket.send_json(reply)
                 await _deliver_session_messages(db, websocket, runner)
                 continue
@@ -1541,38 +1754,25 @@ async def runner_ws(
             if msg_type == "herdr_prompt_result":
                 from preloop.services.herdr_commands import apply_result
 
-                apply_result(db, runner, raw)
+                await run_db_off_loop(
+                    partial(apply_result, db, runner, raw), session=db
+                )
                 await websocket.send_json({"type": "ack"})
                 continue
 
             if msg_type in RUNNER_SESSION_MESSAGE_TYPES:
-                for session_reply in apply_runner_session_message(db, runner, raw):
+                for session_reply in await run_db_off_loop(
+                    partial(apply_runner_session_message, db, runner, raw), session=db
+                ):
                     await websocket.send_json(session_reply)
                 # A state change can make a queued turn deliverable.
                 await _deliver_session_messages(db, websocket, runner)
                 continue
 
             if msg_type == "status":
-                execution_id = _parse_runner_execution_id(raw.get("execution_id"))
-                assignment = (
-                    runner.assignment_for(execution_id)
-                    if execution_id is not None
-                    else None
+                await run_db_off_loop(
+                    partial(_apply_runner_status, db, runner, raw), session=db
                 )
-                if assignment is None:
-                    await websocket.send_json({"type": "ack"})
-                    continue
-                status = str(raw.get("status") or "RUNNING").upper()
-                if status not in {"PENDING", "STARTING", "RUNNING"}:
-                    await websocket.send_json({"type": "ack"})
-                    continue
-                assignment.reported_status = status
-                execution = crud_flow_execution.get_for_runner(db, id=execution_id)
-                if execution:
-                    execution.status = status
-                    db.add(execution)
-                db.add(assignment)
-                db.commit()
                 await websocket.send_json({"type": "ack"})
                 continue
 
@@ -1580,7 +1780,9 @@ async def runner_ws(
                 execution_id = _parse_runner_execution_id(raw.get("execution_id"))
                 lines = raw.get("lines") or []
                 assignment = (
-                    runner.assignment_for(execution_id)
+                    await run_db_off_loop(
+                        partial(runner.assignment_for, execution_id), session=db
+                    )
                     if execution_id is not None
                     else None
                 )
@@ -1598,22 +1800,18 @@ async def runner_ws(
                             }
                         )
                         continue
-                    execution = crud_flow_execution.get_for_runner(
-                        db, id=execution_id, account_id=str(runner.account_id)
+                    await run_db_off_loop(
+                        partial(
+                            _record_runner_markers,
+                            db,
+                            runner,
+                            assignment,
+                            execution_id,
+                            lines,
+                        ),
+                        session=db,
                     )
-                    if execution is not None:
-                        for line in lines:
-                            record_runner_handoff_markers(
-                                db,
-                                execution,
-                                line,
-                                isolated_publication=bool(
-                                    (assignment.pending_job or {}).get("_publication")
-                                ),
-                            )
-                # Marker helpers may flush or commit. End even a read-only
-                # lookup transaction before waiting on network input again.
-                db.commit()
+                await run_db_off_loop(partial(release_transaction, db), session=db)
                 await websocket.send_json(
                     {
                         "type": "logs_ack" if raw.get("batch_id") else "ack",
@@ -1821,20 +2019,18 @@ async def runner_ws(
                 # Presence (#1506): the host is about to suspend. Stored so
                 # the drop that follows reads as asleep, not offline, and so
                 # routing stops sending it new work right away.
-                crud_flow_runner.set_presence_signals(db, runner, sleeping=True)
-                if _refresh_presence(db, runner):
-                    emit_runner_updated(runner, db)
-                _mark_sessions_away(db, runner)
-                release_transaction(db)
+                await run_db_off_loop(
+                    partial(_record_runner_sleep, db, runner), session=db
+                )
                 await websocket.send_json({"type": "ack"})
                 continue
 
             await websocket.send_json({"type": "error", "error": f"unknown {msg_type}"})
     except WebSocketDisconnect:
-        db.rollback()
+        await run_db_off_loop(db.rollback, releasing_connection=True)
         logger.info("runner %s disconnected", runner_id)
     except Exception:
-        db.rollback()
+        await run_db_off_loop(db.rollback, releasing_connection=True)
         raise
     finally:
         try:
@@ -1848,17 +2044,10 @@ async def runner_ws(
                 _model_connections.pop(runner_key, None)
             await model_connection.close()
             _release_live_runner(runner_key, websocket)
-            if crud_flow_runner.set_publication_capabilities(
-                db,
-                runner_id=runner_id,
-                capabilities={},
-                expected_connection_id=connection_id,
-                offline=True,
-            ):
-                row = crud_flow_runner.get_fresh(db, runner_id=runner_id)
-                if row:
-                    _refresh_presence(db, row)
-                    emit_runner_updated(row, db)
+            await run_db_off_loop(
+                partial(_record_runner_offline, db, runner_id, connection_id),
+                session=db,
+            )
 
 
 def _mark_sessions_away(db: Session, runner: FlowRunner) -> None:

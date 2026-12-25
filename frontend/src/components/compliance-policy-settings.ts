@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -542,7 +543,7 @@ export class CompliancePolicySettings extends LitElement {
     >
       <h2 id="setup-title">${SET_UP_TITLE}</h2>
       <p class="meta">
-        No compliance policies are configured on this account.
+        No compliance rules are configured on this account.
         ${
           defaults.length
             ? 'These defaults are a starting point. Nothing is saved until you apply them.'
@@ -633,8 +634,8 @@ export class CompliancePolicySettings extends LitElement {
                   >`
               )}
             </sl-select>
-            <a href=${EXTENSIONS_HREF}>Extensions</a>`
-        : html`<a href=${EXTENSIONS_HREF}>Extensions</a>`;
+            <a href=${consoleHref(EXTENSIONS_HREF)}>Extensions</a>`
+        : html`<a href=${consoleHref(EXTENSIONS_HREF)}>Extensions</a>`;
     return this.renderRow(
       SECTION_IDS.extensions,
       'Unapproved extensions',
@@ -743,7 +744,7 @@ export class CompliancePolicySettings extends LitElement {
                 )}
               </sl-select>`
             : nothing
-        } <a href=${RUNNERS_HREF}>Overrides</a>`
+        } <a href=${consoleHref(RUNNERS_HREF)}>Overrides</a>`
     );
   }
 
@@ -784,7 +785,7 @@ export class CompliancePolicySettings extends LitElement {
           >Which fields are masked in requests, responses and stored
           records.</span
         >`,
-      html`<a href=${REDACTION_HREF}>Sensitive data</a>`
+      html`<a href=${consoleHref(REDACTION_HREF)}>Sensitive data</a>`
     )}
     ${this.renderRow(
       SECTION_IDS.blocks,
@@ -798,7 +799,7 @@ export class CompliancePolicySettings extends LitElement {
               >
               <span class="sub">Disabled, approval-gated or rule-bound.</span>`
           : html`No tool is restricted.`,
-      html`<a href=${POLICIES_HREF}>Policies</a>`
+      html`<a href=${consoleHref(POLICIES_HREF)}>Rules</a>`
     )}`;
   }
 

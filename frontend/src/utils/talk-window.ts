@@ -7,15 +7,19 @@
  * (console chrome off) is kept for popups an older console opened.
  */
 import { Router } from '../router';
+import { SESSION_WINDOW_HEIGHT, SESSION_WINDOW_WIDTH } from './session-window';
 
 import type { ManagedAgentSummary, RuntimeSessionSummary } from '../types';
 
-/** Default window size: a phone-shaped column, wide enough for a paragraph. */
-export const TALK_WINDOW_DEFAULT_WIDTH = 520;
-export const TALK_WINDOW_DEFAULT_HEIGHT = 720;
+/**
+ * Default window size, shared with the session window launcher, which keys
+ * windows by session rather than by agent.
+ */
+export const TALK_WINDOW_DEFAULT_WIDTH = SESSION_WINDOW_WIDTH;
+export const TALK_WINDOW_DEFAULT_HEIGHT = SESSION_WINDOW_HEIGHT;
 
 /** Below this the helper navigates instead: a phone has no second window. */
-export const TALK_WINDOW_PHONE_MAX_WIDTH = 640;
+export const TALK_WINDOW_PHONE_MAX_WIDTH = 768;
 
 const GEOMETRY_KEY_PREFIX = 'talk_window_';
 

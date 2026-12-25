@@ -34,8 +34,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.services.code_call_profiles import code_argument, resolve_profile
-from preloop.services.code_call_inspection import Profile, code_binding
+from preloop.route_fields import RouteFields
+from preloop.services.code_call_profiles import (
+    InspectionProfile,
+    inspection_root,
+    inspect_arguments,
+    code_argument,
+    resolve_profile,
+)
+from preloop.services.sql_inspection import SqlProfile, sql_profile
+from preloop.services.code_call_inspection import Profile
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_discovery import takes_free_form_code
 from preloop.services.policy.schema import (
@@ -47,12 +55,18 @@ from preloop.services.policy.schema import (
 )
 from preloop.services.policy_references import (
     InventoryServer,
+    InventoryTool,
     ToolInventory,
     build_tool_inventory,
     condition_arguments,
     describe_rule,
     find_reference_problems,
     render_inventory_block,
+)
+from preloop.services.tool_access_intent import (
+    Action,
+    class_actions,
+    intent_problem,
 )
 from preloop.services.rule_edit import (
     OUTCOME_WORDS,
@@ -69,17 +83,8 @@ from preloop.services.rule_edit import (
 
 logger = logging.getLogger(__name__)
 
-Action = Literal["allow", "require_approval", "deny"]
-
 #: First match wins; this is the order suggested rules are saved in.
 _ORDER = {"deny": 0, "require_approval": 1, "allow": 2}
-
-#: Tool names that read rather than change something.
-_READ_RE = re.compile(
-    r"(^|_)(get|list|read|search|retrieve|fetch|find|query|lookup|details?|"
-    r"describe|view|show|documentation|analytics)(_|$)",
-    re.IGNORECASE,
-)
 
 OTHERWISE_WITH_EXISTING = (
     "Everything else follows your existing rules, or runs if none apply."
@@ -117,6 +122,7 @@ class SuggestedRule(DraftRule):
     """A suggested rule that passed every check, in plain words."""
 
     id: str
+    write_warning: str | None = None
     sentence: str = Field(..., description="The rule in plain words")
 
 
@@ -153,7 +159,7 @@ class CodePreset(BaseModel):
     checks: List[SuggestionCheck]
 
 
-class RuleSuggestions(BaseModel):
+class RuleSuggestions(RouteFields):
     """Suggested rules for one server."""
 
     code_presets: List[CodePreset] = Field(default_factory=list)
@@ -177,7 +183,7 @@ class RuleSuggestions(BaseModel):
     reads_line: Optional[str] = None
     otherwise_line: str = OTHERWISE_LINE
     workflow: Optional[str] = Field(
-        None, description="Approval workflow approval rules use"
+        None, description="Approval route approval rules use"
     )
     message: Optional[str] = Field(
         None, description="Why a suggestion or revision is unavailable"
@@ -260,8 +266,20 @@ def _evaluates(
     )
 
 
+def _inspection_context(
+    profile: InspectionProfile | None, args: dict[str, Any]
+) -> dict[str, Any]:
+    """Run preset checks with the same binding as a live call."""
+    binding = inspect_arguments(profile, args)
+    if profile is None or binding is None:
+        return {}
+    return {"_bindings": {inspection_root(profile): binding}}
+
+
 def type_problem(
-    expression: Optional[str], schema: Dict[str, Any], profile: Profile | None = None
+    expression: Optional[str],
+    schema: Dict[str, Any],
+    profile: InspectionProfile | None = None,
 ) -> Optional[str]:
     """Why a condition does not parse or type-check against a schema, if so."""
     text = (expression or "").strip()
@@ -295,7 +313,8 @@ def type_problem(
             _evaluate_cel_condition(
                 text,
                 args,
-                {"_bindings": {"code": code_binding("", profile)}} if profile else {},
+                _inspection_context(profile, args),
+                type_probe=True,
             )
             return None
         except Exception:
@@ -357,7 +376,10 @@ def rule_problem(
     )
     if rule.enable_fetch_inspection and not profile:
         return "Fetch inspection requires an execute tool with a source argument."
-    if problem := type_problem(rule.expression, tool.input_schema, profile):
+    inspection = (
+        sql_profile(tool.upstream_name, tool.input_schema, tool.sql_setting) or profile
+    )
+    if problem := type_problem(rule.expression, tool.input_schema, inspection):
         return f'For "{rule.tool}", {problem}.'
     return None
 
@@ -387,14 +409,10 @@ def _matches(
     example: ExampleCall,
     rules: Sequence[SuggestedRule],
     existing: Dict[str, List[ToolCondition]],
-    profile: Profile | None = None,
+    profile: InspectionProfile | None = None,
 ) -> List[CheckMatch]:
     """Rules an example matches, existing ones first, through the evaluator."""
-    context = (
-        {"_bindings": {"code": code_binding(example.args[profile.argument], profile)}}
-        if profile
-        else {}
-    )
+    context = _inspection_context(profile, example.args)
     found: List[CheckMatch] = []
     for condition in existing.get(example.tool, []):
         try:
@@ -455,7 +473,9 @@ def check_suggestions(
         if (
             tool
             and not _unconditional(rule)
-            and takes_free_form_code(tool.upstream_name, tool.input_schema)
+            and takes_free_form_code(
+                tool.upstream_name, tool.input_schema, tool.sql_setting
+            )
         ):
             dropped.append(
                 f"{rule.tool} takes free-form code. Choose an action for every call."
@@ -739,16 +759,72 @@ def _read_inspection_settings(
 ) -> None:
     from preloop.models.crud import crud_tool_configuration
 
-    for tool in server.tools.values():
-        if code_argument(tool.upstream_name, tool.input_schema):
-            configs = crud_tool_configuration.get_for_server(
-                db, account_id=account_id, tool_name=tool.name, mcp_server_id=server_id
+    # Custom SQL mappings can apply to any name. Read once for the server.
+    for config in crud_tool_configuration.get_by_mcp_server(db, server_id):
+        if (
+            str(config.account_id) != str(account_id)
+            or config.managed_agent_id is not None
+        ):
+            continue
+        tool = server.tools.get(config.tool_name)
+        if tool and isinstance(config.custom_config, dict):
+            tool.inspection_setting = config.custom_config.get("code_inspection")
+            tool.sql_setting = config.custom_config.get("sql_inspection")
+
+
+def _sql_presets(
+    tool: InventoryTool, profile: SqlProfile, plan: SuggestionPlan
+) -> list[CodePreset]:
+    """Offer two function policies without changing any existing rules."""
+    presets = []
+    for title, hold, allow in (
+        (
+            "Read-only queries run, anything else needs approval",
+            "sql.writes",
+            "sql.read_only",
+        ),
+        (
+            "Require approval for unverified functions (strict)",
+            "!sql.strict_read_only",
+            "sql.strict_read_only",
+        ),
+    ):
+        conditions: list[tuple[str, Action]] = [
+            (hold, "require_approval"),
+            (allow, "allow"),
+        ]
+        rules = [
+            SuggestedRule(
+                tool=tool.name,
+                id=f"sql-{idx}",
+                expression=expr,
+                sentence=title,
+                description=title,
+                action=action,
+                ticked=True,
             )
-            for config in configs:
-                if config.managed_agent_id is None:
-                    tool.inspection_setting = (config.custom_config or {}).get(
-                        "code_inspection"
-                    )
+            for idx, (expr, action) in enumerate(conditions)
+        ]
+        checks = []
+        for query in (
+            "SELECT count(*) FROM orders",
+            "SELECT custom_report()",
+            "UPDATE orders SET paid = true",
+            "SELECT 1; DELETE FROM orders",
+        ):
+            example = ExampleCall(query, tool.name, {profile.argument: query})
+            checks.append(
+                SuggestionCheck(
+                    label=query,
+                    tool=tool.name,
+                    expected=None,
+                    matches=_matches(example, rules, plan.existing, profile),
+                )
+            )
+        presets.append(
+            CodePreset(name=title, tool=tool.name, rules=rules, checks=checks)
+        )
+    return presets
 
 
 class RuleSuggestionService:
@@ -814,7 +890,9 @@ class RuleSuggestionService:
             instruction=(instruction or "").strip() or None,
         )
         if model is not None and server is not None and server.tools:
-            if approval_class(plan.instruction):
+            if approval_class(plan.instruction) or class_actions(
+                plan.instruction or "", server.name
+            ):
                 return plan
             if plan.instruction and server.catalog and server.catalog.examples:
                 plan.edit = self._draft_edit(plan, server, plan.instruction)
@@ -831,6 +909,10 @@ class RuleSuggestionService:
         presets = []
         for tool in plan.server.tools.values():
             if tool_name and tool.name != tool_name:
+                continue
+            sql = sql_profile(tool.upstream_name, tool.input_schema, tool.sql_setting)
+            if sql:
+                presets.extend(_sql_presets(tool, sql, plan))
                 continue
             arg = code_argument(tool.upstream_name, tool.input_schema)
             if not arg:
@@ -896,6 +978,33 @@ class RuleSuggestionService:
                 )
         return presets
 
+    def class_suggestions(
+        self, plan: SuggestionPlan, actions: dict[str, Action]
+    ) -> RuleSuggestions:
+        """Build the complete preview for explicit, unconditional tool classes."""
+        assert plan.server is not None
+        candidates = []
+        for name, action in plan.server.class_decisions(actions).items():
+            if action:
+                candidates.append(
+                    self._suggested(plan, DraftRule(tool=name, action=action), True)
+                )
+        result = self._finish(
+            plan,
+            candidates,
+            [],
+            origin="revision",
+            origin_line="Based on server annotations and tool names",
+            require_examples=False,
+        )
+        result.otherwise_line = (
+            "Other calls follow your existing rules and account defaults."
+        )
+        result.reads_line = None
+        if not result.rules:
+            result.message = "No tools match the requested access class."
+        return result
+
     def classify_tools(
         self,
         plan: SuggestionPlan,
@@ -919,15 +1028,14 @@ class RuleSuggestionService:
         for name in names[start:end]:
             tool = server.tools[name]
             hints = tool.annotations or {}
-            read_only = hints.get("readOnlyHint")
             destructive = hints.get("destructiveHint")
-            if category in {"writes", "deletes"} and read_only is True:
-                selected[tool.name] = False
-            elif category == "writes" and (read_only is False or destructive is True):
-                selected[tool.name] = True
-            elif category == "writes":
-                selected[tool.name] = True
-                uncertain.append(tool.name)
+            access = tool.access.kind
+            if category == "writes":
+                selected[name] = access != "read"
+                if access == "unknown":
+                    uncertain.append(name)
+            elif category == "deletes" and access == "read":
+                selected[name] = False
             elif category == "deletes" and destructive is False:
                 selected[tool.name] = False
             else:
@@ -1025,6 +1133,11 @@ class RuleSuggestionService:
             hints = server.tools[name].annotations or {}
             if category in {"writes", "deletes"} and hints.get("readOnlyHint") is True:
                 reason = "Marked read-only by the server"
+            elif (
+                category in {"writes", "deletes"}
+                and server.tools[name].access.kind == "read"
+            ):
+                reason = "Read operation by tool name"
             elif category == "deletes" and hints.get("destructiveHint") is False:
                 reason = "Marked non-destructive by the server"
             else:
@@ -1180,7 +1293,11 @@ class RuleSuggestionService:
         if expression and expression.lower() == "true":
             expression = None
         condition = ToolCondition(expression=expression or "true", action=rule.action)
+        tool = server.tools.get(rule.tool)
         return SuggestedRule(
+            write_warning=tool.access.warning
+            if tool and rule.action == "allow"
+            else None,
             id=uuid.uuid5(
                 uuid.NAMESPACE_URL, f"{rule.tool}|{expression}|{rule.action}"
             ).hex[:12],
@@ -1274,6 +1391,24 @@ class RuleSuggestionService:
             )
             for rule in rules
         ]
+        if revision and plan.instruction and plan.server:
+            for candidate in candidates:
+                tool = plan.server.tools.get(candidate.tool)
+                original = (
+                    candidate.tool,
+                    candidate.expression or "true",
+                    candidate.action,
+                )
+                if (
+                    tool
+                    and original not in before
+                    and intent_problem(
+                        plan.instruction, candidate.action, tool.access.kind
+                    )
+                ):
+                    return self.empty(
+                        plan, f"{tool.name} does not match the requested access class."
+                    )
         if revision:
             origin_line = f"Revised by {plan.model_name}"
         else:
@@ -1319,6 +1454,16 @@ class RuleSuggestionService:
                     )
             edit = assemble(current, scope, proposal)
             for (_, tool), conditions in edit.added.items():
+                target = server.tools.get(tool)
+                if target and any(
+                    intent_problem(
+                        plan.instruction or "", str(c.action), target.access.kind
+                    )
+                    for c in conditions
+                ):
+                    raise RuleEditError(
+                        f"{tool} does not match the requested access class."
+                    )
                 check_amount_omissions(server, tool, conditions)
             before = [self._suggested(plan, r, r.ticked) for r in plan.draft]
             ticks = {(r.tool, r.expression, r.action): r.ticked for r in before}
@@ -1451,7 +1596,7 @@ def _reads_line(
     reads = [
         name
         for name, tool in server.tools.items()
-        if _READ_RE.search(tool.upstream_name) and name not in gated
+        if tool.access.kind == "read" and not tool.access.warning and name not in gated
     ]
     if not reads:
         return None
@@ -1494,6 +1639,7 @@ def save_rules(
     rules: Sequence[DraftRule],
     approval_workflow_id: Optional[str] = None,
     expected_rules: Optional[Dict[str, Optional[ExpectedRule]]] = None,
+    read_only_preset: bool = False,
 ) -> List[SavedRule]:
     """Check the chosen rules again and create them as access rules.
 
@@ -1522,6 +1668,14 @@ def save_rules(
         problem = rule_problem(rule, server, scoped)
         if problem:
             raise ValueError(f"A rule was not saved: {problem.rstrip('.')}.")
+        if read_only_preset:
+            hints = server.tools[rule.tool].annotations
+            read = isinstance(hints, dict) and hints.get("readOnlyHint") is True
+            if rule.action != ("allow" if read else "require_approval"):
+                raise ValueError(
+                    "The server's read-only hints changed. Refresh tools and review "
+                    "the preset again."
+                )
 
     workflow = None
     if approval_workflow_id:

@@ -33,7 +33,7 @@ import {
 export interface HistogramSeries {
   /** Legend and tooltip text; the total is printed by the card, not here. */
   name: string;
-  values: number[];
+  values: (number | null)[];
   /** A Shoelace colour token, e.g. `--sl-color-primary-500`. */
   color: string;
 }
@@ -262,7 +262,7 @@ export class PulseHistogram extends LitElement {
               >${s.name}</span
             >
             <strong
-              >${Math.max(0, s.values[index] || 0).toLocaleString()}</strong
+              >${s.values[index] === null ? 'Not measured' : Math.max(0, s.values[index] || 0).toLocaleString()}</strong
             >
           </div>`
       )}

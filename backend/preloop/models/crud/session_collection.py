@@ -1,0 +1,988 @@
+"""One scoped, keyset-paged relation for Sessions, Find and saved views."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    String,
+    Uuid,
+    and_,
+    any_,
+    bindparam,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Session, aliased
+
+from preloop.models import models
+from preloop.schemas.session_reader import SessionQuery
+
+from .agent_settings import private_sources
+from .console_search import matches_word, normalize_query, normalized
+from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
+from .runtime_session_activity import prompt_boundary
+from .session_search_document import (
+    SessionSearchFilters,
+    _reader_content,
+    _reader_vector,
+)
+
+Runtime = models.RuntimeSession
+Agent = models.ManagedAgent
+Binding = models.SessionBinding
+Thread = models.FlowConversation
+Event = models.RuntimeSessionActivity
+Document = models.SessionSearchDocument
+Usage = models.ApiUsage
+
+
+@dataclass(frozen=True)
+class ReaderScope:
+    """Resolve permissions for each request, never from a saved definition."""
+
+    account: UUID
+    user: UUID
+    own_only: bool
+    agent_ids: list[UUID] | None
+    flow_ids: list[UUID] | None
+    configured: list[UUID]
+    control: bool
+    execute: bool
+    costs: bool
+    search_content: bool
+    builtin_flow_id: UUID | None = None
+    builtin_available: bool = False
+
+
+def agent_candidates(db: Session, account: UUID) -> list[models.ManagedAgent]:
+    """Return agents for the optional resource authorizer, before paging."""
+    return list(db.scalars(select(Agent).where(Agent.account_id == account)))
+
+
+def control_enrollments(db: Session, account: UUID) -> list[Any]:
+    """Batch just the most recent validation per agent and channel."""
+    enrollment = models.ManagedAgentEnrollment
+    return list(
+        db.execute(
+            select(
+                enrollment.managed_agent_id,
+                Agent.agent_kind,
+                enrollment.enrollment_type,
+                enrollment.validation_result,
+                enrollment.status,
+            )
+            .join(Agent, Agent.id == enrollment.managed_agent_id)
+            .where(enrollment.account_id == account, Agent.account_id == account)
+            .distinct(enrollment.managed_agent_id, enrollment.enrollment_type)
+            .order_by(
+                enrollment.managed_agent_id,
+                enrollment.enrollment_type,
+                enrollment.created_at.desc(),
+                enrollment.id.desc(),
+            )
+        )
+    )
+
+
+def _agent_key(source: Any) -> Any:
+    """Managed principals use an id, harness keys use the part before ':'."""
+    return func.split_part(source, ":", 1)
+
+
+def _agent_map(account: UUID) -> Any:
+    """Prefer a typed managed id over a colliding source alias."""
+    keys = union_all(
+        select(
+            Agent.id,
+            Agent.session_source_type.label("kind"),
+            Agent.session_source_id.label("key"),
+            literal(1).label("priority"),
+        ).where(Agent.account_id == account),
+        select(
+            Agent.id, literal("managed_agent"), cast(Agent.id, String), literal(0)
+        ).where(Agent.account_id == account),
+    ).subquery()
+    return (
+        select(keys)
+        .distinct(keys.c.kind, keys.c.key)
+        .order_by(keys.c.kind, keys.c.key, keys.c.priority)
+        .cte()
+    )
+
+
+def _controllers(account: UUID) -> Any:
+    """Only acknowledged actions can establish or release an operator."""
+    command = models.AgentControlCommand
+    target = func.coalesce(
+        command.envelope["payload"]["target_session_id"].astext,
+        cast(command.runtime_session_id, String),
+    )
+    name = command.envelope["name"].astext
+    return (
+        select(
+            target.label("target"),
+            command.acked_at,
+            command.managed_agent_id,
+            case((name == "request_takeover", command.created_by_user_id)).label(
+                "holder"
+            ),
+        )
+        .where(
+            command.account_id == account,
+            command.kind == "command",
+            command.status == "acked",
+            name.in_(("request_takeover", "release")),
+        )
+        .distinct(target, command.managed_agent_id)
+        .order_by(
+            target,
+            command.managed_agent_id,
+            command.acked_at.desc().nullslast(),
+            command.created_at.desc(),
+            command.id.desc(),
+        )
+        .subquery()
+    )
+
+
+def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any:
+    """Resolve source first, then principal, as in the owner check."""
+    keys = _agent_map(scope.account)
+    controllers = _controllers(scope.account)
+    # Match the send fence. Only a newer local heartbeat supersedes a claim.
+    reclaimed = and_(
+        Agent.control_session_mode == "local",
+        Agent.control_last_heartbeat_at > controllers.c.acked_at,
+    )
+    holder = case((reclaimed, None), else_=controllers.c.holder)
+    src, principal = keys.alias(), keys.alias()
+    last = func.coalesce(Runtime.last_activity_at, Runtime.started_at)
+    ended = or_(
+        Runtime.ended_at.is_not(None), Runtime.turn_state.is_not_distinct_from("ended")
+    )
+    state = case(
+        (ended, "ended"),
+        (
+            last >= snapshot - CRUDRuntimeSession.ACTIVE_WINDOW,
+            "live",
+        ),
+        else_="idle",
+    )
+    location = Runtime.terminal_location
+    herdr = location["multiplexer"].astext.is_not_distinct_from("herdr")
+    closed = and_(
+        herdr,
+        or_(
+            location["pane_closed_at"].astext.is_not(None),
+            location["state"].astext.in_(("closed", "pane_closed")),
+        ),
+    )
+    native = or_(
+        Runtime.session_source_type.in_(("claude_code", "codex")),
+        and_(Runtime.session_source_type == "custom", Agent.agent_kind == "codex"),
+    )
+    # Control queues offline prompts only for a verified, addressable channel.
+    reachable = or_(
+        Agent.control_reachable_session_ids.is_(None),
+        Agent.runtime_session_id == Runtime.id,
+        Runtime.session_source_id == Agent.session_source_id,
+        Agent.control_reachable_session_ids.op("?")(
+            func.split_part(Runtime.session_source_id, ":", 2)
+        ),
+        and_(native, Runtime.control_owned.is_(True)),
+    )
+    admitted = and_(
+        literal(scope.control),
+        or_(holder.is_(None), holder == scope.user),
+        ~ended,
+        Agent.id.in_(scope.configured),
+        Agent.lifecycle_state == "active",
+        Runtime.parent_session_id.is_(None),
+        Runtime.control_owned.is_not(False),
+        or_(~native, Runtime.control_owned.is_(True)),
+        reachable,
+        ~func.coalesce(closed, False),
+    )
+    query = (
+        select(
+            cast(Runtime.id, String).label("id"),
+            Runtime.id.label("runtime_id"),
+            literal(None, type_=Thread.id.type).label("conversation_id"),
+            Runtime.started_at.label("started"),
+            last.label("activity"),
+            Runtime.ended_at.label("ended"),
+            state.label("state"),
+            Runtime.session_source_type.label("source"),
+            Agent.id.label("agent_id"),
+            func.coalesce(Agent.agent_kind, Runtime.session_source_type).label("kind"),
+            func.coalesce(Agent.display_name, Runtime.runtime_principal_name).label(
+                "name"
+            ),
+            func.coalesce(Runtime.title, Runtime.alias).label("title"),
+            case(
+                (
+                    and_(herdr, func.jsonb_typeof(location["tab_label"]) == "string"),
+                    func.left(location["tab_label"].astext, 512),
+                )
+            ).label("tab"),
+            location["workspace_id"].astext.label("workspace"),
+            func.coalesce(admitted, False).label("admitted"),
+            (Agent.owner_user_id == scope.user).label("owner"),
+            holder.label("holder"),
+            Runtime.turn_state.label("turn_state"),
+            case(
+                (Runtime.parent_session_id.is_not(None), "subagent"),
+                (closed, "pane_closed"),
+                (and_(native, Runtime.control_owned.is_not(True)), "ownership"),
+                else_="unreachable",
+            ).label("routing_reason"),
+        )
+        .select_from(Runtime)
+        .outerjoin(
+            src,
+            and_(
+                src.c.kind == Runtime.session_source_type,
+                src.c.key == _agent_key(Runtime.session_source_id),
+            ),
+        )
+        .outerjoin(
+            principal,
+            and_(
+                principal.c.kind == Runtime.runtime_principal_type,
+                principal.c.key == _agent_key(Runtime.runtime_principal_id),
+            ),
+        )
+        .outerjoin(Agent, Agent.id == func.coalesce(src.c.id, principal.c.id))
+        .outerjoin(
+            controllers,
+            and_(
+                controllers.c.target == cast(Runtime.id, String),
+                controllers.c.managed_agent_id == Agent.id,
+            ),
+        )
+        .where(
+            Runtime.account_id == scope.account,
+            Runtime.created_at <= snapshot,
+            or_(
+                Runtime.session_source_type != "flow_execution",
+                Runtime.session_source_id.notin_(private_sources(scope.account)),
+            ),
+            ~select(Binding.id)
+            .where(
+                Binding.account_id == scope.account,
+                Binding.runtime_session_id == Runtime.id,
+            )
+            .exists(),
+        )
+    )
+    if subject:
+        query = query.where(
+            literal(False)
+            if subject.startswith("thread-")
+            else Runtime.id == UUID(subject)
+        )
+    if scope.flow_ids is not None:
+        run = models.FlowExecution
+        query = query.where(
+            or_(
+                Runtime.session_source_type != "flow_execution",
+                Runtime.session_source_id.in_(
+                    select(cast(run.id, String)).where(run.flow_id.in_(scope.flow_ids))
+                ),
+            )
+        )
+    if scope.own_only:
+        query = query.where(Agent.owner_user_id == scope.user)
+    if scope.agent_ids is not None:
+        query = query.where(or_(Agent.id.is_(None), Agent.id.in_(scope.agent_ids)))
+    return query
+
+
+def _hosted(
+    scope: ReaderScope,
+    snapshot: datetime,
+    now: datetime,
+    subject: str | None,
+    *,
+    include_opening: bool,
+) -> Any:
+    """Collapse all run aliases to the first explicitly bound runtime."""
+    flow = models.Flow
+    first = (
+        select(Binding.conversation_id, Binding.runtime_session_id)
+        .where(Binding.account_id == scope.account)
+        .distinct(Binding.conversation_id)
+        .order_by(Binding.conversation_id, Binding.first_turn, Binding.id)
+        .subquery()
+    )
+    runtime_id = first.c.runtime_session_id
+    ended = or_(Thread.end_requested, Thread.state.in_(("ended", "failed")))
+    admitted = and_(
+        literal(scope.execute),
+        or_(flow.builtin_agent.is_(False), literal(scope.builtin_available)),
+        Thread.owner_user_id == scope.user,
+        ~ended,
+        Thread.turns < Thread.max_turns,
+        Thread.execution_id.is_not(None),
+        or_(
+            Thread.state == "stopped",
+            and_(
+                Thread.state == "waiting",
+                or_(Thread.idle_deadline.is_(None), Thread.idle_deadline > now),
+            ),
+        ),
+    )
+    query = (
+        select(
+            func.coalesce(
+                cast(runtime_id, String), "thread-" + cast(Thread.id, String)
+            ),
+            runtime_id,
+            Thread.id,
+            Thread.created_at,
+            Thread.updated_at,
+            case((ended, Thread.updated_at)),
+            case(
+                (ended, "ended"),
+                (
+                    and_(
+                        Thread.state.in_(("starting", "working")),
+                        Thread.updated_at
+                        >= snapshot - CRUDRuntimeSession.ACTIVE_WINDOW,
+                    ),
+                    "live",
+                ),
+                else_="idle",
+            ),
+            case((flow.builtin_agent, "preloop_agent"), else_="hosted"),
+            literal(None, type_=Agent.id.type),
+            flow.agent_type,
+            flow.name,
+            case(
+                (
+                    flow.builtin_agent,
+                    select(func.left(models.FlowConversationMessage.text, 128))
+                    .where(
+                        models.FlowConversationMessage.conversation_id == Thread.id,
+                        models.FlowConversationMessage.turn == 1,
+                    )
+                    .correlate(Thread)
+                    .scalar_subquery(),
+                ),
+                else_=flow.name,
+            )
+            if include_opening
+            else flow.name,
+            literal(None, String),
+            literal(None, String),
+            admitted,
+            Thread.owner_user_id == scope.user,
+            literal(None, type_=Thread.owner_user_id.type),
+            Thread.state,
+            literal("conversation"),
+        )
+        .select_from(Thread)
+        .join(flow, and_(Thread.flow_id == flow.id, flow.account_id == scope.account))
+        .outerjoin(first, first.c.conversation_id == Thread.id)
+        .where(
+            Thread.account_id == scope.account,
+            Thread.created_at <= snapshot,
+            or_(
+                flow.builtin_agent.is_(False),
+                and_(
+                    Thread.owner_user_id == scope.user, flow.id == scope.builtin_flow_id
+                ),
+            ),
+        )
+    )
+    if subject:
+        if subject.startswith("thread-"):
+            query = query.where(Thread.id == UUID(subject[7:]))
+        else:
+            query = query.where(
+                Thread.id.in_(
+                    select(Binding.conversation_id).where(
+                        Binding.account_id == scope.account,
+                        Binding.runtime_session_id == UUID(subject),
+                    )
+                )
+            )
+    if scope.own_only:
+        query = query.where(Thread.owner_user_id == scope.user)
+    if scope.flow_ids is not None:
+        query = query.where(Thread.flow_id.in_(scope.flow_ids))
+    return query
+
+
+def _routed(account: UUID, runtime_id: Any) -> Any:
+    """Join a retained receipt to its runtime or explicitly linked thread."""
+    return and_(Binding.account_id == account, Binding.runtime_session_id == runtime_id)
+
+
+def _identity(runtime_id: Any) -> Any:
+    """Aggregate all runs of a hosted thread together."""
+    return func.coalesce(
+        "thread-" + cast(Binding.conversation_id, String), cast(runtime_id, String)
+    )
+
+
+def _matches(scope: ReaderScope, text: str, snippets: bool) -> Any:
+    """Search only the returnable corpus. Never open gateway bodies."""
+    target = _identity(Document.runtime_session_id)
+    filters = SessionSearchFilters(withhold_gateway_cost=not scope.costs)
+    return (
+        select(
+            target.label("target"),
+            Document.source_id.label("match_id"),
+            (
+                func.left(_reader_content(not scope.costs), 320)
+                if snippets
+                else literal(None)
+            ).label("excerpt"),
+        )
+        .select_from(Document)
+        .outerjoin(Binding, _routed(scope.account, Document.runtime_session_id))
+        .where(
+            Document.account_id == scope.account,
+            Document.redaction_state.in_(("clear", "redacted")),
+            _reader_vector(filters).op("@@")(func.websearch_to_tsquery("simple", text)),
+        )
+        .distinct(target)
+        .order_by(target, Document.occurred_at.desc(), Document.id.desc())
+        .subquery()
+    )
+
+
+def _one_of(column: Any, ids: list[UUID]) -> Any:
+    """Match ``column`` against ``ids`` bound as one array parameter.
+
+    An expanding ``IN`` list binds one parameter per id; an agent with a long
+    history would build a very large statement and can pass the server's
+    parameter limit.
+
+    Args:
+        column: The UUID column to test.
+        ids: The accepted values.
+
+    Returns:
+        The ``column = ANY(:ids)`` condition.
+    """
+    return column == any_(bindparam(None, ids, type_=ARRAY(Uuid)))
+
+
+def _metered(
+    scope: ReaderScope,
+    runtime_ids: list[UUID] | None = None,
+    threads: list[UUID] | None = None,
+) -> Any:
+    """Map each receipt once, including execution-only usage before binding."""
+    message = models.FlowConversationMessage
+    run = models.FlowExecution
+    # Multiple turns can name one execution. A second thread claiming the
+    # same run is different: do not infer an owner from the visible page.
+    other, claim = aliased(Thread), aliased(message)
+    ambiguous = (
+        select(claim.id)
+        .join(other, other.id == claim.conversation_id)
+        .where(
+            other.flow_id == Thread.flow_id,
+            other.id != Thread.id,
+            claim.execution_id == message.execution_id,
+        )
+        .exists()
+    )
+    runs = (
+        select(
+            message.execution_id,
+            message.conversation_id,
+            Thread.owner_user_id,
+            Thread.flow_id,
+        )
+        .join(Thread, Thread.id == message.conversation_id)
+        .join(run, run.id == message.execution_id)
+        .where(
+            Thread.account_id == scope.account,
+            run.flow_id == Thread.flow_id,
+            ~ambiguous,
+        )
+    )
+    if threads is not None:
+        runs = runs.where(_one_of(message.conversation_id, threads))
+    executions = runs.distinct().subquery()
+    # A missing price has no unit to contribute. Older priced receipts
+    # without a currency use the same USD default as the session case.
+    currency = case(
+        (
+            Usage.estimated_cost.is_not(None),
+            func.upper(func.coalesce(Usage.currency, "USD")),
+        )
+    ).label("currency")
+    fields = (
+        Usage.id,
+        Usage.timestamp,
+        Usage.model_alias,
+        Usage.estimated_cost,
+        currency,
+    )
+    criteria = (
+        Usage.account_id == scope.account,
+        Usage.action_type == "model_gateway",
+        _exclude_internal_usage_condition(),
+    )
+    # Older receipts need not carry every reference. Populated references
+    # must agree with the thread, just as they must for binding repair.
+    bound = (
+        select(Thread.id)
+        .join(run, run.flow_id == Thread.flow_id)
+        .where(
+            Thread.account_id == scope.account,
+            Thread.id == Binding.conversation_id,
+            run.id == Binding.execution_id,
+            or_(Usage.flow_execution_id.is_(None), Usage.flow_execution_id == run.id),
+            or_(Usage.flow_id.is_(None), Usage.flow_id == Thread.flow_id),
+            or_(Usage.user_id.is_(None), Usage.user_id == Thread.owner_user_id),
+        )
+        .correlate(Binding, Usage)
+        .exists()
+    )
+    runtime = (
+        select(_identity(Usage.runtime_session_id).label("target"), *fields)
+        .select_from(Usage)
+        .outerjoin(Binding, _routed(scope.account, Usage.runtime_session_id))
+        .where(
+            *criteria,
+            Usage.runtime_session_id.is_not(None),
+            or_(Binding.id.is_(None), bound),
+        )
+    )
+    if runtime_ids is not None and threads:
+        # Keep long histories in the database. A single set of candidate
+        # ids lets the usage lookup probe the runtime index for each id.
+        aliases = select(Binding.runtime_session_id).where(
+            Binding.account_id == scope.account,
+            _one_of(Binding.conversation_id, threads),
+        )
+        direct = select(Runtime.id).where(
+            Runtime.account_id == scope.account, _one_of(Runtime.id, runtime_ids)
+        )
+        runtime = runtime.where(Usage.runtime_session_id.in_(direct.union_all(aliases)))
+    elif runtime_ids is not None:
+        runtime = runtime.where(_one_of(Usage.runtime_session_id, runtime_ids))
+    hosted = (
+        select("thread-" + cast(executions.c.conversation_id, String), *fields)
+        .select_from(Usage)
+        .join(executions, executions.c.execution_id == Usage.flow_execution_id)
+        .where(
+            *criteria,
+            Usage.runtime_session_id.is_(None),
+            or_(Usage.flow_id.is_(None), Usage.flow_id == executions.c.flow_id),
+            or_(Usage.user_id.is_(None), Usage.user_id == executions.c.owner_user_id),
+        )
+    )
+    return union_all(runtime, hosted).subquery()
+
+
+def _filtered_sessions(
+    scope: ReaderScope,
+    request: SessionQuery,
+    snapshot: datetime,
+    now: datetime,
+    subject: str | None,
+) -> tuple[Any, Any, Any]:
+    """Share the exact visibility and criteria predicate with draft previews."""
+    filters = request.filters
+    # The personal thread title is itself an excerpt from the first message.
+    names_only = request.find_scope is not None or not scope.search_content
+    sessions = union_all(
+        _runtime(scope, snapshot, subject),
+        _hosted(
+            scope,
+            snapshot,
+            now,
+            subject,
+            include_opening=not names_only and request.include_snippet_text,
+        ),
+    ).subquery()
+    s = sessions.c
+    target = func.coalesce("thread-" + cast(s.conversation_id, String), s.id)
+    query = select(sessions, target.label("target"))
+    for column, value in (
+        (s.state, filters.state),
+        (s.source, filters.source),
+        (s.agent_id, filters.agent_id),
+        (s.kind, filters.agent_kind),
+        (s.workspace, filters.workspace_id),
+    ):
+        if value is not None:
+            query = query.where(column == value)
+    if filters.model:
+        metered = _metered(scope).c
+        query = query.where(
+            target.in_(
+                select(metered.target).where(metered.model_alias == filters.model)
+            )
+        )
+    if filters.can_continue:
+        query = query.where(s.admitted)
+    start = filters.start_date
+    if filters.relative_minutes:
+        start = snapshot - timedelta(minutes=filters.relative_minutes)
+    if start:
+        query = query.where(s.activity >= start)
+    if filters.end_date:
+        query = query.where(s.activity < filters.end_date)
+    if filters.has_artifacts:
+        artifact = models.RuntimeSessionArtifact
+        holders = (
+            select(_identity(artifact.runtime_session_id))
+            .select_from(artifact)
+            .outerjoin(Binding, _routed(scope.account, artifact.runtime_session_id))
+            .where(
+                artifact.account_id == scope.account,
+                artifact.availability == "available",
+                or_(artifact.expires_at.is_(None), artifact.expires_at > now),
+            )
+        )
+        if filters.has_artifacts != "any":
+            holders = holders.where(artifact.kind == filters.has_artifacts)
+        query = query.where(target.in_(holders))
+    text = request.query.strip()
+    if request.find_scope is not None and text:
+        # Keep transcript hits out of Find, including before the page limit.
+        labels = (normalized(s.title), normalized(s.name), normalized(s.tab))
+        query = query.where(
+            *(
+                or_(*(matches_word(label, word) for label in labels))
+                for word in normalize_query(text).split()
+            )
+        )
+        return query, sessions, target
+    if text and not names_only and filters.source == "preloop_agent":
+        message = models.FlowConversationMessage
+        query = query.where(
+            select(message.id)
+            .where(
+                message.conversation_id == s.conversation_id,
+                or_(
+                    message.text.icontains(text, autoescape=True),
+                    message.answer.icontains(text, autoescape=True),
+                ),
+            )
+            .exists()
+        )
+    elif text:
+        matches = [
+            column.icontains(text, autoescape=True)
+            for column in (s.title, s.name, s.tab)
+        ]
+        if not names_only:
+            hits = _matches(scope, text, request.include_snippet_text)
+            query = query.outerjoin(hits, hits.c.target == target).add_columns(
+                hits.c.match_id, hits.c.excerpt
+            )
+            matches.append(hits.c.target.is_not(None))
+        query = query.where(or_(*matches))
+    return query, sessions, target
+
+
+def preview_target(
+    db: Session,
+    scope: ReaderScope,
+    viewer: ReaderScope,
+    request: SessionQuery,
+    now: datetime,
+) -> str | None:
+    """Prefer recent examples and the edge of the member's visibility.
+
+    Only the author's matches are candidates. The second scope orders them,
+    without applying the author's search words to the member's work.
+    """
+    query, sessions, target = _filtered_sessions(scope, request, now, now, None)
+    s = sessions.c
+    message = models.FlowConversationMessage
+    hosted = select(message.id).where(message.conversation_id == s.conversation_id)
+    runtime = select(Event.id).where(
+        Event.account_id == scope.account,
+        Event.runtime_session_id == s.runtime_id,
+        prompt_boundary(),
+    )
+    order = [(s.activity >= now - timedelta(days=30)).desc()]
+    if viewer.own_only or viewer.agent_ids is not None or viewer.flow_ids is not None:
+        visible, _, identity = _filtered_sessions(
+            viewer, SessionQuery.model_validate({}), now, now, None
+        )
+        order.append(target.in_(visible.with_only_columns(identity)).asc())
+    result = db.scalar(
+        query.with_only_columns(target)
+        .where(
+            or_(
+                hosted.exists(),
+                and_(s.conversation_id.is_(None), runtime.exists()),
+            )
+        )
+        .order_by(*order, s.activity.desc(), s.id.desc())
+        .limit(1)
+    )
+    return str(result) if result is not None else None
+
+
+def visible_target(db: Session, scope: ReaderScope, target: str, now: datetime) -> bool:
+    """Resolve that exact turn route under a fresh reader's resource scope."""
+    query, _, identity = _filtered_sessions(
+        scope, SessionQuery.model_validate({}), now, now, target
+    )
+    return bool(db.scalar(select(query.where(identity == target).exists())))
+
+
+def agent_sessions(scope: ReaderScope, agent_id: UUID, snapshot: datetime) -> Any:
+    """Select the same visible identities as the agent's All sessions link.
+
+    The caller applies the range separately to session activity and individual
+    events. A session can have calls in a historical range and newer activity.
+    """
+    request = SessionQuery.model_validate({"filters": {"agent_id": agent_id}})
+    query, _, _ = _filtered_sessions(scope, request, snapshot, snapshot, None)
+    return query.subquery()
+
+
+def _single_currency_total(receipts: Any) -> Any:
+    """Return no amount when the priced receipts use different currencies."""
+    return case(
+        (
+            func.min(receipts.currency) == func.max(receipts.currency),
+            func.sum(receipts.estimated_cost),
+        )
+    )
+
+
+def agent_range_cost(
+    db: Session, scope: ReaderScope, agent_id: UUID, since: datetime, until: datetime
+) -> float | None:
+    """Sum only visible receipts and leave missing or partial prices unknown."""
+    if not scope.costs:
+        return None
+    visible = agent_sessions(scope, agent_id, datetime.now(UTC))
+    sessions = db.execute(
+        select(visible.c.target, visible.c.runtime_id, visible.c.conversation_id)
+    ).all()
+    if not sessions:
+        return None
+    # Probe usage by the agent's own runs, as page_facts does. Mapping every
+    # receipt of the account first read about 400 thousand rows a month on a
+    # large account to keep the few belonging to this agent.
+    receipts = _metered(
+        scope,
+        [row.runtime_id for row in sessions if row.runtime_id],
+        [row.conversation_id for row in sessions if row.conversation_id],
+    ).c
+    row = db.execute(
+        select(
+            _single_currency_total(receipts),
+            func.count().filter(receipts.estimated_cost.is_(None)),
+        ).where(
+            receipts.target.in_(select(visible.c.target)),
+            receipts.timestamp >= since,
+            receipts.timestamp < until,
+        )
+    ).one()
+    return float(row[0]) if row[0] is not None and not row[1] else None
+
+
+def collection(
+    db: Session,
+    scope: ReaderScope,
+    request: SessionQuery,
+    snapshot: datetime,
+    now: datetime,
+    position: tuple[int, float, str] | None,
+    subject: str | None,
+) -> tuple[list[Any], int]:
+    """Use one predicate for count and page, including rechecks on continuation."""
+    filters = request.filters
+    query, sessions, target = _filtered_sessions(scope, request, snapshot, now, subject)
+    s = sessions.c
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    if not total or request.count_only:
+        return [], total
+    if filters.sort in {"cost", "requests"}:
+        receipts = _metered(scope).c
+        usage = (
+            select(
+                receipts.target,
+                func.count().label("requests"),
+                _single_currency_total(receipts).label("cost"),
+            )
+            .group_by(receipts.target)
+            .subquery()
+        )
+        query = query.outerjoin(usage, usage.c.target == target)
+    exchange = (
+        select(func.max(Event.timestamp))
+        .where(
+            Event.account_id == scope.account,
+            Event.runtime_session_id == s.runtime_id,
+            Event.activity_type.in_(
+                ("user_prompt", "transcript_message", "agent_control_message")
+            ),
+            Event.metadata_["kind"].astext.is_distinct_from("interrupt"),
+            Event.metadata_["source"].astext.is_distinct_from("agent_control_progress"),
+        )
+        .correlate(sessions)
+        .scalar_subquery()
+    )
+    query = query.add_columns(exchange.label("exchange"))
+    rank = (
+        case((s.state == "live", 1), else_=0) if filters.sort == "live" else literal(0)
+    )
+    if request.find_scope is not None and request.query.strip():
+        text = normalize_query(request.query)
+        rank = case(
+            (normalized(s.title) == text, 3),
+            (normalized(s.tab) == text, 2),
+            (normalized(s.name) == text, 1),
+            else_=0,
+        )
+    key: Any = func.extract("epoch", s.activity)
+    if filters.sort == "live" and filters.can_continue:
+        key = func.extract("epoch", func.coalesce(exchange, s.activity))
+    elif filters.sort == "started":
+        key = func.extract("epoch", s.started)
+    elif filters.sort == "cost":
+        key = func.coalesce(usage.c.cost, -1.0)
+    elif filters.sort == "requests":
+        key = func.coalesce(usage.c.requests, 0)
+    if position:
+        query = query.where(
+            tuple_(rank, key, s.id) < tuple_(*(literal(value) for value in position))
+        )
+    # Order by the selected labels. A driver that inlines a constant rank
+    # would otherwise produce ORDER BY 0, an invalid PostgreSQL column index.
+    rank_column = rank.label("rank")
+    sort_column = key.label("sort_key")
+    page = (
+        query.add_columns(rank_column, sort_column)
+        .order_by(rank_column.desc(), sort_column.desc(), s.id.desc())
+        .limit(request.limit + 1)
+    )
+    return list(db.execute(page)), total
+
+
+def page_facts(
+    db: Session, scope: ReaderScope, rows: list[Any], *, include_opening: bool = True
+) -> dict[str, dict[str, Any]]:
+    """Load facts only for visible page ids, in a fixed number of queries."""
+    runtime_ids = [row.runtime_id for row in rows if row.runtime_id]
+    threads = [row.conversation_id for row in rows if row.conversation_id]
+    agents = [row.agent_id for row in rows if row.agent_id]
+    facts: dict[str, dict[str, Any]] = {row.target: {} for row in rows}
+    if agents:
+        by_id = {
+            agent.id: agent
+            for agent in db.scalars(
+                select(Agent).where(
+                    Agent.account_id == scope.account, Agent.id.in_(agents)
+                )
+            )
+        }
+        for row in rows:
+            facts[row.target]["agent"] = by_id.get(row.agent_id)
+    if threads:
+        for thread in db.scalars(
+            select(Thread).where(
+                Thread.account_id == scope.account, Thread.id.in_(threads)
+            )
+        ):
+            facts[f"thread-{thread.id}"]["thread"] = thread
+    if not rows:
+        return facts
+    # Only the cost and request sorts aggregate an entire account. Everything
+    # else, including a direct deep link, probes usage by the page's run ids.
+    receipts = _metered(scope, runtime_ids, threads).c
+    latest = (
+        select(
+            receipts.target,
+            receipts.model_alias,
+            func.count().over(partition_by=receipts.target).label("requests"),
+            func.count(receipts.estimated_cost).over(partition_by=receipts.target),
+            func.min(receipts.currency).over(partition_by=receipts.target),
+            func.max(receipts.currency).over(partition_by=receipts.target),
+            func.sum(receipts.estimated_cost)
+            .over(partition_by=receipts.target)
+            .label("cost"),
+        )
+        .where(receipts.target.in_(list(facts)))
+        .distinct(receipts.target)
+        .order_by(receipts.target, receipts.timestamp.desc(), receipts.id.desc())
+    )
+    for key, model, requests, priced, low, high, cost in db.execute(latest):
+        facts[key].update(
+            model=model,
+            requests=requests,
+            priced=priced,
+            currency=low if low == high else "MIXED",
+            cost=cost if low == high else None,
+        )
+    untitled = [row.runtime_id for row in rows if row.runtime_id and not row.title]
+    if untitled and include_opening and scope.search_content:
+        opening = (
+            select(
+                Document.runtime_session_id,
+                func.left(_reader_content(not scope.costs), 120),
+            )
+            .where(
+                Document.account_id == scope.account,
+                Document.runtime_session_id.in_(untitled),
+                Document.role == "user",
+                Document.redaction_state.in_(("clear", "redacted")),
+            )
+            .distinct(Document.runtime_session_id)
+            .order_by(
+                Document.runtime_session_id,
+                Document.occurred_at,
+                Document.chunk_index,
+                Document.id,
+            )
+        )
+        for runtime_id, prompt in db.execute(opening):
+            if str(runtime_id) in facts:
+                facts[str(runtime_id)]["prompt"] = prompt.strip().split("\n", 1)[0]
+    command = models.AgentControlCommand
+    queues = (
+        select(command.runtime_session_id, func.count())
+        .where(
+            command.account_id == scope.account,
+            command.runtime_session_id.in_(runtime_ids),
+            command.kind == "command",
+            command.status == "pending",
+            command.envelope["name"].astext == "send_message",
+        )
+        .group_by(command.runtime_session_id)
+    )
+    for runtime_id, count in db.execute(queues):
+        if str(runtime_id) in facts:
+            facts[str(runtime_id)]["queued"] = count
+    prompts = func.count().filter(prompt_boundary())
+    counts = (
+        select(
+            Event.runtime_session_id,
+            prompts,
+            func.count().filter(Event.activity_type == "model_gateway_call"),
+        )
+        .where(
+            Event.account_id == scope.account, Event.runtime_session_id.in_(runtime_ids)
+        )
+        .group_by(Event.runtime_session_id)
+    )
+    for runtime_id, turns, calls in db.execute(counts):
+        if str(runtime_id) in facts:
+            facts[str(runtime_id)]["turns"] = turns or calls
+    return facts

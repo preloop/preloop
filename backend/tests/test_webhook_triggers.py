@@ -244,6 +244,45 @@ async def test_trigger_flow_via_webhook_invalid_secret(db_session: Session, test
 
 
 @pytest.mark.asyncio
+async def test_trigger_flow_via_webhook_malformed_body_is_400(
+    db_session: Session, test_user
+):
+    """A body that is not JSON is refused instead of starting a run with {}."""
+    import secrets
+
+    db = db_session
+    flow_data = schemas.FlowCreate(
+        name="Webhook Malformed Body Flow",
+        trigger_event_source="webhook",
+        trigger_event_types=["webhook"],
+        webhook_config=schemas.WebhookConfig(webhook_secret=secrets.token_urlsafe(32)),
+        prompt_template="Test",
+        agent_type="openhands",
+        agent_config={},
+        allowed_mcp_servers=[],
+        allowed_mcp_tools=[],
+        is_enabled=True,
+    )
+    flow = crud_flow.create(db=db, flow_in=flow_data, account_id=test_user.account_id)
+    webhook_secret = flow.webhook_config["webhook_secret"]
+
+    from preloop.services.flow_trigger_service import FlowTriggerService
+
+    client = _make_client(db)
+    with patch.object(
+        FlowTriggerService, "_start_flow_execution", new_callable=AsyncMock
+    ):
+        response = client.post(
+            f"/webhooks/flows/{flow.id}/{webhook_secret}",
+            content=b'{"data": ',
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 400
+    assert _executions_for_flow(db, flow.id) == []
+
+
+@pytest.mark.asyncio
 async def test_trigger_non_webhook_flow_via_webhook(
     db_session: Session, test_user, test_tracker
 ):

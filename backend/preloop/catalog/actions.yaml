@@ -1,0 +1,2360 @@
+# Dialog schemas and the wire fields used by their existing domain operations.
+version: 2
+$defs:
+  scope: {enum: [gateway, tools, flows]}
+  period: {enum: [hourly, daily, weekly, monthly, yearly, all_time]}
+  weekday:
+    type: integer
+    minimum: 0
+    maximum: 6
+    description: Day of the week, starting with Monday at zero.
+  time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+  zone: {type: string, description: IANA timezone}
+  daysByClass:
+    type: object
+    additionalProperties: {type: integer, minimum: 1}
+  flowInputs:
+    type: object
+    description: Only fields declared by this flow version.
+  toolMember:
+    type: object
+    properties:
+      server: {type: string, format: uuid}
+      tool: {type: string, minLength: 1}
+    required: [tool]
+    additionalProperties: false
+  condition:
+    type: object
+    properties:
+      field: {type: string, minLength: 1}
+      comparison: {type: string, enum: [eq, gt, lt, in, matches]}
+      value: {type: string, minLength: 1}
+      currency: {type: string, minLength: 1}
+    required: [field, comparison, value]
+    additionalProperties: false
+  auditFilter:
+    type: object
+    properties:
+      agent: {type: string, format: uuid}
+      actor: {type: string, format: uuid}
+      decider: {type: string, format: uuid}
+      via: {type: string, format: uuid}
+      conversation: {type: string, format: uuid}
+      outcome: {type: string, minLength: 1}
+      event: {type: string, format: uuid}
+      artifact_ids:
+        type: array
+        items: {type: string, format: uuid}
+    required: []
+    additionalProperties: false
+actions:
+
+- id: person.invite
+  title: Invite a person
+  phrases: [invite a person, invite a teammate, add a member]
+  permission: invite_users + grant rights for chosen scope
+  requires: [invite_users]
+  sources: [add, add-menu, find, handoff, invitations, invite, people, plan, shell]
+  inputs:
+    type: object
+    properties:
+      email: {type: string, format: email}
+      role: {type: string, format: uuid}
+      tools: {type: string, format: uuid}
+      team: {type: string, format: uuid}
+    required: [email, role]
+    additionalProperties: false
+  preview:
+    sentence: Invite {email} as {role} with {scope} when they accept.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/invitations
+  status: existing
+  operation_id: create_invitation_api_v1_invitations_post
+  body_fields: [email, role_ids, team_ids]
+  undo:
+  - {target: invitation.cancel, until_accepted: true}
+
+- id: invitation.cancel
+  title: Cancel invitation
+  phrases: [cancel invitation, cancel an invite]
+  permission: invite_users
+  requires: [invite_users]
+  sources: [invitations, invite]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: '{email} will no longer be able to accept this invitation.'
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: DELETE /api/v1/invitations/{invitation_id}
+  status: existing
+  operation_id: cancel_invitation_api_v1_invitations__invitation_id__delete
+
+- id: person.deactivate
+  title: Deactivate member
+  phrases: [deactivate member, disable a member]
+  permission: manage_users
+  requires: [manage_users]
+  sources: [people, person]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: '{person} will lose access to {account} and {count} active sessions will
+      be affected.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/users/{user_id}/deactivate
+  status: existing
+  operation_id: deactivate_user_api_v1_users__user_id__deactivate_post
+
+- id: team.create
+  title: Create team
+  phrases: [create team, start a team]
+  permission: create_teams + manage_teams when adding members
+  requires: [create_teams]
+  sources: [teams]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      description: {type: string, minLength: 1}
+      members:
+        type: array
+        items: {type: string, format: uuid}
+    required: [name, members]
+    additionalProperties: false
+  preview:
+    sentence: Create {team} in {account} with {count} members.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/teams
+  status: existing
+  operation_id: create_team_api_v1_teams_post
+  body_fields: [name, description]
+
+- id: team.add
+  title: Add member
+  phrases: [add member, add a team member]
+  permission: manage_teams
+  requires: [manage_teams]
+  sources: [teams]
+  inputs:
+    type: object
+    properties:
+      team: {type: string, format: uuid}
+      person: {type: string, format: uuid}
+      role: {type: string, minLength: 1}
+    required: [team, person]
+    additionalProperties: false
+  preview:
+    sentence: '{person} will inherit {scope} from {team}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/teams/{team_id}/members
+  status: existing
+  operation_id: add_team_member_api_v1_teams__team_id__members_post
+  body_fields: [user_id, role]
+  undo:
+  - {target: team.remove, seconds: 600}
+
+- id: team.remove
+  title: Remove member
+  phrases: [remove member, remove a team member]
+  permission: manage_teams
+  requires: [manage_teams]
+  sources: [teams]
+  inputs:
+    type: object
+    properties:
+      team: {type: string, format: uuid}
+      person: {type: string, format: uuid}
+    required: [team, person]
+    additionalProperties: false
+  preview:
+    sentence: '{person} loses {team} grants and keeps {remaining}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: DELETE /api/v1/teams/{team_id}/members/{user_id}
+  status: existing
+  operation_id: remove_team_member_api_v1_teams__team_id__members__user_id__delete
+  undo:
+  - {target: team.add, seconds: 600, condition: with prior role}
+
+- id: role.assign
+  title: Assign role
+  phrases: [assign role, change someone's role]
+  permission: assign_roles
+  requires: [assign_roles]
+  sources: [person, roles]
+  inputs:
+    type: object
+    properties:
+      subject: {type: string, format: uuid}
+      role: {type: string, format: uuid}
+    required: [subject, role]
+    additionalProperties: false
+  preview:
+    sentence: '{person} gains {role} in {scope} with {rights}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/users/{user_id}/roles
+  status: plugin-client
+  body_fields: [role_id]
+  related:
+  - apply: DELETE /api/v1/users/{user_id}/roles/{role_id}
+    status: plugin-client
+    requires: [assign_roles]
+  undo:
+  - target: DELETE /api/v1/users/{user_id}/roles/{role_id}
+    seconds: 600
+    condition: for this new assignment only
+
+- id: access.give
+  title: Give access
+  phrases: [give access, give someone access, grant tools]
+  permission: tool_sets.can_manage + grant authority + eligibility for a routed request
+  requires: [tool_sets.can_manage]
+  sources: [access, agent, briefing, give-access, inbox, people, person, teams, tool-sets]
+  inputs:
+    type: object
+    properties:
+      principal: {type: string, format: uuid}
+      tools:
+        type: array
+        items: {type: string, format: uuid}
+      teams:
+        type: array
+        items: {type: string, format: uuid}
+      read_only: {type: boolean}
+      request: {type: string, format: uuid}
+    required: [principal, tools, teams, read_only]
+    additionalProperties: false
+  preview:
+    sentence: '{principal} will use {tools} with {signIn} instead of {previous}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/tool-sets/principals/{kind}/{subject_id}
+  status: existing
+  operation_id: bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
+  body_fields: [tool_set_id]
+  undo:
+  - {target: access.revoke, seconds: 600, condition: for a new binding}
+  - target: access.give
+    seconds: 600
+    condition: to restore a previous binding
+
+- id: access.revoke
+  title: Revoke tool access
+  phrases: [revoke tool access, take away access]
+  permission: tool_sets.can_manage
+  requires: [tool_sets.can_manage]
+  sources: [access, give-access, person]
+  inputs:
+    type: object
+    properties:
+      principal: {type: string, format: uuid}
+      assignment: {type: string, format: uuid}
+    required: [principal, assignment]
+    additionalProperties: false
+  preview:
+    sentence: Remove {tools} from {principal}, leaving {remaining}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/tool-sets/principals/{kind}/{subject_id}
+  status: existing
+  operation_id: bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
+  body_fields: [tool_set_id]
+  undo:
+  - target: access.give
+    seconds: 600
+    condition: to restore the prior binding
+
+- id: access.request
+  title: Ask for access
+  phrases: [ask for access, ask for permission]
+  permission: self
+  requires: []
+  sources: [account, agent, agent-rule, agent-settings, appearance, approval, approval-case,
+    artifacts, ask-access, audit, budget, budgets, chat, claude, code, compliance, contribution,
+    contribution-result, conversations, delivery, emergency, export, finding, gateway,
+    hooks, integrations, issue-key, key, keys, member, no-model, notifications, panel,
+    personal, plan, price, profile, records, report, run-case, security, session, shared,
+    shell, spend, sso, stop-confirm, subaccounts, subscriptions, voice, webhooks, weekly]
+  inputs:
+    type: object
+    properties:
+      target: {type: string, format: uuid}
+      reason: {type: string, minLength: 1}
+      refusal: {type: string, format: uuid}
+    required: [target, reason]
+    additionalProperties: false
+  preview:
+    sentence: Ask {recipient} for {scope} without granting access yet.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/access-requests
+  status: existing
+  operation_id: ask_api_v1_access_requests_post
+  body_fields: [target, reason]
+
+- id: agent.add
+  title: Add an agent
+  phrases: [add an agent, create an agent]
+  permission: manage_own_agents + tool_sets.can_manage for another owner or set + governance
+    rights if selected
+  requires: [manage_own_agents]
+  aliases: [agent.create]
+  sources: [add, add-agent, add-menu, agents, issue-key]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      kind: {type: string, minLength: 1}
+      owner: {type: string, format: uuid}
+      tools: {type: string, format: uuid}
+      read_only: {type: boolean}
+      workflow: {type: string, format: uuid}
+    required: [name, kind, owner, read_only]
+    additionalProperties: false
+  preview:
+    sentence: Register {name} for {owner} with {scope}.
+    what_this_allows: true
+  held_for_agent: false
+  addable: true
+  apply: POST /api/v1/agents
+  status: existing
+  operation_id: create_account_managed_agent_api_v1_agents_post
+  body_fields: [display_name, owner_user_id, tool_set_id, agent_kind]
+  related:
+  - apply: PUT /api/v1/agents/{agent_id}/governance
+    operation_id: update_account_managed_agent_governance_api_v1_agents__agent_id__governance_put
+    status: existing
+    requires: [manage_own_agents]
+    body_fields: [approval_workflow_id]
+
+- id: connection.signin
+  title: Connect an agent
+  phrases: [connect an agent, connect my app, tools only, personal setup]
+  permission: signed-in member for personal setup
+  requires: []
+  sources: [add-menu, connections, member]
+  inputs:
+    type: object
+    properties:
+      selection: {type: string, format: uuid}
+      connection: {type: string}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Check personal sign-in for {account}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: true
+  apply: GET /api/v1/agents/connections/setup
+  status: existing
+  operation_id: connection_setup_api_v1_agents_connections_setup_get
+  query_fields: [selection, connection]
+
+- id: agent.connect
+  title: Connect an agent
+  phrases: [connect an agent, connect my agent, connect agent, tools only]
+  permission: signed-in member for personal setup, manage_own_agents + owner for an
+    agent key, ci.can_manage for CI, tool_sets.can_manage for client binding
+  requires: [manage_own_agents]
+  sources: [add-agent, add-menu, audit, connect-agent, connections, member, setup, tools]
+  inputs:
+    type: object
+    properties:
+      agent: {type: string, format: uuid}
+      path: {type: string, enum: [tools, models, both]}
+      auth: {type: string, enum: [signin, key, ci]}
+      tools: {type: string, format: uuid}
+    required: [agent, path, auth]
+    additionalProperties: false
+  preview:
+    sentence: Connect {agent} to {scope} using {signIn}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/agents/{agent_id}/credentials
+  status: existing
+  operation_id: create_account_managed_agent_credential_api_v1_agents__agent_id__credentials_post
+  body_fields: [name, scopes]
+  related:
+  - apply: POST /api/v1/ci-identities/{principal_id}/keys
+    operation_id: issue_key_api_v1_ci_identities__principal_id__keys_post
+    status: existing
+    requires: [ci.can_manage]
+    body_fields: [actions]
+  - apply: PUT /api/v1/tool-sets/clients/{user_id}/{client_id}
+    operation_id: bind_client_api_v1_tool_sets_clients__user_id___client_id__put
+    status: existing
+    requires: [tool_sets.can_manage]
+    body_fields: [tool_set_id]
+  undo:
+  - target: credential.revoke
+    seconds: 600
+    condition: for a newly issued managed key only
+
+- id: agent.onboard
+  title: Onboard agents
+  phrases: [onboard agents, start discovery, bring existing agents under control, see
+      and govern the agents we already run]
+  permission: manage_own_agents + authority over the device and agent + manage_agents
+    for account discovery
+  requires: [manage_own_agents]
+  sources: [add-agent, add-menu, agent, agents, devices, onboard-agents, plan, setup]
+  inputs:
+    type: object
+    properties:
+      kind: {type: string, minLength: 1}
+      platform: {type: string, minLength: 1}
+      method: {type: string, enum: [managed, cli, manual]}
+      owner: {type: string, format: uuid}
+    required: [kind, platform, method, owner]
+    additionalProperties: false
+  preview:
+    sentence: Enroll {agent} on {platform} for {owner} using {method}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/agents/{agent_id}/enrollments
+  status: existing
+  operation_id: create_account_managed_agent_enrollment_api_v1_agents__agent_id__enrollments_post
+  body_fields: [enrollment_type, os_family]
+
+- id: agent.pause
+  title: Pause agent
+  phrases: [pause agent, suspend an agent]
+  permission: manage_own_agents
+  requires: [manage_own_agents]
+  sources: [agent, agents]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Suspend {agent} for new work while keeping its history.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PATCH /api/v1/agents/{agent_id}
+  status: existing
+  operation_id: update_account_managed_agent_api_v1_agents__agent_id__patch
+  body_fields: [lifecycle_action]
+  undo:
+  - {target: agent.resume, seconds: 600}
+
+- id: agent.resume
+  title: Resume agent
+  phrases: [resume agent, restart an agent]
+  permission: manage_own_agents
+  requires: [manage_own_agents]
+  sources: [agent, agents]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Allow new work for {agent} under its current rules.
+    what_this_allows: true
+  held_for_agent: false
+  addable: false
+  apply: PATCH /api/v1/agents/{agent_id}
+  status: existing
+  operation_id: update_account_managed_agent_api_v1_agents__agent_id__patch
+  body_fields: [lifecycle_action]
+  undo:
+  - {target: agent.pause, seconds: 600}
+
+- id: agent.rename
+  title: Rename agent
+  phrases: [rename agent, rename my agent]
+  permission: manage_own_agents
+  requires: [manage_own_agents]
+  sources: [agent]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      name: {type: string, minLength: 1}
+    required: [id, name]
+    additionalProperties: false
+  preview:
+    sentence: Rename {previous} to {name} on this account.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PATCH /api/v1/agents/{agent_id}
+  status: existing
+  operation_id: update_account_managed_agent_api_v1_agents__agent_id__patch
+  body_fields: [display_name]
+  undo:
+  - {target: agent.rename, seconds: 600}
+
+- id: credential.issue
+  title: Issue an agent key
+  phrases: [issue an agent key, replace key]
+  permission: manage_own_agents
+  requires: [manage_own_agents]
+  sources: [add-agent, agent, onboard-agents]
+  inputs:
+    type: object
+    properties:
+      agent: {type: string, format: uuid}
+      ceiling: {type: string, format: uuid}
+      expires: {type: string, format: date}
+    required: [agent, ceiling]
+    additionalProperties: false
+  preview:
+    sentence: Issue {agent} a key for {scope} until {expiry}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/agents/{agent_id}/credentials
+  status: existing
+  operation_id: create_account_managed_agent_credential_api_v1_agents__agent_id__credentials_post
+  body_fields: [name, expires_in_days, scopes]
+  undo:
+  - {target: credential.revoke, seconds: 600}
+
+- id: credential.revoke
+  title: Revoke an agent key
+  phrases: [revoke an agent key, revoke key]
+  permission: manage_own_agents
+  requires: [manage_own_agents]
+  sources: [agent]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      agent: {type: string, format: uuid}
+    required: [id, agent]
+    additionalProperties: false
+  preview:
+    sentence: New calls with {credential} for {agent} will be refused.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: DELETE /api/v1/agents/{agent_id}/credentials/{credential_id}
+  status: existing
+  operation_id: revoke_account_managed_agent_credential_api_v1_agents__agent_id__credentials__credential_id__delete
+
+- id: ci.create
+  title: Add CI identity
+  phrases: [add a ci identity, set up ci]
+  permission: ci.can_manage
+  requires: [ci.can_manage]
+  sources: [ci-identities]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      repository: {type: string, format: uuid}
+      actions:
+        type: array
+        items: {type: string, minLength: 1}
+      expiry: {type: string, format: date}
+    required: [name, repository, actions]
+    additionalProperties: false
+  preview:
+    sentence: Allow {repository} to use {scope} with {name}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/ci-identities
+  status: existing
+  operation_id: create_identity_api_v1_ci_identities_post
+  body_fields: [name, grant, expires_at]
+
+- id: server.connect
+  title: Connect a server
+  phrases: [connect a server, add a server, connect server, add mcp]
+  permission: create_mcp_servers
+  requires: [create_mcp_servers]
+  sources: [add, add-menu, connect-server, setup, tools]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      url: {type: string, format: uri}
+      prefix: {type: string, minLength: 1}
+      transport: {type: string, enum: [http, sse]}
+      credential: {type: string, minLength: 1}
+    required: [name, url, prefix, transport]
+    additionalProperties: false
+  preview:
+    sentence: Connect {name} at {host} with {signIn} for {scope}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/mcp-servers
+  status: existing
+  operation_id: create_mcp_server_api_v1_mcp_servers_post
+  body_fields: [name, url, transport, auth_type, auth_config, tool_prefix]
+
+- id: server.disconnect
+  title: Disconnect server sign-in
+  phrases: [disconnect server sign-in, disconnect a server sign-in]
+  permission: edit_mcp_servers
+  requires: [edit_mcp_servers]
+  sources: [server]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Disconnect {signIn} from {server}, affecting {count} callers.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/mcp-servers/{server_id}/oauth/disconnect
+  status: existing
+  operation_id: disconnect_mcp_oauth_api_v1_mcp_servers__server_id__oauth_disconnect_post
+
+- id: toolset.create
+  title: Create tool set
+  phrases: [create tool set, make a tool set]
+  permission: tool_sets.can_manage
+  requires: [tool_sets.can_manage]
+  sources: [tool-sets]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      members:
+        type: array
+        items: {$ref: '#/$defs/toolMember'}
+      read_only: {type: boolean}
+    required: [name, members, read_only]
+    additionalProperties: false
+  preview:
+    sentence: Create {name} with {count} tools and {rights}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/tool-sets
+  status: existing
+  operation_id: create_set_api_v1_tool_sets_post
+  body_fields: [name, slug, members, read_only]
+
+- id: toolset.edit
+  title: Edit tool set
+  phrases: [edit tool set, edit selection, edit a tool set]
+  permission: tool_sets.can_manage
+  requires: [tool_sets.can_manage]
+  sources: [tool-sets]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      name: {type: string, minLength: 1}
+      members:
+        type: array
+        items: {$ref: '#/$defs/toolMember'}
+      read_only: {type: boolean}
+    required: [id, name, members, read_only]
+    additionalProperties: false
+  preview:
+    sentence: Change {name} from {previous} to {rights} for {count} callers.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/tool-sets/{set_id}
+  status: existing
+  operation_id: replace_set_api_v1_tool_sets__set_id__put
+  body_fields: [name, slug, members, read_only]
+
+- id: rule.propose
+  title: Propose a rule from this call
+  phrases: [suggest a rule, propose a rule]
+  permission: routed approver
+  requires: [view_approvals, decide_approvals]
+  sources: [approval-case, inbox, rule-from-call]
+  inputs:
+    type: object
+    properties:
+      case_id: {type: string, format: uuid}
+    required: [case_id]
+    additionalProperties: false
+  preview:
+    sentence: Ask an admin to review a rule for {tool}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/console/rules/case/{case_id}/proposal
+  status: existing
+  operation_id: propose_rule_api_v1_console_rules_case__case_id__proposal_post
+
+- id: rule.create
+  title: Write a rule
+  phrases: [write a rule, create a rule, hold a call, approve risky tool calls]
+  permission: manage_tools
+  requires: [manage_tools]
+  aliases: [rule.fromcall, rule.derive]
+  sources: [add, add-menu, approval-case, inbox, native-tools, plan, rule-from-call,
+    rules, run-case, server, setup, tools, tools-seen, write-rule]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      tools:
+        type: array
+        items: {type: string, minLength: 1}
+      scope: {type: string, format: uuid}
+      match: {$ref: '#/$defs/condition'}
+      decision: {type: string, enum: [allow, hold, refuse]}
+      workflow: {type: string, format: uuid}
+      source_call: {type: string, format: uuid}
+    required: [name, tools, match, decision]
+    additionalProperties: false
+  preview:
+    sentence: '{match} will be {decision} under {name} with {reviewers}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/tool-configurations/{config_id}/access-rules
+  status: existing
+  operation_id: create_access_rule_api_v1_tool_configurations__config_id__access_rules_post
+  body_fields: [action, condition_expression, description, approval_workflow_id]
+  related:
+  - apply: POST /api/v1/tool-configurations
+    operation_id: create_tool_configuration_api_v1_tool_configurations_post
+    status: existing
+    requires: [manage_tools]
+    body_fields: [tool_name, tool_source]
+  undo:
+  - {target: rule.disable, seconds: 600, condition: for each new rule}
+
+- id: rule.edit
+  title: Edit rule
+  phrases: [edit rule, change a rule]
+  permission: manage_tools
+  requires: [manage_tools]
+  sources: [agent, rule-editor, rules, run-case, write-rule]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      name: {type: string, minLength: 1}
+      tools:
+        type: array
+        items: {type: string, minLength: 1}
+      scope: {type: string, format: uuid}
+      match: {$ref: '#/$defs/condition'}
+      decision: {type: string, enum: [allow, hold, refuse]}
+      workflow: {type: string, format: uuid}
+    required: [id, name, tools, match, decision]
+    additionalProperties: false
+  preview:
+    sentence: '{name} changes from {previous} to {decision} for {match}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/access-rules/{rule_id}
+  status: existing
+  operation_id: update_access_rule_api_v1_access_rules__rule_id__put
+  body_fields: [action, condition_expression, description, approval_workflow_id]
+
+- id: rule.disable
+  title: Disable rule
+  phrases: [disable rule, pause a rule]
+  permission: manage_tools
+  requires: [manage_tools]
+  sources: [rules]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Disable {name} so {match} falls through to {nextRule}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/access-rules/{rule_id}
+  status: existing
+  operation_id: update_access_rule_api_v1_access_rules__rule_id__put
+  body_fields: [is_enabled]
+  undo:
+  - {target: rule.enable, seconds: 600}
+
+- id: rule.enable
+  title: Enable rule
+  phrases: [enable rule, turn on a rule]
+  permission: manage_tools
+  requires: [manage_tools]
+  sources: [rules]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Enable {name} so {match} is {decision}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/access-rules/{rule_id}
+  status: existing
+  operation_id: update_access_rule_api_v1_access_rules__rule_id__put
+  body_fields: [is_enabled]
+  undo:
+  - {target: rule.disable, seconds: 600}
+
+- id: rule.reorder
+  title: Change order
+  phrases: [change order, change rule order]
+  permission: manage_tools
+  requires: [manage_tools]
+  sources: [rule-editor]
+  inputs:
+    type: object
+    properties:
+      ordered:
+        type: array
+        items: {type: string, format: uuid}
+    required: [ordered]
+    additionalProperties: false
+  preview:
+    sentence: '{first} will run before {second}, changing the result for {match}.'
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/tool-configurations/{config_id}/access-rules/order
+  status: existing
+  operation_id: reorder_access_rules_api_v1_tool_configurations__config_id__access_rules_order_put
+  body_fields: [previous, ordered]
+
+- id: workflow.create
+  title: Create approval route
+  phrases: [create route, add an approval route, create workflow, add an approval workflow]
+  permission: manage_approval_routes
+  requires: [manage_approval_routes]
+  sources: [approval-routes, approval-workflows, write-rule]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      users:
+        type: array
+        items: {type: string, format: uuid}
+      teams:
+        type: array
+        items: {type: string, format: uuid}
+      channels:
+        type: array
+        items: {type: string, format: uuid}
+      timeout_s: {type: integer}
+      fallback: {type: string, enum: [refuse, allow]}
+      quorum: {type: integer}
+    required: [name, users, teams, channels, timeout_s, fallback, quorum]
+    additionalProperties: false
+  preview:
+    sentence: Ask {reviewers} for {quorum} decisions and {fallback} on timeout.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/approval-routes
+  status: existing
+  operation_id: create_approval_route_api_v1_approval_routes_post
+  body_fields: [name, approver_user_ids, approver_team_ids, approvals_required, timeout_seconds]
+
+- id: workflow.edit
+  title: Edit approval route
+  phrases: [edit route, edit workflow, change who approves]
+  permission: manage_approval_routes
+  requires: [manage_approval_routes]
+  sources: [approval-routes, approval-workflows, roles, rule-editor]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      name: {type: string, minLength: 1}
+      users:
+        type: array
+        items: {type: string, format: uuid}
+      teams:
+        type: array
+        items: {type: string, format: uuid}
+      channels:
+        type: array
+        items: {type: string, format: uuid}
+      timeout_s: {type: integer}
+      fallback: {type: string, enum: [refuse, allow]}
+      quorum: {type: integer}
+    required: [id, name, users, teams, channels, timeout_s, fallback, quorum]
+    additionalProperties: false
+  preview:
+    sentence: Route {name} to {reviewers} with {fallback} after {timeout}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/approval-routes/{workflow_id}
+  status: existing
+  operation_id: update_approval_route_api_v1_approval_routes__route_id__put
+  body_fields: [name, approver_user_ids, approver_team_ids, approvals_required, timeout_seconds]
+
+- id: policy.apply
+  title: Apply file
+  phrases: [apply file, apply a policy file]
+  permission: manage_policies
+  requires: [manage_policies]
+  sources: [policy-file]
+  inputs:
+    type: object
+    properties:
+      file: {type: string, minLength: 1}
+      base_revision: {type: string, minLength: 1}
+    required: [file, base_revision]
+    additionalProperties: false
+  preview:
+    sentence: Apply {revision} to {account}, changing {count} rules.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/policies/upload
+  status: existing
+  operation_id: upload_policy_api_v1_policies_upload_post
+  body_fields: [file]
+
+- id: flow.create
+  title: New flow
+  phrases: [new flow, create a flow, automate work with flows]
+  permission: create_flows
+  requires: [create_flows]
+  sources: [add, add-menu, flows, new-flow, plan, setup]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      preset: {type: string, format: uuid}
+      trigger: {type: string, enum: [manual, schedule, tracker, webhook, flow_execution, chat]}
+      source: {type: string, format: uuid}
+      repositories:
+        type: array
+        items: {type: string, format: uuid}
+      schedule: {type: string, minLength: 1}
+      zone: {$ref: '#/$defs/zone'}
+      agent: {type: string, format: uuid}
+      prompt: {type: string, minLength: 1}
+      model: {type: string, format: uuid}
+      tools:
+        type: array
+        items: {type: string, format: uuid}
+      runner: {type: string, format: uuid}
+      enabled: {type: boolean}
+      timeout_s: {type: integer}
+      image: {type: string, minLength: 1}
+      profile: {type: string, format: uuid}
+      chat_alias: {type: string, minLength: 1}
+      notifications:
+        type: array
+        items: {type: string, format: uuid}
+    required: [name, trigger, agent, prompt, tools, enabled]
+    additionalProperties: false
+  preview:
+    sentence: Create {name} with {trigger} on {runner} in state {state}.
+    what_this_allows: true
+  held_for_agent: false
+  addable: true
+  apply: POST /api/v1/flows
+  status: existing
+  operation_id: create_flow_api_v1_flows_post
+  body_fields: [name, prompt_template, agent_config, is_enabled, trigger_event_source]
+  related:
+  - apply: GET /api/v1/flows/new/choices
+    status: existing
+    operation_id: flow_creation_choices_api_v1_flows_new_choices_get
+    requires: [create_flows]
+    query_fields: [kind, offset, search, count_only]
+  - apply: POST /api/v1/flows/creation/preview
+    status: existing
+    operation_id: preview_flow_creation_api_v1_flows_creation_preview_post
+    requires: [create_flows]
+    body_fields: [name, prompt_template, agent_config, is_enabled, trigger_event_source]
+  - apply: POST /api/v1/flows/creation
+    status: existing
+    operation_id: confirm_flow_creation_api_v1_flows_creation_post
+    requires: [create_flows]
+    body_fields: [request_id, plan_digest, flow]
+  - apply: GET /api/v1/flows/creation/{request_id}
+    status: existing
+    operation_id: read_flow_creation_api_v1_flows_creation__request_id__get
+    requires: [view_flows]
+  undo:
+  - target: flow.pause
+    seconds: 600
+    condition: for new enabled flows only
+
+- id: flow.update
+  title: Edit flow
+  phrases: [edit flow, change flow settings]
+  permission: edit_flows
+  requires: [edit_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      revision: {type: integer, minimum: 0}
+      changes: {type: object, minProperties: 1}
+    required: [id, revision, changes]
+    additionalProperties: false
+  preview:
+    sentence: Change {fields} for future runs of {flow}. Existing runs keep their inputs.
+    what_this_allows: true
+  held_for_agent: false
+  addable: false
+  apply: PUT /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: update_flow_api_v1_flows__flow_id__put
+  body_fields: [name, prompt_template, agent_config, allowed_mcp_tools]
+  related:
+  - apply: POST /api/v1/flows/{flow_id}/edit-preview
+    status: existing
+    operation_id: preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
+    requires: [edit_flows]
+    body_fields: [changes]
+
+- id: flow.delete
+  title: Delete flow
+  phrases: [delete flow, delete a flow]
+  permission: delete_flows
+  requires: [delete_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Delete {flow} and its runs, logs and artifacts permanently.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: DELETE /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: delete_flow_api_v1_flows__flow_id__delete
+
+- id: flow.pause
+  title: Pause flow
+  phrases: [pause flow, pause a flow, stop a flow]
+  permission: edit_flows
+  requires: [edit_flows]
+  sources: [find, flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Pause new starts of {flow} while active runs finish.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PUT /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: update_flow_api_v1_flows__flow_id__put
+  body_fields: [is_enabled]
+  undo:
+  - {target: flow.resume, seconds: 600}
+
+- id: flow.resume
+  title: Resume flow
+  phrases: [resume flow, resume a flow]
+  permission: edit_flows
+  requires: [edit_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Resume {flow} on its next trigger without replaying missed starts.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PUT /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: update_flow_api_v1_flows__flow_id__put
+  body_fields: [is_enabled]
+  undo:
+  - {target: flow.pause, seconds: 600}
+
+- id: flow.retire
+  title: Retire flow
+  phrases: [retire flow, retire a flow]
+  permission: edit_flows
+  requires: [edit_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Retire {flow}, block new starts and retries, and keep its history.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/{flow_id}/retire
+  status: existing
+  operation_id: retire_flow_api_v1_flows__flow_id__retire_post
+  body_fields: [config_revision]
+  undo:
+  - {target: flow.restore, seconds: 600}
+
+- id: flow.restore
+  title: Restore flow
+  phrases: [restore flow, restore a retired flow]
+  permission: edit_flows
+  requires: [edit_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Return {flow} to Paused without starting it.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/{flow_id}/restore
+  status: existing
+  operation_id: restore_flow_api_v1_flows__flow_id__restore_post
+  body_fields: [config_revision]
+
+- id: preset.open
+  title: Choose preset
+  phrases: [choose preset]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [new-flow]
+  inputs:
+    type: object
+    properties:
+      preset_id: {type: string, format: uuid}
+    required: [preset_id]
+    additionalProperties: false
+  preview:
+    sentence: Start a draft from {preset}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/presets/{preset_id}
+  status: existing
+  operation_id: read_preset_api_v1_flows_presets__preset_id__get
+
+- id: run.open
+  title: Open case
+  phrases: [open run case]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [new-flow, flow, runs]
+  inputs:
+    type: object
+    properties:
+      execution_id: {type: string, format: uuid}
+    required: [execution_id]
+    additionalProperties: false
+  preview:
+    sentence: Open the case for {run}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/executions/{execution_id}
+  status: existing
+  operation_id: read_flow_execution_api_v1_flows_executions__execution_id__get
+
+- id: flow.open
+  title: Open flow
+  phrases: [open flow]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [flows, proposals, flow-settings, new-flow]
+  inputs:
+    type: object
+    properties:
+      flow_id: {type: string, format: uuid}
+    required: [flow_id]
+    additionalProperties: false
+  preview:
+    sentence: Open {flow}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: read_flow_api_v1_flows__flow_id__get
+
+- id: governor.open
+  title: Open flow settings
+  phrases: [open flow settings]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [flows, inbox]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Show the conditions in {account}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flow-governor
+  status: existing
+  operation_id: read_flow_governor_api_v1_flow_governor_get
+
+- id: governor.edit
+  title: Edit conditions
+  phrases: [add condition, remove condition]
+  permission: view_flows + edit_flows
+  requires: [view_flows, edit_flows]
+  sources: [flow-settings]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Edit a draft of revision {revision} without changing any flow.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flow-governor
+  status: existing
+  operation_id: read_flow_governor_api_v1_flow_governor_get
+
+- id: governor.check
+  title: Check now
+  phrases: [check waiting flows]
+  permission: view_flows + execute_flows
+  requires: [view_flows, execute_flows]
+  sources: [flow-settings]
+  inputs:
+    type: object
+    properties:
+      revision: {type: integer, minimum: 0}
+    required: [revision]
+    additionalProperties: false
+  preview:
+    sentence: Check {flows} against the draft without recording a run.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flow-governor/evaluate
+  status: existing
+  operation_id: evaluate_flow_governor_api_v1_flow_governor_evaluate_post
+
+- id: governor.update
+  title: Save changes
+  phrases: [save flow settings]
+  permission: view_flows + edit_flows
+  requires: [view_flows, edit_flows]
+  sources: [flow-settings]
+  inputs:
+    type: object
+    properties:
+      revision: {type: integer, minimum: 0}
+    required: [revision]
+    additionalProperties: false
+  preview:
+    sentence: Replace revision {revision}. Matching flows wait at the next check. Running jobs continue.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PUT /api/v1/flow-governor
+  status: existing
+  operation_id: replace_flow_governor_api_v1_flow_governor_put
+  body_fields: [enabled, rules, escalate_after_hours]
+
+- id: proposal.list
+  title: Review next
+  phrases: [list proposals, review next]
+  permission: view_flows + human
+  requires: [view_flows]
+  sources: [flows, proposals]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Show {count} proposals in your scope.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flow-change-proposals/summaries
+  status: existing
+  operation_id: proposal_summaries_api_v1_flow_change_proposals_summaries_get
+
+- id: proposal.accept
+  title: Accept proposal
+  phrases: [accept proposal]
+  permission: view_flows + edit_flows + human
+  requires: [view_flows, edit_flows]
+  sources: [proposals]
+  inputs:
+    type: object
+    properties:
+      digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+      note: {type: string, minLength: 1, maxLength: 2000}
+    required: [digest, note]
+    additionalProperties: false
+  preview:
+    sentence: Apply {changes} to future runs of {flow}.
+    what_this_allows: true
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flow-change-proposals/{digest}/decision
+  status: existing
+  operation_id: decide_proposal_api_v1_flow_change_proposals__digest__decision_post
+  body_fields: [decision, note]
+
+- id: proposal.reject
+  title: Reject proposal
+  phrases: [reject proposal]
+  permission: view_flows + edit_flows + human
+  requires: [view_flows, edit_flows]
+  sources: [proposals]
+  inputs:
+    type: object
+    properties:
+      digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+      note: {type: string, minLength: 1, maxLength: 2000}
+    required: [digest, note]
+    additionalProperties: false
+  preview:
+    sentence: Reject {changes} and leave {flow} unchanged.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flow-change-proposals/{digest}/decision
+  status: existing
+  operation_id: decide_proposal_api_v1_flow_change_proposals__digest__decision_post
+  body_fields: [decision, note]
+
+- id: flow.run
+  title: Run flow
+  phrases: [run flow, run a flow now]
+  permission: execute_flows
+  requires: [execute_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      inputs: {$ref: '#/$defs/flowInputs'}
+    required: [id, inputs]
+    additionalProperties: false
+  preview:
+    sentence: Start {flow} once on {runner} with {inputs}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/{flow_id}/trigger
+  status: existing
+  operation_id: trigger_flow_execution_api_v1_flows__flow_id__trigger_post
+
+- id: review.setup
+  title: Set up review
+  phrases: [set up review, review every pull request, review pull requests]
+  permission: create_flows + view_flows + view_trackers + view_organizations + view_projects
+    + view_ai_models + verified posting scope
+  requires: [create_flows, view_flows, view_trackers, view_organizations, view_projects,
+    view_ai_models]
+  sources: [flows, new-flow, plan, set-up-review, setup]
+  inputs:
+    type: object
+    properties:
+      tracker_id: {type: string, format: uuid}
+      project_id: {type: string, format: uuid}
+      ai_model_id: {type: string, format: uuid}
+      trigger: {type: string, enum: [opened, updates]}
+      request_id: {type: string, format: uuid}
+      rights_confirmed: {const: true}
+      plan_digest: {type: string, minLength: 64, maxLength: 64}
+    required: [tracker_id, project_id, ai_model_id, request_id, rights_confirmed, plan_digest]
+    additionalProperties: false
+  preview:
+    sentence: '{reviewer} will request the diff and try to post comments on matching
+      pull requests in {repositories} using {model} at {estimate}.'
+    what_this_allows: true
+  held_for_agent: false
+  addable: true
+  apply: POST /api/v1/flows/review-setup/enable
+  status: existing
+  operation_id: enable_review_api_v1_flows_review_setup_enable_post
+  body_fields: [tracker_id, project_id, ai_model_id, trigger, request_id, rights_confirmed, plan_digest]
+  related:
+  - apply: GET /api/v1/flows/review-setup/coverage
+    status: existing
+    operation_id: read_review_coverage_api_v1_flows_review_setup_coverage_get
+    requires: [view_flows, create_flows, view_trackers, view_organizations, view_projects, view_ai_models]
+    query_fields: [tracker_id, project_id, trigger, ai_model_id]
+  undo:
+  - {target: flow.pause, seconds: 600, condition: per new flow}
+
+- id: review.check
+  title: Check review status
+  phrases: [check review status, check the first review]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [set-up-review, flows]
+  inputs:
+    type: object
+    properties:
+      flow_id: {type: string, format: uuid}
+    required: [flow_id]
+    additionalProperties: false
+  preview:
+    sentence: Check the first and latest review attempts for {flow}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/review-setup/receipts
+  query_fields: [flow_id]
+  status: existing
+  operation_id: read_review_receipts_api_v1_flows_review_setup_receipts_get
+
+- id: run.repair
+  title: Fix and run again
+  phrases: [fix and run again, repair a failed run]
+  permission: execute_flows and edit_flows for saved changes
+  requires: [execute_flows]
+  sources: [run-case]
+  inputs:
+    type: object
+    properties:
+      execution_id: {type: string, format: uuid}
+      check: {type: string, enum: [signin, rule, prompt, external]}
+      changes:
+        type: object
+        properties:
+          prompt_template: {type: string, minLength: 1, maxLength: 200000}
+          ai_model_id: {type: string, format: uuid}
+        additionalProperties: false
+      revision: {type: integer, minimum: 0}
+      plan_digest: {type: string, minLength: 64, maxLength: 64}
+      request_id: {type: string, format: uuid}
+    required: [execution_id, changes, revision, plan_digest, request_id]
+    additionalProperties: false
+  preview:
+    sentence: Review changes to {flow} before starting a new attempt of {run}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/executions/{execution_id}/repair
+  status: existing
+  operation_id: apply_run_repair_api_v1_flows_executions__execution_id__repair_post
+  body_fields: [changes, revision, plan_digest, request_id, check]
+  related:
+  - apply: POST /api/v1/flows/executions/{execution_id}/repair-preview
+    status: existing
+    operation_id: preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
+    requires: [execute_flows]
+    body_fields: [changes, check]
+  - apply: GET /api/v1/flows/executions/{execution_id}/repairs/{request_id}
+    status: existing
+    operation_id: read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get
+    requires: [view_flows]
+
+- id: tracker.connect
+  title: Connect a tracker
+  phrases: [connect a tracker, add a repository tracker]
+  permission: create_trackers
+  requires: [create_trackers]
+  sources: [add, add-menu, connect-tracker, new-flow, set-up-review, setup, trackers]
+  inputs:
+    type: object
+    properties:
+      provider: {type: string, enum: [github, gitlab, azure_devops, bitbucket]}
+      url: {type: string, format: uri}
+      credential: {type: string, minLength: 1}
+      projects:
+        type: array
+        items: {type: string, format: uuid}
+      hooks: {type: boolean}
+      name: {type: string, minLength: 1}
+    required: [provider, url, credential, projects, hooks, name]
+    additionalProperties: false
+  preview:
+    sentence: Connect {provider} to {projects} with {hooks} using {signIn}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/trackers
+  status: existing
+  operation_id: register_tracker_api_v1_trackers_post
+  body_fields: [name, type, url, api_key, auth_type, connection_details, scope_rules]
+
+- id: run.retry
+  title: Run again
+  phrases: [run again, retry a run]
+  permission: execute_flows
+  requires: [execute_flows]
+  sources: [run-case, runs]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Start a new run of {flow} for {target}, keeping {run}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/executions/{execution_id}/retry
+  status: existing
+  operation_id: retry_flow_execution_api_v1_flows_executions__execution_id__retry_post
+
+- id: run.stop
+  title: Stop run
+  phrases: [stop run, stop a run]
+  permission: execute_flows
+  requires: [execute_flows]
+  sources: [run-case, runs]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Request a stop for {run} without reversing completed work.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/executions/{execution_id}/command
+  status: existing
+  operation_id: send_execution_command_api_v1_flows_executions__execution_id__command_post
+  body_fields: [command]
+
+- id: runner.create
+  title: Add runner
+  phrases: [add runner, add a runner]
+  permission: execute_flows
+  requires: [execute_flows]
+  sources: [runners]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      owner: {type: string, format: uuid}
+      pool: {type: string, format: uuid}
+    required: [name, owner]
+    additionalProperties: false
+  preview:
+    sentence: Register {name} for {owner} in {pool}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/runners/register
+  status: existing
+  operation_id: register_runner_api_v1_runners_register_post
+  body_fields: [name]
+
+- id: runner.pause
+  title: Pause runner
+  phrases: [pause runner, pause or drain, drain a runner]
+  permission: execute_flows + owner
+  requires: [execute_flows]
+  sources: [runners]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      drain: {type: boolean}
+    required: [id, drain]
+    additionalProperties: false
+  preview:
+    sentence: Pause new assignments to {runner} while {count} active jobs drain.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PATCH /api/v1/runners/{runner_id}/scheduling
+  status: existing
+  operation_id: update_runner_scheduling_api_v1_runners__runner_id__scheduling_patch
+  body_fields: [paused]
+  undo:
+  - {target: runner.resume, seconds: 600}
+
+- id: runner.resume
+  title: Resume runner
+  phrases: [resume runner, resume a runner]
+  permission: execute_flows + owner
+  requires: [execute_flows]
+  sources: [runners]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Allow {runner} to take new work from {pool}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PATCH /api/v1/runners/{runner_id}/scheduling
+  status: existing
+  operation_id: update_runner_scheduling_api_v1_runners__runner_id__scheduling_patch
+  body_fields: [paused]
+  undo:
+  - {target: runner.pause, seconds: 600}
+
+- id: model.add
+  title: Add a model
+  phrases: [add a model, connect a model]
+  permission: create_ai_models
+  requires: [create_ai_models]
+  aliases: [model.create]
+  sources: [add, add-menu, add-model, agent-settings, models, no-model, providers]
+  inputs:
+    type: object
+    properties:
+      provider: {type: string, format: uuid}
+      alias: {type: string, minLength: 1}
+      name: {type: string, minLength: 1}
+      credential: {type: string, minLength: 1}
+      default: {type: boolean}
+    required: [provider, alias, name, default]
+    additionalProperties: false
+  preview:
+    sentence: Add {name} from {provider} using {signIn} for {scope}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/ai-models
+  status: existing
+  operation_id: create_ai_model_api_v1_ai_models_post
+  body_fields: [name, provider_name, model_identifier, is_default]
+
+- id: model.default
+  title: Set default
+  phrases: [set default, change the default model]
+  permission: edit_ai_models
+  requires: [edit_ai_models]
+  sources: [models]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Use {model} instead of {previous} for new default requests.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/ai-models/{model_id}
+  status: existing
+  operation_id: update_ai_model_api_v1_ai_models__model_id__put
+  body_fields: [is_default]
+
+- id: price.edit
+  title: Fix price
+  phrases: [fix price, fix a missing price, set price, fix cost]
+  permission: edit_ai_models + model_price_overrides
+  requires: [edit_ai_models]
+  aliases: [price.set]
+  sources: [budgets, finding, gateway, inbox, model, models, price, spend]
+  inputs:
+    type: object
+    properties:
+      model: {type: string, format: uuid}
+      input: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      output: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      cached: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      request: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      effective: {type: string, format: date}
+    required: [model, effective]
+    additionalProperties: false
+    anyOf:
+    - {required: [input]}
+    - {required: [output]}
+    - {required: [request]}
+  preview:
+    sentence: Use {rates} for new {model} estimates from {effective} without rewriting
+      history.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: POST /api/v1/billing/cost/pricing-overrides
+  status: plugin-client
+  body_fields: [model_alias, input_price_per_1k, output_price_per_1k, effective_from]
+  related:
+  - apply: PUT /api/v1/billing/cost/pricing-overrides/{id}
+    status: plugin-client
+    requires: [edit_ai_models]
+    body_fields: [model_alias, input_price_per_1k, output_price_per_1k, effective_from]
+
+- id: price.reprice
+  title: Apply to past usage
+  phrases: [apply to past usage, fix past estimates]
+  permission: manage_budgets
+  requires: [manage_budgets]
+  sources: [model, price, spend]
+  inputs:
+    type: object
+    properties:
+      from: {type: string, format: date}
+      to: {type: string, format: date}
+      only_unpriced: {type: boolean}
+      dry_run: {type: boolean}
+    required: [from, to, only_unpriced, dry_run]
+    additionalProperties: false
+  preview:
+    sentence: Recalculate {count} estimates across {account} for {period} without changing
+      charges or budget counters.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/cost/reprice
+  status: existing
+  operation_id: reprice_account_gateway_usage_api_v1_cost_reprice_post
+  body_fields: [start_date, end_date, only_unpriced, dry_run]
+
+- id: budget.set
+  title: Set a budget
+  phrases: [set a budget, set a spending limit, limit spend, cap cost]
+  permission: manage_budgets
+  requires: [manage_budgets]
+  sources: [add-menu, agent, briefing, budget, budgets, inbox, key, model, plan, set-budget,
+    spend]
+  inputs:
+    type: object
+    properties:
+      subject:
+        type: string
+        enum: [account, user, managed_agent, api_key, ai_model]
+      subject_id: {type: string, format: uuid}
+      model_alias: {type: string, minLength: 1}
+      period: {$ref: '#/$defs/period'}
+      hard: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      soft: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      notify_soft: {type: boolean}
+      notify_hard: {type: boolean}
+      users:
+        type: array
+        items: {type: string, format: uuid}
+      teams:
+        type: array
+        items: {type: string, format: uuid}
+      emails:
+        type: array
+        items: {type: string, format: email}
+    required: [subject, period, notify_soft, notify_hard, users, teams, emails]
+    additionalProperties: false
+    anyOf:
+    - {required: [soft]}
+    - {required: [hard]}
+    if:
+      properties:
+        subject: {const: account}
+    then:
+      not: {required: [subject_id]}
+    else: {required: [subject_id]}
+  preview:
+    sentence: Set {limit} for {subject} per {period} with {warning} for {recipients}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/budget/policies
+  status: existing
+  operation_id: create_budget_policy_api_v1_budget_policies_post
+  body_fields: [subject_type, period, hard_limit_usd, soft_limit_usd, notify_on_soft,
+    notify_on_hard]
+
+- id: budget.edit
+  title: Edit budget
+  phrases: [edit budget, edit a budget]
+  permission: manage_budgets
+  requires: [manage_budgets]
+  sources: [budget, budgets]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      hard: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      soft: {type: string, pattern: '^[0-9]+([.][0-9]+)?$'}
+      notify_soft: {type: boolean}
+      notify_hard: {type: boolean}
+      users:
+        type: array
+        items: {type: string, format: uuid}
+      teams:
+        type: array
+        items: {type: string, format: uuid}
+      emails:
+        type: array
+        items: {type: string, format: email}
+    required: [id, notify_soft, notify_hard, users, teams, emails]
+    additionalProperties: false
+  preview:
+    sentence: Change {subject} from {previous} to {limit} with {warning} for {recipients}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/budget/policies/{policy_id}
+  status: existing
+  operation_id: update_budget_policy_api_v1_budget_policies__policy_id__put
+  body_fields: [hard_limit_usd, soft_limit_usd, notify_on_soft, notify_on_hard]
+  undo:
+  - {target: budget.edit, seconds: 600}
+
+- id: budget.delete
+  title: Remove budget
+  phrases: [remove budget, remove a limit]
+  permission: manage_budgets
+  requires: [manage_budgets]
+  sources: [budgets, set-budget]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Remove {limit} for {subject}, leaving {remaining}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: DELETE /api/v1/budget/policies/{policy_id}
+  status: existing
+  operation_id: delete_budget_policy_api_v1_budget_policies__policy_id__delete
+
+- id: audit.export
+  title: Export evidence
+  phrases: [export evidence, download the audit trail]
+  permission: view_audit_logs
+  requires: [view_audit_logs]
+  sources: [artifacts, audit, export, records]
+  inputs:
+    type: object
+    properties:
+      scope: {type: string, enum: [filtered, period]}
+      from: {type: string, format: date-time}
+      to: {type: string, format: date-time}
+      filter: {$ref: '#/$defs/auditFilter'}
+      artifacts: {type: boolean}
+      session: {type: string, format: uuid}
+    required: [scope, from, to, artifacts]
+    additionalProperties: false
+    if:
+      properties:
+        scope: {const: filtered}
+    then: {required: [filter]}
+    else:
+      not: {required: [filter]}
+  preview:
+    sentence: Export {count} permitted records for {period} with {fileChoice}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/retention/exports
+  status: existing
+  operation_id: create_period_export_api_v1_retention_exports_post
+  query_fields: [start, end, runtime_session_id]
+
+- id: retention.update
+  title: Save retention
+  phrases: [save retention, change retention]
+  permission: manage_policies
+  requires: [manage_policies]
+  sources: [records]
+  inputs:
+    type: object
+    properties:
+      days: {$ref: '#/$defs/daysByClass'}
+    required: [days]
+    additionalProperties: false
+  preview:
+    sentence: Change {classes} to {days}, making {count} records eligible for removal
+      after holds.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/retention/settings
+  status: existing
+  operation_id: update_retention_settings_api_v1_retention_settings_put
+  body_fields: [classes]
+
+- id: report.schedule
+  title: Schedule report
+  phrases: [schedule report, schedule a report]
+  permission: edit_flows
+  requires: [view_flows, view_projects, edit_flows]
+  sources: [delivery, plan]
+  inputs:
+    type: object
+    properties:
+      project: {type: string, minLength: 1, maxLength: 512}
+      weekday: {$ref: '#/$defs/weekday'}
+      at: {$ref: '#/$defs/time'}
+      zone: {$ref: '#/$defs/zone'}
+      email: {type: boolean, default: false}
+      recipients:
+        type: array
+        minItems: 1
+        maxItems: 50
+        uniqueItems: true
+        items: {type: string, format: uuid}
+    required: [project, weekday, at, zone, email, recipients]
+    additionalProperties: false
+  preview:
+    sentence: Review weekly delivery of {project} reports to {recipients} at {at}
+      {zone}.
+    what_this_allows: true
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/delivery-reports/schedules
+  status: existing
+  operation_id: schedule_report_api_v1_delivery_reports_schedules_post
+  body_fields: [project, weekday, at, zone, email, recipients, review]
+
+- id: key.issue
+  title: Create API key
+  phrases: [create api key, create a key]
+  permission: self + step-up
+  requires: []
+  sources: [issue-key, keys]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+      purpose: {type: string, enum: [integration, agent]}
+      agent: {type: string, format: uuid}
+      scopes:
+        type: array
+        items: {type: string, minLength: 1}
+        minItems: 1
+      expires: {type: string, format: date}
+      tools: {type: string, format: uuid}
+      read_only: {type: boolean}
+    required: [name, purpose, scopes, read_only]
+    additionalProperties: false
+    if:
+      properties:
+        purpose: {const: agent}
+    then: {required: [agent, tools]}
+    else:
+      not: {required: [agent]}
+  preview:
+    sentence: Create {name} with {scope} until {expiry} for {purpose}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/auth/api-keys
+  status: existing
+  operation_id: create_api_key_api_v1_auth_api_keys_post
+  body_fields: [name, scopes, expires_at, purpose]
+  undo:
+  - {target: key.revoke, seconds: 600, condition: with fresh proof}
+
+- id: key.revoke
+  title: Revoke API key
+  phrases: [revoke api key, revoke key, revoke a key]
+  permission: key owner + step-up
+  requires: []
+  sources: [issue-key, key, keys]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Stop new calls with {name}, affecting {count} callers.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: DELETE /api/v1/auth/api-keys/{key_id}
+  status: existing
+  operation_id: delete_api_key_api_v1_auth_api_keys__key_id__delete
+
+- id: chat.connect
+  title: Connect chat
+  phrases: [connect chat, link a workspace]
+  permission: manage_policies + chat_connections
+  requires: [manage_policies]
+  sources: [chat]
+  inputs:
+    type: object
+    properties:
+      provider: {type: string, enum: [slack, teams, discord, mattermost]}
+      name: {type: string, minLength: 1}
+      credential: {type: string, minLength: 1}
+    required: [provider, name, credential]
+    additionalProperties: false
+  preview:
+    sentence: Connect {name} on {provider} for {scope}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/chat/connections
+  status: existing
+  operation_id: create_connection_api_v1_chat_connections_post
+  body_fields: [provider, name, workspace_id, verification_secret, bot_token]
+
+- id: webhook.create
+  title: Add webhook
+  phrases: [add webhook, add a webhook]
+  permission: manage_policies
+  requires: [manage_policies]
+  sources: [webhooks]
+  inputs:
+    type: object
+    properties:
+      url: {type: string, format: uri}
+      events:
+        type: array
+        items: {type: string, minLength: 1}
+      secret: {type: string, minLength: 1}
+    required: [url, events, secret]
+    additionalProperties: false
+  preview:
+    sentence: Send {events} to {host} from {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/event-webhooks/endpoints
+  status: existing
+  operation_id: create_webhook_endpoint_api_v1_event_webhooks_endpoints_post
+  body_fields: [url, event_types]
+
+- id: subaccount.create
+  title: Add sub-account
+  phrases: [add sub-account, add a sub-account]
+  permission: manage_account + account_hierarchy
+  requires: [manage_account]
+  aliases: [account.create]
+  sources: [account, new-account, subaccounts]
+  inputs:
+    type: object
+    properties:
+      name: {type: string, minLength: 1}
+    required: [name]
+    additionalProperties: false
+  preview:
+    sentence: Create {name} under {parent} with {scope}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: true
+  apply: POST /api/v1/accounts/{account_id}/subaccounts
+  status: plugin-client
+  body_fields: [name]
+
+- id: emergency.stop
+  title: Stop everything
+  phrases: [stop everything, emergency stop]
+  permission: manage_kill_switch
+  requires: [manage_kill_switch]
+  sources: [emergency, stop-confirm]
+  inputs:
+    type: object
+    properties:
+      scopes:
+        type: array
+        items: {$ref: '#/$defs/scope'}
+        minItems: 1
+        uniqueItems: true
+      reason: {type: string, minLength: 1, maxLength: 500}
+    required: [scopes]
+    additionalProperties: false
+  preview:
+    sentence: Stop new work in {scopes} for {account} and request cancellation of active
+      work.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/account/kill-switch/activate
+  status: existing
+  operation_id: activate_kill_switch_api_v1_account_kill_switch_activate_post
+  body_fields: [scopes, reason]
+
+- id: extension.review
+  title: Review an extension
+  phrases: [review discoveries, review an extension]
+  aliases: [discovery.open]
+  permission: view_agents
+  requires: [view_agents]
+  sources: [extensions, agents, devices, inbox]
+  inputs:
+    type: object
+    properties:
+      agent_kind: {type: string}
+      extension_kind: {type: string}
+      extension_id: {type: string}
+    required: [agent_kind, extension_kind, extension_id]
+    additionalProperties: false
+  preview:
+    sentence: Review {extension} across {devices} machines in {account}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/agents/discovery-extensions/directory
+  status: existing
+  operation_id: extension_directory_page_api_v1_agents_discovery_extensions_directory_get
+  query_fields: [view, agent_kind, extension_kind, extension_id]
+
+- id: extension.decide
+  title: Save an extension decision
+  phrases: [approve an extension, deny an extension, pin content, reset a decision]
+  aliases: [extension.approve, extension.deny, extension.pin, extension.unpin, extension.reset]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [extensions, agents, devices, inbox]
+  inputs:
+    type: object
+    properties:
+      agent_kind: {type: string}
+      extension_kind: {type: string}
+      extension_id: {type: string}
+      approval_state: {enum: [approved, unapproved, unknown]}
+      content_scope: {enum: [exact, any]}
+      hashes: {type: array, items: {type: string}, uniqueItems: true, maxItems: 50}
+      remove_pin: {type: string}
+      keep_existing_pins: {type: boolean}
+      note: {type: string, maxLength: 512}
+      expected_revision: {type: integer, minimum: 0}
+      evidence_revision: {type: string}
+      idempotency_key: {type: string, format: uuid}
+    required: [agent_kind, extension_kind, extension_id, approval_state, hashes,
+      expected_revision, evidence_revision, idempotency_key]
+    additionalProperties: false
+  preview:
+    sentence: Apply {decision} to {extension} for {scope} across {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}
+  status: existing
+  operation_id: set_approval_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__put
+  body_fields: [approval_state, content_scope, hashes, keep_existing_pins, remove_pin,
+    expected_revision, evidence_revision, idempotency_key, note]
+
+- id: content.read
+  title: Read extension content
+  phrases: [read extension content, compare versions]
+  aliases: [content.compare]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties:
+      extension_kind: {type: string}
+      content_hash: {type: string}
+      comparison_hash: {type: string}
+    required: [extension_kind, content_hash]
+    additionalProperties: false
+  preview:
+    sentence: Read {hashes} for {extension} and record this access in the audit log.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: GET /api/v1/agents/extension-content/{extension_kind}/{content_hash}
+  status: existing
+  operation_id: read_content_api_v1_agents_extension_content__extension_kind___content_hash__get
+
+- id: extension.export
+  title: Export extension decisions
+  phrases: [export extension decisions]
+  permission: view_agents
+  requires: [view_agents]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Export all decisions and pins for {account}, including removed extensions.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/agents/extension-approvals/export
+  status: existing
+  operation_id: export_approvals_api_v1_agents_extension_approvals_export_get
+
+- id: inventory.configure
+  title: Change inventory collection
+  phrases: [change extension inventory collection]
+  permission: manage_account
+  requires: [view_agents, manage_account]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties:
+      collect_enabled: {type: boolean}
+    required: [collect_enabled]
+    additionalProperties: false
+  preview:
+    sentence: Turn inventory collection {state} for future reports in {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/account/extension-inventory/settings
+  status: existing
+  operation_id: update_extension_inventory_settings_api_v1_account_extension_inventory_settings_put
+  body_fields: [collect_enabled]
+
+- id: content.configure
+  title: Change extension text collection
+  phrases: [change extension content collection]
+  permission: manage_policies
+  requires: [view_agents, manage_policies]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties:
+      collect_enabled: {type: boolean}
+    required: [collect_enabled]
+    additionalProperties: false
+  preview:
+    sentence: Turn text collection {state} in {account}. {retention}
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/account/extension-content/settings
+  status: existing
+  operation_id: update_content_settings_api_v1_account_extension_content_settings_put
+  body_fields: [collect_enabled]
+
+- id: extension.configure
+  title: New extensions need approval
+  phrases: [route new discoveries]
+  permission: manage_agents
+  requires: [manage_agents]
+  sources: [rules, extensions]
+  inputs:
+    type: object
+    properties:
+      draft: {type: object}
+      token: {type: string}
+    required: [draft, token]
+    additionalProperties: false
+  preview:
+    sentence: Send the selected discoveries to {reviewers} for {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/discovery-rule
+  status: existing
+  operation_id: save_discovery_rule_api_v1_agents_discovery_rule_put
+  body_fields: [draft, token]
+
+- id: device.check
+  title: Check device evidence
+  phrases: [check device delivery]
+  permission: view_agents
+  requires: [view_agents]
+  sources: [devices, inbox]
+  inputs:
+    type: object
+    properties:
+      fingerprint: {type: string}
+    required: [fingerprint]
+    additionalProperties: false
+  preview:
+    sentence: Check the latest report for {device}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/agents/discovery-devices/{fingerprint}/evidence
+  status: existing
+  operation_id: device_proof_api_v1_agents_discovery_devices__fingerprint__evidence_get
+
+- id: device.followup
+  title: Ask an owner to check a device
+  phrases: [assign a device repair]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [devices, inbox]
+  inputs:
+    type: object
+    properties:
+      fingerprint: {type: string}
+      recipient_id: {type: string, format: uuid}
+      reason: {enum: [failed, stale, removed, missing, version]}
+      token: {type: string}
+      withdraw: {type: boolean}
+    required: [fingerprint, recipient_id, reason, token]
+    additionalProperties: false
+  preview:
+    sentence: Ask {recipient} to check {reason} on {device}.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/discovery-devices/{fingerprint}/follow-up
+  status: existing
+  operation_id: assign_device_api_v1_agents_discovery_devices__fingerprint__follow_up_put
+  body_fields: [recipient_id, reason, token, withdraw]
+
+- id: agent.decide
+  title: Review agent type
+  phrases: [review an agent version]
+  aliases: [agent.review, agent.approve, agent.deny, agent.pin, agent.reset]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [agents, devices, inbox]
+  inputs:
+    type: object
+    properties:
+      agent_kind: {type: string}
+      approval_state: {enum: [approved, unapproved, unknown]}
+      exact_version: {type: string}
+      min_version: {type: string}
+      blocked_versions: {type: array, items: {type: string}}
+      expected_revision: {type: integer, minimum: 0}
+      note: {type: string, maxLength: 512}
+    required: [agent_kind, approval_state, expected_revision]
+    additionalProperties: false
+  preview:
+    sentence: Apply {decision} to this agent type across {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/agent-approvals/{agent_kind}
+  status: existing
+  operation_id: set_agent_approval_api_v1_agents_agent_approvals__agent_kind__put
+  body_fields: [approval_state, exact_version, min_version, blocked_versions, expected_revision, note]

@@ -26,11 +26,11 @@ from preloop.api.auth.jwt import (
     _managed_agent_for_api_key,
     _runtime_session_id_from_api_key,
 )
-from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.key_scopes import (
     enforce_runtime_api_key_scope,
     is_read_only_review_api_key,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
@@ -41,17 +41,24 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
-from preloop.services.agent_permission_service import request_agent_permission
-from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
-from preloop.services.session_hook_events import (
-    is_prompt_event,
-    record_prompt,
-    record_session_event,
+from preloop.services.agent_permission_service import (
+    CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
+    CLAUDE_CODE_PROMPTS_RELEASE_REASON,
+    PermissionConfigTimeoutError,
+    PromptAnsweredBy,
+    is_claude_code_prompt,
+    request_agent_permission,
 )
+from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
 from preloop.services.flow_approval_policy import (
     FlowApprovalGrant,
     resolve_flow_grant,
     tool_call_within_policy,
+)
+from preloop.services.session_hook_events import (
+    is_prompt_event,
+    record_prompt,
+    record_session_event,
 )
 from preloop.tools.native_defs import CODEX_EXEC_TOOLS
 
@@ -152,7 +159,7 @@ def resolve_permission_identity_in_session(
     runtime_session = None
     runtime_session_id = _runtime_session_id_from_api_key(api_key)
     if runtime_session_id is not None:
-        runtime_session = crud_runtime_session.get_account_session(
+        runtime_session = crud_runtime_session.get_for_key_authentication(
             db,
             account_id=api_key.account_id,
             runtime_session_id=runtime_session_id,
@@ -318,10 +325,13 @@ def _records_native_tool_call(payload: "AgentPermissionCheckRequest") -> bool:
     """Whether this check is the one record of its tool call.
 
     Codex asks twice for an escalated call: a PreToolUse rules check and then
-    a PermissionRequest. The first already recorded the call; the approval
-    the second raises is its own timeline item.
+    a PermissionRequest. So does Claude Code when it raises its own prompt.
+    The first already recorded the call; the approval the second raises is
+    its own timeline item.
     """
     source = (payload.source or "").strip()
+    if is_claude_code_prompt(source, payload.hook_event_name):
+        return False
     return not (
         source == "codex_cli" and payload.evaluation_phase == "permission_request"
     )
@@ -733,7 +743,7 @@ class AgentPermissionCheckRequest(BaseModel):
         max_length=64,
         description=(
             "Persistent flow execution the session runs for, from "
-            "PRELOOP_FLOW_EXECUTION_ID. Lets that flow's approval policy "
+            "PRELOOP_FLOW_EXECUTION_ID. Lets that flow's auto-approval rule "
             "apply to this session only."
         ),
     )
@@ -793,6 +803,15 @@ class AgentPermissionCheckRequest(BaseModel):
         ),
     )
 
+    accepts_prompt_answers: bool = Field(
+        False,
+        description=(
+            "The hook reads prompt_answered_by, so a setting may answer Claude "
+            "Code's own prompt without a person. Without it such a call is left "
+            "to the terminal prompt."
+        ),
+    )
+
     evaluation_phase: Literal["permission_request", "pre_tool_use"] = Field(
         "permission_request",
         description=(
@@ -811,11 +830,12 @@ class AgentPermissionCheckResponse(BaseModel):
         default=False,
         description=(
             "Defer to host permissions: an operator released this local hook, "
-            "or no approval workflow exists for an escalated call."
+            "or no approval route exists for an escalated call."
         ),
     )
     decision: str = Field(..., description="'allow' or 'deny'")
     reason: str = ""
+    reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
     request_id: Optional[str] = None
     operator_note: Optional[str] = Field(
         default=None,
@@ -838,6 +858,16 @@ class AgentPermissionCheckResponse(BaseModel):
     )
     approval_outcome: ApprovalOutcome | None = Field(
         default=None, exclude_if=lambda outcome: outcome is None
+    )
+    prompt_answered_by: PromptAnsweredBy | None = Field(
+        default=None,
+        exclude_if=lambda by: by is None,
+        description=(
+            "Set when the claude_code_prompts setting answered Claude Code's own "
+            "prompt without a person: 'rule' (an allow rule a person wrote), "
+            "'ai_review' (the approval route's AI approved) or 'auto_approve'. "
+            "The hook passes on such an allow only when this is set."
+        ),
     )
     timed_out: bool = Field(
         default=False,
@@ -941,6 +971,13 @@ async def agent_permission_check(
     )
     try:
         result = await _agent_permission_check(payload, authorization)
+    except PermissionConfigTimeoutError:
+        logger.warning("Permission check tool configuration lookup timed out")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Permission check temporarily unavailable",
+            headers={"Retry-After": "1"},
+        ) from None
     except HTTPException as exc:
         if exc.status_code in {401, 403}:
             code = reason_for_detail(exc.detail, "permission_auth_denied")
@@ -950,6 +987,9 @@ async def agent_permission_check(
         fallback = (
             "approval_pending"
             if result.parked
+            else "approval_not_answered"
+            if result.timed_out
+            and is_claude_code_prompt(payload.source, payload.hook_event_name)
             else "approval_expired"
             if result.timed_out
             else "approval_denied"
@@ -1033,9 +1073,10 @@ def extension_review_url(base_url: str, decision: Any) -> str:
     Returns:
         The absolute URL of the extension's Compliance page.
     """
-    from preloop.services.extension_runtime_deny import review_url
+    from preloop.services.extension_runtime_deny import discovery_url, review_url
 
-    return review_url(
+    link = discovery_url if getattr(decision, "discovery_review", False) else review_url
+    return link(
         base_url, decision.agent_kind, decision.extension_kind, decision.extension_id
     )
 
@@ -1081,10 +1122,35 @@ def _unapproved_extension_reason(
     with get_session_factory()() as db:
         row = policies.get(db, account_id=account_id, agent_kind="claude_code")
         options = EnforcementOptions.model_validate(row.options if row else {})
-        if not options.deny_unapproved_at_runtime:
-            return None
         harness = (source or "claude_code").strip() or "claude_code"
         kinds = {harness, agent_kind_for_harness(harness)}
+        if "claude_code" in kinds:
+            from preloop.models.crud import discovery_rule
+            from preloop.services.extension_runtime_deny import undecided_reason
+
+            for review in discovery_rule.refusals(
+                db, account_id, name=target.extension_id
+            ):
+                if review.kind in target.kinds and (
+                    not target.content_kind or target.content_kind == review.kind
+                ):
+                    if target.content_hash and target.content_hash != review.facts.get(
+                        "content_hash"
+                    ):
+                        continue
+                    reason = (
+                        "Not approved for this account"
+                        if review.state == "decided"
+                        else undecided_reason(review.kind, review.subject)
+                    )
+                    return reason, SimpleNamespace(
+                        agent_kind=review.agent_kind,
+                        extension_kind=review.kind,
+                        extension_id=review.subject,
+                        discovery_review=True,
+                    )
+        if not options.deny_unapproved_at_runtime:
+            return None
         decisions = crud_extension_approval.list_all(db, account_id=account_id)
         if target.content_hash or target.content_status:
             decisions = _with_pins(db, target, kinds, decisions)
@@ -1335,7 +1401,7 @@ async def _agent_permission_check(
         # decision applies, never tool policy or a human approval.
         return AgentPermissionCheckResponse(decision="allow")
 
-    decision, reason, request_id, timed_out = await request_agent_permission(
+    verdict = await request_agent_permission(
         base_url=_permission_check_base_url(),
         account_id=identity.account_id,
         user_id=identity.user_id,
@@ -1361,7 +1427,10 @@ async def _agent_permission_check(
         flow_policy_label=flow_policy_label,
         approval_request_id=payload.approval_request_id,
         flow_execution_id=identity.flow_execution_id,
+        accepts_prompt_answers=payload.accepts_prompt_answers,
+        runs_in_flow=bool(payload.flow_execution_id),
     )
+    decision, reason, request_id, timed_out = verdict
     parked = decision == "park"
     if parked:
         decision = "deny"
@@ -1370,10 +1439,11 @@ async def _agent_permission_check(
     if released:
         decision = "allow"
     # Claim after the decision, so a Cursor ask response is never called delivered.
-    # Copilot has no note carrier. Codex PermissionRequest and Cursor before*
+    # Copilot has no note carrier. PermissionRequest and Cursor before*
     # hooks defer until carrying output, or become terminal when the run ends.
     defer_note_delivery = (
         payload.source == "copilot_cli"
+        or is_claude_code_prompt(payload.source, payload.hook_event_name)
         or (
             payload.source == "codex_cli" and payload.evaluation_phase != "pre_tool_use"
         )
@@ -1391,16 +1461,26 @@ async def _agent_permission_check(
     operator_note = None
     # A released call goes back to the host with no carrying output, so a
     # pending note stays pending for the next call that can carry it.
-    if not released and payload.source not in {
-        "opencode",
-        "pi",
-        "deepseek",
-        "hermes",
-        "openclaw",
-        "nanobot",
-        "devin_cli",
-        "copilot_cli",
-    }:
+    private_review = (
+        payload.source == "codex_cli"
+        and payload.tool_name == "PrivateReview"
+        and payload.evaluation_phase == "permission_request"
+    )
+    if (
+        not released
+        and not private_review
+        and payload.source
+        not in {
+            "opencode",
+            "pi",
+            "deepseek",
+            "hermes",
+            "openclaw",
+            "nanobot",
+            "devin_cli",
+            "copilot_cli",
+        }
+    ):
         operator_note = await run_db_off_loop(
             lambda: _claim_operator_note(
                 identity,
@@ -1436,7 +1516,19 @@ async def _agent_permission_check(
             or (outcome.status == "expired") != timed_out
         ):
             outcome, decided_by = None, None
+    reason_code = None
+    if released and reason == CLAUDE_CODE_PROMPTS_RELEASE_REASON:
+        reason_code = "claude_code_prompts_terminal"
+    elif released and reason == CLAUDE_CODE_PROMPTS_OLD_CLI_REASON:
+        reason_code = "claude_code_prompts_old_cli"
+    elif released:
+        reason_code = "approval_route_missing"
+    elif reason == "Required approval route is unavailable":
+        reason_code = "approval_unavailable"
+    elif reason and reason.startswith("Auto-approved by the approval rule of flow "):
+        reason_code = "flow_approval_policy"
     return AgentPermissionCheckResponse(
+        reason_code=reason_code,
         native_hook_released=released,
         decision=decision,
         reason=reason,
@@ -1445,6 +1537,7 @@ async def _agent_permission_check(
         operator_note=operator_note,
         decided_by=decided_by,
         approval_outcome=outcome,
+        prompt_answered_by=getattr(verdict, "prompt_answered_by", None),
         parked=parked,
     )
 
@@ -1454,6 +1547,7 @@ def _native_approval_details(
 ) -> tuple[ApprovalOutcome | None, str | None]:
     """Read the held outcome and the hook's existing attribution label."""
     from sqlalchemy.exc import SQLAlchemyError
+
     from preloop.models.crud import crud_approval_request
 
     try:
@@ -1478,6 +1572,15 @@ class ApprovalExpireRequest(BaseModel):
 
     reason: Literal["hook_deadline"] = "hook_deadline"
     waited_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    tool_use_id: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "The harness's id of the held call. For a prompt the harness also "
+            "asks itself, a recorded end of this call shows that it ran."
+        ),
+    )
 
 
 class ApprovalExpireResponse(BaseModel):
@@ -1553,6 +1656,9 @@ async def expire_approval_by_hook(
         comment = agent_visible_comment(updated) if updated is not None else None
     if updated is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
+    if payload.tool_use_id:
+        tool_use_id = payload.tool_use_id
+        await run_db_off_loop(lambda: _link_local_call(approval_id, tool_use_id))
     outcome, decided_by = await run_db_off_loop(
         lambda: _native_approval_details(identity, str(updated.id))
     )
@@ -1563,6 +1669,17 @@ async def expire_approval_by_hook(
         decided_by=decided_by,
         approval_outcome=outcome,
     )
+
+
+def _link_local_call(approval_id: UUID, tool_use_id: str) -> None:
+    """Remember which call an unanswered prompt was about; never raises."""
+    from preloop.services.local_prompt_run import link_local_call
+
+    try:
+        with get_session_factory()() as db:
+            link_local_call(db, approval_id=approval_id, tool_use_id=tool_use_id)
+    except Exception as exc:
+        logger.warning("Could not link the held call: %s", type(exc).__name__)
 
 
 def _flow_approval_grant(

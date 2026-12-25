@@ -221,10 +221,19 @@ def test_view_only_and_fresh_revocation(
     assert client.get(BASE).status_code == 200
     assert client.get(f"{BASE}/{pid}").status_code == 200
     assert client.get(BASE + "/capabilities").json()["can_manage"] is False
+    assert client.get(BASE + "/directory").status_code == 200
+    assert (
+        client.post(
+            BASE + "/directory",
+            json={"name": "Build", "grant": own["identity"]["grant"]},
+        ).status_code
+        == 403
+    )
     assert client.patch(f"{BASE}/{pid}", json={"enabled": False}).status_code == 403
     assert client.post(f"{BASE}/{pid}/keys", json={}).status_code == 403
     register_ci_administrator(lambda *_: False)
     assert client.get(BASE).status_code == 403
+    assert client.get(BASE + "/directory").status_code == 403
     assert client.get(f"{BASE}/{pid}").status_code == 403
 
 
@@ -560,3 +569,65 @@ def test_v1_machine_route_expansion_requires_explicit_rollout_review(
         client.post(f"{BASE}/{own['identity']['id']}/keys", json={}).status_code == 503
     )
     assert client.get(f"{BASE}/{own['identity']['id']}").status_code == 200
+
+
+def test_identity_directory_counts_scope_and_key_safety(
+    client: TestClient, ci_resources: tuple[Any, ...]
+) -> None:
+    """Filter before paging and never expose an issued value on a read."""
+    issued = create(client, ci_resources)
+    url = BASE + "/directory"
+    page = client.get(url + "?expiry=soon").json()
+    safe(page, (issued["token"],))
+    assert page["items"][0]["id"] == issued["identity"]["id"]
+    assert page["items"][0]["keys"][0]["id"] == issued["key_id"]
+    assert page["items"][0]["last_run"] is None
+    assert client.get(url + "?count=true&expiry=expired").json() == {
+        "matched": 0,
+        "total": 1,
+    }
+    register_ci_administrator(lambda actor, op, grant: grant is None)
+    assert client.get(url + "?count=true").json() == {"matched": 0, "total": 0}
+
+
+def test_directory_last_run_requires_work_visibility(
+    db_session: Session,
+    client: TestClient,
+    ci_resources: tuple[Any, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the latest run scoped to the binding and the viewer's access."""
+    from preloop.services import member_scope
+    from tests.permission_helpers import grant_permission
+
+    issued = create(client, ci_resources)
+    context = crud.crud_ci_principal.authenticate(db_session, token=issued["token"])
+    assert context is not None
+    execution = crud.crud_ci_execution.create(
+        db_session, context=context, binding=review_binding(context), event={}
+    )
+    grant_permission(db_session, ci_resources[0], "view_flows")
+    url = BASE + "/directory"
+    monkeypatch.setattr(member_scope, "can_view_others_work", lambda db, actor: True)
+    assert client.get(url).json()["items"][0]["last_run"] == str(execution.id)
+    monkeypatch.setattr(member_scope, "can_view_others_work", lambda db, actor: False)
+    assert client.get(url).json()["items"][0]["last_run"] is None
+
+
+def test_optional_credential(client: TestClient, ci_resources: tuple[Any, ...]) -> None:
+    """A reviewed binding can be saved before a CI key is needed."""
+    body = dict(name="Build check", grant=ci_resources[3].model_dump(mode="json"))
+    result = client.post(BASE + "/directory", json=body)
+    assert result.status_code == 201
+    assert result.json()["keys"] == []
+    assert "token" not in result.json()
+    assert (
+        client.get(BASE + "/directory?state=no_key&count=true").json()["matched"] == 1
+    )
+    assert (
+        client.post(BASE + "/" + result.json()["id"] + "/keys", json={}).status_code
+        == 201
+    )
+    assert (
+        client.get(BASE + "/directory?state=active&count=true").json()["matched"] == 1
+    )

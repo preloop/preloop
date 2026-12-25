@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import approval_readiness as crud_readiness
 from preloop.models.crud import crud_approval_workflow, crud_chat
+from preloop.models.crud.approval_workflow import workflow_label
 from preloop.schemas.approval_readiness import ApprovalReadiness
 from preloop.services.approval_workflow_service import new_native_approval_workflow
 from preloop.services.approval_window import resolve_approval_window
@@ -79,16 +80,20 @@ def describe_readiness(
     """Describe configured destinations, not a guarantee that delivery succeeds."""
     result = ApprovalReadiness()
     if workflow is None:
-        result.issues.append(
-            "This request's approval workflow is unavailable. Review it in Approvals and configure a workflow for future requests."
+        result.report(
+            "approval_unavailable" if pending else "approval_route_missing",
+            "This request's approval route is unavailable. Review it in Approvals and configure a route for future requests."
             if pending
-            else "No approval workflow is configured. Choose a workflow and recipients before running. Until one exists, Claude Code and Codex hooks leave the decision to the agent's own prompt, and other agents create a workflow for the requester on their first request."
+            else "No approval route is configured. Choose a route and recipients before running. Until one exists, Claude Code and Codex hooks leave the decision to the agent's own prompt, and other agents create a route for the requester on their first request.",
         )
         if pending or fallback_user_id is None:
             return result
         workflow = new_native_approval_workflow(str(account.id), fallback_user_id)
-    result.workflow_name = workflow.name
-    result.workflow_id = str(workflow.id) if workflow.id else None
+    # A preview of a route that does not exist yet has no name either: a client
+    # that sees one would report the route as set up.
+    if workflow.id:
+        result.workflow_name = workflow_label(workflow)
+        result.workflow_id = str(workflow.id)
     # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(
         requested_seconds=workflow.timeout_seconds, account=account
@@ -99,8 +104,9 @@ def describe_readiness(
         if target:
             result.destinations = [target[0].capitalize()]
         else:
-            result.issues.append(
-                "The external approval service has no webhook destination. Configure it in the workflow before running."
+            result.report(
+                "approval_webhook_missing",
+                "The external approval service has no webhook destination. Configure it in the route before running.",
             )
         return result
     if not pending and workflow.approval_mode == "ai_driven":
@@ -193,31 +199,37 @@ def describe_readiness(
     muted_by_bypass = bool(recipient_ids) and recipient_ids <= muted_ids
     if muted_by_bypass:
         destinations.clear()
-        result.issues.append(
-            "Notifications are muted by an active approval bypass. Review the bypass before running."
+        result.report(
+            "approval_notifications_muted",
+            "Notifications are muted by an active approval bypass. Review the bypass before running.",
         )
     result.destinations = sorted(destinations)
     if not deciders and not target:
-        result.issues.append(
-            "No active account member can decide approvals in the console. Add a member with permission to decide approvals."
+        result.report(
+            "approval_decider_missing",
+            "No active account member can decide approvals in the console. Add a member with permission to decide approvals.",
         )
     if not recipients and not target and not chat:
-        result.issues.append(
-            "No active workflow recipients are configured. Choose people or a team in the approval workflow."
+        result.report(
+            "approval_recipient_missing",
+            "No active route recipients are configured. Choose people or a team in the approval route.",
         )
     if not destinations and not muted_by_bypass:
         if owner_id and {user.id for user in recipients} == {owner_id}:
-            result.issues.append(
-                "Only the agent's owner receives requests, and no notification destination is available. Enable notifications or add another recipient."
+            result.report(
+                "approval_destination_missing",
+                "Only the agent's owner receives requests, and no notification destination is available. Enable notifications or add another recipient.",
             )
         else:
-            result.issues.append(
-                "No notification destination is available. Enable email or mobile notifications for a recipient, or configure a workflow destination."
+            result.report(
+                "approval_destination_missing",
+                "No notification destination is available. Enable email or mobile notifications for a recipient, or configure a route destination.",
             )
     required = workflow.approvals_required or 1
     if required > len(deciders):
-        result.issues.append(
-            f"This workflow requires {required} approvals, but only {len(deciders)} active members can decide in the console."
+        result.report(
+            "approval_quorum_unreachable",
+            f"This route requires {required} approvals, but only {len(deciders)} active members can decide in the console.",
         )
     return result
 
@@ -238,7 +250,9 @@ def native_delivery_warning(
 
     with get_session_factory()() as db:
         account = crud_account.get(db, id=account_id)
-        workflow = crud_approval_workflow.get(db, id=workflow_id, account_id=account_id)
+        workflow = crud_approval_workflow.get(
+            db, id=workflow_id, account_id=account_id, include_member=True
+        )
         if account is None or workflow is None:
             return None
         readiness = describe_readiness(

@@ -67,7 +67,7 @@ nothing else on stdout: live events as the websocket delivered them (they
 carry `type`), replayed timeline items as `GET /api/v1/runtime-sessions/{id}/activity`
 returns them (they carry `activity_type`), and pending approvals as
 `GET /api/v1/approval-requests` returns them (they carry
-`approval_workflow_id`). Notices go to stderr.
+`approval_route_id`). Notices go to stderr.
 
 ## Talking back
 

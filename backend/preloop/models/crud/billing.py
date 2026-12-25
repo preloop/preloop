@@ -375,6 +375,32 @@ class CRUDBilling:
         self, db: Session, invitation_id: Any, user_data: dict[str, Any]
     ) -> models.User:
         """Replace a pending seat with its user atomically, rejecting token replay."""
+        user = self.accept_invitation_flush(db, invitation_id, user_data)
+        db.commit()
+        db.refresh(user)
+        return user
+
+    def accept_invitation_flush(
+        self, db: Session, invitation_id: Any, user_data: dict[str, Any]
+    ) -> models.User:
+        """Swap a pending seat for its user under the account and row locks.
+
+        Flushes but never commits, so the caller can add the rest of the
+        reviewed scope to the same transaction and commit once. The locks
+        are held until that commit or rollback.
+
+        Args:
+            db: Database session.
+            invitation_id: Invitation being redeemed.
+            user_data: Column values for the new user, including
+                ``account_id`` and optionally ``tool_set_id``.
+
+        Returns:
+            The flushed user.
+
+        Raises:
+            ValueError: The invitation is no longer pending or has expired.
+        """
         self.lock_account(db, str(user_data["account_id"]))
         invite = (
             db.query(models.UserInvitation)
@@ -403,8 +429,9 @@ class CRUDBilling:
         invite.status = models.UserInvitationStatus.ACCEPTED
         invite.accepted_by = user.id
         invite.accepted_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(user)
+        # A finished invitation must not keep its set from being deleted.
+        invite.tool_set_id = None
+        db.flush()
         return user
 
     def reconcile_subscription(

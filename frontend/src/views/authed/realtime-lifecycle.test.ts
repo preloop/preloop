@@ -80,7 +80,7 @@ describe('realtime lifecycle regressions', () => {
       writable: true,
     });
     el.activeTab = 'logs';
-    el.isAutoScroll = false;
+    el.logFollow.pause();
     const clock = sinon.useFakeTimers({
       toFake: [
         'setInterval',
@@ -223,7 +223,7 @@ describe('realtime remount, filter races and burst recovery', () => {
       writable: true,
     });
     el.activeTab = 'logs';
-    el.isAutoScroll = false;
+    el.logFollow.pause();
     const line = (index: number) => ({
       execution_id: 'stream',
       log_id: `row-${index}`,
@@ -264,7 +264,7 @@ describe('realtime remount, filter races and burst recovery', () => {
     await el.updateComplete;
     expect(container.textContent).to.contain('Synthetic line 5999');
     el.logSearchQuery = '';
-    el.isAutoScroll = true;
+    el.logFollow.resume();
     await el.updateComplete;
     expect(container.textContent).to.contain('Synthetic line 6000');
     const earlier = [...el.shadowRoot.querySelectorAll('sl-button')].find(
@@ -272,7 +272,7 @@ describe('realtime remount, filter races and burst recovery', () => {
     ) as HTMLElement;
     earlier.click();
     await el.updateComplete;
-    expect(el.isAutoScroll).to.equal(false);
+    expect(el.logFollow.following).to.equal(false);
     expect(el.logWindowStart).to.be.lessThan(5001);
     const pageStart = el.logWindowStart;
     const anchor = container.querySelector('.log-entry')?.textContent;
@@ -345,12 +345,11 @@ describe('execution navigation isolation', () => {
 
   it('drops queued lines and timers when the router reuses the view', async () => {
     el.logWindowStart = 2000;
-    el.isAutoScroll = false;
+    el.logFollow.pause();
     el.logBuffer = Array.from({ length: 1000 }, (_, index) =>
       line('A', index + 1)
     );
     el.startBufferFlush();
-    el.startAutoScrollChecker();
     el.flushLogBuffer();
     expect(el.bufferDrainTimer).not.to.equal(undefined);
     el.executionId = 'B';
@@ -360,9 +359,8 @@ describe('execution navigation isolation', () => {
     expect(el.logBuffer).to.have.length(0);
     expect(el.bufferFlushInterval).to.equal(undefined);
     expect(el.bufferDrainTimer).to.equal(undefined);
-    expect(el.autoScrollInterval).to.equal(undefined);
     expect(el.logWindowStart).to.equal(0);
-    expect(el.isAutoScroll).to.equal(true);
+    expect(el.logFollow.following).to.equal(true);
     el.logBuffer = [line('A', 2000), line('B', 1)];
     el.flushLogBuffer();
     expect(el.logs.map((log: any) => log.execution_id)).to.deep.equal([

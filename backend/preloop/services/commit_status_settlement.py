@@ -93,6 +93,15 @@ async def settle_commit_statuses(limit: int = BATCH_SIZE) -> dict[str, int]:
                         _count_attempt(session, execution)
                     counts["skipped"] += 1
                     continue
+                orchestrator = FlowExecutionOrchestrator(
+                    session,
+                    flow_id=uuid.UUID(str(execution.flow_id)),
+                    trigger_event_data=dict(execution.trigger_event_details or {}),
+                    nats_client=None,  # type: ignore[arg-type]
+                )
+                orchestrator.execution_log = execution
+                orchestrator.flow = flow
+                orchestrator._final_status_stale_after = CLAIM_STALE_AFTER
                 continuation = getattr(execution, "resume_execution_id", None)
                 if continuation is not None:
                     # A released park: the continuation run sets its own
@@ -104,6 +113,18 @@ async def settle_commit_statuses(limit: int = BATCH_SIZE) -> dict[str, int]:
                         state=str(execution.status),
                         stale_after=CLAIM_STALE_AFTER,
                     ):
+                        # The parent ends with its continuation. GitHub returns
+                        # an existing reaction to the child, so only this parent
+                        # has the ID of the reaction it created before parking.
+                        pending = crud_flow_execution.commit_status_record(
+                            execution
+                        ).get("pending")
+                        if isinstance(pending, dict) and pending.get("eyes"):
+                            client = await orchestrator._get_tracker_client_for_status()
+                            if client is not None:
+                                await orchestrator._review_reaction(
+                                    client, pending=pending
+                                )
                         crud_flow_execution.record_final_commit_status(
                             session,
                             execution_id=execution.id,
@@ -112,15 +133,6 @@ async def settle_commit_statuses(limit: int = BATCH_SIZE) -> dict[str, int]:
                         )
                     counts["skipped"] += 1
                     continue
-                orchestrator = FlowExecutionOrchestrator(
-                    session,
-                    flow_id=uuid.UUID(str(execution.flow_id)),
-                    trigger_event_data=dict(execution.trigger_event_details or {}),
-                    nats_client=None,  # type: ignore[arg-type]
-                )
-                orchestrator.execution_log = execution
-                orchestrator.flow = flow
-                orchestrator._final_status_stale_after = CLAIM_STALE_AFTER
                 before = _attempts(execution)
                 await orchestrator.settle_commit_status(
                     str(execution.status),

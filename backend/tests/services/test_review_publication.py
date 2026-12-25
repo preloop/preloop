@@ -334,3 +334,28 @@ def test_activity_needs_a_triggering_pull_request() -> None:
         delivered_review_activity([_activity()], repository=None, pull_request="7")
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("action", "changes", "expected"),
+    [
+        ("edited", {"title": {}, "body": {}}, True),
+        ("edited", {}, False),
+        ("edited", {"base": {}, "body": {}}, False),
+        ("synchronize", {"title": {}}, False),
+        ("ready_for_review", {"body": {}}, False),
+    ],
+)
+def test_github_metadata_edits(action: str, changes: dict, expected: bool) -> None:
+    from preloop.services.review_publication import github_metadata_edit
+
+    assert (
+        github_metadata_edit(
+            {
+                "type": "pull_request_updated",
+                "source": "github",
+                "payload": {"action": action, "changes": changes},
+            }
+        )
+        is expected
+    )

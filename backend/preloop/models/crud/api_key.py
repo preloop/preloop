@@ -6,11 +6,14 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Query, Session
+from sqlalchemy import Connection, Engine, and_, event, func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Query, Session, SessionTransaction, attributes
 
 from preloop.models import models
+
 from .base import CRUDBase
+from .upstream_connections import clear_keys
 
 ApiKey = models.ApiKey
 ManagedAgentCredential = models.ManagedAgentCredential
@@ -26,6 +29,8 @@ RUN_KEY_EXECUTION_FLUSH_GRACE = timedelta(minutes=5)
 RUN_KEY_SESSION_FLUSH_GRACE = timedelta(hours=1)
 
 
+_USAGE_INTERVAL = timedelta(minutes=1)
+_USAGE_QUEUE = "preloop.api_key_usage"
 _ALL_ATTEMPTS = object()
 
 
@@ -324,22 +329,94 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             query = query.filter(User.account_id == account_id)
         return query.offset(skip).limit(limit).all()
 
-    def update_last_used(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
-        """Update the last_used_at field to current timestamp.
+    def mark_connected(
+        self, db: Session, *, account_id: Any, key_id: Any
+    ) -> datetime | None:
+        """Touch an active account key at most once per minute. Caller owns commit."""
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        # Lock only a stale row. A concurrent touch or lifecycle change wins
+        # immediately over telemetry, even across processes.
+        eligible = (
+            select(ApiKey.id)
+            .where(
+                ApiKey.id == key_id,
+                ApiKey.account_id == account_id,
+                ApiKey.is_active.is_(True),
+                or_(
+                    ApiKey.last_used_at.is_(None),
+                    ApiKey.last_used_at < now - _USAGE_INTERVAL,
+                ),
+            )
+            .with_for_update(key_share=True, skip_locked=True)
+            .correlate(None)
+            .scalar_subquery()
+        )
+        return db.scalar(
+            update(ApiKey)
+            .where(ApiKey.id == eligible)
+            .values(last_used_at=now)
+            .returning(ApiKey.last_used_at)
+            .execution_options(synchronize_session=False)
+        )
 
-        Args:
-            db: Database session
-            key_id: ID of the key to update
+    def record_usage(
+        self, db: Session, key: ApiKey, *, require_commit: bool = False
+    ) -> None:
+        """Record usage without committing or flushing caller work.
 
-        Returns:
-            Updated API key if found
+        With require_commit, closing the session without a commit must
+        discard this observation. Managed credentials depend on that
+        distinction to keep pending setup available.
         """
-        key_obj = db.query(ApiKey).filter(ApiKey.id == key_id).first()
+        last = key.last_used_at
+        if isinstance(last, datetime):
+            if last.tzinfo is not None:
+                last = last.astimezone(timezone.utc).replace(tzinfo=None)
+            if (
+                last
+                >= datetime.now(timezone.utc).replace(tzinfo=None) - _USAGE_INTERVAL
+            ):
+                return
+
+        bind = db.connection() if require_commit else db.get_bind()
+        if isinstance(bind, Connection):
+            # External transactions retain their connection. Join them with
+            # a savepoint so a failed observation cannot abort caller work.
+            stamp = self._persist_usage(bind, key.account_id, key.id)
+            if stamp is not None:
+                attributes.set_committed_value(key, "last_used_at", stamp)
+        elif isinstance(bind, Engine):
+            # Never check out a second pooled connection while holding one.
+            # Read-only requests often close without committing.
+            if not event.contains(db, "after_transaction_end", self._flush_usage):
+                event.listen(db, "after_transaction_end", self._flush_usage)
+            db.info.setdefault(_USAGE_QUEUE, set()).add((bind, key.account_id, key.id))
+
+    def _flush_usage(self, db: Session, transaction: SessionTransaction) -> None:
+        """Drain once after the outer transaction releases its connection."""
+        if transaction.parent is None:
+            for bind, account_id, key_id in db.info.pop(_USAGE_QUEUE, ()):
+                self._persist_usage(bind, account_id, key_id)
+
+    def _persist_usage(
+        self, bind: Engine | Connection, account_id: Any, key_id: Any
+    ) -> datetime | None:
+        """Isolate telemetry failures from successful authentication."""
+        try:
+            with (
+                Session(bind=bind, join_transaction_mode="create_savepoint") as usage,
+                usage.begin(),
+            ):
+                return self.mark_connected(usage, account_id=account_id, key_id=key_id)
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("Could not record API key usage: %s", type(exc).__name__)
+            return None
+
+    def update_last_used(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
+        """Record use of an already authenticated key identified by ID."""
+        key_obj = db.get(ApiKey, key_id)
         if key_obj:
-            key_obj.last_used_at = datetime.now(timezone.utc)
-            db.add(key_obj)
-            db.commit()
-            db.refresh(key_obj)
+            self.record_usage(db, key_obj, require_commit=True)
         return key_obj
 
     def deactivate(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
@@ -579,7 +656,9 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             query = query.filter(ApiKey.account_id == account_id)
         return [tuple(row) for row in query.limit(limit).all()]
 
-    def deactivate_ids(self, db: Session, *, key_ids: List[Any]) -> int:
+    def deactivate_ids(
+        self, db: Session, *, account_id: Any, key_ids: List[Any]
+    ) -> int:
         """Deactivate the given keys that are still active; no commit.
 
         Returns:
@@ -587,11 +666,19 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         """
         if not key_ids:
             return 0
-        return (
+        count = (
             db.query(ApiKey)
-            .filter(ApiKey.id.in_(key_ids), ApiKey.is_active.is_(True))
+            .filter(
+                ApiKey.account_id == account_id,
+                ApiKey.id.in_(key_ids),
+                ApiKey.is_active.is_(True),
+            )
             .update({ApiKey.is_active: False}, synchronize_session=False)
         )
+
+        # Bulk updates bypass the ORM flush listener.
+        clear_keys(db, key_ids, account_id=account_id)
+        return count
 
     def deactivate_runtime_keys_for_flow_execution(
         self,
@@ -867,7 +954,7 @@ class CRUDApiKey(CRUDBase[ApiKey]):
                 return None
 
         # Update last used timestamp
-        self.update_last_used(db, key_id=key_obj.id)
+        self.record_usage(db, key_obj)
 
         return key_obj
 
@@ -889,6 +976,47 @@ class CRUDApiKey(CRUDBase[ApiKey]):
     #: Columns ``page_by_user`` may sort by, keyed by their public name.
     PAGE_SORTS = ("name", "created", "expires")
 
+    def _key_filter(
+        self, db: Session, username: str, account_id: str | None, search: str | None
+    ) -> tuple[Query[ApiKey], Any, Any]:
+        """Apply the same ownership, search and retirement predicates to both reads."""
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        retired = or_(
+            ApiKey.is_active.is_(False),
+            ApiKey.expires_at <= now_naive,
+        )
+        # Spelled out rather than ``~retired``: NOT over a NULL expiry is NULL.
+        usable = and_(
+            ApiKey.is_active.is_(True),
+            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now_naive),
+        )
+        base = (
+            db.query(ApiKey)
+            .join(User, ApiKey.user_id == User.id)
+            .filter(User.username == username)
+        )
+        base = self._legacy_only(base)
+        if account_id:
+            base = base.filter(
+                User.account_id == account_id, ApiKey.account_id == account_id
+            )
+        if search:
+            escaped = (
+                search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            base = base.filter(ApiKey.name.ilike(f"%{escaped}%", escape="\\"))
+        return base, retired, usable
+
+    def inventory_counts(
+        self, db: Session, *, username: str, account_id: str, search: str, state: str
+    ) -> dict[str, int]:
+        """Count filtered and total keys without materializing the inventory."""
+        base, retired, usable = self._key_filter(db, username, account_id, search)
+        all_keys, _, _ = self._key_filter(db, username, account_id, None)
+        if state != "all":
+            base = base.filter(retired if state == "retired" else usable)
+        return {"matched": base.count(), "total": all_keys.count()}
+
     def page_by_user(
         self,
         db: Session,
@@ -899,6 +1027,8 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         account_id: Optional[str] = None,
         search: Optional[str] = None,
         include_retired: bool = True,
+        only_retired: bool = False,
+        count: bool = True,
         sort: str = "created",
         descending: bool = True,
     ) -> Tuple[List[ApiKey], int, int]:
@@ -927,34 +1057,21 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         """
         if sort not in self.PAGE_SORTS:
             raise ValueError(f"Unsupported sort: {sort}")
-        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-        retired = or_(
-            ApiKey.is_active.is_(False),
-            ApiKey.expires_at <= now_naive,
+        base, retired, usable = self._key_filter(db, username, account_id, search)
+        listed = (
+            base.filter(retired)
+            if only_retired
+            else base
+            if include_retired
+            else base.filter(usable)
         )
-        # Spelled out rather than ``~retired``: NOT over a NULL expiry is NULL.
-        usable = and_(
-            ApiKey.is_active.is_(True),
-            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now_naive),
-        )
-        base = (
-            db.query(ApiKey)
-            .join(User, ApiKey.user_id == User.id)
-            .filter(User.username == username)
-        )
-        base = self._legacy_only(base)
-        if account_id:
-            base = base.filter(User.account_id == account_id)
-        if search:
-            escaped = (
-                search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        if count:
+            retired_count = int(
+                base.filter(retired).with_entities(func.count(ApiKey.id)).scalar() or 0
             )
-            base = base.filter(ApiKey.name.ilike(f"%{escaped}%", escape="\\"))
-        retired_count = int(
-            base.filter(retired).with_entities(func.count(ApiKey.id)).scalar() or 0
-        )
-        listed = base if include_retired else base.filter(usable)
-        total = int(listed.with_entities(func.count(ApiKey.id)).scalar() or 0)
+            total = int(listed.with_entities(func.count(ApiKey.id)).scalar() or 0)
+        else:
+            retired_count = total = 0
         if sort == "name":
             column: Any = func.lower(ApiKey.name)
         elif sort == "expires":

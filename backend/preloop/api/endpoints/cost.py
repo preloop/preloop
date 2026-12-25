@@ -17,15 +17,20 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
+    Response,
     UploadFile,
 )
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_or_404
+from preloop.api.endpoints import console_rules
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
-from preloop.models.crud import crud_account, crud_api_usage
+from preloop.models.crud import console_read, crud_account, crud_api_usage
+from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.report_visibility import report_scope
 from preloop.models.db.session import get_db_session
 from preloop.schemas.cost_analytics import (
     CostAnalyticsSummaryResponse,
@@ -44,12 +49,16 @@ from preloop.schemas.cost_analytics import (
     PriceCatalogInfo,
     RepriceRequest,
     RepriceResponse,
+    ReviewedRepriceRequest,
     SubscriptionUsageSummary,
     UnpricedModelUsage,
 )
+from preloop.schemas.pull_request_cost import Window
 from preloop.schemas.gateway_usage import UsageBreakdown, GatewayTokenUsage
+from preloop.services import key_reveal
 from preloop.services.analytics_history import restrict_history_window
 from preloop.services.gateway_accounting_check import run_accounting_checks
+from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.ledger_backfill import (
     apply_ledger_backfill,
     load_unpriced_rows,
@@ -60,9 +69,23 @@ from preloop.services.model_gateway_usage import (
     ModelGatewayUsageService,
     normalize_usage_period,
 )
-from preloop.services.usage_repricing import reprice_gateway_usage
+from preloop.services.usage_repricing import (
+    PriceReview,
+    StaleReviewError,
+    reprice_gateway_usage,
+)
 from preloop.schemas.work_item_cost import WorkItemCostReport
-from preloop.services import work_item_cost
+from preloop.schemas.spend import (
+    SpendAttentionResponse,
+    SpendDimension,
+    SpendGroupCount,
+    SpendGroupsResponse,
+    SpendRange,
+    SpendSeriesResponse,
+    SpendWindow,
+    SpendWorkResponse,
+)
+from preloop.services import work_cost, work_item_cost
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -241,6 +264,26 @@ CostProjection = Literal[
 CostResult = CostAnalyticsSummaryResponse | CostComparison | CostSections
 
 
+def _cost_breakdowns(
+    projection: CostProjection,
+    include_breakdown: bool,
+    breakdown: list[UsageBreakdown] | None,
+) -> set[str]:
+    """Resolve the default and explicit sections for both authorization and reads."""
+    if projection == "full" and include_breakdown:
+        if breakdown is None:
+            return {"models", "flows", "sessions", "days", "tools", "imported"}
+        return set(breakdown)
+    if projection == "sections":
+        selected: set[str] = set(breakdown or ())
+        # The sections projection explicitly requests gateway groups. Imported
+        # details additionally require include_breakdown, as on the full read.
+        if not include_breakdown:
+            selected.discard("imported")
+        return selected
+    return set()
+
+
 @router.get("/summary", response_model=CostResult)
 @heavy_route
 @require_permission("view_cost")
@@ -304,8 +347,17 @@ def get_cost_summary(
         )
     if projection == "sections" and not breakdown:
         raise HTTPException(status_code=422, detail="Select at least one breakdown.")
+    selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+    session_scope = gateway_usage_scope(
+        db,
+        account,
+        current_user,
+        include_sessions=projection == "attribution"
+        or bool(selected & {"sessions", "imported", "tools"}),
+    )
     summary = _cached_cost_summary(
         db,
+        session_scope=session_scope,
         projection=projection,
         account=account,
         start_date=start_date,
@@ -378,6 +430,7 @@ def _cached_cost_summary(
     session_limit: Optional[int] = None,
     session_offset: int = 0,
     projection: CostProjection = "full",
+    session_scope: ModelSessionScope | None = None,
 ) -> CostResult:
     """Share exact-window aggregates, including concurrent reads.
 
@@ -395,6 +448,65 @@ def _cached_cost_summary(
     # Normalization supplies a lower bound even for an omitted start date.
     assert restricted_start is not None and restricted_end is not None
     start, end = restricted_start, restricted_end
+    # Attribution has no reader-independent portion. Resolve names against
+    # current ownership and ordinary work before grouping the ledger.
+    if projection == "attribution":
+        rows = crud_api_usage.get_cost_attribution(
+            db,
+            account_id=str(account.id),
+            start_date=start,
+            end_date=end,
+            runtime_principal_id=runtime_principal_id,
+            exclude_retries=exclude_retries,
+            session_scope=session_scope,
+        )
+        return CostSections(
+            period_start=start,
+            period_end=end,
+            total_sessions=None,
+            attribution=[
+                CostAttribution(**row, token_usage=GatewayTokenUsage.from_row(row))
+                for row in rows
+            ],
+        )
+
+    def for_reader(aggregate: CostResult) -> CostResult:
+        """Attach current links only to this reader's copy of the aggregate."""
+        result = aggregate.model_copy(deep=True)
+        if not isinstance(result, CostSections):
+            return result
+        selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+        linked = selected & {"sessions", "tools"}
+        if linked:
+            page = ModelGatewayUsageService(db).get_account_breakdowns(
+                account=account,
+                start_date=result.period_start,
+                end_date=result.period_end,
+                runtime_principal_id=runtime_principal_id,
+                include_breakdown=True,
+                breakdowns=linked,
+                session_limit=session_limit,
+                session_offset=session_offset,
+                session_scope=session_scope,
+            )
+            result.usage_by_session = page["usage_by_session"]
+            result.total_sessions = page["total_sessions"]
+            result.usage_by_tool = page["usage_by_tool"]
+        if "imported" in selected and result.imported_usage:
+            result.imported_usage.usage_by_conversation = [
+                ImportedUsageByConversation(**row)
+                for row in crud_api_usage.get_imported_usage_by_conversation(
+                    db,
+                    account_id=str(account.id),
+                    start_date=result.period_start,
+                    end_date=result.period_end,
+                    runtime_principal_id=runtime_principal_id,
+                    session_scope=session_scope,
+                )
+            ]
+        return result
+
+    named = projection == "sections" or (projection == "full" and include_breakdown)
     key = (
         str(account.id),
         json.dumps(account.meta_data or {}, sort_keys=True),
@@ -407,6 +519,8 @@ def _cached_cost_summary(
         session_limit,
         session_offset,
         projection,
+        "session-links-v2",
+        report_scope(db, account.id) if named else (),
     )
     ttl = summary_cache_ttl(end)
     now = time.monotonic()
@@ -428,7 +542,7 @@ def _cached_cost_summary(
             if len(_SUMMARY_CACHE) < _SUMMARY_CACHE_MAX_ENTRIES:
                 _SUMMARY_CACHE[key] = (now + ttl, future)
     if not owner:
-        return future.result().model_copy(deep=True)
+        return for_reader(future.result())
     try:
         result = _build_cost_summary(
             db,
@@ -453,7 +567,7 @@ def _cached_cost_summary(
         if _SUMMARY_CACHE.get(key, (0, None))[1] is future:
             _SUMMARY_CACHE[key] = (time.monotonic() + ttl, future)
     future.set_result(result)
-    return result.model_copy(deep=True)
+    return for_reader(result)
 
 
 def _build_cost_summary(
@@ -470,11 +584,12 @@ def _build_cost_summary(
     session_offset: int = 0,
     projection: CostProjection = "full",
 ) -> CostResult:
-    """One window of the cost overview (totals, and breakdowns if asked)."""
-    selected = set(breakdown) if breakdown is not None else None
-    include_imported = include_breakdown and (
-        selected is None or "imported" in selected
-    )
+    """Build only the shareable part of one history-restricted window."""
+    # Ownership and late import links can change without a cost revision.
+    # Keep session data out of both completed entries and pending futures.
+    selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+    include_imported = "imported" in selected
+    aggregates = selected & {"models", "flows", "days"}
     # The cache wrapper has already applied the account's history policy.
     assert start_date is not None and end_date is not None
     window = dict(period_start=start_date, period_end=end_date)
@@ -490,14 +605,6 @@ def _build_cost_summary(
         return CostComparison(
             **window, estimated_cost=crud_api_usage.get_cost_comparison(db, **filters)
         )
-    if projection == "attribution":
-        return CostSections(
-            **window,
-            attribution=[
-                CostAttribution(**row, token_usage=GatewayTokenUsage.from_row(row))
-                for row in crud_api_usage.get_cost_attribution(db, **filters)
-            ],
-        )
     result: CostSections
     if projection in ("full", "headline"):
         summary = service.get_account_summary(
@@ -506,7 +613,7 @@ def _build_cost_summary(
             end_date=end_date,
             runtime_principal_id=runtime_principal_id,
             include_breakdown=include_breakdown and projection == "full",
-            breakdowns=selected,
+            breakdowns=aggregates,
             exclude_retries=exclude_retries,
             session_limit=session_limit,
             session_offset=session_offset,
@@ -531,7 +638,7 @@ def _build_cost_summary(
                 end_date=end_date,
                 runtime_principal_id=runtime_principal_id,
                 include_breakdown=True,
-                breakdowns=selected,
+                breakdowns=aggregates,
                 session_limit=session_limit,
                 session_offset=session_offset,
             )
@@ -557,22 +664,6 @@ def _build_cost_summary(
                 usage_by_model=[
                     ImportedUsageByModel(**row)
                     for row in crud_api_usage.get_imported_usage_by_model(
-                        db,
-                        account_id=str(account.id),
-                        start_date=start_date,
-                        end_date=end_date,
-                        runtime_principal_id=runtime_principal_id,
-                    )
-                ]
-                if include_imported
-                else [],
-                # Per-conversation rollup for the console: subagent workers
-                # (parent_conversation_id) nest under their parent thread, and
-                # estimated vs reconciled amounts stay separate fields — the UI
-                # must never add them together (design-partner honesty rail).
-                usage_by_conversation=[
-                    ImportedUsageByConversation(**row)
-                    for row in crud_api_usage.get_imported_usage_by_conversation(
                         db,
                         account_id=str(account.id),
                         start_date=start_date,
@@ -656,6 +747,210 @@ def get_work_item_costs(
         limit=limit,
         offset=offset,
     )
+
+
+def _spend_window(
+    db: Session,
+    account: models.Account,
+    range_: Optional[SpendRange],
+    month: Optional[str],
+    dates: Optional[tuple[datetime, datetime]] = None,
+) -> SpendWindow:
+    """Resolve the Spend window or answer 422 for a malformed selection."""
+    if dates and (range_ or month):
+        raise HTTPException(422, _ONE_PERIOD)
+    try:
+        return work_cost.resolve_window(
+            db, account_id=str(account.id), range_=range_, month=month, dates=dates
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+_MONTH = Query(None, pattern=r"^\d{4}-\d{2}$", description="One month, YYYY-MM.")
+_RANGE = Query(
+    None,
+    alias="range",
+    description="period (the budget period, default), 24h, 7d, 30d or 1y.",
+)
+
+
+_ONE_PERIOD = "Choose one period or a start and end with time zones."
+
+
+def _spend_dates(
+    start: Optional[datetime] = Query(
+        None, description="Start of exact dates, with a time zone. Needs `end`."
+    ),
+    end: Optional[datetime] = Query(
+        None, description="Exclusive end of exact dates, at most 366 days on."
+    ),
+) -> Optional[tuple[datetime, datetime]]:
+    """Read exact dates under the same rule as the pull request reads."""
+    if start is None and end is None:
+        return None
+    if (
+        start is None
+        or end is None
+        or not start.tzinfo
+        or not end.tzinfo
+        or end <= start
+        or end - start > timedelta(days=366)
+    ):
+        raise HTTPException(422, _ONE_PERIOD)
+    return start, end
+
+
+@router.get("/spend/series", response_model=SpendSeriesResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_series(
+    response: Response,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendSeriesResponse:
+    """Cumulative daily spend over the window against a matching limit.
+
+    The limit line is the account-wide limit whose period is exactly the
+    window; unlike limits are never added, and with none the response says so.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month, dates)
+    return work_cost.build_series(db, account_id=str(account.id), window=window)
+
+
+@router.get("/spend/groups", response_model=SpendGroupsResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_groups(
+    response: Response,
+    dimension: SpendDimension = Query("person"),
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
+    search: Optional[str] = Query(None, max_length=200),
+    sort: Literal["amount", "name"] = Query("amount"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendGroupsResponse:
+    """Spend per person, agent, flow or model, largest estimate first.
+
+    Each usage id counts once. Unassigned usage is its own group so the
+    groups add up to the total. Groups whose amount is unknown are not ranked.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month, dates)
+    return work_cost.list_groups(
+        db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
+        account_id=str(account.id),
+        dimension=dimension,
+        window=window,
+        search=search,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/spend/groups/count", response_model=SpendGroupCount)
+@heavy_route
+@require_permission("view_cost")
+def count_spend_groups(
+    response: Response,
+    dimension: SpendDimension = Query("person"),
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
+    search: Optional[str] = Query(None, max_length=200),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendGroupCount:
+    """Count the groups of a selection, independently of the page read."""
+    response.headers["Cache-Control"] = "private, no-store"
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month, dates)
+    try:
+        with console_read.bounded(db):
+            return work_cost.count_groups(
+                db,
+                session_scope=gateway_usage_scope(
+                    db, account, current_user, include_sessions=dimension == "agent"
+                ),
+                account_id=str(account.id),
+                dimension=dimension,
+                window=window,
+                search=search,
+            )
+    except TimeoutError as exc:
+        raise HTTPException(504, "Spend count timed out. Retry.") from exc
+
+
+@router.get("/spend/work", response_model=SpendWorkResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_work(
+    response: Response,
+    dimension: SpendDimension = Query("person"),
+    key: Optional[str] = Query(
+        None, max_length=255, description="Group id; omit for unassigned work."
+    ),
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendWorkResponse:
+    """The runs, sessions and lone requests behind one group."""
+    response.headers["Cache-Control"] = "private, no-store"
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month, dates)
+    return work_cost.list_work(
+        db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=True
+        ),
+        account_id=str(account.id),
+        dimension=dimension,
+        key=key,
+        window=window,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/spend/attention", response_model=SpendAttentionResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_attention(
+    response: Response,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendAttentionResponse:
+    """Crossed budget thresholds and price gaps, as one notice."""
+    response.headers["Cache-Control"] = "private, no-store"
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month, dates)
+    notice = work_cost.build_attention(db, account_id=str(account.id), window=window)
+    if notice.price_gaps:
+        from preloop.services.price_gap_access import may_set_prices
+
+        notice.can_set_prices = may_set_prices(db, current_user)
+    return notice
 
 
 @router.get("/health", response_model=CostHealthResponse)
@@ -755,8 +1050,34 @@ def reprice_account_gateway_usage(
     rewritten; provider-side actuals (``provider``/``reconciled``/
     ``imported``) and ``subscription`` rows are never touched.
     """
+    return _reprice_usage(reprice_in, db, current_user)
+
+
+@router.post(
+    "/reprice/reviewed",
+    response_model=RepriceResponse,
+    dependencies=[Depends(console_rules.enabled)],
+)
+@require_permission("manage_budgets")
+def reprice_reviewed_usage(
+    request: Request,
+    reprice_in: ReviewedRepriceRequest,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> RepriceResponse:
+    """Preview historical estimates or apply the matching reviewed change."""
+    key_reveal.require_person(request, current_user)
+    return _reprice_usage(reprice_in, db, current_user)
+
+
+def _reprice_usage(
+    reprice_in: RepriceRequest, db: Session, current_user: models.User
+) -> RepriceResponse:
+    """Check authority, scan usage and record the result for both routes."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
-    get_account_or_404(db, current_user)
+    account = get_account_or_404(db, current_user)
+    label = account.organization_name
+    actor = current_user.id
     window = reprice_in.end_date - reprice_in.start_date
     if window > timedelta(days=REPRICE_MAX_WINDOW_DAYS):
         raise HTTPException(
@@ -766,21 +1087,78 @@ def reprice_account_gateway_usage(
                 "backfill into smaller ranges"
             ),
         )
+    repricing_account_id = current_user.account_id
+    token_args: dict[str, Any] = {
+        "account_id": str(repricing_account_id),
+        "start": reprice_in.start_date,
+        "end": reprice_in.end_date,
+        "only_unpriced": reprice_in.only_unpriced,
+    }
+    preview_token = work_cost.reprice_preview_token(db, **token_args)
+    if (
+        not reprice_in.reviewed
+        and not reprice_in.dry_run
+        and reprice_in.preview_token is not None
+        and reprice_in.preview_token != preview_token
+    ):
+        raise HTTPException(status_code=409, detail="Review the change again.")
     # Authorization reads are complete. Release their transaction before the
     # catalog preflight performs provider I/O on detached credentials.
-    repricing_account_id = current_user.account_id
-    db.rollback()
-    result = reprice_gateway_usage(
-        db,
-        account_id=repricing_account_id,
-        start=reprice_in.start_date,
-        end=reprice_in.end_date,
-        only_unpriced=reprice_in.only_unpriced,
-        dry_run=reprice_in.dry_run,
-    )
+    review = None
+    if reprice_in.reviewed:
+        review = PriceReview(
+            db,
+            str(repricing_account_id),
+            actor,
+            preview_token,
+            reprice_in.preview_token,
+        )
+    else:
+        db.rollback()
+    try:
+        result = reprice_gateway_usage(
+            db,
+            account_id=repricing_account_id,
+            start=reprice_in.start_date,
+            end=reprice_in.end_date,
+            only_unpriced=reprice_in.only_unpriced,
+            dry_run=reprice_in.dry_run,
+            review=review,
+        )
+    except StaleReviewError as exc:
+        raise HTTPException(409, "Review the change again.") from exc
+    if review:
+        if not reprice_in.dry_run and preview_token != work_cost.reprice_preview_token(
+            db, **token_args
+        ):
+            db.rollback()
+            raise HTTPException(409, "Review the change again.")
+        preview_token = review.digest.hexdigest()
+        if not reprice_in.dry_run:
+            from preloop.models.crud import crud_audit_log
+
+            crud_audit_log.log_action(
+                db,
+                account_id=repricing_account_id,
+                user_id=actor,
+                action="price.reprice",
+                resource_type="api_usage",
+                status="success",
+                details={
+                    "from": reprice_in.start_date.isoformat(),
+                    "until": reprice_in.end_date.isoformat(),
+                    "only_unpriced": reprice_in.only_unpriced,
+                    "updated": result.rows_updated,
+                    "examined": result.rows_examined,
+                    "skipped": result.rows_skipped,
+                },
+                commit=False,
+            )
     if not reprice_in.dry_run:
         invalidate_cost_reads(db, str(repricing_account_id))
     return RepriceResponse(
+        account_label=label,
+        source_changes=review.changes if review else None,
         submitted_async=False,
         rows_examined=result.rows_examined,
         rows_updated=result.rows_updated,
@@ -789,6 +1167,7 @@ def reprice_account_gateway_usage(
         cost_after=result.cost_after,
         dry_run=result.dry_run,
         provider_lookup=result.provider_lookup,
+        preview_token=preview_token if reprice_in.dry_run else None,
     )
 
 
@@ -906,3 +1285,153 @@ async def backfill_from_provider_ledger_csv(
         ],
         skipped_csv_rows=ledger.skipped,
     )
+
+
+def _pull_account(
+    db: Session, user: models.User, response: Response, *, names: bool
+) -> models.Account:
+    """Check visibility before resolving any key or execution."""
+    from preloop.services import work_selection
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if not work_selection.holds_permission(db, user, "view_cost") or (
+        names and not work_selection.holds_permission(db, user, "view_projects")
+    ):
+        raise HTTPException(403, "An admin can grant the required access.")
+    return get_account_or_404(db, user)
+
+
+def _pull_window(
+    db: Session,
+    account: models.Account,
+    range_: SpendRange | None,
+    month: str | None,
+    start: datetime | None,
+    end: datetime | None,
+) -> Window:
+    """Resolve the same half-open period on list, summary and detail."""
+    if start or end:
+        if (
+            not start
+            or not end
+            or range_
+            or month
+            or not start.tzinfo
+            or not end.tzinfo
+            or end <= start
+            or end - start > timedelta(days=366)
+        ):
+            raise HTTPException(422, _ONE_PERIOD)
+        window = Window(start, end)
+    else:
+        period = _spend_window(db, account, range_, month)
+        window = Window(period.start, period.end)
+    return window
+
+
+@router.get("/pull-requests")
+@heavy_route
+@require_permission("view_cost")
+def pull_request_page(
+    response: Response,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    state: Literal["merged", "open", "closed"] | None = None,
+    search: str = Query("", max_length=256),
+    sort: Literal["amount", "merged_at"] = "amount",
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    project_id: list[UUID] | None = Query(None),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Page period spend by pull request and reconcile it to Spend."""
+    from preloop.services import pull_request_cost
+
+    account = _pull_account(db, current_user, response, names=True)
+    from preloop.models.crud import spend_groups
+
+    window = _pull_window(db, account, range_, month, start, end)
+    days = (
+        {}
+        if project_id is not None
+        else spend_groups.daily_spend(
+            db, account_id=str(account.id), start=window.start, end=window.end
+        )
+    )
+    return pull_request_cost.rows(
+        db,
+        account.id,
+        window,
+        state=state,
+        search=search,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+        project_ids=project_id,
+        period_total=sum(day["amount"] for day in days.values()),
+    )
+
+
+@router.get("/pull-requests/summary")
+@heavy_route
+@require_permission("view_cost")
+def pull_request_summary(
+    response: Response,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    basis: Literal["merged", "spend"] = "merged",
+    flow_id: UUID | None = None,
+    project_id: list[UUID] | None = Query(None),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Return anonymous coverage and distribution statistics for one window."""
+    from preloop.services import pull_request_cost
+
+    account = _pull_account(db, current_user, response, names=False)
+    window = _pull_window(db, account, range_, month, start, end)
+    return pull_request_cost.summary(
+        db, account.id, window, basis=basis, flow_id=flow_id, project_ids=project_id
+    )
+
+
+@router.get("/pull-request")
+@heavy_route
+@require_permission("view_cost")
+def pull_request_detail(
+    response: Response,
+    key: str | None = Query(None, max_length=1000),
+    run: UUID | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Resolve a pull request by canonical key or contributing run."""
+    from preloop.services import pull_request_cost
+
+    account = _pull_account(db, current_user, response, names=True)
+    if bool(key) == bool(run):
+        raise HTTPException(422, "Supply one key or run.")
+    period = (
+        _pull_window(db, account, range_, month, start, end)
+        if range_ or month or start or end
+        else None
+    )
+    result = pull_request_cost.one(
+        db,
+        account.id,
+        key=key,
+        run_id=run,
+        window=period,
+    )
+    if not result:
+        raise HTTPException(404, "No pull request found.")
+    return result

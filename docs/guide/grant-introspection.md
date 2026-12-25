@@ -161,12 +161,12 @@ or JSON error body. Configure the server's `auth_config`:
 ```json
 {
   "on_insufficient_scope": "request_approval",
-  "approval_workflow": "00000000-0000-4000-8000-000000000001"
+  "approval_route": "00000000-0000-4000-8000-000000000001"
 }
 ```
 
-`approval_workflow` is the UUID of a workflow in the same account. Pair it with
-an [external-link workflow](webhooks.md#external-approval-hand-off). All settings
+`approval_route` is the UUID of a route in the same account. Pair it with
+an [external-link route](webhooks.md#external-approval-hand-off). All settings
 are optional. Without the per-server setting, upstream errors pass through as
 before. Other statuses and other 403 errors never trigger this flow. An MCP
 error result can also carry an explicit numeric `status` or `status_code` of
@@ -189,7 +189,7 @@ To rotate the credential while a call is held, `PUT /api/v1/mcp-servers/{id}`
 the whole `auth_config` with the new token. `auth_config` replaces the stored
 object, so start from the one `GET` returns: its redacted secrets keep their
 stored values, and the `introspection`, `on_insufficient_scope` and
-`approval_workflow` keys stay in place. A body that holds only `token` removes
+`approval_route` keys stay in place. A body that holds only `token` removes
 them, and the retry then runs without a grant check. `auth_type` may be left
 out; the stored type applies. The caller needs the `edit_mcp_servers`
 permission. Replace the token before the decision: the retry starts as soon
@@ -202,7 +202,7 @@ second retry. The refused attempt and final outcome are separately audited
 under the same correlation ID; the decision audit carries the structured
 external and grant references.
 
-Async workflows use the same checks through `get_approval_status`. The replay
+Async routes use the same checks through `get_approval_status`. The replay
 claim and cached result prevent later polls from executing the call again.
 As with other async approvals, stored arguments are subject to storage
 redaction; a reference-only record without replayable arguments cannot be

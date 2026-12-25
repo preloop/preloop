@@ -9,7 +9,7 @@ from sqlalchemy import Float, and_, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_api_usage
+from preloop.models.crud import crud_api_usage, spend_visibility
 from preloop.models.crud.api_usage import (
     cache_split_columns,
     cache_split_from_row,
@@ -94,15 +94,25 @@ def usage_snapshot(
             *keys,
             func.count(usage.id).label("request_count"),
             func.coalesce(func.sum(usage.estimated_cost), 0).label("estimated_cost"),
-        ).select_from(usage)
+        )
         if kind == "flows":
-            query = query.outerjoin(
-                models.Flow,
-                and_(
-                    models.Flow.id == usage.flow_id,
-                    models.Flow.account_id == account_id,
-                ),
+            linked = usage.flow_id.is_not(None)
+            receipts, visible = spend_visibility.report_usage(
+                account_id, and_(*predicates, linked)
             )
+            query = (
+                query.select_from(receipts)
+                .filter(linked, visible)
+                .outerjoin(
+                    models.Flow,
+                    and_(
+                        models.Flow.id == usage.flow_id,
+                        models.Flow.account_id == account_id,
+                    ),
+                )
+            )
+        else:
+            query = query.select_from(usage)
         rows = (
             query.filter(*predicates)
             .group_by(*keys)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -137,6 +138,7 @@ class ToolUsageStatsService:
         end_date: Optional[datetime] = None,
         limit: int = 100,
         include_agents: bool = True,
+        owner_user_id: UUID | None = None,
     ) -> list[GatewayUsageByTool]:
         """Return merged invocation counts and schema-injection cost per tool.
 
@@ -148,6 +150,7 @@ class ToolUsageStatsService:
             include_agents: When False, ``usage_by_agent`` stays empty and its
                 query is skipped. The Tools list renders per-tool totals only,
                 and the breakdown is most of the payload.
+            owner_user_id: Restrict named invocations to this session owner.
 
         Returns:
             One aggregate per tool, costliest first.
@@ -166,6 +169,7 @@ class ToolUsageStatsService:
             crud_runtime_session_activity.get_tool_invocations_by_agent_for_account(
                 self.db,
                 account_id=account_id,
+                owner_user_id=owner_user_id,
                 start_date=start,
                 end_date=end,
             )

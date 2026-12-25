@@ -1,3 +1,6 @@
+import { callLabel } from '../utils/tool-label';
+import type { PriceGap } from '../price-gap-api';
+import type { PolicyProposal } from '../policy-proposals-api';
 import type { FleetFinding } from '../device-fleet-api';
 import type { PreparedExtensionAttentionItem } from './attention-extension';
 import type { DeliveryReportAttention } from '../delivery-reports-api';
@@ -105,12 +108,17 @@ export interface AttentionModelFailure {
 
 /** One model the price catalog cannot price. */
 export interface AttentionUnpricedModel {
+  gap?: PriceGap;
+  unpriced?: number;
   alias: string;
   provider: string;
   requests: number;
   tokens: number;
   lastRequestAt: string | null;
   aiModelId: string | null;
+  /** Item that stores this model's own $0 answer, named by the server. */
+  zeroPriceItemId?: string | null;
+  zeroPricedLastAt?: string | null;
 }
 
 /** One sentence about an agent, with the thing to do about it. */
@@ -201,6 +209,8 @@ export interface AttentionItem {
    * operator to the detail page, and so a deadline can be shown and sorted on.
    */
   approval?: AttentionApprovalRef;
+  /** A separate review protocol, never a tool-call approval. */
+  policyProposal?: PolicyProposal;
 }
 
 /** What an attention row needs to approve or deny an approval in place. */
@@ -341,6 +351,7 @@ export interface AttentionFlowExecution {
 }
 
 export interface AttentionInputs {
+  policyProposals?: PolicyProposal[];
   deliveryReports?: DeliveryReportAttention[];
   approvals?: AttentionApproval[];
   agents?: ManagedAgentSummary[];
@@ -354,6 +365,8 @@ export interface AttentionInputs {
    * so a model that has one is priced whatever its spend adds up to.
    */
   priceOverrides?: AttentionPriceOverride[];
+  /** Personal notices never change the account dismissal fingerprint. */
+  priceAdvice?: { gaps: ReadonlyMap<string, PriceGap>; limited: boolean };
   /** Open spend outlier findings (#960), evaluated on the server. */
   spendOutliers?: SpendOutlierFinding[];
   /** Notify rule hits of the last seven days, one row per rule. */
@@ -453,8 +466,8 @@ export const ATTENTION_KIND_META: Record<
     sectionHref: '/console/attention',
   },
   policy: {
-    label: 'Policy notice',
-    plural: 'Policy notices',
+    label: 'Rule notice',
+    plural: 'Rule notices',
     icon: 'bell',
     sectionHref: '/console/policies',
   },
@@ -508,7 +521,7 @@ function approvalItems(
     )
     .map((approval) => {
       const subject =
-        approval.summary || approval.tool_name || 'Approval request';
+        approval.summary || callLabel(approval) || 'Approval request';
       const title = approval.is_question ? `Question: ${subject}` : subject;
       // The server-resolved name first: `managed_agent_name` is denormalized
       // and empty on rows whose agent was only ever known by its id.
@@ -549,7 +562,7 @@ function approvalItems(
         dismissable: false,
         approval: {
           id: approval.id,
-          toolName: approval.tool_name || subject,
+          toolName: callLabel(approval) || subject,
           requester,
           expiresAt: approval.expires_at || null,
           isQuestion: approval.is_question === true,
@@ -605,7 +618,7 @@ export function humanItemRef(
       stringOrNull(args.question) ||
       approval.question ||
       approval.summary ||
-      approval.tool_name ||
+      callLabel(approval) ||
       'Question',
     options,
     allowFreeText: args.allow_free_text !== false,
@@ -670,6 +683,7 @@ export interface NeedsYouSection {
 
 /** Which open lane an attention item belongs to; null for non-approvals. */
 export function needsYouLaneOf(item: AttentionItem): NeedsYouLaneKey | null {
+  if (item.policyProposal) return 'decisions';
   if (item.kind !== 'approval' || !item.approval) return null;
   const human = item.approval.humanItem;
   if (!human || human.effectiveUrgency === 'now') return 'waiting';
@@ -1506,10 +1520,17 @@ function unpricedModelsOf(
   usageSummary: AccountGatewayUsageSummaryResponse,
   overrideKeys: Set<string>,
   dismissals: readonly AttentionDismissalRecord[],
-  now: Date
+  now: Date,
+  gaps?: ReadonlyMap<string, PriceGap>
 ): AttentionUnpricedModel[] {
   return (usageSummary.usage_by_model || [])
     .filter((model) => {
+      // A legacy zero subtotal alone cannot identify a missing price.
+      if (
+        model.unpriced_request_count === undefined &&
+        !usageSummary.unpriced_requests
+      )
+        return false;
       if (unpricedRequestsOfModel(model, overrideKeys) <= 0) return false;
       return !unpricedModelIsMarked(
         dismissals,
@@ -1518,7 +1539,14 @@ function unpricedModelsOf(
         now
       );
     })
-    .map(unpricedModelOf)
+    .map((model) => ({
+      ...unpricedModelOf(model),
+      unpriced: model.unpriced_request_count,
+      gap:
+        model.model_alias && model.unpriced_request_count
+          ? gaps?.get(model.model_alias)
+          : undefined,
+    }))
     .sort((left, right) => right.requests - left.requests);
 }
 
@@ -1562,6 +1590,8 @@ function zeroPricedModelsOf(
     .map((model) => ({
       ...unpricedModelOf(model),
       requests: model.zero_priced_request_count || 0,
+      zeroPriceItemId: model.zero_price_item_id,
+      zeroPricedLastAt: model.zero_priced_last_at,
     }))
     .sort((left, right) => right.requests - left.requests);
 }
@@ -1572,9 +1602,24 @@ function zeroPricedModelsOf(
  * price, a zero-priced model needs somebody to confirm the zero.
  */
 function zeroPricedItem(
-  usageSummary: AccountGatewayUsageSummaryResponse
+  usageSummary: AccountGatewayUsageSummaryResponse,
+  dismissals: readonly AttentionDismissalRecord[],
+  now: Date
 ): AttentionItem[] {
-  const models = zeroPricedModelsOf(usageSummary);
+  // A model answered on its own in the new Inbox is not asked about again.
+  const answers = new Map(dismissals.map((row) => [row.item_id, row]));
+  const models = zeroPricedModelsOf(usageSummary).filter((model) => {
+    const answer = answers.get(model.zeroPriceItemId ?? '');
+    return !(
+      answer &&
+      dismissalHidesFingerprint(
+        answer,
+        `zero:${model.alias}`,
+        now,
+        model.zeroPricedLastAt ?? model.lastRequestAt
+      )
+    );
+  });
   if (models.length === 0) {
     return [];
   }
@@ -1606,24 +1651,30 @@ function pricingItems(
   usageSummary: AccountGatewayUsageSummaryResponse | null | undefined,
   priceOverrides: AttentionPriceOverride[] | null | undefined,
   dismissals: readonly AttentionDismissalRecord[],
-  now: Date
+  now: Date,
+  advice?: AttentionInputs['priceAdvice']
 ): AttentionItem[] {
   if (!usageSummary) {
     return [];
   }
+  const gaps = advice?.gaps;
   const overrideKeys = pricedByOverrideKeys(priceOverrides, now);
-  const zeroPriced = zeroPricedItem(usageSummary);
+  const zeroPriced = zeroPricedItem(usageSummary, dismissals, now);
   const catalog = usageSummary.price_catalog;
   const fetchedAt = catalog?.fetched_at || null;
   const modelCount = catalog?.model_count ?? null;
   const allUnpricedRequests = usageSummary.unpriced_requests || 0;
-  const unpricedModels = unpricedModelsOf(
+  // Older summaries have no catalog metadata. Only an explicit empty
+  // catalog establishes that no provider price list is loaded.
+  const catalogMissing = modelCount === 0 || (!gaps && !catalog);
+  const accountModels = unpricedModelsOf(
     usageSummary,
     overrideKeys,
-    dismissals,
-    now
+    catalogMissing ? [] : dismissals,
+    now,
+    gaps
   );
-  // Only the models the item still lists, so the count and the list agree.
+  // Shared model markers still apply independently of personal notices.
   const unpricedRequests = Math.max(
     0,
     allUnpricedRequests -
@@ -1632,25 +1683,38 @@ function pricingItems(
   const stale =
     Boolean(fetchedAt) &&
     now.getTime() - timestampOf(fetchedAt) > FOURTEEN_DAYS_MS;
-  const catalogMissing = !catalog || modelCount === 0;
+  // A personal dismissal removes advice, never requests. A missing reply
+  // cannot tell us whether this person has already dismissed a notice.
+  const fingerprint = `${accountModels
+    .map((model) => model.alias)
+    .sort()
+    .join(',')} catalog:${fetchedAt ?? 'none'}`;
+  // Retain the account entry for Restore even if this reader has also
+  // dismissed every individual notice.
+  const shared = dismissals.find((row) => row.item_id === 'pricing:catalog');
+  const personal =
+    gaps !== undefined &&
+    allUnpricedRequests > 0 &&
+    !(shared && dismissalHidesFingerprint(shared, fingerprint, now));
+  const unpricedModels = personal
+    ? accountModels.filter((model) => model.gap?.dismissed === false)
+    : accountModels;
+  const known = accountModels.reduce(
+    (count, model) => count + (model.unpriced ?? 0),
+    0
+  );
+  const incomplete =
+    personal &&
+    (accountModels.some((model) => !model.gap) || known < unpricedRequests);
 
-  const catalogFingerprint = (models: AttentionUnpricedModel[]): string =>
-    `${models
-      .map((model) => model.alias)
-      .sort()
-      .join(',')} catalog:${fetchedAt ?? 'none'}`;
-  const fingerprint = catalogFingerprint(unpricedModels);
+  const coverage = !incomplete
+    ? ''
+    : advice?.limited
+      ? 'Not all model names fit in one price check. Totals include unchecked requests. Only verified notices have personal actions.'
+      : 'Some personal notices could not be verified. Their requests still count toward the total.';
 
-  // Shape 1: nothing can be priced because no provider price list is loaded.
-  // Per-model markers say nothing about an account with no catalog at all, so
-  // this shape counts and lists every unpriced model as it always has.
+  // Per-model dismissals cannot resolve an account-wide catalog problem.
   if (catalogMissing && allUnpricedRequests > 0) {
-    const allUnpricedModels = unpricedModelsOf(
-      usageSummary,
-      overrideKeys,
-      [],
-      now
-    );
     return [
       ...zeroPriced,
       {
@@ -1658,48 +1722,59 @@ function pricingItems(
         kind: 'pricing',
         severity: 'warning',
         title: 'No price catalog loaded',
-        detail: `Estimated spend is missing for ${allUnpricedRequests} request${
-          allUnpricedRequests === 1 ? '' : 's'
-        } because no provider price list is loaded.`,
+        detail: joinReasons([
+          `Estimated spend is missing for ${allUnpricedRequests} request${
+            allUnpricedRequests === 1 ? '' : 's'
+          } because no provider price list is loaded.`,
+          coverage,
+        ]),
         href: PRICING_HREF,
         at: null,
         action: { label: 'Update prices', href: PRICING_HREF },
-        fingerprint: catalogFingerprint(allUnpricedModels),
+        fingerprint,
         dismissable: true,
         evidence: {
           catalogMissing: true,
           unpricedRequests: allUnpricedRequests,
-          unpricedModels: allUnpricedModels,
+          unpricedModels,
         },
       },
     ];
   }
 
-  // Shape 2: a catalog is loaded but some models are not in it.
-  if (unpricedModels.length > 0) {
+  // A rate can be missing even when no catalog metadata was returned.
+  if (unpricedModels.length > 0 || incomplete) {
+    const count = new Set(unpricedModels.map((model) => model.alias)).size;
     return [
       ...zeroPriced,
       {
         id: 'pricing:catalog',
         kind: 'pricing',
         severity: 'warning',
-        title: `${unpricedModels.length} model${
-          unpricedModels.length === 1 ? '' : 's'
-        } without a price`,
+        title: incomplete
+          ? 'Unpriced requests'
+          : personal
+            ? `${count} model${count === 1 ? '' : 's'} with unpriced requests`
+            : `${count} model${count === 1 ? '' : 's'} without a price`,
         detail: joinReasons([
-          `${unpricedRequests || 0} request${
-            unpricedRequests === 1 ? '' : 's'
-          } unpriced`,
+          unpricedRequests
+            ? `${unpricedRequests} request${unpricedRequests === 1 ? '' : 's'} unpriced in total`
+            : '',
           stale && fetchedAt
             ? `catalog last updated ${formatRelativeTime(fetchedAt, now)}`
             : '',
-          // What ends it for good, not just what is wrong. A model that is
-          // unpriced on purpose is marked expected from the Models page.
-          UNPRICED_MODEL_FIX_HINT,
+          coverage,
+          !gaps ? UNPRICED_MODEL_FIX_HINT : '',
+          gaps && !personal
+            ? 'For editable models, use "Apply to past usage" to update estimates.'
+            : '',
         ]),
         href: PRICING_HREF,
         at: fetchedAt,
-        action: { label: 'Update prices', href: PRICING_HREF },
+        action: {
+          label: personal ? 'Open pricing' : 'Update prices',
+          href: PRICING_HREF,
+        },
         fingerprint,
         dismissable: true,
         evidence: { unpricedModels, unpricedRequests },
@@ -1778,13 +1853,25 @@ export function sortAttentionItems(items: AttentionItem[]): AttentionItem[] {
  * Exported so pages that derive one item from a summary rather than from the
  * whole inbox (the Models page, the model detail page) match a dismissal by
  * this rule and not by one of their own.
+ *
+ * The new Inbox also records `*` ("do not tell me again": whatever changes)
+ * and `last:<time>` ("fixed": nothing newer than the event the person saw).
  */
 export function dismissalHidesFingerprint(
   dismissal: AttentionDismissalRecord,
   fingerprint: string,
-  now: Date
+  now: Date,
+  newestAt?: string | null
 ): boolean {
-  if (dismissal.fingerprint !== fingerprint) {
+  const until =
+    newestAt && dismissal.fingerprint.startsWith('last:')
+      ? timestampOf(dismissal.fingerprint.slice('last:'.length))
+      : NaN;
+  if (
+    dismissal.fingerprint !== fingerprint &&
+    dismissal.fingerprint !== '*' &&
+    !(timestampOf(newestAt ?? null) <= until)
+  ) {
     return false;
   }
   if (dismissal.snooze_until) {
@@ -1812,6 +1899,20 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
   const now = inputs.now || new Date();
   const dismissals = inputs.dismissals || [];
   const derived: AttentionItem[] = [
+    ...(inputs.policyProposals || []).map((proposal): AttentionItem => ({
+      id: `approval:policy:${proposal.id}`,
+      kind: 'approval',
+      severity: 'warning',
+      title: 'Rule change',
+      detail: proposal.summary.loosens
+        ? 'May loosen access'
+        : 'Review proposed rules',
+      href: '/console/policies?proposal=' + encodeURIComponent(proposal.id),
+      at: null,
+      fingerprint: proposal.id,
+      dismissable: false,
+      policyProposal: proposal,
+    })),
     ...(inputs.deliveryReports || [])
       .filter((report) => report.proposals.length > 0)
       .map((report): AttentionItem => ({
@@ -1837,7 +1938,8 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       inputs.usageSummary,
       inputs.priceOverrides,
       dismissals,
-      now
+      now,
+      inputs.priceAdvice
     ),
     ...(inputs.mcpFindings || [])
       .filter((finding) => inputs.focusedItemId === `mcp:${finding.id}`)

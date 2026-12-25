@@ -139,6 +139,10 @@ class CRUDUser(CRUDBase[models.User]):
                 raise ValueError(
                     "Unverifying identity requires an explicit address change"
                 )
+        if obj_in.get("is_active") is False:
+            from .agent_settings import cancel
+
+            cancel(db, db_obj.account_id, "Membership disabled.", owner_id=db_obj.id)
         if obj_in.get("is_active") or "email" in profile:
             from .claude_org_seat import attribute_member
 

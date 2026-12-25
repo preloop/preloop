@@ -1,3 +1,15 @@
+import '../../../components/page-filters';
+import { pageFrameStyles } from '../../../styles/page-frame';
+import { pinControl, readPinOptions } from '../../../components/pin-view';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+  type ConsoleSession,
+} from '../../../console-session';
+import { type ExportEvidence } from '../../../components/export-evidence';
+import '../../../components/export-evidence';
+import { recordRead, recordStyles, badge } from '../record-list';
 import { REST_API_PREFIX } from '../../../api-path';
 import { formatCount, formatCountExact } from '../../../utils/count-format';
 import { ConsoleStatus } from '../../../controllers/console-status';
@@ -150,6 +162,114 @@ export class RecordsView extends LitElement {
   } | null = null;
 
   static styles = [
+    recordStyles,
+    css`
+      .records-page .class-row {
+        display: grid;
+        grid-template-columns: 39fr 23fr 38fr;
+        width: 100%;
+        min-height: calc(var(--hit) + 1rem);
+        align-items: center;
+        text-align: left;
+        border: none;
+        border-top: 1px solid var(--console-hairline);
+        border-radius: 0;
+        background: transparent;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+        gap: var(--sl-spacing-x-small);
+      }
+      .class-row.labels {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        border: none;
+        min-height: 2.5rem;
+      }
+      .class-row sl-badge {
+        justify-self: start;
+      }
+      .stroke {
+        height: var(--sl-spacing-small);
+        background: var(--console-hairline);
+        width: 80%;
+      }
+      #record-controls {
+        margin-block: var(--sl-spacing-large);
+        scroll-margin-top: 4.5rem;
+        container-type: inline-size;
+      }
+      #record-controls > button {
+        margin-bottom: var(--sl-spacing-small);
+      }
+      #record-controls .section {
+        padding: var(--sl-spacing-medium);
+        background: var(--console-surface);
+        box-shadow: var(--console-card-shadow);
+        border-radius: var(--sl-border-radius-large);
+      }
+      #record-controls sl-dialog sl-select,
+      #record-controls sl-dialog sl-input {
+        margin-bottom: var(--sl-spacing-small);
+      }
+      @container (max-width: 900px) {
+        #record-controls .styled-table,
+        #record-controls .styled-table tbody,
+        #record-controls .styled-table tr {
+          display: block;
+          width: 100%;
+        }
+        #record-controls .styled-table thead {
+          position: absolute;
+          overflow: hidden;
+          width: 1px;
+          height: 1px;
+          clip-path: inset(50%);
+        }
+        #record-controls .styled-table tr {
+          border-top: 1px solid var(--console-hairline);
+          padding-block: var(--sl-spacing-small);
+        }
+        #record-controls .styled-table td {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr);
+          padding: var(--sl-spacing-x-small) 0;
+          white-space: normal;
+          border: 0;
+          text-align: left;
+          overflow-wrap: anywhere;
+          gap: var(--sl-spacing-x-small);
+        }
+        #record-controls td[data-label] {
+          grid-template-columns: 35% minmax(0, 1fr);
+          align-items: center;
+        }
+        #record-controls td[data-label]::before {
+          content: attr(data-label);
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+        }
+        #record-controls td:first-child:not([colspan]) {
+          font-weight: 600;
+        }
+        #record-controls sl-input::part(base),
+        #record-controls sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
+      }
+      @media (max-width: 767px) {
+        .class-row.labels {
+          display: none;
+        }
+        .records-page .class-row {
+          grid-template-columns: 1fr auto;
+          min-height: 5rem;
+        }
+        .class-row .meta {
+          grid-column: 1/-1;
+        }
+      }
+    `,
     tableScrollStyles,
     [
       unsafeCSS(consoleStyles),
@@ -218,17 +338,445 @@ export class RecordsView extends LitElement {
         }
       `,
     ],
+    pageFrameStyles,
   ];
 
-  connectedCallback(): void {
+  private session?: ConsoleSession;
+  private observer = new AbortController();
+  private detach?: () => void;
+  @state() private panel = '';
+  @state() private query = '';
+  @state() private stateFilter = readPinOptions('records').state || '';
+  @state() private holdPage = 0;
+  @state() private holdTotal?: number;
+  @state() private activeTotal?: number;
+  @state() private last?: {
+    checked_at?: string;
+    start_seq?: number;
+    end_seq?: number;
+  };
+  @state() private errors: Record<string, string> = {};
+  @state() private invalidDays = '';
+  private dirty = false;
+
+  disconnectedCallback(): void {
+    this.observer.abort();
+    this.detach?.();
+    super.disconnectedCallback();
+  }
+
+  private read<T>(name: string, url: string, apply: (value: T) => void): void {
+    const cache = this.session?.cache;
+    if (!cache || cache.disposed) return;
+    const read = cache.read<T>(
+      {
+        resource: 'audit.' + name,
+        filters: Object.fromEntries(new URL(url, location.origin).searchParams),
+      },
+      (signal) => recordRead(url, signal),
+      this.observer.signal
+    );
+    if (read.hit) apply(read.hit.value);
+    void read.refresh.then(
+      (value) => {
+        if (!this.isConnected || cache.disposed) return;
+        apply(value);
+        this.errors = { ...this.errors, [name]: '' };
+      },
+      () => {
+        if (!this.isConnected || cache.disposed) return;
+        this.errors = {
+          ...this.errors,
+          [name]: read.hit
+            ? 'Last updated ' + new Date(read.hit.savedAt).toLocaleTimeString()
+            : 'Could not load ' + name,
+        };
+      }
+    );
+  }
+
+  private refreshRecords(): void {
+    if (this.canAudit) {
+      this.read<ChainStatus>('integrity', '/audit/chain/status', (value) => {
+        this.status = value;
+        if (this.verifyMode !== 'custom') {
+          const range =
+            this.verifyMode === 'whole'
+              ? wholeChainRange(value)
+              : defaultVerifyRange(value);
+          this.rangeStart = String(range.start);
+          this.rangeEnd = String(range.end);
+        }
+      });
+      this.read<SigningKeyList>(
+        'keys',
+        '/signing/keys',
+        (value) => (this.keys = value)
+      );
+      this.read<NonNullable<typeof this.last>>(
+        'verification',
+        '/audit/chain/last-verification',
+        (value) => (this.last = value)
+      );
+    }
+    if (this.canPolicies) {
+      this.read<RetentionSettings>(
+        'retention',
+        '/retention/settings',
+        (value) => {
+          if (this.dirty) return;
+          this.retention = value;
+          this.drafts = Object.fromEntries(
+            value.classes.map((row) => [row.record_class, row.days])
+          );
+        }
+      );
+      this.read<{ total: number }>(
+        'holds',
+        '/retention/holds/count',
+        (value) => (this.activeTotal = value.total)
+      );
+    }
+  }
+
+  private controlTrigger?: HTMLElement;
+
+  private closePanel(): void {
+    this.panel = '';
+    if (location.hash)
+      history.replaceState(
+        history.state,
+        '',
+        location.pathname + location.search
+      );
+    this.controlTrigger?.focus();
+  }
+
+  private selectPanel(panel: string): void {
+    if (
+      this.session &&
+      (this.session.cache.disposed ||
+        (!this.canAudit &&
+          ['period-exports', 'signing-keys', 'audit-integrity'].includes(
+            panel
+          )) ||
+        (!this.canPolicies && ['retention', 'legal-holds'].includes(panel)))
+    )
+      return;
+    this.controlTrigger = this.shadowRoot?.activeElement as
+      HTMLElement | undefined;
+    this.panel = panel;
+    if (panel === 'legal-holds') void this.loadHolds();
+    if (panel === 'audit-integrity') void this.loadCheckpoints(0);
+    if (panel === 'period-exports') {
+      this.panel = '';
+      void this.renderRoot
+        .querySelector<ExportEvidence>('export-evidence')
+        ?.open(
+          {
+            start: this.exportSession
+              ? new Date(this.exportStart).toISOString()
+              : new Date(Date.now() - 86400000).toISOString(),
+            end: this.exportSession
+              ? new Date(this.exportEnd).toISOString()
+              : new Date().toISOString(),
+            ...(this.exportSession ? { session_id: this.exportSession } : {}),
+          },
+          undefined,
+          this.exportSession ?? ''
+        );
+      return;
+    }
+    void this.updateComplete.then(() => {
+      const controls =
+        this.renderRoot.querySelector<HTMLElement>('#record-controls');
+      controls?.focus({ preventScroll: true });
+      controls?.scrollIntoView({ block: 'start' });
+    });
+  }
+
+  private renderOverview(): unknown {
+    const session = this.session!;
+    if (session.cache.disposed || (!this.canAudit && !this.canPolicies))
+      return html`<p>
+        An admin can grant the required access. <a href="/console">Go back</a>
+      </p>`;
+    const controls = [
+      {
+        id: 'audit-integrity',
+        name: 'Verification and checkpoints',
+        allowed: this.canAudit,
+        view: () => this.renderIntegrity(),
+      },
+      {
+        id: 'signing-keys',
+        name: 'Signing keys',
+        allowed: this.canAudit,
+        view: () => this.renderKeys(),
+      },
+      {
+        id: 'retention',
+        name: 'Retention',
+        allowed: this.canPolicies,
+        view: () => this.renderRetention(),
+      },
+      {
+        id: 'legal-holds',
+        name: 'Legal holds',
+        allowed: this.canPolicies,
+        view: () => this.renderHolds(),
+      },
+    ].filter((c) => c.allowed);
+    const selected = controls.find((c) => c.id === this.panel);
+    const check = this.last?.checked_at;
+    const verified =
+      !!check &&
+      this.last?.end_seq === this.status?.head_seq &&
+      this.last?.start_seq === (this.status?.pruned_below_seq ?? 0) + 1;
+    const names: Record<string, string> = {
+      audit: 'Audit events',
+      approvals: 'Approvals',
+      evidence: 'Evidence files',
+      runtime_sessions: 'Session records',
+      usage: 'Usage',
+    };
+    const rows = (this.retention?.classes ?? []).map((row) => ({
+      name: names[row.record_class] || row.label,
+      state:
+        row.record_class === 'audit' && verified
+          ? 'Verified'
+          : row.floored
+            ? 'Protected'
+            : 'Active',
+      detail:
+        (row.source === 'subscription_history'
+          ? 'Subscription'
+          : row.source === 'account'
+            ? 'Policy'
+            : 'Inherited') +
+        ' · ' +
+        (row.days < 0 ? 'Unlimited' : row.days + ' days') +
+        (row.record_class === 'evidence'
+          ? ' · Payload ' + this.retention!.evidence_payload_hours + ' hours'
+          : ''),
+      panel: 'retention',
+    }));
+    if (this.canAudit && !this.canPolicies)
+      rows.push({
+        name: 'Audit events',
+        state: verified ? 'Verified' : 'Unchecked',
+        detail: this.status ? this.status.sealed_rows + ' sealed' : '',
+        panel: 'audit-integrity',
+      });
+    if (this.canAudit && this.keys)
+      rows.push({
+        name: 'Signing keys',
+        state: this.keys.active_key_id ? 'Active' : 'Unsigned',
+        detail: this.keys.keys.length + ' published',
+        panel: 'signing-keys',
+      });
+    const visible = rows.filter(
+      (row) =>
+        (!this.stateFilter || row.state === this.stateFilter) &&
+        [row.name, row.detail]
+          .join(' ')
+          .toLowerCase()
+          .includes(this.query.toLowerCase())
+    );
+    const loadingRetention =
+      this.canPolicies && !this.retention && !this.errors.retention;
+    const loadingKeys = this.canAudit && !this.keys && !this.errors.keys;
+    const loading = loadingRetention || loadingKeys;
+    // Keep independently fetched rows in their own slots so an early key
+    // stays in place and retains focus when the retention classes arrive.
+    const placeholder = html`<div
+      class="class-row"
+      aria-hidden="true"
+      data-skeleton-row
+    >
+      <span class="stroke"></span><span class="stroke"></span
+      ><span class="stroke"></span>
+    </div>`;
+    const renderRow = (row: (typeof rows)[number]) =>
+      html`<button
+        class="class-row"
+        @click=${() => this.selectPanel(row.panel)}
+      >
+        <span>${row.name}</span>
+        ${badge(row.state, ['Verified', 'Active'].includes(row.state) ? 'success' : 'neutral')}
+        <span class="meta">${row.detail}</span>
+      </button>`;
+    return html`<view-header
+        headerText="Records"
+        width="wide"
+        description=${verified ? 'The chain verifies through the last checkpoint.' : 'Check record integrity, retention and legal holds.'}
+      >
+        ${
+          this.canAudit
+            ? html`<sl-button
+                slot="main-column"
+                size="small"
+                variant="primary"
+                ?disabled=${this.verifying || !this.status}
+                @click=${() => {
+                  this.selectPanel('audit-integrity');
+                  void this.verify();
+                }}
+                >${this.verifying ? 'Verifying…' : 'Verify records'}</sl-button
+              >`
+            : nothing
+        }
+      </view-header>
+      <div class="records-page">
+        <dl class="record-facts">
+          ${
+            this.canAudit
+              ? html`<div>
+                  <dt>Last check</dt>
+                  <dd>
+                    ${check ? relativeTime(check) : this.last ? 'No checks yet' : ' '}
+                  </dd>
+                </div>`
+              : nothing
+          }
+          ${
+            this.canPolicies
+              ? html`<div>
+                    <dt>Legal holds</dt>
+                    <dd>${this.activeTotal ?? ' '}</dd>
+                  </div>
+                  <div>
+                    <dt>Purge window</dt>
+                    <dd>
+                      ${this.retention ? (this.retention.purge_window_utc || 'Any hour') + ' UTC' : ' '}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Purge</dt>
+                    <dd>
+                      ${!this.retention ? ' ' : !this.retention.purge_enabled ? 'Disabled' : this.retention.purge_dry_run ? 'Dry run' : 'Enabled'}
+                    </dd>
+                  </div>`
+              : nothing
+          }
+        </dl>
+        ${Object.entries(this.errors)
+          .filter(([, v]) => v)
+          .map(
+            ([name, value]) =>
+              html`<p role="alert">
+                ${name === 'retention' ? 'Retention unavailable. ' : ''}${value}
+                <button @click=${this.refreshRecords}>Retry</button>
+              </p>`
+          )}
+        <div class="record-grid">
+          <div>
+            <div class="record-tools page-bar">
+              <input
+                type="search"
+                aria-label="Search records"
+                placeholder="Search records"
+                .value=${this.query}
+                @input=${(e: Event) => (this.query = (e.target as HTMLInputElement).value)}
+              />
+              <page-filters>
+                <select
+                  aria-label="Record state"
+                  .value=${this.stateFilter}
+                  @change=${(e: Event) => (this.stateFilter = (e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">Any state</option>
+                  ${['Active', 'Protected', 'Verified', 'Unsigned', 'Unchecked'].map((s) => html`<option>${s}</option>`)}
+                </select>
+                ${pinControl('records', { state: this.stateFilter })}
+              </page-filters>
+              <span class="record-count" role="status" data-skeleton-count
+                >${!loading && rows.length ? visible.length + ' of ' + rows.length + ' results' : loading ? html`<span class="pending-count"></span>` : ''}</span
+              >
+            </div>
+            ${
+              loading || visible.length
+                ? html`<section class="record-table" aria-busy=${loading}>
+                    <h2>Record classes</h2>
+                    <div class="class-row labels">
+                      <span>Record class</span><span>State</span
+                      ><span>Details</span>
+                    </div>
+                    ${loadingRetention ? Object.keys(names).map(() => placeholder) : visible.filter((row) => row.panel !== 'signing-keys').map(renderRow)}
+                    ${loadingKeys ? placeholder : visible.filter((row) => row.panel === 'signing-keys').map(renderRow)}
+                  </section>`
+                : html`<p>
+                    No records match.
+                    <button
+                      @click=${() => {
+                        this.query = '';
+                        this.stateFilter = '';
+                      }}
+                    >
+                      Clear filters
+                    </button>
+                  </p>`
+            }
+          </div>
+          <aside>
+            <h2>In this account</h2>
+            <p>
+              A hold delays removal. Downloading a file leaves its retention
+              unchanged.
+            </p>
+            ${check ? html`<div class="meta">Last verified · Sequences ${this.last?.start_seq}–${this.last?.end_seq}</div>` : nothing}
+            ${this.canAudit ? html`<button class="link" @click=${() => this.selectPanel('period-exports')}>Export evidence</button>` : nothing}
+            ${controls.map((c) => html`<button class="link" @click=${() => this.selectPanel(c.id)}>${c.name}</button>`)}
+            ${hasPermission(session.permissions, 'view_runtime_sessions') ? html`<a href="/console/audit/artifacts">Artifacts</a>` : nothing}
+          </aside>
+        </div>
+        ${
+          selected
+            ? html`<div id="record-controls" tabindex="-1">
+                <button @click=${this.closePanel}>Close</button>
+                ${this.invalidDays && selected.id === 'retention' ? html`<p role="alert">${this.invalidDays}</p>` : nothing}
+                ${selected.view()}
+                ${
+                  selected.id === 'legal-holds' && this.holdTotal !== undefined
+                    ? html`<div class="record-tools">
+                        <button
+                          ?disabled=${!this.holdPage}
+                          @click=${() => {
+                            this.holdPage--;
+                            void this.loadHolds();
+                          }}
+                        >
+                          Previous
+                        </button>
+                        <span>${this.holdTotal} holds</span>
+                        <button
+                          ?disabled=${(this.holdPage + 1) * 50 >= this.holdTotal}
+                          @click=${() => {
+                            this.holdPage++;
+                            void this.loadHolds();
+                          }}
+                        >
+                          Next
+                        </button>
+                      </div>`
+                    : nothing
+                }
+              </div>`
+            : nothing
+        }
+      </div>
+      <export-evidence></export-evidence>`;
+  }
+
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
     const period = periodDefaultRange();
     this.exportStart = period.start;
     this.exportEnd = period.end;
     const params = new URLSearchParams(window.location.search);
-    const session = params.get('runtime_session_id');
-    if (session) {
-      this.exportSession = session;
+    const selectedSession = params.get('runtime_session_id');
+    if (selectedSession) {
+      this.exportSession = selectedSession;
       const day = /^\d{4}-\d{2}-\d{2}$/;
       if (day.test(params.get('start') || '')) {
         this.exportStart = params.get('start')!;
@@ -241,6 +789,35 @@ export class RecordsView extends LitElement {
       this.verifyMode = 'custom';
       this.rangeStart = params.get('start_seq') || '';
       this.rangeEnd = params.get('end_seq') || '';
+    }
+    const session = consoleSessionResolving()
+      ? await consoleSessionReady()
+      : currentConsoleSession();
+    if (!this.isConnected) return;
+    if (session?.enabled) {
+      this.session = session;
+      this.observer = new AbortController();
+      this.canAudit = hasPermission(session.permissions, 'view_audit_logs');
+      this.canPolicies = hasPermission(session.permissions, 'view_policies');
+      this.canManage = hasPermission(session.permissions, 'manage_policies');
+      this.permissionsReady = true;
+      this.detach = session.cache.onDispose(() => {
+        this.observer.abort();
+        this.holds = [];
+        this.keys = null;
+        this.retention = null;
+        this.status = null;
+        this.placeReason = this.releaseReason = this.query = '';
+        this.panel = '';
+        this.requestUpdate();
+      });
+      this.refreshRecords();
+      this.requestUpdate();
+      const panel =
+        location.hash.slice(1) ||
+        (params.has('start_seq') ? 'audit-integrity' : '');
+      if (panel) void this.updateComplete.then(() => this.selectPanel(panel));
+      return;
     }
     void this.load();
   }
@@ -381,6 +958,31 @@ export class RecordsView extends LitElement {
   }
 
   private async loadHolds(): Promise<void> {
+    if (this.session) {
+      const params = '?active_only=' + !this.showReleased;
+      const page = this.holdPage;
+      this.read<{ total: number }>(
+        'holdCount',
+        '/retention/holds/count' + params,
+        (result) => {
+          if (params === '?active_only=' + !this.showReleased)
+            this.holdTotal = result.total;
+        }
+      );
+      this.read<LegalHold[]>(
+        'holdPage',
+        '/retention/holds' + params + '&limit=50&offset=' + page * 50,
+        (rows) => {
+          if (
+            this.holdPage === page &&
+            params === '?active_only=' + !this.showReleased
+          )
+            this.holds = rows;
+        }
+      );
+      this.refreshRecords();
+      return;
+    }
     try {
       const rows = await listLegalHolds({
         activeOnly: !this.showReleased,
@@ -425,6 +1027,15 @@ export class RecordsView extends LitElement {
         startSeq: range.start,
         endSeq: range.end,
       });
+      if (this.session) {
+        this.session.cache.invalidate(
+          'audit.verification',
+          'audit.events',
+          'audit.events.count',
+          'home'
+        );
+        this.refreshRecords();
+      }
     } catch (err) {
       this.verdict = null;
       this.verifyError =
@@ -439,8 +1050,9 @@ export class RecordsView extends LitElement {
       title: 'Rotate signing key',
       message:
         'The current key is retired and stays published. Signatures it already made stay valid. New signatures use the replacement key.',
-      detail:
-        'Invalidating old signatures would revoke records you already exported.',
+      detail: this.session
+        ? 'Current key · ' + (this.keys?.active_key_id ?? 'Unsigned')
+        : 'Invalidating old signatures would revoke records you already exported.',
       confirmLabel: 'Rotate key',
       variant: 'danger',
     });
@@ -449,10 +1061,22 @@ export class RecordsView extends LitElement {
     }
     this.rotating = true;
     try {
-      await rotateSigningKey();
-      showToast('Signing key rotated. Retired keys stay published.', 'success');
+      const rotation = await rotateSigningKey();
+      this.session?.cache.invalidate(
+        'audit.keys',
+        'audit.integrity',
+        'audit.events',
+        'home'
+      );
       await this.loadKeys();
       await this.loadStatus();
+      if (
+        this.session &&
+        (!rotation.active.key_id ||
+          this.keys?.active_key_id !== rotation.active.key_id)
+      )
+        throw Error('Could not verify yet. Check again.');
+      showToast('Signing key rotated. Retired keys stay published.', 'success');
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Could not rotate the key',
@@ -468,6 +1092,23 @@ export class RecordsView extends LitElement {
       return;
     }
     const parsed = Number(raw);
+    if (this.session) {
+      this.preview = null;
+      this.dirty = true;
+      const drafts = { ...this.drafts, [recordClass]: parsed };
+      const values = this.retention.classes
+        .filter(retentionRowEditable)
+        .map((row) => drafts[row.record_class]);
+      this.invalidDays = values.some(
+        (v) => !Number.isInteger(v) || v < this.retention!.floor_days
+      )
+        ? 'Below the minimum for this class.'
+        : values.some((v) => v > this.retention!.max_days)
+          ? 'Above the maximum for this class.'
+          : '';
+      this.drafts = drafts;
+      return;
+    }
     this.drafts = {
       ...this.drafts,
       [recordClass]: clampRetentionDays(
@@ -486,6 +1127,7 @@ export class RecordsView extends LitElement {
     if (diff.length === 0) {
       return;
     }
+    if (this.session && (!this.preview || this.invalidDays)) return;
     const lines = diff
       .map((row) => `${row.label}: ${row.from} days to ${row.to} days`)
       .join('\n');
@@ -493,7 +1135,12 @@ export class RecordsView extends LitElement {
       title: 'Save retention',
       message:
         'These day counts become the account policy. A class left out of the save returns to the deployment default.',
-      detail: lines,
+      detail: this.session
+        ? lines +
+          '\n' +
+          this.preview?.total +
+          ' eligible now outside holds. A later purge may remove these records.'
+        : lines,
       confirmLabel: 'Save retention',
       variant: 'danger',
     });
@@ -507,6 +1154,27 @@ export class RecordsView extends LitElement {
         this.drafts
       );
       this.retention = await updateRetentionSettings(payload);
+      if (this.session) {
+        this.dirty = false;
+        this.preview = null;
+        this.session.cache.invalidate(
+          'audit.retention',
+          'audit.events',
+          'audit.events.count',
+          'audit.group',
+          'home'
+        );
+        await this.loadRetention();
+        if (
+          this.retentionError ||
+          !this.retention.classes.every(
+            (row) =>
+              !(row.record_class in payload) ||
+              row.days === payload[row.record_class]
+          )
+        )
+          throw Error('Could not verify yet. Check again.');
+      }
       this.drafts = Object.fromEntries(
         this.retention.classes.map((row) => [row.record_class, row.days])
       );
@@ -522,9 +1190,18 @@ export class RecordsView extends LitElement {
   }
 
   private async runPreview(): Promise<void> {
+    if (this.invalidDays) return;
     this.previewing = true;
     try {
-      this.preview = await previewRetentionPurge();
+      if (this.session && this.retention) {
+        const drafts = this.drafts;
+        const result = await recordRead<PurgePreview>(
+          '/retention/purge-preview',
+          this.observer.signal,
+          { classes: retentionUpdatePayload(this.retention.classes, drafts) }
+        );
+        if (this.drafts === drafts) this.preview = result;
+      } else this.preview = await previewRetentionPurge();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Could not preview the purge',
@@ -581,11 +1258,28 @@ export class RecordsView extends LitElement {
     this.placing = true;
     this.placeError = null;
     try {
-      await createLegalHold({
+      const placed = await createLegalHold({
         resource_type: this.placeType,
         resource_id: this.placeId.trim(),
         reason,
       });
+      if (
+        this.session &&
+        (!placed.active ||
+          placed.resource_id !== this.placeId.trim().toLowerCase() ||
+          placed.resource_type !== this.placeType)
+      )
+        throw Error('Could not verify yet. Check again.');
+      this.session?.cache.invalidate(
+        'audit.holdPage',
+        'audit.holdCount',
+        'audit.holds',
+        'audit.files',
+        'audit.group',
+        'audit.events',
+        'home'
+      );
+      this.holdPage = 0;
       this.placeOpen = false;
       this.placeReason = '';
       this.placeId = '';
@@ -611,7 +1305,24 @@ export class RecordsView extends LitElement {
     this.releasing = true;
     this.releaseError = null;
     try {
-      await releaseLegalHold(this.releaseTarget.id, reason);
+      const released = await releaseLegalHold(this.releaseTarget.id, reason);
+      if (
+        this.session &&
+        (released.active !== false ||
+          released.id !== this.releaseTarget.id ||
+          !released.released_at)
+      )
+        throw Error('Could not verify yet. Check again.');
+      this.session?.cache.invalidate(
+        'audit.holdPage',
+        'audit.holdCount',
+        'audit.holds',
+        'audit.files',
+        'audit.group',
+        'audit.events',
+        'home'
+      );
+      this.holdPage = 0;
       this.releaseTarget = null;
       this.releaseReason = '';
       showToast(
@@ -812,7 +1523,7 @@ export class RecordsView extends LitElement {
             }}
           ></sl-input>
           <sl-button
-            variant="primary"
+            variant=${this.session ? 'default' : 'primary'}
             data-testid="verify-chain"
             ?loading=${this.verifying}
             @click=${() => this.verify()}
@@ -919,10 +1630,14 @@ ${offlineAuditCommand(range)}</pre>
                         (row) =>
                           html`<tr>
                             <td>${row.seq}</td>
-                            <td>${row.row_count}</td>
-                            <td>${this.stamp(row.checkpointed_at)}</td>
-                            <td>${row.signing_key_id || 'None'}</td>
-                            <td>
+                            <td data-label="Row count">${row.row_count}</td>
+                            <td data-label="Checkpointed">
+                              ${this.stamp(row.checkpointed_at)}
+                            </td>
+                            <td data-label="Key ID">
+                              ${row.signing_key_id || 'None'}
+                            </td>
+                            <td data-label="Signature">
                               ${
                                 row.signature
                                   ? html`${truncateMiddle(row.signature)}
@@ -998,12 +1713,14 @@ ${offlineAuditCommand(range)}</pre>
                       (key) =>
                         html`<tr>
                           <td>${key.key_id}</td>
-                          <td>${key.algorithm}</td>
-                          <td>${this.stamp(key.created_at, 'Unknown')}</td>
-                          <td>
+                          <td data-label="Algorithm">${key.algorithm}</td>
+                          <td data-label="Created">
+                            ${this.stamp(key.created_at, 'Unknown')}
+                          </td>
+                          <td data-label="Status">
                             ${key.active ? 'Active' : html`Retired ${this.stamp(key.retired_at)}`}
                           </td>
-                          <td>
+                          <td data-label="Public key">
                             <code>${truncateMiddle(key.public_key, 24)}</code>
                             <sl-copy-button
                               value=${key.public_key}
@@ -1035,7 +1752,7 @@ ${offlineAuditCommand(range)}</pre>
                 >
               </div>`
             : html`<p class="note">
-                Rotating a key needs the Manage Policies permission.
+                Rotating a key needs the Change rules permission.
               </p>`
         }
       </section>
@@ -1045,7 +1762,7 @@ ${offlineAuditCommand(range)}</pre>
   private renderRetention() {
     if (!this.canPolicies) {
       return html`<p class="note">
-        Retention needs the View Policies permission.
+        Retention needs the View rules permission.
       </p>`;
     }
     const settings = this.retention;
@@ -1062,7 +1779,7 @@ ${offlineAuditCommand(range)}</pre>
                   <p class="note">
                     Floor ${settings.floor_days} days. Default
                     ${settings.default_days}. Maximum ${settings.max_days}.
-                    Values below the floor are raised before they are saved.
+                    ${this.session ? 'Preview the proposed purge before saving. Eligibility does not guarantee deletion.' : 'Values below the floor are raised before they are saved.'}
                   </p>
                   <div class="table-scroll">
                     <table class="styled-table">
@@ -1079,7 +1796,7 @@ ${offlineAuditCommand(range)}</pre>
                           const editable = retentionRowEditable(row);
                           return html`<tr>
                               <td>${row.label}</td>
-                              <td>
+                              <td data-label="Days">
                                 ${
                                   editable
                                     ? html`<sl-input
@@ -1105,8 +1822,10 @@ ${offlineAuditCommand(range)}</pre>
                                       >`
                                 }
                               </td>
-                              <td>${row.source}</td>
-                              <td>${row.floored ? 'Yes' : 'No'}</td>
+                              <td data-label="Source">${row.source}</td>
+                              <td data-label="Floor applied">
+                                ${row.floored ? 'Yes' : 'No'}
+                              </td>
                             </tr>
                             ${
                               !editable
@@ -1129,16 +1848,16 @@ ${offlineAuditCommand(range)}</pre>
                     this.canManage
                       ? html`<div class="row-actions">
                           <sl-button
-                            variant="primary"
+                            variant=${this.session ? 'default' : 'primary'}
                             data-testid="save-retention"
-                            ?disabled=${diff.length === 0}
+                            ?disabled=${diff.length === 0 || (!!this.session && (!this.preview || !!this.invalidDays))}
                             ?loading=${this.savingRetention}
                             @click=${() => this.saveRetention()}
                             >Save retention</sl-button
                           >
                         </div>`
                       : html`<p class="note">
-                          Saving retention needs the Manage Policies permission.
+                          Saving retention needs the Change rules permission.
                         </p>`
                   }
                   <h3>Purge status</h3>
@@ -1173,6 +1892,7 @@ ${offlineAuditCommand(range)}</pre>
                                 <th>Class</th>
                                 <th>Cutoff</th>
                                 <th>Purgeable</th>
+                                ${this.session ? html`<th>Oldest eligible record</th>` : nothing}
                               </tr>
                             </thead>
                             <tbody>
@@ -1180,8 +1900,13 @@ ${offlineAuditCommand(range)}</pre>
                                 (row) =>
                                   html`<tr>
                                     <td>${row.label}</td>
-                                    <td>${row.cutoff || 'None'}</td>
-                                    <td>${row.purgeable}</td>
+                                    <td data-label="Cutoff">
+                                      ${row.cutoff || 'None'}
+                                    </td>
+                                    <td data-label="Eligible">
+                                      ${row.purgeable}
+                                    </td>
+                                    ${this.session ? html`<td data-label="Oldest">${(row as { oldest?: string }).oldest ?? 'None'}</td>` : nothing}
                                   </tr>`
                               )}
                             </tbody>
@@ -1202,12 +1927,12 @@ ${offlineAuditCommand(range)}</pre>
     return html`
       <section id="legal-holds" class="section content-card">
         <h2>Legal holds</h2>
-        <p class="note">${HOLD_DOES} ${HOLD_DOES_NOT} ${OBJECT_LOCK_NOTE}</p>
+        ${this.session ? html`<p class="note">A legal hold keeps the selected record past its retention period. It cannot restore expired files or prevent a storage administrator from deleting them.</p>` : html`<p class="note">${HOLD_DOES} ${HOLD_DOES_NOT} ${OBJECT_LOCK_NOTE}</p>`}
         <div class="row-actions">
           ${
             this.canManage
               ? html`<sl-button
-                  variant="primary"
+                  variant=${this.session ? 'default' : 'primary'}
                   data-testid="open-place-hold"
                   @click=${() => {
                     this.placeOpen = true;
@@ -1217,13 +1942,13 @@ ${offlineAuditCommand(range)}</pre>
                   >Place hold</sl-button
                 >`
               : html`<p class="note">
-                  Placing or releasing a hold needs the Manage Policies
-                  permission.
+                  Placing or releasing a hold needs the Change rules permission.
                 </p>`
           }
           <sl-checkbox
             ?checked=${this.showReleased}
             @sl-change=${(event: Event) => {
+              this.holdPage = 0;
               this.showReleased = (event.target as HTMLInputElement).checked;
               void this.loadHolds();
             }}
@@ -1234,7 +1959,8 @@ ${offlineAuditCommand(range)}</pre>
         ${
           this.holds.length === 0
             ? html`<div class="empty-state" data-testid="holds-empty">
-                No legal holds. ${HOLD_DOES} ${HOLD_DOES_NOT}
+                No legal holds.
+                ${this.session ? nothing : html`${HOLD_DOES} ${HOLD_DOES_NOT}`}
               </div>`
             : html`<div class="table-scroll">
                 <table class="styled-table" data-testid="holds-table">
@@ -1258,7 +1984,7 @@ ${offlineAuditCommand(range)}</pre>
                       );
                       return html`<tr>
                         <td>${hold.resource_type}</td>
-                        <td>
+                        <td data-label="ID">
                           ${
                             href
                               ? html`<a href=${href}>${hold.resource_id}</a>`
@@ -1271,10 +1997,14 @@ ${offlineAuditCommand(range)}</pre>
                                 >`
                           }
                         </td>
-                        <td>${hold.reason}</td>
-                        <td>${hold.placed_by_user_id || 'Unknown'}</td>
-                        <td>${this.stamp(hold.placed_at, 'Unknown')}</td>
-                        <td>
+                        <td data-label="Reason">${hold.reason}</td>
+                        <td data-label="Placed by">
+                          ${hold.placed_by_user_id || 'Unknown'}
+                        </td>
+                        <td data-label="Placed at">
+                          ${this.stamp(hold.placed_at, 'Unknown')}
+                        </td>
+                        <td data-label="Released">
                           ${
                             hold.released_at
                               ? html`${this.stamp(hold.released_at)} by
@@ -1282,7 +2012,9 @@ ${offlineAuditCommand(range)}</pre>
                               : 'Still in force'
                           }
                         </td>
-                        <td>${hold.active ? 'Active' : 'Released'}</td>
+                        <td data-label="Status">
+                          ${hold.active ? 'Active' : 'Released'}
+                        </td>
                         <td>
                           ${
                             hold.active && this.canManage
@@ -1317,7 +2049,8 @@ ${offlineAuditCommand(range)}</pre>
             this.placeOpen = false;
           }}
         >
-          <p>${HOLD_DOES} ${HOLD_DOES_NOT}</p>
+          ${this.session ? nothing : html`<p>${HOLD_DOES} ${HOLD_DOES_NOT}</p>`}
+          ${this.session ? html`<p>Protects ${({ execution: 'the execution and its evidence', approval: 'the selected approval', evidence_pack: 'the selected evidence pack', runtime_session: 'the session and its retained files' } as Record<string, string>)[this.placeType]}. Audit and usage records keep their own periods. Expired bytes cannot be restored.</p>` : nothing}
           <sl-select
             label="Resource type"
             value=${this.placeType}
@@ -1510,6 +2243,7 @@ ${evidenceVerifyCommand(result.filename, result.keyId)}</pre>
   }
 
   render() {
+    if (this.session) return this.renderOverview();
     if (!this.permissionsReady) {
       return html`<sl-spinner></sl-spinner>`;
     }

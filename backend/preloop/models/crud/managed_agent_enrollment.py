@@ -71,7 +71,7 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
     ) -> set[str]:
         """Find enrollments with successful gateway traffic since application.
 
-        Only server-recorded model requests authenticated by an agent-bound key
+        Only server-recorded model requests authenticated by an active agent key
         count. Client telemetry, validation claims, sibling agents and traffic
         predating the current configuration cannot establish this evidence.
 
@@ -106,6 +106,10 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
             db.query(key.id)
             .filter(
                 key.account_id == account_id,
+                # Rollback keeps usage history but revokes the probe key.
+                key.is_active.is_(True),
+                key.expires_at.is_(None)
+                | (key.expires_at > datetime.now(UTC).replace(tzinfo=None)),
                 agent_binding == cast(self.model.managed_agent_id, String),
                 successful_request,
             )

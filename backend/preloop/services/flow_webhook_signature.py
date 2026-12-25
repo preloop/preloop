@@ -76,7 +76,7 @@ def derive_delivery_key(
     if isinstance(path, str) and path:
         try:
             payload = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             payload = None
         value = resolve_json_path(payload, path)
         if isinstance(value, (str, int)) and not isinstance(value, bool):

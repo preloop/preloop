@@ -181,14 +181,16 @@ nav:
       - Per-tool justification: guide/approvals/justification.md
       - Conditional approval (CEL): guide/approvals/cel-expressions.md
       - Multi-channel notifications: guide/approvals/notifications.md
-      - Teams in approval workflows: guide/approvals/teams.md
+      - Teams in approval routes: guide/approvals/teams.md
       - Built-in tools: guide/tools/builtin.md
       - External MCP tools: guide/tools/external-mcp.md
       - Upstream connection modes: guide/tools/upstream-connection-modes.md
       - Connect your upstream account: guide/tools/member-connections.md
       - Tool sets: guide/tools/tool-sets.md
+      - Manage policy over MCP: guide/tools/management.md
       - Connect a custom agent: guide/tools/framework-agent.md
       - Inspect execute tool calls: guide/tools/code-call-inspection.md
+      - Inspect SQL queries: guide/tools/sql-inspection.md
       - Read-only production access: guide/examples/production-access/README.md
       - Policy generation: guide/tools/policy-generation.md
       - Model content policies: guide/model-content-policies.md
@@ -238,6 +240,7 @@ nav:
       - Which gateway URL an agent calls: operations/model-gateway-url.md
       - Local and OpenAI-compatible models: guide/providers/local-models.md
       - OpenRouter: guide/providers/openrouter.md
+      - Private review through Codex Responses: guide/providers/private-review.md
       - Amazon Bedrock: guide/providers/bedrock.md
       - Azure OpenAI: guide/providers/azure-openai.md
       - Alibaba Cloud Model Studio: guide/alibaba-model-studio.md

@@ -125,6 +125,25 @@ describe('SessionOptimizationPanel — Verify savings', () => {
     return el;
   }
 
+  it('retains non-monetary savings after a session refusal', async () => {
+    const el = await renderPanel([
+      {
+        ...scopeToolsSuggestion,
+        evidence: ['Current spend: $1.00', '400 tokens'],
+      },
+    ]);
+    expect(el.shadowRoot!.textContent).to.contain('$0.09');
+    el.session = {
+      ...el.session!,
+      raw: { cost_withheld: true },
+      estimatedCost: null,
+    };
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).not.to.match(/\$[0-9]/);
+    expect(el.shadowRoot!.textContent).to.contain('400 tokens');
+    expect(verifyButton(el)).to.exist;
+  });
+
   it('renders a "Verify savings" button for a scope_tools suggestion', async () => {
     const el = await renderPanel([scopeToolsSuggestion]);
     expect(verifyButton(el), 'expected a Verify savings button').to.exist;

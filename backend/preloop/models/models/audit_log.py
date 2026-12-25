@@ -16,6 +16,14 @@ if TYPE_CHECKING:
     from .user import User
 
 
+#: Rows that share a timeline line with others. Keep in step with
+#: ``audit_events._linked`` so the planner can prove the partial index.
+LINKED_PREDICATE = (
+    "change_id IS NOT NULL OR (details ->> 'approval_id') IS NOT NULL "
+    "OR (details ->> 'correlation_id') IS NOT NULL"
+)
+
+
 class AuditLog(Base):
     """Audit log model for tracking security-sensitive operations.
 
@@ -42,6 +50,43 @@ class AuditLog(Base):
 
     __tablename__ = "audit_log"
     __table_args__ = (
+        *(
+            Index(
+                name,
+                "account_id",
+                text(f"({expression})"),
+                text("timestamp DESC"),
+                text("id DESC"),
+                postgresql_where=text(f"({expression}) IS NOT NULL"),
+            )
+            for name, expression in {
+                "ix_audit_case_flow_execution_id": "details ->> 'flow_execution_id'",
+                "ix_audit_case_runtime_session_id": "details ->> 'runtime_session_id'",
+                "ix_audit_case_runtime_principal_id": "details ->> 'runtime_principal_id'",
+                "ix_audit_case_server": "COALESCE(details ->> 'mcp_server_id', details -> 'grant' ->> 'server_id', details ->> 'server_id', details -> 'upstream_identity' ->> 'server_id')",
+            }.items()
+        ),
+        Index("ix_audit_log_account_time_id", "account_id", "timestamp", "id"),
+        # The few rows a timeline groups with others (a change, an approval or
+        # a call), by time. A busy day has tens of thousands of unlinked rows;
+        # without it every timeline page reads each of them to find these.
+        Index(
+            "ix_audit_log_linked_time",
+            "account_id",
+            "timestamp",
+            "id",
+            postgresql_where=text(LINKED_PREDICATE),
+        ),
+        *(
+            Index(
+                f"ix_audit_log_{field}",
+                "account_id",
+                field,
+                unique=field == "change_id",
+                postgresql_where=text(f"{field} IS NOT NULL"),
+            )
+            for field in ("acting_agent_id", "conversation_id", "plan_id", "change_id")
+        ),
         # The chain walk is "give me this account's rows in sequence order",
         # and the sealer's own query is "the next unsealed rows for this
         # account". One composite index serves both; NULLs sort last in
@@ -138,6 +183,12 @@ class AuditLog(Base):
         nullable=True,
         index=True,
     )
+
+    # Keep user_id as the person even when an agent acted for them.
+    acting_agent_id: Mapped[Optional[str]] = mapped_column(String(255))
+    conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    plan_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    change_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
 
     # Action details
     action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)

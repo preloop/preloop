@@ -53,6 +53,50 @@ PROTECTED_TIMEOUT_TOOLS = frozenset(
 )
 
 
+#: Rule context flag for a question the asking program also puts to its own
+#: user. Nobody answering here is not a refusal: the question goes back.
+ASKED_LOCALLY_ON_EXPIRY = "asked_locally_on_expiry"
+
+#: Rule context flag beside it: a confident AI review may approve the request.
+#: Any other AI result still goes to a person.
+AI_REVIEW_MAY_APPROVE = "ai_review_may_approve"
+
+#: Timeline and comment text for such a question once it expires.
+HANDED_BACK_DETAIL = (
+    "Nobody answered in Preloop. Claude Code may have asked in its terminal."
+)
+
+
+def asked_locally_on_expiry(rule_context: Any) -> bool:
+    """Whether the request was stored as a question its program also asks.
+
+    Args:
+        rule_context: The request's rule context, if any.
+
+    Returns:
+        True only when the server set the flag on this request.
+    """
+    return (
+        isinstance(rule_context, dict)
+        and rule_context.get(ASKED_LOCALLY_ON_EXPIRY) is True
+    )
+
+
+def expiry_detail(rule_context: Any, default: str) -> str:
+    """Text for an expired request: handed back, or the given default.
+
+    Args:
+        rule_context: The request's rule context, if any.
+        default: Text for a request whose expiry denies the call.
+
+    Returns:
+        The text shown to operators.
+    """
+    if asked_locally_on_expiry(rule_context):
+        return HANDED_BACK_DETAIL
+    return default
+
+
 def is_timeout_protected_tool(tool_name: str) -> bool:
     """Identify operations that keep their human approval controls."""
     return tool_name.casefold().rsplit("__", 1)[-1] in PROTECTED_TIMEOUT_TOOLS
@@ -73,7 +117,7 @@ class ApprovalWindow:
         names = {
             "tool_argument": "requested by the agent",
             "flow": "this flow's approval_window_seconds",
-            "workflow": "the approval workflow timeout",
+            "workflow": "the approval route timeout",
             "default": "the deployment default approval window",
         }
         label = names.get(self.source, self.source)
@@ -189,13 +233,13 @@ def validate_timeout_decision(
     if value("timeout_decision") != "approve":
         return
     if sensitive_binding:
-        raise ValueError("This workflow is assigned to a sensitive tool")
+        raise ValueError("This route is assigned to a sensitive tool")
     if (value("approvals_required") or 1) != 1 or value("workflow_type") not in (
         None,
         "simple",
         "standard",
     ):
-        raise ValueError("Approval on timeout requires a single-approver workflow")
+        raise ValueError("Approval on timeout requires a single-approver route")
     config = value("approval_config") or {}
     if (
         value("approval_mode") not in (None, "standard")
@@ -205,7 +249,7 @@ def validate_timeout_decision(
             for key in ("external_approval_link", "note_caller_user_id", "sensitive")
         )
     ):
-        raise ValueError("Approval on timeout requires a standard approval workflow")
+        raise ValueError("Approval on timeout requires a standard approval route")
     floor = settings.approval_timeout_auto_approve_min_seconds
     configured = value("timeout_seconds") or settings.approval_default_window_seconds
     if min(account_window_cap(account), configured) < floor:

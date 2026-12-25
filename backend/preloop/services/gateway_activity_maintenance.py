@@ -6,7 +6,8 @@ resumable:
 * **Compaction** rewrites rows stored before slim storage into the slim form
   (:func:`preloop.services.gateway_activity_body.slim_gateway_payload`). It
   only visits rows whose stored (compressed) metadata is larger than 2 KB
-  and that carry no compaction marker, so a finished backlog costs one index walk and no detoasting.
+  and that carry no compaction marker. Each batch bounds the raw rows
+  checked even when every call is already compacted.
 * **Flow log compaction** (off by default) does the same for the
   ``model_gateway_call`` rows of ``flow_execution_log``, which flow runs
   write instead of session activity rows. Executions under legal hold are
@@ -60,13 +61,9 @@ logger = logging.getLogger(__name__)
 # under this, and a row this small costs little whatever it holds.
 _MIN_STORED_BYTES = 2048
 
-# Where this process's compaction walk got to. Rows written by this release
-# are slim when inserted, so the backlog only shrinks: once a walk has passed
-# a row it never needs to look at it again, and the next hourly pass resumes
-# here instead of re-walking the compacted prefix. Kept in memory on purpose
-# (no schema change): a restarted worker walks the table once more, which
-# finds nothing to rewrite and costs one index scan. The walk restarts from
-# the oldest row once a day so rows it passed over are seen again.
+# Resume in memory between hourly passes. On restart a worker repeats
+# bounded windows. Revisit skipped rows (including released holds) daily
+# once the previous walk has reached the tail.
 _compaction_cursor: dict[str, Any] = {}
 # The same walk over flow_execution_log, which flow runs write to instead.
 _flow_log_cursor: dict[str, Any] = {}
@@ -155,7 +152,7 @@ def compact_existing_rows(
     """
     return _compact_walk(
         db,
-        fetch=lambda after: crud_runtime_session_activity.gateway_call_batch(
+        fetch=lambda after: crud_runtime_session_activity.gateway_compaction_page(
             db, min_stored_bytes=_MIN_STORED_BYTES, limit=batch_size, after=after
         ),
         cursor=_compaction_cursor,
@@ -196,8 +193,11 @@ def compact_flow_log_rows(
     """
     return _compact_walk(
         db,
-        fetch=lambda after: crud_flow_execution_log.gateway_call_batch(
-            db, min_stored_bytes=_MIN_STORED_BYTES, limit=batch_size, after=after
+        fetch=lambda after: (
+            crud_flow_execution_log.gateway_call_batch(
+                db, min_stored_bytes=_MIN_STORED_BYTES, limit=batch_size, after=after
+            ),
+            None,
         ),
         cursor=_flow_log_cursor,
         label="Flow log",
@@ -208,10 +208,13 @@ def compact_flow_log_rows(
     )
 
 
+_Cursor = Optional[tuple[datetime, Any]]
+
+
 def _compact_walk(
     db: Session,
     *,
-    fetch: Callable[[Optional[tuple[datetime, Any]]], list[Any]],
+    fetch: Callable[[_Cursor], tuple[list[Any], _Cursor]],
     cursor: dict[str, Any],
     label: str,
     max_batches: int,
@@ -227,18 +230,21 @@ def _compact_walk(
     )
     result = result or MaintenanceResult(dry_run=dry_run)
     started_at = cursor.get("started_at")
-    if started_at is None or time.monotonic() - started_at > _CURSOR_MAX_AGE_S:
-        # Start a fresh walk at least daily, so rows a walk passed over (a
-        # session under legal hold since released) are picked up again.
+    if started_at is None or (
+        time.monotonic() - started_at > _CURSOR_MAX_AGE_S and not cursor.get("windowed")
+    ):
+        # A long windowed walk may need more than a day to reach the tail.
         cursor.clear()
         cursor["started_at"] = time.monotonic()
     after: Optional[tuple[datetime, Any]] = cursor.get("after")
     for _ in range(max(0, max_batches)):
-        rows = fetch(after)
-        if not rows:
+        rows, through = fetch(after)
+        if not rows and through is None:
             result.exhausted = True
+            if not dry_run:
+                cursor.pop("windowed", None)
             break
-        after = (rows[-1].timestamp, rows[-1].id)
+        after = through or (rows[-1].timestamp, rows[-1].id)
         changed = _rewrite_batch(
             db,
             rows,
@@ -250,6 +256,10 @@ def _compact_walk(
         # the next pass instead of being skipped until a restart.
         if not dry_run:
             cursor["after"] = after
+            # Finish large walks before the daily reset or the same old
+            # compacted prefix can permanently starve later legacy calls.
+            if through is not None:
+                cursor["windowed"] = True
         result.compacted_rows += changed
         result.batches += 1
         logger.info(

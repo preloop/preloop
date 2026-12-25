@@ -1,13 +1,14 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
 
-import { invalidateApiCaches } from '../api';
+import { getClassifierStatus, invalidateApiCaches } from '../api';
 import {
   ATTENTION_KIND_META,
   ATTENTION_KIND_ORDER,
   deriveAttentionItems,
 } from './attention';
 import {
+  loadClassifierStatus,
   loadPolicyNotices,
   policyNoticeItems,
   type AttentionPolicyNotice,
@@ -33,7 +34,7 @@ describe('policy notice attention items', () => {
     expect(ATTENTION_KIND_ORDER.indexOf('policy')).to.be.greaterThan(
       ATTENTION_KIND_ORDER.indexOf('pricing')
     );
-    expect(ATTENTION_KIND_META.policy.plural).to.equal('Policy notices');
+    expect(ATTENTION_KIND_META.policy.plural).to.equal('Rule notices');
   });
 
   it('shows one dismissable card per rule with count and latest excerpt', () => {
@@ -103,7 +104,7 @@ describe('policy notice attention items', () => {
   });
 });
 
-describe('loadPolicyNotices', () => {
+describe('Attention policy reads', () => {
   let fetchStub: sinon.SinonStub;
   let status = 200;
 
@@ -125,6 +126,15 @@ describe('loadPolicyNotices', () => {
   afterEach(() => {
     fetchStub.restore();
     localStorage.clear();
+  });
+
+  it('only asks for one hour of classifier activity on Attention', async () => {
+    await loadClassifierStatus();
+    await getClassifierStatus();
+    expect(fetchStub.getCalls().map((call) => String(call.args[0]))).to.eql([
+      '/api/v1/policies/classifiers/status?attention=true',
+      '/api/v1/policies/classifiers/status',
+    ]);
   });
 
   it('reads the seven day summary', async () => {

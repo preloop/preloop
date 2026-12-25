@@ -489,7 +489,7 @@ describe('governance-policy-panel', () => {
     const textarea = element.shadowRoot!.querySelector(
       'textarea.policy-source'
     ) as HTMLTextAreaElement;
-    expect(textarea.getAttribute('aria-label')).to.equal('AI usage policy');
+    expect(textarea.getAttribute('aria-label')).to.equal('AI usage rules');
   });
 
   it('shows what the review measures and saves a changed number', async () => {

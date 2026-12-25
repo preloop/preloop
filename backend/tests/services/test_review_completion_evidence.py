@@ -126,8 +126,10 @@ def test_completion_event_is_durable_while_capture_is_pending() -> None:
     """The outbox, not an in-memory finalizer, owns deferred delivery."""
     from preloop.services.event_webhooks.emitters import emit_flow_execution_finished
 
+    flow = SimpleNamespace(id=uuid4(), account_id=uuid4(), builtin_agent=False)
     execution = SimpleNamespace(
         id=uuid4(),
+        flow_id=flow.id,
         status="FAILED",
         startup_receipt={"_completion": {"capture_state": "pending"}},
         result=None,
@@ -135,9 +137,7 @@ def test_completion_event_is_durable_while_capture_is_pending() -> None:
     with patch(
         "preloop.services.event_webhooks.emitters.outbox.enqueue_event"
     ) as queue:
-        emit_flow_execution_finished(
-            MagicMock(), execution, SimpleNamespace(), status="FAILED"
-        )
+        emit_flow_execution_finished(MagicMock(), execution, flow, status="FAILED")
         queue.assert_called_once()
 
 
@@ -231,7 +231,9 @@ def test_effective_controls_match_the_local_upstream_wire(
         assert actual["output_format"] == {"type": "none"}
         assert actual["schema_in_instructions"] is False
         assert actual["tool_count"] == len(body.get("tools", []))
+        assert actual.get("store") is body.get("store")
         assert set(actual) <= {
+            "store",
             "model",
             "max_tokens",
             "reasoning_effort",

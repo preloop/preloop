@@ -18,15 +18,18 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
 
+from preloop.api.auth import registration_altcha
 from preloop.services.rate_limit import (
     AUTH_LOGIN_IP,
     AUTH_LOGIN_USER,
     AUTH_REFRESH,
     AUTH_REGISTER,
+    AUTH_REGISTER_CHALLENGE,
     AUTH_RESET_PASSWORD,
     check_without_counting,
     client_ip_for_rate_limit,
@@ -35,6 +38,7 @@ from preloop.services.rate_limit import (
     record as record_rate_limit,
 )
 from preloop.api.auth import bootstrap
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.identity import (
     login_membership,
     require_active_identity,
@@ -43,6 +47,7 @@ from preloop.api.auth.identity import (
 from preloop.api.auth.email_verification import (
     check_resend_rate_limit,
     enforce_verified_email,
+    verification_required,
 )
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.services.instance_service import is_hosted_instance
@@ -125,6 +130,7 @@ from preloop.models.crud import (
     crud_runtime_session,
     crud_runtime_session_activity,
     crud_user_role,
+    key_governance,
 )
 from preloop.models.db.session import get_db_session
 from preloop.models import models
@@ -144,10 +150,10 @@ from preloop.services.account_setup_service import (
     notify_admins_user_login_after_inactivity,
     should_notify_on_login,
 )
+from preloop.services import key_reveal
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_API_KEYS,
     get_subject_governance,
-    set_subject_governance,
 )
 
 
@@ -263,7 +269,9 @@ def _resolve_user_permissions(user: UserModel, db: Session) -> Optional[List[str
         return []
 
     try:
-        return get_user_permissions(user, db)
+        from preloop.models.crud.permission import public_permission_names
+
+        return public_permission_names(get_user_permissions(user, db))
     except Exception:
         # RBAC is optional on this path; never 500 /users/me for permission lookup.
         logger.error("Failed to resolve user permissions; denying permissions")
@@ -336,7 +344,9 @@ def _build_auth_user_response(user: UserModel, db: Session) -> AuthUserResponse:
             profile = crud_person.profile_for_membership(db, membership_id=user.id)
     except Exception:
         logger.error("Could not restore an SSO profile photo")
+    account = crud_account.get(db, id=user.account_id)
     return AuthUserResponse(
+        prefix_builtin_tools=bool(account and account.prefix_builtin_tools),
         id=user.id,
         person_id=profile.person_id,
         account_id=user.account_id,
@@ -346,7 +356,7 @@ def _build_auth_user_response(user: UserModel, db: Session) -> AuthUserResponse:
         email_verified=profile.email_verified,
         is_superuser=bool(user.is_superuser),
         permissions=_resolve_user_permissions(user, db),
-        is_account_owner=_is_account_owner(user, db),
+        is_account_owner=bool(account and account.primary_user_id == user.id),
         avatar_url=profile.avatar_url,
         avatar_source=profile.avatar_source,
         # The console already fetches this profile on every load, so carrying
@@ -437,7 +447,8 @@ def _build_api_key_summary(
         name=key.name,
         created_at=key.created_at,
         expires_at=key.expires_at,
-        scopes=key.scopes,
+        # Legacy phone pairings store delivery credentials alongside scope names.
+        scopes=[scope for scope in (key.scopes or []) if isinstance(scope, str)],
         last_used_at=key.last_used_at,
         managed_agent_id=UUID(str(managed_agent_id)) if managed_agent_id else None,
         runtime_principal_type=runtime_principal.get("type"),
@@ -661,6 +672,18 @@ INVALID_ONBOARDING_CLAIM_MESSAGE = (
 )
 
 
+@router.get(
+    "/register/challenge",
+    dependencies=[Depends(limit_by_ip(AUTH_REGISTER_CHALLENGE))],
+)
+def registration_challenge(response: Response) -> dict[str, Any]:
+    """Issue a single-use proof-of-work challenge for standard signup."""
+    if not settings.registration_altcha_enabled or not settings.registration_enabled:
+        raise HTTPException(status_code=404, detail="Registration challenge disabled.")
+    response.headers["Cache-Control"] = "no-store"
+    return registration_altcha.issue()
+
+
 @router.post(
     "/register",
     response_model=AuthUserResponse,
@@ -688,6 +711,18 @@ async def register(
             registration is disabled, or if the instance is unclaimed and the
             bootstrap token is missing or invalid.
     """
+    # Spend the proof on the request session before taking the first-user
+    # transaction lock. A separate checkout here can starve the pool when
+    # concurrent requests already hold connections for bootstrap reads.
+    proof_consumed = False
+    if (
+        settings.registration_altcha_enabled
+        and settings.registration_enabled
+        and not bootstrap.bootstrap_pending(db)
+    ):
+        await run_in_threadpool(registration_altcha.require_proof, db, user_data.altcha)
+        proof_consumed = True
+
     # Computed bootstrap-registration rule. While the instance has zero
     # users, first-signup handling is serialized with a Postgres advisory
     # transaction lock so two concurrent signups cannot both pass the
@@ -719,6 +754,13 @@ async def register(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Registration is disabled. Please contact an administrator for an invitation.",
         )
+
+    # A concurrent setup may have claimed the instance while this request
+    # waited for the lock. Only the actual claim may omit verification.
+    if settings.registration_altcha_enabled and not (
+        decision.claims_instance or proof_consumed
+    ):
+        raise HTTPException(403, registration_altcha.INVALID_PROOF)
 
     logger.info(f"[REGISTER] Starting registration for username: {user_data.username}")
 
@@ -843,6 +885,7 @@ async def register(
         logger.info("[REGISTER] Registration complete, returning response")
         # A brand new user is in no team yet, so team_ids is empty here; the
         # identity fields still ship so the response matches AuthUserResponse.
+        mark_auth_success(request, new_user.id, registration=True)
         return {
             "id": new_user.id,
             "account_id": new_account.id,
@@ -850,6 +893,7 @@ async def register(
             "email": new_user.email,
             "full_name": new_user.full_name,
             "email_verified": new_user.email_verified,
+            "email_verification_required": verification_required(new_user),
             "is_superuser": new_user.is_superuser,
             # Echoed rather than left to the schema default, which is "yes"
             # on purpose so that an older server never provokes the question.
@@ -906,6 +950,7 @@ def _person_for_token(session: Session, token: str, token_type: str) -> Any:
 async def verify_email(
     verification_data: EmailVerificationRequest,
     db: Session = Depends(get_db_session),
+    http_request: Request = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     """Verify a user's email address and sign the user in.
 
@@ -964,6 +1009,7 @@ async def verify_email(
                     "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
                 }
             )
+            mark_auth_success(http_request, user.id, auth_context)
         return response
     except HTTPException:
         # "User not found" from _user_for_token is a real answer, not a
@@ -1352,6 +1398,7 @@ async def login_form(
         auth_context=auth_context,
     )
 
+    mark_auth_success(request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -1418,6 +1465,7 @@ async def login_json(
         auth_context=auth_context,
     )
 
+    mark_auth_success(http_request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -1464,6 +1512,7 @@ def _with_session_end_reason(
 )
 def refresh_token(
     request: RefreshRequest,
+    http_request: Request,
     db: Session = Depends(get_db_session),
 ) -> Dict[str, str]:
     """Refresh an access token using a refresh token.
@@ -1566,6 +1615,7 @@ def refresh_token(
             auth_context=auth_context,
         )
 
+        mark_auth_success(http_request, user.id, auth_context)
         return {
             "access_token": access_token,
             "refresh_token": refresh_token,
@@ -1705,6 +1755,61 @@ def read_users_me(
         team_ids) clients need to answer "is this waiting for me?".
     """
     return _build_auth_user_response(current_user, db)
+
+
+@router.get("/users/me/access")
+def read_my_access(
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Show the signed-in member their own effective access and rule sources."""
+    from preloop.services.my_access import personal_access
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return personal_access(db, current_user)
+
+
+@router.get("/users/me/servers")
+def read_my_servers(
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """List the signed-in member's servers, sign-ins and callable tools."""
+    from preloop.services.my_access import personal_servers
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return personal_servers(db, current_user)
+
+
+@router.get("/users/me/servers/{server_id}/tools")
+def read_my_server_tools(
+    server_id: UUID,
+    response: Response,
+    query: str = Query("", max_length=255),
+    outcome: str = Query("", max_length=64),
+    cursor: int = Query(0, ge=0, le=100_000),
+    limit: int = Query(50, ge=1, le=50),
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Show what happens when this member calls each tool, and why."""
+    from preloop.services.my_access import personal_tools
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return personal_tools(
+            db,
+            current_user,
+            server_id,
+            query=query,
+            outcome=outcome,
+            offset=cursor,
+            limit=limit,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.put("/users/me", response_model=AuthUserResponse)
@@ -2234,6 +2339,95 @@ async def create_runtime_session_token(
     )
 
 
+def _resolve_key_scope(
+    db: Session, current_user: UserModel, draft: key_reveal.KeyDraft
+) -> key_governance.ResolvedScope:
+    """Apply the same ownership gate at review and final redemption."""
+    if draft.agent_id is not None:
+        from preloop.services.member_scope import ensure_can_manage_agent
+        from preloop.utils.permissions import ensure_permission_in_oss
+
+        allowed = _resolve_user_permissions(current_user, db)
+        if allowed is not None and "manage_own_agents" not in allowed:
+            raise HTTPException(403, "Choose an allowed scope.")
+        ensure_permission_in_oss(db, current_user, "manage_own_agents")
+        ensure_can_manage_agent(db, current_user, draft.agent_id)
+    try:
+        return key_governance.resolve_scope(
+            db,
+            user=current_user,
+            name=draft.name,
+            scopes=draft.scopes,
+            agent_id=draft.agent_id,
+            tool_set_id=draft.tool_set_id,
+        )
+    except (PermissionError, LookupError) as exc:
+        raise HTTPException(403, "Choose an allowed scope.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, "Choose a unique key name.") from exc
+
+
+@router.post("/api-keys/review")
+def review_key(
+    draft: key_reveal.KeyDraft,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session),
+    current_user: UserModel = Depends(get_current_active_user),
+) -> key_reveal.Review:
+    """Freeze the final access choice without creating any credentials."""
+    session = key_reveal.require_person(request, current_user)
+    response.headers["Cache-Control"] = "no-store"
+    scope = _resolve_key_scope(db, current_user, draft)
+    return key_reveal.Review(
+        handle=key_reveal.review("issue:" + scope.version, current_user, session, draft)
+    )
+
+
+@router.post(
+    "/api-keys/reveal",
+    dependencies=[Depends(require_account_step_up("api_key.create"))],
+)
+def reveal_key(
+    grant: key_reveal.KeyGrant,
+    request: Request,
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ApiKeyResponse:
+    """Issue and disclose a reviewed credential in exactly one response."""
+    session = key_reveal.require_person(request, current_user)
+    scope = _resolve_key_scope(db, current_user, grant)
+    key_id = key_reveal.verify(
+        "issue:" + scope.version, current_user, session, grant, grant.handle
+    )
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        key, secret = key_governance.issue_reviewed(
+            db,
+            user=current_user,
+            key_id=key_id,
+            name=grant.name,
+            days=grant.days,
+            scopes=grant.scopes,
+            tool_set_id=grant.tool_set_id,
+            resolved=scope,
+        )
+    except (PermissionError, LookupError) as exc:
+        raise HTTPException(403, "Choose an allowed scope.") from exc
+    except (ValueError, IntegrityError) as exc:
+        raise HTTPException(409, "Check the name and review the change again.") from exc
+    return ApiKeyResponse(
+        id=key.id,
+        name=key.name,
+        key=secret,
+        created_at=key.created_at,
+        expires_at=key.expires_at,
+        scopes=key.scopes,
+        user_id=current_user.id,
+    )
+
+
 @router.get("/api-keys", response_model=List[ApiKeySummary])
 def list_api_keys(
     response: Response,
@@ -2292,6 +2486,15 @@ def list_api_keys(
         )
         response.headers["X-Total-Count"] = str(total)
         response.headers["X-Retired-Count"] = str(retired)
+    return _key_summaries(session, current_user, keys)
+
+
+def _key_summaries(
+    session: Session,
+    current_user: AuthUserResponse | UserModel,
+    keys: list[models.ApiKey],
+) -> list[ApiKeySummary]:
+    """Project only non-secret fields and batch the activity reads."""
     if not keys:
         return []
     key_ids = [key.id for key in keys]
@@ -2319,6 +2522,53 @@ def list_api_keys(
         )
         for key in keys
     ]
+
+
+@router.get("/api-keys/inventory/count")
+def inventory_counts(
+    q: str = Query("", max_length=200),
+    state: str = Query("active", pattern="^(active|retired|all)$"),
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, int]:
+    """Count the authorized key collection independently of row reads."""
+    return crud_api_key.inventory_counts(
+        db,
+        username=current_user.username,
+        account_id=str(current_user.account_id),
+        search=q.strip(),
+        state=state,
+    )
+
+
+@router.get("/api-keys/inventory")
+def inventory(
+    response: Response,
+    q: str = Query("", max_length=200),
+    state: str = Query("active", pattern="^(active|retired|all)$"),
+    sort: str = Query("-created", pattern="^-?(name|created|expires)$"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=50),
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> list[ApiKeySummary]:
+    """Read one bounded window, with a lookahead for the continuation."""
+    rows, _, _ = crud_api_key.page_by_user(
+        db,
+        username=current_user.username,
+        account_id=str(current_user.account_id),
+        search=q.strip(),
+        include_retired=state == "all",
+        only_retired=state == "retired",
+        sort=sort.lstrip("-"),
+        descending=sort.startswith("-"),
+        offset=offset,
+        limit=limit + 1,
+        count=False,
+    )
+    if len(rows) > limit:
+        response.headers["X-Next-Cursor"] = str(offset + limit)
+    return _key_summaries(db, current_user, rows[:limit])
 
 
 @router.get("/api-keys/count", response_model=ApiKeyCount)
@@ -2457,26 +2707,17 @@ def get_api_key_governance(
 def update_api_key_governance(
     key_id: UUID,
     payload: SubjectGovernanceConfig,
-    current_user: AuthUserResponse = Depends(get_current_active_user),
+    current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SubjectGovernanceResponse:
-    key = crud_api_key.get_by_id_and_user(
-        db, key_id=key_id, username=current_user.username
-    )
-    if key is None:
-        raise HTTPException(status_code=404, detail="API key not found")
-    account = crud_account.get(db, id=current_user.account_id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Account not found")
-    account.meta_data = set_subject_governance(
-        account.meta_data or {},
-        subject_type=SUBJECT_TYPE_API_KEYS,
-        subject_id=str(key_id),
-        config=payload.model_dump(),
-    )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
+    try:
+        account = key_governance.update_limits(
+            db, user=current_user, key_id=key_id, config=payload.model_dump()
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_API_KEYS,
         subject_id=str(key_id),
@@ -2627,8 +2868,8 @@ def _record_successful_login(
     session: Session, user: UserModel, source_ip: Optional[str] = None
 ) -> None:
     """Record activity and notifications only after authentication completes."""
-    from datetime import datetime, timezone
     import threading
+    from datetime import datetime, timezone
 
     # Capture old last_login before updating (for inactivity notification)
     old_last_login = user.last_login
@@ -2691,6 +2932,7 @@ def _record_successful_login(
 async def complete_onboarding(
     request: OnboardingRequest,
     db: Session = Depends(get_db_session),
+    http_request: Request = None,  # type: ignore[assignment]
 ) -> Dict[str, str]:
     """Claim the account a completed checkout created.
 
@@ -2817,6 +3059,7 @@ async def complete_onboarding(
         auth_context=auth_context,
     )
 
+    mark_auth_success(http_request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,

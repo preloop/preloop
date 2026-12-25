@@ -1,11 +1,11 @@
 """Pydantic schemas for MCP server configuration."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, cast
 from uuid import UUID
 
 from pydantic import (
-    BaseModel,
+    AfterValidator,
     ConfigDict,
     Field,
     field_serializer,
@@ -15,6 +15,7 @@ from pydantic import (
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.models.schemas.webhook_urls import workflow_urls
+from preloop.route_fields import RouteFields
 from preloop.utils.redaction import REDACTED_STRING, _is_sensitive_key
 
 #: auth_config keys that look sensitive by name but hold no secret. They stay
@@ -94,8 +95,11 @@ def redact_snapshot_credentials(snapshot_data: Any) -> Any:
     if not isinstance(snapshot_data, dict):
         return snapshot_data
     redacted = dict(snapshot_data)
-    workflows = snapshot_data.get("approval_workflows")
+    workflows = snapshot_data.get(
+        "approval_workflows", snapshot_data.get("approval_routes")
+    )
     if isinstance(workflows, list):
+        redacted.pop("approval_routes", None)
         redacted["approval_workflows"] = [
             {
                 **workflow,
@@ -157,9 +161,51 @@ def merge_auth_config(incoming: Any, stored: Any) -> Any:
     return merged
 
 
-class MCPServerBase(BaseModel):
+def validate_agent_key_header(value: str) -> str:
+    """Keep credentials out of routing, framing and identity headers."""
+    name = value.lower()
+    if name.startswith(
+        ("mcp-", "x-preloop-", "proxy-", "sec-", "x-forwarded-", "content-")
+    ) or name in {
+        "host",
+        "connection",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "cookie",
+        "set-cookie",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "origin",
+        "referer",
+        "forwarded",
+        "expect",
+        "keep-alive",
+        "via",
+    }:
+        raise ValueError("Choose a dedicated authentication header.")
+    return "Authorization" if name == "authorization" else value
+
+
+AgentKeyHeader = Annotated[
+    str,
+    Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$", max_length=128),
+    AfterValidator(validate_agent_key_header),
+]
+
+
+class MCPServerBase(RouteFields):
     """Base schema for MCP server configuration."""
 
+    agent_key_header: AgentKeyHeader = Field(
+        "Authorization",
+        description=(
+            "Dedicated keys on OAuth servers use Bearer for Authorization "
+            "or the raw key for a custom header."
+        ),
+    )
     connection_mode: Literal["shared", "per_member"] = "shared"
     name: Optional[str] = Field(
         None, description="User-defined name for this MCP server"
@@ -210,7 +256,7 @@ class MCPServerBase(BaseModel):
             validate_scope_approval_config,
         )
 
-        validate_scope_approval_config(value)
+        value = validate_scope_approval_config(value)
         if value and value.get("introspection") is not None:
             IntrospectionConfig.model_validate(value["introspection"])
         return value
@@ -268,8 +314,21 @@ class MCPServerCreate(MCPServerBase):
     url: str
 
 
+class ReviewedMCPServerCreate(MCPServerCreate, extra="forbid"):
+    """Require the sign-in choices confirmed in the guided server review."""
+
+    connection_mode: Literal["shared", "per_member"] = Field(...)
+    auth_type: Literal["none", "bearer", "api_key", "oauth"] = Field(...)
+    auth_config: dict[str, Any] | None = Field(
+        None, json_schema_extra={"writeOnly": True}
+    )
+
+
 class MCPServerUpdate(MCPServerBase):
     """Schema for updating an MCP server."""
+
+    expected_grant_revision: UUID | None = None
+    expected_connection_review: str | None = Field(None, pattern="^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def introspection_requires_delegated_auth(self) -> "MCPServerUpdate":
@@ -285,6 +344,17 @@ class MCPServerUpdate(MCPServerBase):
         if error:
             raise ValueError(error)
         return self
+
+
+class ReviewedMCPServerUpdate(MCPServerUpdate, extra="forbid"):
+    """Match the server revision and review any reset of individual access."""
+
+    expected_grant_revision: UUID = Field(...)
+    expected_connection_review: str | None = Field(
+        None,
+        pattern="^[0-9a-f]{64}$",
+        description="Digest from mode-change, required to switch modes or reset individual grants.",
+    )
 
 
 def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
@@ -304,8 +374,19 @@ def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
     return "introspection requires bearer or oauth authentication"
 
 
+ConnectionState = Literal[
+    "disconnected", "connecting", "connected", "reconnect_required"
+]
+
+
 class MCPServerResponse(MCPServerBase):
     """Schema for MCP server response."""
+
+    @field_validator("agent_key_header", mode="before")
+    @classmethod
+    def default_unflushed_header(cls, value: str | None) -> str:
+        """Supply the SQL default on servers that have not been flushed yet."""
+        return "Authorization" if value is None else value
 
     @field_validator("connection_mode", mode="before")
     @classmethod
@@ -319,12 +400,19 @@ class MCPServerResponse(MCPServerBase):
     last_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    grant_revision: UUID | None = None
+    owner_user_id: UUID | None = None
     added_by: str | None = Field(None, description="Recorded server creator")
-    connection_state: (
-        Literal["disconnected", "connecting", "connected", "reconnect_required"] | None
-    ) = Field(
+    connection_state: ConnectionState | None = Field(
         None,
         description="OAuth state: disconnected, connecting, connected, reconnect_required",
+    )
+    member_connection_state: ConnectionState | None = Field(
+        None,
+        description="Signed-in member's personal state for a per-member server.",
+    )
+    member_sign_in_error: str | None = Field(
+        None, description="Safe OAuth error code for the member's unfinished sign-in."
     )
     warnings: List[str] = Field(
         default_factory=list,
@@ -347,4 +435,4 @@ class MCPServerResponse(MCPServerBase):
         self, value: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
         """Never return stored secrets; mask them on every read."""
-        return redact_auth_config(value)
+        return cast(dict[str, Any] | None, redact_auth_config(value))

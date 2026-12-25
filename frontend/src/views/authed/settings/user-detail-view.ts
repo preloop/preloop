@@ -1,3 +1,8 @@
+import '../../../components/person-access';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { keyed } from 'lit/directives/keyed.js';
+import { SessionCostAccess } from '../../../controllers/session-cost-access';
+import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -140,9 +145,9 @@ const SECTION_ERRORS: Record<SectionKey, string> = {
 const agentHref = (id: string): string =>
   `/console/agents/${encodeURIComponent(id)}`;
 const runnerHref = (id: string): string =>
-  `/console/settings/runners?runner=${encodeURIComponent(id)}`;
+  consoleHref(`/console/settings/runners?runner=${encodeURIComponent(id)}`);
 const sessionHref = (id: string): string =>
-  `/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`;
+  consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`);
 
 /**
  * The name a person goes by here: full name, then username, then email.
@@ -211,6 +216,7 @@ function errorText(error: unknown, fallback: string): string {
  */
 @customElement('user-detail-view')
 export class UserDetailView extends LitElement {
+  private readonly sessionCosts = new SessionCostAccess(this);
   private readonly accessibilityStatus = new ConsoleStatus(this);
 
   /** Set by the router; `params.userId` is the member on this page. */
@@ -420,12 +426,52 @@ export class UserDetailView extends LitElement {
   disconnectedCallback(): void {
     // A request that lands after the page is gone writes nothing.
     this.generation += 1;
+    // A queued permission update must not re-observe the old session card.
+    this.sessionsGateOpen = false;
     this.sessionsObserver?.disconnect();
     this.sessionsObserver = null;
     super.disconnectedCallback();
   }
 
+  private showingAccess = false;
+
+  onAfterEnter(): void {
+    if (this.showingAccess !== this.redesigned) void this.load();
+    this.renderRoot
+      ?.querySelector<import('../../../components/person-access').PersonAccess>(
+        'person-access'
+      )
+      ?.route();
+    this.requestUpdate();
+  }
+  private get redesigned(): boolean {
+    return (
+      isNewConsole() &&
+      new URLSearchParams(location.search).get('classic') !== '1'
+    );
+  }
+  @state() private related = '';
+  private loadRelated(event: CustomEvent<string>): void {
+    this.related = event.detail;
+    if (this.related === 'Devices') {
+      void this.loadCompliance();
+      void this.loadSection('devices');
+      void this.loadSection('runners');
+    } else {
+      void this.loadSection('agents');
+      void this.loadSection('sessions');
+      void this.loadSection('usage');
+    }
+  }
+
   private async load(): Promise<void> {
+    this.showingAccess = this.redesigned;
+    if (this.redesigned) {
+      this.generation++;
+      this.related = '';
+      return;
+    }
+
     const generation = ++this.generation;
     // Nothing watches the sessions card until this load has confirmed the
     // page is available: an earlier reveal would read sessions twice, or on
@@ -541,7 +587,9 @@ export class UserDetailView extends LitElement {
     if (!section) return nothing;
     const header = html`<div slot="header" class="card-title">
       Devices, agents and extensions
-      <a class="meta" href="/console/settings/compliance">Compliance</a>
+      <a class="meta" href=${consoleHref('/console/settings/compliance')}
+        >Compliance</a
+      >
     </div>`;
     if (section.status !== 'ready')
       return html`<sl-card data-testid="user-compliance">
@@ -647,7 +695,7 @@ export class UserDetailView extends LitElement {
                   ${
                     pending.length > 8
                       ? html`<li>
-                          <a href="/console/settings/compliance"
+                          <a href=${consoleHref('/console/settings/compliance')}
                             >${pending.length - 8} more on the Compliance
                             page</a
                           >
@@ -951,7 +999,9 @@ export class UserDetailView extends LitElement {
               (team) =>
                 html`<li>
                   <div class="row-main">
-                    <a href="/console/settings/teams">${team.name}</a>
+                    <a href=${consoleHref('/console/settings/teams')}
+                      >${team.name}</a
+                    >
                     ${team.description ? html`<span class="meta">${team.description}</span>` : nothing}
                   </div>
                 </li>`
@@ -1111,9 +1161,7 @@ export class UserDetailView extends LitElement {
                           .usage=${session.token_usage}
                         ></token-figures>
                       </td>
-                      <td class="num">
-                        ${this.money(session.estimated_cost || 0)}
-                      </td>
+                      <td class="num">${this.sessionCosts.figure(session)}</td>
                     </tr>`
                 )}
               </tbody>
@@ -1131,8 +1179,14 @@ export class UserDetailView extends LitElement {
           .filter(Boolean)
           .join(' · ')
       : '';
-    return html`<view-header headerText=${name} width="wide">
-      <a slot="top" class="back" href="/console/settings/users">← All users</a>
+    return html`<view-header
+      headerText=${name}
+      width="wide"
+      .crumbs=${[{ label: 'People', href: consoleHref('/console/settings/users') }]}
+    >
+      <a slot="top" class="back" href=${consoleHref('/console/settings/users')}
+        >← All users</a
+      >
       ${
         user
           ? html`<span slot="title-prefix" class="title-avatar"
@@ -1150,6 +1204,25 @@ export class UserDetailView extends LitElement {
   }
 
   render() {
+    if (this.redesigned)
+      return keyed(
+        this.userId,
+        html`<person-access
+          .memberId=${this.userId}
+          @related-request=${this.loadRelated}
+        >
+          ${
+            this.related === 'Devices'
+              ? html`<div class="detail-grid">
+                    ${this.renderDevices()}${this.renderRunners()}
+                  </div>
+                  ${this.renderCompliance()}`
+              : this.related === 'Activity'
+                ? html`${this.renderStrip()}${this.renderAgents()}${this.renderSessions()}`
+                : nothing
+          }
+        </person-access>`
+      );
     if (!this.featureEnabled)
       return html`<div class="content">
         <p class="page-message">

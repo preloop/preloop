@@ -2,11 +2,15 @@
 
 from datetime import UTC, datetime
 from typing import Any, Sequence
+from uuid import UUID
 
-from sqlalchemy import String, case, cast, false, func, or_, select
+from sqlalchemy import String, case, cast, false, func, or_, select, true
+from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.models.crud.session_supervision import _owned_sessions
 
 OPENING_PROMPT_SEARCH_LIMIT = 500
 
@@ -117,50 +121,71 @@ def opening_prompts(
     session_ids: Sequence[str],
     since: datetime | None = None,
 ) -> dict[str, str]:
-    """Read one opening prompt per session in a single bounded query."""
+    """Probe the first transcript per session, then documents for missing IDs."""
     if not session_ids:
         return {}
+
+    def requested(ids: Sequence[str]) -> Any:
+        """Expose a batch of unique keys for correlated index probes."""
+        keys = [UUID(str(key)) for key in dict.fromkeys(ids)]
+        return select(func.unnest(cast(keys, ARRAY(PG_UUID()))).label("id")).subquery()
+
+    sessions = requested(session_ids)
     activity = models.RuntimeSessionActivity
-    query = db.query(
-        activity.runtime_session_id,
-        func.substr(activity.summary, 1, 1000),
-        activity.timestamp,
-    ).filter(
-        activity.account_id == account_id,
-        activity.runtime_session_id.in_(session_ids),
-        activity.activity_type == "transcript_message",
-        activity.metadata_["role"].astext == "user",
-        activity.summary.isnot(None),
+    transcript = (
+        select(
+            func.substr(activity.summary, 1, 1000).label("prompt"),
+            activity.timestamp,
+        )
+        .where(
+            activity.account_id == account_id,
+            activity.runtime_session_id == sessions.c.id,
+            activity.activity_type == "transcript_message",
+            activity.metadata_["role"].astext == "user",
+            activity.summary.isnot(None),
+        )
+        .order_by(activity.timestamp, activity.id)
+        .limit(1)
+        .correlate(sessions)
+        .lateral()
     )
-    rows = (
-        query.distinct(activity.runtime_session_id)
-        .order_by(activity.runtime_session_id, activity.timestamp, activity.id)
-        .all()
+    rows = list(
+        db.execute(
+            select(
+                sessions.c.id, transcript.c.prompt, transcript.c.timestamp
+            ).select_from(sessions.join(transcript, true()))
+        )
     )
+    # Apply the history cutoff only after choosing the opening prompt. An
+    # expired transcript still takes precedence over a later captured request.
     seen = {str(row[0]) for row in rows}
     missing = [session_id for session_id in session_ids if session_id not in seen]
     if missing:
+        sessions = requested(missing)
         document = models.SessionSearchDocument
-        rows += (
-            db.query(
-                document.runtime_session_id,
-                func.substr(document.content, 1, 1000),
+        captured = (
+            select(
+                func.substr(document.content, 1, 1000).label("prompt"),
                 document.occurred_at,
             )
-            .filter(
+            .where(
                 document.account_id == account_id,
-                document.runtime_session_id.in_(missing),
+                document.runtime_session_id == sessions.c.id,
                 document.role == "user",
                 document.chunk_index == 0,
                 document.redaction_state.in_(("clear", "redacted")),
             )
-            .distinct(document.runtime_session_id)
-            .order_by(
-                document.runtime_session_id,
-                document.occurred_at,
-                document.id,
+            .order_by(document.occurred_at, document.id)
+            .limit(1)
+            .correlate(sessions)
+            .lateral()
+        )
+        rows.extend(
+            db.execute(
+                select(
+                    sessions.c.id, captured.c.prompt, captured.c.occurred_at
+                ).select_from(sessions.join(captured, true()))
             )
-            .all()
         )
     cutoff = since.replace(tzinfo=UTC) if since and since.tzinfo is None else since
     return {
@@ -175,6 +200,7 @@ def family_ids(
     *,
     account_id: str,
     session_ids: Sequence[str],
+    owner_user_id: UUID | None = None,
     limit: int = 500,
     since: datetime | None = None,
 ) -> tuple[list[str], bool]:
@@ -184,21 +210,27 @@ def family_ids(
     Context does not inherit a text or state filter: a matching child must still
     identify its parent. The caller applies the account's history entitlement.
     """
+    from .agent_settings import private_aliases
+
     if not session_ids:
         return [], False
     session = models.RuntimeSession
+    visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
+    if owner_user_id is not None:
+        visible.append(session.id.in_(_owned_sessions(account_id, owner_user_id)))
     ancestors = (
         select(session.id, session.parent_session_id)
-        .where(session.account_id == account_id, session.id.in_(session_ids))
+        .where(session.account_id == account_id, session.id.in_(session_ids), *visible)
         .cte("session_ancestors", recursive=True)
     )
     ancestors = ancestors.union(
         select(session.id, session.parent_session_id)
         .join(ancestors, session.id == ancestors.c.parent_session_id)
-        .where(session.account_id == account_id)
+        .where(session.account_id == account_id, *visible)
     )
     query = db.query(session.id).filter(
         session.account_id == account_id,
+        *visible,
         or_(
             session.id.in_(select(ancestors.c.id)),
             session.parent_session_id.in_(select(ancestors.c.id)),
@@ -233,6 +265,7 @@ def reserve_initial_titles(
             .where(
                 session.account_id == account_id,
                 session.id.in_(session_ids),
+                ordinary_session_id(session.id, account_id),
                 or_(session.title.is_(None), session.title == ""),
                 session.title_request_count.is_(None),
             )
@@ -252,6 +285,7 @@ def selection_ids(
     account_id: Any,
     session_ids: Sequence[Any] | None = None,
     principals: Sequence[tuple[str, str]] | None = None,
+    owner_user_id: UUID | None = None,
     source_types: Sequence[str] | None = None,
     source_type: str | None = None,
     status: str | None = None,
@@ -265,7 +299,13 @@ def selection_ids(
     )
 
     session = models.RuntimeSession
-    query = db.query(session.id).filter(session.account_id == account_id)
+    query = db.query(session.id).filter(
+        session.account_id == account_id, ordinary_session_id(session.id, account_id)
+    )
+    if owner_user_id is not None:
+        query = query.filter(
+            session.id.in_(_owned_sessions(str(account_id), owner_user_id))
+        )
     if session_ids is not None:
         query = query.filter(session.id.in_(session_ids))
     if principals is not None or source_types is not None:

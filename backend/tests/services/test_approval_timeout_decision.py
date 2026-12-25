@@ -166,6 +166,69 @@ async def test_timeout_never_upgrades_a_non_opted_in_or_answered_request(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [(None, "approve"), ({"asked_locally_on_expiry": True}, "decline")],
+)
+async def test_route_cannot_approve_a_locally_asked_question_at_timeout(
+    context: dict[str, object] | None, expected: str
+) -> None:
+    db = MagicMock(
+        commit=AsyncMock(), refresh=AsyncMock(), run_sync=AsyncMock(return_value=None)
+    )
+    service = ApprovalService(db, "https://example.com")
+    service._broadcast_approval_update = AsyncMock()
+    request = await service.create_approval_request(
+        account_id=str(uuid4()),
+        tool_configuration_id=uuid4(),
+        approval_workflow_id=uuid4(),
+        tool_name="Bash",
+        tool_args={"command": "git restore example.txt"},
+        rule_context=context,
+        timeout_seconds=300,
+        timeout_workflow=models.ApprovalWorkflow(
+            timeout_decision="approve", timeout_seconds=300, approvals_required=1
+        ),
+    )
+    assert request.timeout_decision == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_hook", [False, True])
+@pytest.mark.parametrize("asked_locally", [False, True])
+async def test_expired_question_reads_as_handed_back_when_asked_locally(
+    monkeypatch: pytest.MonkeyPatch, by_hook: bool, asked_locally: bool
+) -> None:
+    """Claude Code asks an unanswered question itself, so it was not refused."""
+    service = ApprovalService(AsyncMock(), "https://example.com")
+    request = request_at_deadline(timeout_decision="decline")
+    if asked_locally:
+        request.rule_context = {"asked_locally_on_expiry": True}
+    update = AsyncMock(return_value=request)
+    record = AsyncMock()
+    monkeypatch.setattr(service, "update_approval_request", update)
+    monkeypatch.setattr(service, "_record_event", record)
+    monkeypatch.setattr(service, "_broadcast_approval_update", AsyncMock())
+    monkeypatch.setattr(service, "_approvals_frozen", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        service, "get_approval_request_for_update", AsyncMock(return_value=request)
+    )
+    if by_hook:
+        await service.expire_request(
+            request.id, reason="hook_deadline", detail="The hook stopped waiting"
+        )
+    else:
+        await service.expire_if_overdue(request)
+    change = update.await_args.args[1]
+    detail = record.await_args.kwargs["detail"]
+    assert change.status == "expired"
+    assert ("Nobody answered in Preloop" in detail) is asked_locally
+    if asked_locally:
+        assert change.approver_comment == detail
+        assert "may have asked in its terminal" in detail
+
+
+@pytest.mark.asyncio
 async def test_expiring_hook_does_not_override_settled_decline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

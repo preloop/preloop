@@ -1,9 +1,9 @@
 """Session selection combines cheap identity reads with ranked content search."""
 
-from typing import Any
+from uuid import UUID
 
-from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.session_search_document import MAX_SESSION_RESULTS
@@ -17,6 +17,9 @@ from preloop.schemas.session_search import (
 from preloop.services import session_search, session_search_audit
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 
+_CONTENT_UNAVAILABLE = "Content search is unavailable. Showing identity matches."
+_SEARCH_UNAVAILABLE = "Search is unavailable. Try again."
+
 
 def _content_page(
     db: Session,
@@ -25,6 +28,8 @@ def _content_page(
     actor: session_search_audit.SearchActor,
     query: str,
     filters: SessionSearchFilters,
+    withhold_gateway_cost: bool,
+    owner_user_id: str | None,
     limit: int,
     offset: int,
 ) -> SessionSearchResponse:
@@ -45,7 +50,11 @@ def _content_page(
             # refresh in a savepoint that the commit would close.
             with db.begin_nested():
                 return session_search.search_sessions(
-                    db, account_id=account.id, request=request
+                    db,
+                    account_id=account.id,
+                    request=request,
+                    owner_user_id=UUID(owner_user_id) if owner_user_id else None,
+                    withhold_gateway_cost=withhold_gateway_cost,
                 )
 
         return session_search_audit.audited_search(
@@ -86,17 +95,37 @@ def find_sessions(
     *,
     account: models.Account,
     payload: SessionFindRequest,
-    actor: Any,
+    actor: session_search_audit.SearchActor,
+    can_search_content: bool,
+    owner_user_id: str | None = None,
+    withhold_gateway_cost: bool = False,
 ) -> AccountRuntimeSessionListResponse:
     """Return matching rows plus bounded family context in one HTTP response.
 
-    Empty queries only read the list. Nonempty queries use the existing audited
-    relevance service. Its results are filtered through the same account, agent,
-    history, state and source restrictions as identity matches before hydration.
+    Empty queries only read the list. For a text query the caller's content
+    decision covers both the opening prompt lookup and the ranked index.
+    Both paths apply the list filters before paging.
     """
     explorer = RuntimeSessionExplorerService(db)
     query = payload.query.strip()
     filters = payload.model_dump(exclude={"query", "offset", "limit", "session_ids"})
+    content_denied = bool(query) and not can_search_content
+    if content_denied:
+        # The list can match opening prompts before it counts identity hits.
+        filters["include_opening_prompts"] = False
+        session_search_audit.record_search(
+            db,
+            account_id=account.id,
+            actor=actor,
+            query=query,
+            mode="keyword",
+            status=session_search_audit.STATUS_DENIED,
+            reason="permission:search_session_content",
+            limit=payload.limit,
+            offset=payload.offset,
+        )
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     try:
         with db.begin_nested():
             page = explorer.list_account_sessions(
@@ -109,11 +138,14 @@ def find_sessions(
                 offset=payload.offset,
                 limit=payload.limit,
                 include_related=True,
+                include_source_only=not (
+                    (payload.agent or "").strip() or (payload.agent_kind or "").strip()
+                ),
             )
     except SQLAlchemyError:
         if not query:
             raise
-        # A failed identity predicate must not suppress a healthy content index.
+        # Retain the list bounds even when its identity predicate failed.
         page = explorer.list_account_sessions(
             account=account,
             session_ids=[],
@@ -121,15 +153,25 @@ def find_sessions(
             offset=payload.offset,
             limit=payload.limit,
         )
-        page.search_warning = "Identity search is unavailable. Showing content matches."
+        page.search_warning = (
+            _SEARCH_UNAVAILABLE
+            if content_denied
+            else "Identity search is unavailable. Showing content matches."
+        )
     page.next_offset = payload.offset + payload.limit if page.has_more else None
     if not query:
+        return page
+    if content_denied:
+        page.search_warning = page.search_warning or _CONTENT_UNAVAILABLE
         return page
     if query:
         filters["start_date"] = page.period_start
         filters["end_date"] = page.period_end
         principals, source_types = explorer._resolve_agent_filters(
-            account=account, agent=payload.agent, agent_kind=payload.agent_kind
+            account=account,
+            agent=payload.agent,
+            agent_kind=payload.agent_kind,
+            owner_user_id=owner_user_id,
         )
         try:
             matches = _content_page(
@@ -137,8 +179,10 @@ def find_sessions(
                 account=account,
                 actor=actor,
                 query=query,
+                owner_user_id=owner_user_id,
                 limit=payload.limit,
                 offset=payload.offset,
+                withhold_gateway_cost=withhold_gateway_cost,
                 filters=SessionSearchFilters(
                     start_date=page.period_start,
                     end_date=page.period_end,
@@ -153,9 +197,7 @@ def find_sessions(
             )
         except SQLAlchemyError:
             page.search_warning = (
-                "Search is unavailable. Try again."
-                if page.search_warning
-                else "Content search is unavailable. Showing identity matches."
+                _SEARCH_UNAVAILABLE if page.search_warning else _CONTENT_UNAVAILABLE
             )
             return page
         scope_ids = (
@@ -213,6 +255,7 @@ def find_sessions(
     page.related_sessions, page.related_truncated = explorer.session_family(
         account=account,
         items=page.items,
+        owner_user_id=UUID(owner_user_id) if owner_user_id else None,
         start_date=page.period_start,
         end_date=page.period_end,
     )

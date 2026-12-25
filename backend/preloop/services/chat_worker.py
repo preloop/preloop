@@ -158,7 +158,9 @@ async def _personal_approval_due(
                 config,
                 row.payload.get("delivery_address") or row.payload,
                 row.provider_message_id,
-                "This Preloop request is no longer available to you.",
+                "This request is no longer available to you."
+                if connection.provider == "slack"
+                else "This Preloop request is no longer available to you.",
             )
         except ChatProviderRetryError:
             raise
@@ -200,7 +202,19 @@ async def _personal_approval_due(
         address = row.payload.get("delivery_address", {})
         end_read_transaction(db)
         card = presentation.get("card")
-        update = {}
+        update: dict[str, Any] = {}
+        edited_text = text
+        if mattermost_card := presentation.get("mattermost"):
+            from preloop.services.mattermost_approvals import closed_attachments
+
+            edited_text = mattermost_card["text"]
+            update["attachments"] = closed_attachments(
+                mattermost_card,
+                status,
+                final[:1].upper() + final[1:]
+                if status != "pending"
+                else "Your response was recorded. Waiting for other approvers.",
+            )
         if card and connection.provider == "teams":
             from copy import deepcopy
 
@@ -220,7 +234,7 @@ async def _personal_approval_due(
             update["card"] = card
         try:
             await edit_private_reply(
-                config, address, row.provider_message_id, text, **update
+                config, address, row.provider_message_id, edited_text, **update
             )
         except ChatProviderRetryError:
             raise
@@ -256,10 +270,13 @@ def _approval_prompt(
     data: dict[str, Any],
     *,
     presentation: dict[str, Any] | None = None,
+    requester: str | None = None,
 ) -> str:
     """Format the authorized approval or question for private chat."""
+    from preloop.services.approval_attribution import notification_caller
     from preloop.services.chat_approval_context import (
         approval_context,
+        chat_requester,
         escape_chat_markdown,
         shorten,
     )
@@ -270,8 +287,16 @@ def _approval_prompt(
         connection.provider == "mattermost"
         and not provider_config(connection).verification_secret
     )
+    recorded = data.get("managed_agent_name") or ""
+    agent_name = notification_caller(
+        recorded or (data.get("agent") or {}).get("name"), requester
+    )
+    caller = chat_requester(agent_name)
+    if connection.provider in {"mattermost", "discord", "teams"}:
+        caller = escape_chat_markdown(caller).replace("@", "@\u200b")
+    prefix = f"Asked by {caller}\n" if caller else ""
     if data.get("external_url"):
-        return "Decide on the external service: " + data["external_url"]
+        return prefix + "Decide on the external service: " + data["external_url"]
 
     def command(verb: str, suffix: str = "") -> str:
         return external_command(
@@ -280,26 +305,27 @@ def _approval_prompt(
 
     link = console_url(f"/console/approval/{request_id}")
     if data.get("auto_approved_reason") == "timeout":
-        return f"Preloop approval {request_id} was automatically approved at timeout. {link}"
+        return f"{prefix}Preloop approval {request_id} was automatically approved at timeout. {link}"
     if data.get("is_question"):
         lines, can_answer = question_lines(data)
         if connection.provider == "mattermost":
             lines = [line.replace("@", "@\u200b") for line in lines]
         if can_answer:
             lines.append(f"Reply with: {command('answer', ' ANSWER')}")
-        return "\n".join(["Preloop question", *lines, link])
+        prompt = prefix + "\n".join(["Preloop question", *lines, link])
+        if connection.provider == "discord" and len(prompt) > DISCORD_MESSAGE_CHARS:
+            return f"{prefix}Open Preloop to answer this question. {link}"
+        return prompt
     if data.get("question_schema"):
-        return (
-            f"Preloop approval {request_id} needs your review. Open in Preloop: {link}"
-        )
+        return f"{prefix}Preloop approval {request_id} needs your review. Open in Preloop: {link}"
     headline, rows = approval_context(
         tool_name=data.get("tool_name"),
         server_name=data.get("server_name"),
         summary=data.get("summary"),
+        agent_reasoning=data.get("agent_reasoning"),
         rule_context=data.get("rule_context"),
         tool_args=data.get("tool_args"),
-        agent_name=data.get("managed_agent_name")
-        or (data.get("agent") or {}).get("name"),
+        agent_name=agent_name,
         api_key_name=(data.get("api_key") or {}).get("name"),
     )
     rows = [
@@ -412,6 +438,11 @@ async def process_one(db: Session, app: Any) -> bool:
             if row.payload.get("slack_decision"):
                 await decide(db, connection, config, row, app)
                 return True
+        if row.payload.get("mattermost_decision"):
+            from preloop.services import mattermost_approvals
+
+            await mattermost_approvals.decide(db, connection, config, row, app)
+            return True
         if row.reply is None:
             presentation: dict[str, Any] = {}
             if row.payload.get("link_digest") or text.startswith("/link "):
@@ -457,7 +488,11 @@ async def process_one(db: Session, app: Any) -> bool:
                                 ),
                             },
                         )
-                    reply = "Your Preloop identity is linked."
+                    reply = "Your Preloop user is linked. " + (
+                        "Requests you can decide will arrive here."
+                        if identity.approval_notifications
+                        else "Turn on chat messages in Notifications to get requests here."
+                    )
             else:
                 user = crud_chat.principal(db, connection, row.external_user_id)
                 if user is None:
@@ -572,12 +607,45 @@ async def process_one(db: Session, app: Any) -> bool:
                         approval_data["chat_recipient_context"] = row.payload.get(
                             "chat_recipient_context", ""
                         )
+                        requester = None
+                        if connection.provider == "mattermost":
+                            from preloop.models.crud import crud_approval_request
+                            from preloop.services import mattermost_approvals
+
+                            card = mattermost_approvals.prepare(
+                                db,
+                                crud_approval_request.get(
+                                    db, id=request_id, account_id=str(user.account_id)
+                                ),
+                                user,
+                                recipients=row.payload.get(
+                                    "chat_recipient_context", ""
+                                ),
+                            )
+                            if card:
+                                presentation["mattermost"] = card
+                        if ", signed in as " in (
+                            approval_data.get("managed_agent_name") or ""
+                        ):
+                            from preloop.models.crud import crud_approval_request
+                            from preloop.services.approval_attribution import (
+                                visible_requester,
+                            )
+
+                            request = crud_approval_request.get(
+                                db, id=request_id, account_id=str(user.account_id)
+                            )
+                            if request:
+                                requester = visible_requester(db, request, user)
                         reply = _approval_prompt(
                             connection,
                             request_id,
                             approval_data,
+                            requester=requester,
                             presentation=presentation,
                         )
+                        if card := presentation.get("mattermost"):
+                            reply = card["text"]
                     elif text.startswith("/"):
                         # Commit intent before the POST. A crash is observable.
                         permission = (
@@ -741,6 +809,12 @@ async def process_one(db: Session, app: Any) -> bool:
             }
         if card := row.payload.get("approval_presentation", {}).get("card"):
             delivery_state["card"] = card
+        if card := row.payload.get("approval_presentation", {}).get("mattermost"):
+            from preloop.services.mattermost_approvals import live_attachments
+
+            delivery_state["attachments"] = live_attachments(
+                provider_config(connection), connection.id, row.id, card
+            )
         address: dict[str, str] = {}
         if row.payload.get("personal_approval"):
             if not await _personal_approval_due(db, connection, row, app):
@@ -908,6 +982,7 @@ def enqueue_approval_notifications(
     """Hook called by existing approval notification service after recipients resolve."""
     count = 0
     with get_session_factory()() as db:
+        posted_in: dict[UUID, str] = {}
         workflow_dm_connection = None
         if destination:
             connection = crud_chat.connections.get(
@@ -915,6 +990,10 @@ def enqueue_approval_notifications(
             )
             if connection and connection.enabled and connection.provider == "slack":
                 if channel := destination.get("channel_id"):
+                    if channel_name := destination.get("channel_name"):
+                        posted_in[connection.id] = (
+                            "Also posted in #" + channel_name.lstrip("#")
+                        )
                     crud_chat.receive(
                         db,
                         connection=connection,
@@ -968,7 +1047,15 @@ def enqueue_approval_notifications(
                     "actor_id": str(user_id),
                     "personal_approval": True,
                     "workflow_dm": workflow_dm,
-                    "chat_recipient_context": _other_recipients(labels, user_id),
+                    "chat_recipient_context": " · ".join(
+                        filter(
+                            None,
+                            [
+                                _other_recipients(labels, user_id),
+                                posted_in.get(connection.id),
+                            ],
+                        )
+                    ),
                 },
             )
             if queued_recipients is not None:

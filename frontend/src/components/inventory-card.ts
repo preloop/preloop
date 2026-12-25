@@ -1,8 +1,10 @@
+import { renderModelSpend } from '../utils/model-spend';
 import { tableScrollStyles } from '../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import {
   renderWithoutSubscriptionsTooltip,
   type SubscriptionEstimate,
+  type DeferredEstimate,
 } from '../utils/subscription-estimate';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -95,7 +97,8 @@ export interface InventoryModelRow {
   requests: number;
   tokens: number;
   tokenUsage?: GatewayTokenUsage | null;
-  cost: number;
+  cost: number | null;
+  costWithheld?: boolean;
 }
 
 /*
@@ -290,11 +293,12 @@ export function revealInStrip(
   item: HTMLElement,
   padding: number
 ): void {
-  const left =
-    item.getBoundingClientRect().left -
-    strip.getBoundingClientRect().left +
-    strip.scrollLeft;
-  const right = left + item.getBoundingClientRect().width;
+  // Client rects include CSS zoom, scrollLeft and clientWidth do not.
+  const bounds = strip.getBoundingClientRect();
+  const scale = bounds.width / strip.offsetWidth || 1;
+  const rect = item.getBoundingClientRect();
+  const left = (rect.left - bounds.left) / scale + strip.scrollLeft;
+  const right = left + rect.width / scale;
   if (left - padding < strip.scrollLeft) {
     strip.scrollLeft = Math.max(0, left - padding);
   } else if (right + padding > strip.scrollLeft + strip.clientWidth) {
@@ -379,9 +383,11 @@ export class InventoryCard extends LitElement {
    * answer, not a slow one.
    */
   @property({ type: Boolean }) usageLoading = false;
+  @property({ attribute: false }) deferredEstimate?: DeferredEstimate;
   /** Whether the usage belongs to the range in the header. */
   @property({ type: Boolean }) usageAvailable = true;
   @property({ type: Boolean }) flowToolUsageAvailable: boolean | null = null;
+  @property({ type: Boolean }) flowCostAvailable: boolean | null = null;
   @property({ type: Boolean }) modelUsageAvailable = true;
   /**
    * Per-tab overrides for {@link usageLoading}. The tabs do not share one
@@ -576,6 +582,12 @@ export class InventoryCard extends LitElement {
           .agent-table th:last-child {
             min-width: 8rem;
           }
+        }
+
+        /* Scroll offsets round to device pixels. Leave room for the last
+           fractional glyph so the entire last tab can clear the clip. */
+        sl-tab:last-of-type {
+          margin-inline-end: 2px;
         }
 
         sl-tab::part(base) {
@@ -913,6 +925,21 @@ export class InventoryCard extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated(changed);
+    // Include the first render: connectedCallback may have restored Flows.
+    if (changed.has('tab'))
+      this.dispatchEvent(
+        new CustomEvent('inventory-tab', { detail: this.activeTab })
+      );
+    // A live refresh can replace a snapshot while the tooltip stays open.
+    const previous = changed.get('deferredEstimate') as
+      DeferredEstimate | undefined;
+    if (
+      this.deferredEstimate?.state === 'idle' &&
+      (this.deferredEstimate.source !== previous?.source ||
+        previous?.state === 'refreshing') &&
+      this.renderRoot.querySelector('sl-tooltip[data-deferred][open]')
+    )
+      this.deferredEstimate.load();
     // Counts land after the first paint and widen the tabs, so keep the
     // active tab in view on every update until the reader scrolls the strip.
     if (changed.has('tab') || !this.tabStripTouched)
@@ -920,6 +947,7 @@ export class InventoryCard extends LitElement {
   }
 
   private tabStripTouched = false;
+  private revealRevision = 0;
 
   /**
    * Scrolls the tab strip so the active tab sits clear of both edges. The
@@ -927,6 +955,7 @@ export class InventoryCard extends LitElement {
    * left the remembered tab beside a clipped fragment of its neighbour.
    */
   private async revealActiveTab(): Promise<void> {
+    const revision = ++this.revealRevision;
     const group = this.renderRoot.querySelector('sl-tab-group') as
       (HTMLElement & { updateComplete?: Promise<unknown> }) | null;
     if (!group) return;
@@ -934,6 +963,9 @@ export class InventoryCard extends LitElement {
     // After the tab group's own scroll, which runs once its tabs are defined.
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await new Promise((resolve) => requestAnimationFrame(resolve));
+    // A scroll button (including keyboard activation) or a gesture may
+    // have moved the strip while the group was laying out its tabs.
+    if (!this.isConnected || revision !== this.revealRevision) return;
     const nav = group.shadowRoot?.querySelector(
       '.tab-group__nav'
     ) as HTMLElement | null;
@@ -1122,6 +1154,10 @@ export class InventoryCard extends LitElement {
     return rows;
   }
 
+  private get modelSpendWithheld(): boolean {
+    return this.modelRows.some((row) => row.costWithheld);
+  }
+
   private get sortedModels(): InventoryModelRow[] {
     const rows = [...this.modelRows];
     if (this.isUsageLoading('models')) {
@@ -1129,10 +1165,13 @@ export class InventoryCard extends LitElement {
       return rows;
     }
     const sort = this.sorts.models;
-    if (sort === 'requests') {
+    if (sort === 'requests' || this.modelSpendWithheld) {
       rows.sort((a, b) => b.requests - a.requests);
     } else {
-      rows.sort((a, b) => b.cost - a.cost);
+      rows.sort((a, b) => {
+        if (a.cost == null) return b.cost == null ? 0 : 1;
+        return b.cost == null ? -1 : b.cost - a.cost;
+      });
     }
     return rows;
   }
@@ -1178,7 +1217,10 @@ export class InventoryCard extends LitElement {
   }
 
   private renderHeader() {
-    const options = SORT_OPTIONS[this.activeTab];
+    const hideSpend = this.activeTab === 'models' && this.modelSpendWithheld;
+    const options = SORT_OPTIONS[this.activeTab].filter(
+      (option) => !hideSpend || option.value !== 'spend'
+    );
     const sortHeld =
       this.activeTab === 'flows'
         ? this.isUsageLoading('flows') || this.isFlowCostLoading()
@@ -1203,7 +1245,7 @@ export class InventoryCard extends LitElement {
                 ? 'Sort is held until usage arrives'
                 : `Sort ${TAB_LABELS[this.activeTab].toLowerCase()} by`
             }
-            value=${this.sorts[this.activeTab]}
+            value=${hideSpend ? 'requests' : this.sorts[this.activeTab]}
             @sl-change=${(event: Event) => {
               const select = event.target as HTMLElement & { value: string };
               this.setSort(select.value);
@@ -1227,11 +1269,13 @@ export class InventoryCard extends LitElement {
   private renderTabs() {
     const touched = () => {
       this.tabStripTouched = true;
+      this.revealRevision++;
     };
     return html`
       <div
         class="tabs"
         @pointerdown=${touched}
+        @click=${touched}
         @wheel=${touched}
         @touchstart=${touched}
       >
@@ -1291,7 +1335,8 @@ export class InventoryCard extends LitElement {
     return renderWithoutSubscriptionsTooltip(
       cost,
       estimate,
-      subscriptionRequests
+      subscriptionRequests,
+      this.deferredEstimate
     );
   }
 
@@ -1607,7 +1652,8 @@ export class InventoryCard extends LitElement {
                                 total-only
                                 .usage=${row.tokenUsage}
                               ></token-figures>`,
-                              this.isFlowCostLoading()
+                              this.isFlowCostLoading(),
+                              this.flowCostAvailable ?? undefined
                             )}
                           </td>
                           <td class="num" data-label="Spend">
@@ -1615,7 +1661,8 @@ export class InventoryCard extends LitElement {
                               html`<span title=${formatUsdExact(row.cost)}
                                 >${formatUsd(row.cost)}</span
                               >`,
-                              this.isFlowCostLoading()
+                              this.isFlowCostLoading(),
+                              this.flowCostAvailable ?? undefined
                             )}
                           </td>
                         </tr>
@@ -1631,6 +1678,7 @@ export class InventoryCard extends LitElement {
 
   private renderModels() {
     const rows = this.sortedModels.slice(0, this.rowLimit);
+    const withheld = this.modelSpendWithheld;
     return html`
       <div class="table-scroll">
         <table class="inventory-table">
@@ -1711,9 +1759,7 @@ export class InventoryCard extends LitElement {
                           </td>
                           <td class="num" data-label="Spend">
                             ${this.renderUsageCell(
-                              html`<span title=${formatUsdExact(row.cost)}
-                                >${formatUsd(row.cost)}</span
-                              >`,
+                              renderModelSpend(row.cost, withheld),
                               this.isUsageLoading('models')
                             )}
                           </td>

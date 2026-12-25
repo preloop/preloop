@@ -31,6 +31,7 @@ from preloop.models.crud import (
     crud_flow_execution,
     crud_managed_agent,
     crud_runtime_session,
+    crud_tool_configuration,
 )
 from preloop.utils.permissions import (
     members_have_full_access,
@@ -119,6 +120,27 @@ def ensure_can_manage_agent(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only manage agents you own",
+        )
+
+
+def ensure_rules_preserved(
+    db: Session,
+    current_user: Any,
+    *,
+    server_id: uuid.UUID | None = None,
+    agent_id: uuid.UUID | None = None,
+) -> None:
+    """Prevent deletion from silently removing policy through a cascading FK."""
+    if user_holds_permission(db, current_user, "manage_policies"):
+        return
+    if crud_tool_configuration.has_dependent_rules(
+        db,
+        account_id=current_user.account_id,
+        server_id=server_id,
+        agent_id=agent_id,
+    ):
+        raise HTTPException(
+            409, "Request removal of the attached rules before deleting this resource"
         )
 
 

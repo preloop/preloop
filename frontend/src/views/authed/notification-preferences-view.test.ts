@@ -4,6 +4,10 @@ import './notification-preferences-view';
 import { NotificationPreferencesView } from './notification-preferences-view';
 import { invalidateApiCaches } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 
 const tick = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,11 +64,173 @@ describe('NotificationPreferencesView', () => {
         html`<notification-preferences-view></notification-preferences-view>`
       );
       await waitUntil(() => !!el.shadowRoot!.querySelector('h1'));
+      if (enabled)
+        await waitUntil(() =>
+          el.shadowRoot!.textContent!.includes('Not connected')
+        );
+      expect(el.shadowRoot!.textContent!.includes('Not connected')).to.equal(
+        enabled
+      );
       expect(
         !!el.shadowRoot!.querySelector('a[href="/console/settings/chat"]')
       ).to.equal(enabled);
     });
   }
+
+  for (const enabled of [true, false]) {
+    it(`keeps the Chat connections shortcut in the new frame (${enabled})`, async () => {
+      setNewConsoleForTest(true);
+      try {
+        fetchStub = sinon
+          .stub(window, 'fetch')
+          .callsFake(async (input) =>
+            Response.json(
+              String(input).endsWith('/features')
+                ? { features: { chat_connections: enabled } }
+                : PREFS
+            )
+          );
+        const el = await fixture<NotificationPreferencesView>(
+          html`<notification-preferences-view></notification-preferences-view>`
+        );
+        await waitUntil(
+          () => !!el.shadowRoot!.querySelector('view-header sl-button')
+        );
+        if (enabled)
+          await waitUntil(
+            () => !!el.shadowRoot!.querySelector('a.chat-shortcut')
+          );
+        await el.updateComplete;
+        const link = el.shadowRoot!.querySelector('a.chat-shortcut');
+        expect(!!link).to.equal(enabled);
+        if (link) expect(link.textContent!.trim()).to.equal('Chat connections');
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
+  for (const modern of [false, true]) {
+    for (const state of [
+      'missing',
+      'linked',
+      'failure',
+      'off',
+      'blocked',
+      'disabled',
+    ]) {
+      it(`renders Slack state ${state} in modern=${modern}`, async () => {
+        setNewConsoleForTest(modern);
+        try {
+          fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+            const url = String(input);
+            if (url.endsWith('/features'))
+              return Response.json({ features: { chat_connections: true } });
+            if (url.includes('/chat/connections'))
+              return Response.json({
+                can_manage: true,
+                connections:
+                  state === 'missing'
+                    ? []
+                    : [
+                        {
+                          id: 'one',
+                          provider: 'slack',
+                          name: 'Workspace',
+                          linked: true,
+                          enabled: state !== 'disabled',
+                          worker_ready: state !== 'failure',
+                          approval_notifications: state !== 'off',
+                          external_user_id: 'UMEMBER',
+                        },
+                      ],
+              });
+            if (url.endsWith('/users/me'))
+              return Response.json({
+                permissions: state === 'blocked' ? [] : ['decide_approvals'],
+              });
+            return Response.json(PREFS);
+          });
+          const el = await fixture(
+            html`<notification-preferences-view></notification-preferences-view>`
+          );
+          const root = el.shadowRoot!;
+          const expected = {
+            missing: 'Connect Slack',
+            linked: 'Linked as',
+            failure: 'Not delivering',
+            off: 'An approval route',
+            blocked: 'Nothing to send',
+            disabled: 'This chat connection is disabled.',
+          }[state]!;
+          await waitUntil(() => root.textContent!.includes(expected));
+          if (state === 'off')
+            expect(root.querySelector('[data-testid="stagger-email-toggle"]'))
+              .to.exist;
+          if (state === 'blocked')
+            expect(
+              Array.from(root.querySelectorAll('sl-switch')).find((s) =>
+                s.textContent?.includes('Slack')
+              )!.disabled
+            ).to.equal(true);
+        } finally {
+          resetConsolePreferencesForTest();
+        }
+      });
+    }
+  }
+
+  it('updates Slack automatically after the member sends the command', async () => {
+    let issued = false;
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/features'))
+        return Response.json({ features: { chat_connections: true } });
+      if (url.endsWith('/chat/connections'))
+        return Response.json({
+          connections: [
+            {
+              id: 'one',
+              provider: 'slack',
+              name: 'Workspace',
+              linked: issued,
+              enabled: true,
+              worker_ready: true,
+              approval_notifications: issued,
+              open_dm_url: 'https://example.com/',
+            },
+          ],
+        });
+      if (url.endsWith('/approval-notifications')) {
+        issued = true;
+        return Response.json({
+          enabled: false,
+          link: {
+            code: 'SAMPLE',
+            expires_at: new Date(Date.now() + 60000).toISOString(),
+          },
+        });
+      }
+      return Response.json(PREFS);
+    });
+    const el = await fixture(
+      html`<notification-preferences-view></notification-preferences-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent!.includes('Workspace'));
+    const toggle = Array.from(root.querySelectorAll('sl-switch')).find((s) =>
+      s.textContent?.includes('Slack')
+    )!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new CustomEvent('sl-change'));
+    await waitUntil(() => root.textContent!.includes('Open Slack'));
+    expect(toggle.checked).to.equal(false);
+    await waitUntil(() => root.textContent!.includes('Linked as'), undefined, {
+      timeout: 4900,
+    });
+    expect(toggle.checked).to.equal(true);
+    expect(root.textContent).not.to.include('SAMPLE');
+  });
 
   for (const [provider, label] of [
     ['slack', 'Slack'],
@@ -82,6 +248,8 @@ describe('NotificationPreferencesView', () => {
       };
       fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
         const url = String(input);
+        if (url.endsWith('/features'))
+          return Response.json({ features: { chat_connections: true } });
         if (url.endsWith('/chat/connections'))
           return Response.json({
             connections: [
@@ -123,7 +291,8 @@ describe('NotificationPreferencesView', () => {
       toggle.dispatchEvent(new CustomEvent('sl-change'));
       await waitUntil(() => root.textContent!.includes('SAMPLE'));
       expect(toggle.checked).to.be.false;
-      expect(root.textContent).to.contain('Check link status');
+      expect(root.querySelector('sl-copy-button')).to.exist;
+      expect(root.textContent).to.contain('Cancel');
     });
   }
 
@@ -131,6 +300,8 @@ describe('NotificationPreferencesView', () => {
     let tested = false;
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = String(input);
+      if (url.endsWith('/features'))
+        return Response.json({ features: { chat_connections: true } });
       if (url.endsWith('/chat/connections')) {
         return Response.json({
           connections: [

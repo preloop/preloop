@@ -3,7 +3,7 @@
 import uuid
 from typing import Any, Optional
 
-from sqlalchemy import Float, ForeignKey, String
+from sqlalchemy import Float, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -82,6 +82,14 @@ class OAuthMCPAccessToken(Base):
     """
 
     __tablename__ = "oauth_mcp_access_token"
+    __table_args__ = (
+        Index(
+            "ix_console_active_client",
+            "account_id",
+            "expires_at",
+            postgresql_where=text("is_revoked IS FALSE"),
+        ),
+    )
 
     token_hash: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True

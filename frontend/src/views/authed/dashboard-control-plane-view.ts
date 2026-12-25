@@ -1,4 +1,24 @@
+import { HomeVisibility } from '../../controllers/home-visibility';
+import {
+  ClassicPrices,
+  priceAdviceStyles,
+} from '../../controllers/classic-prices';
+import { getNavigation, isNewConsole } from '../../utils/console-preferences';
+import '../../components/inbox-needs-you';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
+import type { ConsoleReadCache } from '../../console-read-cache';
+import { inboxWaiting } from '../../console-inbox-item';
 import { isHistoryUnavailable } from '../../utils/history-window';
+import {
+  canReadModelSpend,
+  knownModelSpend,
+  modelSpendRefused,
+  withoutModelSpend,
+} from '../../utils/model-spend';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import {
   beginOverviewLoad,
@@ -11,7 +31,7 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
 import { css, html, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -78,10 +98,14 @@ import {
   type ToolSummary,
   getTrackers,
   getUsers,
+  APPROVAL_DECIDED,
   getDiscoveryCandidates,
   getFeatures,
   getUserProfile,
+  hasConsoleIdentity,
   hasPermission,
+  onUserProfileRead,
+  type UserProfile,
   type UserPermissions,
 } from '../../api';
 import { holdKillSwitchPoll } from '../../services/kill-switch-store';
@@ -119,10 +143,7 @@ import {
   type AttentionInputs,
   type AttentionItem,
 } from '../../utils/attention';
-import {
-  loadAttentionInputs,
-  type PrefetchedAttentionInputs,
-} from '../../utils/attention-data';
+import { loadAttentionInputs } from '../../utils/attention-data';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { publishAttentionSummary } from '../../utils/attention-summary';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -257,11 +278,16 @@ interface MCPServer {
 const FLOW_EXECUTIONS_PAGE_SIZE = 100;
 
 /**
- * Sessions above the fold answer one question - has anything ever run here -
- * so the first wave asks for a short page and the attention loader asks for
- * the window it needs later.
+ * The welcome card needs one row and Audit trail uses the filtered total.
+ * Ordering by start skips ranking every session by its most recent usage.
+ * Keep the bootstrap manifest in sync. Attention reads its own activity page.
  */
-const FOLD_SESSIONS_LIMIT = 20;
+const FOLD_SESSIONS = {
+  status: 'all',
+  sort: 'started',
+  limit: 1,
+  includePromptPreviews: false,
+} as const;
 /**
  * A full reload within this long of the last pulse read keeps its figures:
  * the pulse is a window's counts, not a live feed, and the cards' rows have
@@ -328,14 +354,22 @@ type OverviewToolUsage = Pick<
 
 type OverviewInventoryUsage = Pick<
   AccountGatewayUsageSummaryResponse,
-  'usage_by_model' | 'usage_by_flow' | 'tool_invocations_truncated'
+  'tool_invocations_truncated'
 > & {
+  usage_by_model?: Array<
+    Omit<
+      AccountGatewayUsageSummaryResponse['usage_by_model'][number],
+      'estimated_cost'
+    > & {
+      estimated_cost: number | null;
+    }
+  >;
   usage_by_tool?: OverviewToolUsage[];
 };
 
 type OverviewAgentUsage = Pick<
   AccountGatewayUsageSummaryResponse,
-  'usage_by_agent'
+  'usage_by_agent' | 'period_start' | 'period_end'
 >;
 
 interface OverviewSnapshots {
@@ -350,6 +384,7 @@ interface OverviewSnapshots {
   };
   devices: { rows: InventoryDeviceRow[]; total: number };
   usage: OverviewInventoryUsage;
+  flowUsage: AccountGatewayUsageSummaryResponse['usage_by_flow'];
   agentUsage: OverviewAgentUsage;
   modelUsage: AIModelUsageOverviewItem[];
   pulse: OverviewPulse;
@@ -373,6 +408,7 @@ const OVERVIEW_SNAPSHOT_PERMISSIONS: Record<keyof OverviewSnapshots, string> = {
   users: 'view_users',
   devices: 'view_device_fleet',
   usage: 'view_cost',
+  flowUsage: 'view_cost',
   agentUsage: 'view_cost',
   modelUsage: 'view_ai_models',
   pulse: 'view_audit_logs',
@@ -517,6 +553,9 @@ type OnboardingInput =
  */
 type TrackedRead = OnboardingInput | 'models' | 'users';
 
+/** Budget limits require a policy read. Delivery reports have a separate input. */
+const BUDGET_GUIDE_STEPS = new Set(['setup-budget', 'fix-budget']);
+
 /** The permission each tracked read's endpoint requires. */
 const TRACKED_READ_PERMISSION: Record<TrackedRead, string> = {
   agents: 'view_agents',
@@ -546,10 +585,65 @@ const FLEET_MAP_SOURCE_PERMISSIONS = [
   'view_device_fleet',
 ];
 
+/**
+ * What Home shows in its own header for the sections it hosts: the live
+ * "Updated" stamp and, when the person may open it, the Fleet map launcher.
+ */
+export interface BriefingHeaderDetail {
+  updatedAt: string | null;
+  fleetMap: {
+    timeRange: string;
+    userId: string;
+    instanceAdmin: boolean;
+  } | null;
+}
+
+/**
+ * Whether Delivery has been read and holds nothing for the period. Not
+ * loaded, failed and partial reads are never empty.
+ */
+export function isConfirmedEmptyDelivery(
+  pulse: OverviewPulse | null | undefined,
+  failed: boolean
+): boolean {
+  const delivery = pulse?.delivery;
+  return !failed && !!delivery && delivery.total === 0 && !delivery.truncated;
+}
+
+/** Only an account manager may change the shared definition. */
+export function canManageDelivery(
+  permissions: UserPermissions,
+  destinations: readonly string[] | undefined
+): boolean {
+  return (
+    permissions !== undefined &&
+    !!destinations?.includes('delivery') &&
+    hasPermission(permissions, 'manage_account')
+  );
+}
+
 @customElement('dashboard-view')
 export class DashboardView extends AuthedElement {
+  /**
+   * Mounted inside the new Home: the host owns the heading, Needs you and
+   * Your plan, so this view renders only the operator sections. The old
+   * frame never sets it and keeps today's page, wizard included.
+   */
+  @property({ type: Boolean }) briefing = false;
+  /**
+   * Home shows a plan step above the sections. Without one, Home keeps the
+   * Next steps checklist so nothing to do goes missing.
+   */
+  @property({ type: Boolean, attribute: 'plan-shown' }) planShown = false;
+  /**
+   * Home's six sections replace the operator cards. In this mode the view
+   * keeps only what Home has no other home for: Next steps (when no plan
+   * step shows), its dialogs, and the header facts (Fleet map, freshness).
+   */
+  @property({ type: Boolean, attribute: 'steps-only' }) stepsOnly = false;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private loading = true;
+  @state() private inboxReady = false;
   @state() private fetchingGatewaySummary = true;
   /**
    * A range change refetches the summary with the old one still on screen.
@@ -609,13 +703,23 @@ export class DashboardView extends AuthedElement {
     null;
   // Provenance belongs to the detailed reads, not the lightweight summary
   // whose period metadata advances independently on realtime refreshes.
+  @state() private estimateRequest?: OverviewAgentUsage;
+  @state() private estimateFailed?: OverviewAgentUsage;
   @state() private gatewayAgentUsage: {
     range: string;
     data: OverviewAgentUsage;
   } | null = null;
   @state() private fetchingAgentUsage = false;
+  private flowTabActive = false;
+  private flowWindow?: { start: string; range: string; requested: boolean };
+  @state() private flowCosts?: OverviewSnapshots['flowUsage'];
+  @state() private fetchingFlowCosts = false;
   @state() private gatewayUsageRange: string | null = null;
   @state() private modelUsageRange: string | null = null;
+  @state() private modelSpendWithheld = true;
+  @state() private modelBreakdown: 'pending' | 'allowed' | 'denied' = 'pending';
+  private modelUsageRequest = 0;
+  private modelBreakdownRequest = 0;
   /** The window before `gatewayTimeRange`, for the Usage card's delta. */
   @state()
   private priorGatewaySummary: AccountGatewayUsageSummaryResponse | null = null;
@@ -752,8 +856,15 @@ export class DashboardView extends AuthedElement {
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
   @state() private profileUserId = '';
+  private profileAccountId = '';
+  private guideLogin: string | null = null;
+  private stopGuideProfile?: () => void;
+  @state() private guidePermissions: UserPermissions = undefined;
+  @state() private ownerEmail = '';
 
   @state() private budgetPolicies: BudgetPolicy[] = [];
+  /** Only a successful read can establish that no limits are configured. */
+  @state() private budgetPoliciesReadable = false;
   /**
    * Fleet activity, Delivery and the period half of Compliance, for
    * `pulseRange`. Null while the range on screen has not answered.
@@ -766,6 +877,7 @@ export class DashboardView extends AuthedElement {
     range: TimeRangeKey;
     promise: Promise<void>;
     ticket: number;
+    controller: AbortController;
   } | null = null;
   private pulseTicket = 0;
   /** When the pulse on screen was read (ms since epoch). */
@@ -786,6 +898,8 @@ export class DashboardView extends AuthedElement {
    * /console/attention.
    */
   @state() private attentionInputs: AttentionInputs | null = null;
+  private attentionSource?: ConsoleReadCache;
+  private unsubscribeAttentionReset?: () => void;
   @state()
   private approvalStats = {
     total: 0,
@@ -862,7 +976,17 @@ export class DashboardView extends AuthedElement {
     }
   }
 
+  private readonly prices = new ClassicPrices(
+    () => {
+      this.attentionMemo = null;
+      this.requestUpdate();
+      this.publishAttentionCounts();
+    },
+    () => this.resetAttention()
+  );
+
   static styles = [
+    priceAdviceStyles,
     css`
       .welcome-badge {
         display: block;
@@ -981,6 +1105,25 @@ export class DashboardView extends AuthedElement {
         display: flex;
         font-size: var(--console-text-meta);
         gap: var(--sl-spacing-x-small);
+      }
+      .gateway-header-meta .key-count {
+        min-inline-size: 16ch;
+        text-align: end;
+      }
+      .overview-grid .preparing {
+        display: grid;
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-large);
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+      }
+      .with-inbox .gateway-card::part(body) {
+        min-block-size: 7rem;
+        box-sizing: border-box;
+      }
+      .with-inbox .side-stack > .preparing {
+        min-block-size: 14rem;
+        box-sizing: border-box;
       }
       .gateway-header-meta > span + span::before {
         content: '· ';
@@ -1143,6 +1286,7 @@ export class DashboardView extends AuthedElement {
         gap: var(--sl-spacing-small);
       }
       .updated-at {
+        min-inline-size: 15ch;
         color: var(--console-meta-color);
         font-size: var(--sl-font-size-small);
         font-weight: var(--sl-font-weight-normal);
@@ -1484,6 +1628,15 @@ export class DashboardView extends AuthedElement {
           order: 1;
         }
         .slot-delivery {
+          order: 2;
+        }
+        :host([briefing]) .slot-delivery {
+          order: 5;
+        }
+        :host([briefing]) .slot-inventory {
+          order: 3;
+        }
+        :host([briefing]) .slot-usage {
           order: 2;
         }
         .slot-usage {
@@ -1841,12 +1994,50 @@ export class DashboardView extends AuthedElement {
     `,
   ];
 
-  connectedCallback() {
-    super.connectedCallback();
+  private get guideOnly(): boolean {
+    return this.briefing && this.stepsOnly;
+  }
+
+  private homeVisibility = new HomeVisibility(this, () => this.startHome());
+
+  protected shouldUpdate(): boolean {
+    return !this.homeVisibility.waiting;
+  }
+
+  private startHome(): void {
+    if (this.briefing && this.stepsOnly && this.planShown) {
+      // The launcher needs the profile. A saved plan replaces the checklist
+      // and requires no Overview requests or realtime subscription.
+      void this.fetchAdminStatus();
+      return;
+    }
     this.loadDismissedState();
-    this.snapshotScope = getConsoleSnapshotScope();
+    this.guideLogin = getConsoleReaderIdentity();
+    this.stopGuideProfile = onUserProfileRead((user) =>
+      this.checkGuideReader(user)
+    );
+    this.attentionSource = currentConsoleSession()?.cache;
+    this.unsubscribeAttentionReset = this.attentionSource?.onDispose(() =>
+      this.resetAttention()
+    );
+    if (!this.guideOnly) this.snapshotScope = getConsoleSnapshotScope();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      this.ownerEmail = '';
+      ++this.ownerRequest;
       this.snapshots = {};
+      this.resetFlowCosts();
+      this.gatewayAgentUsage = null;
+      this.estimateFailed = this.estimateRequest = undefined;
+      this.fetchingAgentUsage = false;
+      this.resetAttention();
+      ++this.modelUsageRequest;
+      ++this.modelBreakdownRequest;
+      this.fetchingModelUsage = false;
+      this.modelSpendWithheld = true;
+      this.modelBreakdown = 'pending';
+      this.aiModelOverview = [];
+      this.modelUsageRange = null;
+      if (this.guideOnly) return;
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
       // can then resume this view's cache if the verified owner still agrees.
@@ -1858,19 +2049,57 @@ export class DashboardView extends AuthedElement {
         return before && after?.owner === before.owner ? after : null;
       });
       void this.restoreOverviewSnapshots();
+      const scope = this.snapshotScope;
+      void scope.then((identity) => {
+        if (identity && this.isConnected && this.snapshotScope === scope) {
+          this.offerFlowCosts(
+            this.getGatewayStartDate(),
+            this.gatewayTimeRange
+          );
+          void this.fetchModelUsage(this.getGatewayStartDate());
+          if (!this.briefing || !this.stepsOnly)
+            void this.fetchAgentUsage(
+              this.getGatewayStartDate(),
+              this.gatewayTimeRange
+            );
+        }
+      });
     });
     void this.fetchDashboardData();
-    void this.restoreOverviewSnapshots();
-    this.connectRealtime();
+    if (!this.guideOnly) {
+      void this.restoreOverviewSnapshots();
+      this.connectRealtime();
+    }
+  }
+
+  private ownerRequest = 0;
+
+  /** A profile read elsewhere can narrow the guide before the frame remounts. */
+  private checkGuideReader(user: UserProfile): void {
+    this.guidePermissions =
+      hasConsoleIdentity(user) &&
+      matchesConsoleReader(user) &&
+      user.id === this.profileUserId &&
+      user.account_id === this.profileAccountId &&
+      !(Array.isArray(this.permissions) && user.permissions === null)
+        ? user.permissions
+        : undefined;
   }
 
   private async fetchAdminStatus() {
+    const request = ++this.ownerRequest;
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
       this.profileUserId = String(user?.id ?? '');
+      this.profileAccountId = String(user?.account_id ?? '');
+      if (request === this.ownerRequest)
+        this.ownerEmail = user?.is_account_owner ? user.email || '' : '';
       this.permissions = user?.permissions ?? null;
+      this.checkGuideReader(user);
     } catch (error) {
+      if (request === this.ownerRequest) this.ownerEmail = '';
+      this.profileUserId = this.profileAccountId = '';
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
       this.permissions = null;
@@ -1931,21 +2160,34 @@ export class DashboardView extends AuthedElement {
     super.disconnectedCallback();
     this.cancelAttentionPreload();
     this.overviewLoad?.close();
+    this.resetFlowCosts();
+    ++this.pulseTicket;
+    this.pulseInFlight?.controller.abort();
+    this.pulseInFlight = null;
     ++this.dashboardLoadGeneration;
+    ++this.modelUsageRequest;
+    this.modelSpendWithheld = true;
+    this.modelBreakdown = 'pending';
     ++this.rangeRevision;
     this.rangeHeadline = null;
     this.snapshots = {};
+    this.unsubscribeAttentionReset?.();
+    this.unsubscribeAttentionReset = undefined;
+    this.stopGuideProfile?.();
+    this.stopGuideProfile = undefined;
+    this.guideLogin = null;
+    this.prices.clear();
+    this.attentionSource = undefined;
+    this.attentionInputs = null;
+    this.attentionMemo = null;
     this.snapshotScope = Promise.resolve(null);
+    ++this.ownerRequest;
+    this.ownerEmail = '';
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = null;
     this.answeredSnapshots.clear();
-    this.pendingTopicRefreshes.clear();
     this.queuedDashboardRefresh = null;
-    this.unsubscribeRealtime?.();
-    for (const key of Object.keys(this.refreshTimers)) {
-      window.clearTimeout(this.refreshTimers[key]);
-      delete this.refreshTimers[key];
-    }
+    this.disconnectRealtime();
     if (this.backgroundTimer !== null) {
       window.clearInterval(this.backgroundTimer);
       this.backgroundTimer = null;
@@ -2007,6 +2249,7 @@ export class DashboardView extends AuthedElement {
     this.snapshots = {
       ...this.snapshots,
       usage: undefined,
+      flowUsage: undefined,
       agentUsage: undefined,
       modelUsage: undefined,
       pulse: undefined,
@@ -2014,6 +2257,7 @@ export class DashboardView extends AuthedElement {
     const range = this.gatewayTimeRange;
     await Promise.all([
       this.restoreSnapshot('usage', range),
+      this.restoreSnapshot('flowUsage', range),
       this.restoreSnapshot('agentUsage', range),
       this.restoreSnapshot('modelUsage', range),
       this.restoreSnapshot('pulse', range),
@@ -2068,6 +2312,7 @@ export class DashboardView extends AuthedElement {
    */
   private get showWelcomeCard(): boolean {
     return (
+      !this.briefing &&
       this.guideResolved &&
       !this.welcomeDismissed &&
       this.onboardingResolved &&
@@ -2136,11 +2381,14 @@ export class DashboardView extends AuthedElement {
   private get nextStepsInputsResolved(): boolean {
     return (
       this.onboardingResolved &&
-      !this.fetchingBudget &&
+      // Live budget events and range changes refresh the policies. A failed
+      // refresh keeps the last policies, so the painted checklist can keep
+      // using them without unmounting and losing its expanded state.
+      (this.nextStepsPainted ||
+        (!this.fetchingBudget && !this.unansweredInputs.has('budget'))) &&
       !this.fetchingTools &&
       // "Connect a tool" reads the server list from the slower second pass.
       !this.fetchingMCPAndTools &&
-      !this.unansweredInputs.has('budget') &&
       !this.unansweredInputs.has('tools') &&
       this.featuresResolved &&
       // The invite step reads the people list, so a checklist that offers it
@@ -2204,6 +2452,16 @@ export class DashboardView extends AuthedElement {
     return this.guideWrites;
   }
 
+  private disconnectRealtime(): void {
+    this.unsubscribeRealtime?.();
+    this.unsubscribeRealtime = undefined;
+    this.pendingTopicRefreshes.clear();
+    for (const key of Object.keys(this.refreshTimers)) {
+      window.clearTimeout(this.refreshTimers[key]);
+      delete this.refreshTimers[key];
+    }
+  }
+
   /**
    * The X on the card. With the guide on the server it asks first and names
    * the switch that brings the card back; without it (an older server) the
@@ -2213,6 +2471,7 @@ export class DashboardView extends AuthedElement {
   private async hideNextSteps(): Promise<void> {
     if (!this.guideOnServer) {
       this.nextStepsDismissed = true;
+      if (this.guideOnly) this.disconnectRealtime();
       try {
         localStorage.setItem(NEXT_STEPS_DISMISSED_KEY, 'true');
       } catch {
@@ -2222,6 +2481,7 @@ export class DashboardView extends AuthedElement {
     }
     if (!(await confirmDialog({ ...HIDE_NEXT_STEPS_DIALOG }))) return;
     this.nextStepsHiddenNow = true;
+    if (this.guideOnly) this.disconnectRealtime();
     await this.patchGuide({ next_steps_hidden: true });
   }
 
@@ -2329,8 +2589,49 @@ export class DashboardView extends AuthedElement {
     });
   }
 
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    super.willUpdate(changed);
+    if (!this.canGuideBudgets) {
+      for (const id of BUDGET_GUIDE_STEPS) this.pinnedSteps.delete(id);
+    }
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated?.(changed);
+    if (
+      this.briefing &&
+      [
+        'lastUpdatedAt',
+        'profileResolved',
+        'permissions',
+        'isAdmin',
+        'profileUserId',
+        'gatewayTimeRange',
+      ].some((key) => changed.has(key))
+    )
+      this.dispatchEvent(
+        new CustomEvent<BriefingHeaderDetail>('briefing-header', {
+          detail: {
+            updatedAt: this.lastUpdatedAt,
+            fleetMap: this.canOpenFleetMap
+              ? {
+                  timeRange: this.gatewayTimeRange,
+                  userId: this.profileUserId,
+                  instanceAdmin: this.isAdmin,
+                }
+              : null,
+          },
+        })
+      );
+    if (this.stepsOnly && this.briefing) {
+      const shown = !!this.shadowRoot?.querySelector('next-steps-card');
+      if (shown !== this.stepsShown) {
+        this.stepsShown = shown;
+        this.dispatchEvent(
+          new CustomEvent('briefing-steps', { detail: shown })
+        );
+      }
+    }
     if (this.shadowRoot?.querySelector('next-steps-card')) {
       this.scheduleNextStepsPaint();
     }
@@ -2386,17 +2687,36 @@ export class DashboardView extends AuthedElement {
     // Not subscribed: `audit` (the feed ingests the event itself and the
     // exceptions card is on the background timer) and `system:authenticated`
     // (the initial fetch has already run by the time it arrives).
-    const unsubscribers = routes.map((route) =>
-      unifiedWebSocketManager.subscribe(route.topic, () =>
-        this.scheduleTopicRefresh(route.key, route.run)
+    const unsubscribers = routes
+      .filter(
+        ({ key }) =>
+          !this.guideOnly || (key !== 'gateway' && key !== 'approvals')
       )
-    );
+      .map((route) =>
+        unifiedWebSocketManager.subscribe(route.topic, () =>
+          this.scheduleTopicRefresh(route.key, route.run)
+        )
+      );
+    const onDecision = (): void => {
+      if (currentConsoleSession()?.enabled)
+        this.scheduleTopicRefresh('approvals', () =>
+          this.refreshPendingApprovals()
+        );
+    };
+    const resume = () => {
+      if (!document.hidden) this.flushPendingTopicRefreshes();
+    };
+    document.addEventListener('visibilitychange', resume);
+    if (!this.guideOnly) window.addEventListener(APPROVAL_DECIDED, onDecision);
     this.unsubscribeRealtime = () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener(APPROVAL_DECIDED, onDecision);
       for (const unsubscribe of unsubscribers) {
         unsubscribe();
       }
     };
     void unifiedWebSocketManager.connect();
+    if (this.guideOnly) return;
 
     // The two expensive reads (attention inputs, usage breakdown) are worth
     // a minute of staleness and nothing more; a hidden tab is worth nothing.
@@ -2414,7 +2734,10 @@ export class DashboardView extends AuthedElement {
    * of its floor instead of running again.
    */
   private scheduleTopicRefresh(key: string, run: () => Promise<void>): void {
+    const hidden = () =>
+      document.hidden && (key === 'fleet' || key === 'gateway');
     if (
+      hidden() ||
       this.refreshInFlight ||
       this.backgroundRefreshInFlight ||
       this.topicRefreshesInFlight.has(key)
@@ -2431,11 +2754,11 @@ export class DashboardView extends AuthedElement {
     const delay = Math.max(
       REALTIME_DEBOUNCE_MS,
       5000 - (Date.now() - this.lastFetchStartedAt),
-      REALTIME_TOPIC_INTERVAL_MS - sinceLast
+      (key === 'fleet' ? 30_000 : REALTIME_TOPIC_INTERVAL_MS) - sinceLast
     );
     this.refreshTimers[key] = window.setTimeout(() => {
       delete this.refreshTimers[key];
-      if (this.refreshInFlight || this.backgroundRefreshInFlight) {
+      if (hidden() || this.refreshInFlight || this.backgroundRefreshInFlight) {
         this.pendingTopicRefreshes.set(key, run);
         return;
       }
@@ -2543,7 +2866,10 @@ export class DashboardView extends AuthedElement {
             null
           ),
           this.catchWith403Handling(
-            getAccountRateLimitReport({ startDate: startDateStr }),
+            getAccountRateLimitReport({
+              startDate: startDateStr,
+              includeBreakdown: false,
+            }),
             null
           ),
           this.catchWith403Handling(
@@ -2585,17 +2911,19 @@ export class DashboardView extends AuthedElement {
   /** What a session or agent event can change. */
   private async refreshFleet(): Promise<void> {
     const [runtimeSessions, managedAgents] = await Promise.all([
-      this.readOnboardingInput(
-        'sessions',
-        getAccountRuntimeSessions({
-          status: 'all',
-          limit: FOLD_SESSIONS_LIMIT,
-          startDate: this.getGatewayStartDate(),
-        }),
-        { items: [] } as unknown as Awaited<
-          ReturnType<typeof getAccountRuntimeSessions>
-        >
-      ),
+      // Only the Classic welcome card needs evidence of a past session.
+      this.guideOnly
+        ? undefined
+        : this.readOnboardingInput(
+            'sessions',
+            getAccountRuntimeSessions({
+              ...FOLD_SESSIONS,
+              startDate: this.getGatewayStartDate(),
+            }),
+            { items: [] } as unknown as Awaited<
+              ReturnType<typeof getAccountRuntimeSessions>
+            >
+          ),
       this.readOnboardingInput(
         'agents',
         getAccountAgents({ status: 'all', limit: 100 }),
@@ -2630,7 +2958,10 @@ export class DashboardView extends AuthedElement {
       this.readOnboardingInput('flows', getFlowSummaries(), [] as any[]),
       this.readOnboardingInput(
         'executions',
-        getFlowExecutions({ limit: FLOW_EXECUTIONS_PAGE_SIZE }),
+        getFlowExecutions({
+          part: this.guideOnly ? 'page' : undefined,
+          limit: FLOW_EXECUTIONS_PAGE_SIZE,
+        }),
         [] as FlowExecution[]
       ),
     ]);
@@ -2737,7 +3068,7 @@ export class DashboardView extends AuthedElement {
       const [budgetAgents] = await Promise.all([
         options.sharedAgents
           ? Promise.resolve(options.sharedAgents)
-          : this.managedAgents.length > 0
+          : this.guideOnly || this.managedAgents.length > 0
             ? Promise.resolve({
                 items: this.managedAgents,
                 total: this.totalAgentsCount,
@@ -2746,19 +3077,31 @@ export class DashboardView extends AuthedElement {
                 items: [] as ManagedAgentSummary[],
                 total: 0,
               })),
-        options.features !== undefined
+        this.guideOnly || options.features !== undefined
           ? Promise.resolve(options.features)
           : getFeatures().catch(() => null),
       ]);
 
-      const policies = await this.readOnboardingInput(
+      const policies = await this.readOnboardingInput<BudgetPolicy[] | null>(
         'budget',
         getBudgetPolicies(),
-        [] as BudgetPolicy[]
+        null
       );
 
+      // Keep the last answer on a transient refresh failure. A refusal
+      // invalidates it even if the profile still grants cost access.
       if (policies !== undefined) {
-        this.budgetPolicies = Array.isArray(policies) ? policies : [];
+        if (Array.isArray(policies)) {
+          this.budgetPolicies = policies;
+          this.budgetPoliciesReadable = true;
+        } else {
+          this.budgetPolicies = [];
+          this.budgetPoliciesReadable = false;
+          // With a grant but no answer, still hold the first checklist.
+          if (hasPermission(this.permissions, 'view_cost')) {
+            this.setInputAnswered('budget', false);
+          }
+        }
       }
       this.budgetAgents = budgetAgents.items || [];
     } finally {
@@ -2786,9 +3129,8 @@ export class DashboardView extends AuthedElement {
    * Read one onboarding input. A refusal for a reader without the
    * permission answers "nothing this reader can see" with `forbidden`; any
    * other failure answers nothing at all: the input is marked unanswered and
-   * `undefined` tells the caller to keep what it has. The API helpers throw
-   * without a status code, so a refusal is recognised by the reader's
-   * permissions once the profile has answered.
+   * `undefined` tells the caller to keep what it has. For helpers that omit
+   * the status code, use the permissions once the profile has answered.
    */
   private async readOnboardingInput<T>(
     input: TrackedRead,
@@ -2837,6 +3179,7 @@ export class DashboardView extends AuthedElement {
     const range = this.gatewayTimeRange;
     markOverviewTiming('overview-usage-range-change');
     ++this.rangeRevision;
+    this.resetFlowCosts();
     void this.restoreRangeSnapshots();
     this.usageSummaryRange = null;
     this.priorGatewaySummary = null;
@@ -2981,6 +3324,7 @@ export class DashboardView extends AuthedElement {
     // second kill-switch read while the cold Overview is still in flight.
     const releaseKillSwitchPoll = holdKillSwitchPoll();
     const generation = ++this.dashboardLoadGeneration;
+    const attentionCurrent = this.captureAttentionScope();
     const revision = this.rangeRevision;
     this.lastFetchStartedAt = Date.now();
     let loadCoveredTopics = false;
@@ -3013,6 +3357,7 @@ export class DashboardView extends AuthedElement {
     const startDateStr = this.getGatewayStartDate();
     const priorWindow = this.getPriorGatewayWindow();
     if (
+      !this.guideOnly &&
       !options.preserveLoadingState &&
       ['/console', '/console/'].includes(window.location.pathname)
     ) {
@@ -3027,11 +3372,11 @@ export class DashboardView extends AuthedElement {
 
     // The chart's own small request, alongside the headline rather than
     // behind the breakdown wave (#1610). Not awaited: nothing else reads it.
-    void this.loadUsageSeries(range);
+    if (!this.guideOnly) void this.loadUsageSeries(range);
 
     // Identity lists start with the fold, not after it. They do not block
     // `loading = false`, and each tab paints the moment its list lands.
-    if (!options.preserveLoadingState) {
+    if (!this.guideOnly && !options.preserveLoadingState) {
       this.startInventoryListFetches();
     }
 
@@ -3041,13 +3386,56 @@ export class DashboardView extends AuthedElement {
       if (!options.preserveLoadingState) {
         // One small read for the guide, beside the profile: the takeover
         // and Next steps wait on it, and nothing waits on them.
-        void this.loadGuidePreference();
+        const guide = this.loadGuidePreference();
+        // Home already has its own live sections. A dismissed checklist
+        // needs only the profile for the Fleet map launcher.
+        if (this.guideOnly) {
+          await guide;
+          if (!this.isConnected || generation !== this.dashboardLoadGeneration)
+            return;
+        }
         // A full load decides Next steps afresh.
         this.pinnedSteps = new Map();
         this.nextStepsPainted = false;
       }
+      if (this.guideOnly) {
+        if (this.nextStepsHidden || this.planShown) {
+          this.disconnectRealtime();
+          await adminPromise;
+          if (this.isConnected && generation === this.dashboardLoadGeneration)
+            this.loading = false;
+          return;
+        }
+        if (!this.unsubscribeRealtime) this.connectRealtime();
+      }
       const featuresPromise = this.fetchFeatures();
       this.featuresReady = featuresPromise;
+      if (this.guideOnly) {
+        // Home owns its sections and Inbox. Start just the guide inputs
+        // together, without the server's full Overview bootstrap manifest.
+        await Promise.all([
+          this.refreshFleet().finally(() => {
+            this.fetchingAgents = false;
+          }),
+          this.refreshFlowRuns().finally(() => {
+            this.fetchingFlows = false;
+            this.fetchingRecentExecutions = false;
+          }),
+          this.fetchToolsList(),
+          this.fetchGuideServers(),
+          this.fetchBudgetSummary(),
+          this.loadCompliance(),
+          Promise.all([adminPromise, featuresPromise]).then(() =>
+            this.fetchUsersList()
+          ),
+        ]);
+        if (!this.isConnected || generation !== this.dashboardLoadGeneration)
+          return;
+        this.loading = false;
+        this.lastUpdatedAt = new Date().toISOString();
+        loadCoveredTopics = true;
+        return;
+      }
       // Fleet activity, Delivery and Compliance read nothing the fold
       // reads, so they start with it rather than after it: each card
       // paints the moment its own response lands. The pulse is one request
@@ -3057,10 +3445,8 @@ export class DashboardView extends AuthedElement {
         this.compliancePromise = this.loadCompliance();
       }
       if (!options.preserveLoadingState) {
-        // The activity feed waits for this list instead of asking for its
-        // own, so it starts as soon as the permission and the licence flag
-        // are known rather than after the fold: started later, the feed's
-        // wait ran out and the page asked for the same list twice.
+        // Start the shared list as soon as permissions and licensing are
+        // known so the feed can show names on its first paint.
         this.usersPromise = Promise.all([adminPromise, featuresPromise]).then(
           () => this.fetchUsersList()
         );
@@ -3083,7 +3469,10 @@ export class DashboardView extends AuthedElement {
         // One call, same window as the summary: without it the model row
         // cannot say how many requests a provider throttled.
         this.catchWith403Handling(
-          getAccountRateLimitReport({ startDate: startDateStr }),
+          getAccountRateLimitReport({
+            startDate: startDateStr,
+            includeBreakdown: false,
+          }),
           null
         ),
         this.catchWith403Handling(
@@ -3108,8 +3497,7 @@ export class DashboardView extends AuthedElement {
         this.readOnboardingInput(
           'sessions',
           getAccountRuntimeSessions({
-            status: 'all',
-            limit: FOLD_SESSIONS_LIMIT,
+            ...FOLD_SESSIONS,
             startDate: startDateStr,
           }),
           {
@@ -3189,6 +3577,7 @@ export class DashboardView extends AuthedElement {
       loadCoveredTopics = true;
 
       await this.fetchDeferredData(startDateStr, {
+        attentionCurrent,
         // A range change reloads what the range changes; the flows, the
         // people and the tool catalogue are the same at any range.
         rangeChangeOnly: options.preserveLoadingState === true,
@@ -3232,14 +3621,17 @@ export class DashboardView extends AuthedElement {
   /**
    * Everything below the fold, after the first paint.
    *
-   * The three groups run in parallel; the attention loader runs last because
-   * it is handed the approvals, agents, and budget policies this pass already
-   * fetched. The usage breakdown is not shared: attention always loads its
-   * own rolling 30-day window, which is not the Overview calendar-month range.
+   * Attention reuses the fold's pending approvals and agents. Only budgets
+   * are still outstanding. Inventory reads all statuses and the selected
+   * range, while Attention asks for failures and its own rolling windows.
    */
   private async fetchDeferredData(
     startDateStr: string,
-    options: { rangeChangeOnly?: boolean; range?: string } = {}
+    options: {
+      rangeChangeOnly: boolean;
+      range: string;
+      attentionCurrent: () => boolean;
+    }
   ): Promise<void> {
     if (options.rangeChangeOnly) {
       await Promise.all([
@@ -3264,22 +3656,32 @@ export class DashboardView extends AuthedElement {
     const pulsePromise = this.loadPulse();
     const compliancePromise = this.compliancePromise ?? Promise.resolve();
 
-    await inventoryPromise;
-    // The policies are one of the attention inputs, so this is the one place
-    // that does wait for them.
-    await this.budgetReady.catch(() => undefined);
-    if (!this.isConnected) return;
-    // Attention always uses its own rolling 30-day window. The Overview
-    // "month" range is a calendar month, which is not the same 30 days.
-    const attentionPromise = this.refreshAttentionInputs();
-    await breakdownPromise;
-    markOverviewTiming('overview-inventory-ready');
-    await Promise.all([
+    const budget = this.budgetReady.catch(() => undefined);
+    const attentionPromise = budget.then(() =>
+      this.refreshAttentionInputs(options.attentionCurrent)
+    );
+    // Observe failures immediately, but keep the shared stream open until
+    // every reader has settled, even if a sibling fails late.
+    const remaining = Promise.allSettled([
       attentionPromise,
       secondaryPromise,
       pulsePromise,
       compliancePromise,
     ]);
+    const inventory = await Promise.allSettled([
+      inventoryPromise,
+      breakdownPromise,
+      budget,
+    ]);
+    if (
+      this.isConnected &&
+      inventory.every((result) => result.status === 'fulfilled')
+    )
+      markOverviewTiming('overview-inventory-ready');
+    const results = [...inventory, ...(await remaining)];
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    if (!this.isConnected) return;
     markOverviewTiming('overview-deferred-ready');
   }
 
@@ -3328,15 +3730,20 @@ export class DashboardView extends AuthedElement {
     const prior = resolvePreviousTimeRange(range);
     const startDate = bounds.start.toISOString();
     const ticket = ++this.pulseTicket;
+    this.pulseInFlight?.controller.abort();
+    const controller = new AbortController();
     const promise = (async () => {
       try {
-        const pulse = await getOverviewPulse({
-          startDate,
-          endDate: bounds.end.toISOString(),
-          granularity,
-          priorStartDate: prior.startDate,
-          priorEndDate: prior.endDate,
-        });
+        const pulse = await getOverviewPulse(
+          {
+            startDate,
+            endDate: bounds.end.toISOString(),
+            granularity,
+            priorStartDate: prior.startDate,
+            priorEndDate: prior.endDate,
+          },
+          controller.signal
+        );
         if (!this.isConnected || ticket !== this.pulseTicket) return;
         this.pulse = pulse;
         this.pulseRange = range;
@@ -3369,7 +3776,7 @@ export class DashboardView extends AuthedElement {
         if (this.pulseInFlight?.ticket === ticket) this.pulseInFlight = null;
       }
     })();
-    this.pulseInFlight = { range, promise, ticket };
+    this.pulseInFlight = { range, promise, ticket, controller };
     return promise;
   }
 
@@ -3622,7 +4029,7 @@ export class DashboardView extends AuthedElement {
       const executionsPromise = (async () => {
         const flowExecutions = await this.readOnboardingInput(
           'executions',
-          getFlowExecutions({ limit: FLOW_EXECUTIONS_PAGE_SIZE }),
+          getFlowExecutions({ part: 'page', limit: FLOW_EXECUTIONS_PAGE_SIZE }),
           [] as FlowExecution[]
         );
         if (flowExecutions) this.applyFlowExecutions(flowExecutions);
@@ -3752,10 +4159,26 @@ export class DashboardView extends AuthedElement {
     }
   }
 
+  private async readGuideServers(): Promise<MCPServer[]> {
+    try {
+      const servers = await getMCPServers();
+      this.mcpServersUnknown = false;
+      return servers;
+    } catch {
+      // A failure is not evidence that the account needs to connect a tool.
+      this.mcpServersUnknown = true;
+      return this.mcpServers;
+    }
+  }
+
+  private async fetchGuideServers(): Promise<void> {
+    this.mcpServers = await this.readGuideServers();
+    this.fetchingMCPAndTools = false;
+  }
+
   /**
    * Audit exceptions, teammates, the tool catalogue and the model list. The
-   * usage breakdown used to be awaited here too; it is now started beside
-   * this pass so the attention loader can reuse it.
+   * usage breakdown starts beside this pass.
    */
   private async fetchSecondaryDashboardData(startDateStr: string) {
     const revision = this.rangeRevision;
@@ -3813,18 +4236,7 @@ export class DashboardView extends AuthedElement {
         // Tools and models are fetched as Inventory identity above. This
         // pass is only the companions the Gateway card reads.
         const [mcpServers, apiKeys] = await Promise.all([
-          // A failed read is not "no servers": Next steps would offer
-          // "Connect a tool" to an account that has them.
-          getMCPServers().then(
-            (servers) => {
-              this.mcpServersUnknown = false;
-              return servers as MCPServer[];
-            },
-            () => {
-              this.mcpServersUnknown = true;
-              return this.mcpServers;
-            }
-          ),
+          this.readGuideServers(),
           // Only a count is shown, so ask for one: the key list with its
           // activity stats took about two seconds on a busy account (#1694).
           // "Active" means usable: not revoked, not past its expiry.
@@ -3850,6 +4262,10 @@ export class DashboardView extends AuthedElement {
     gatewayStartDate: string,
     range: string = this.gatewayTimeRange
   ): Promise<void> {
+    // Home embeds only Next steps. None of its guide inputs use the
+    // Inventory or top-model breakdowns, including on background refresh.
+    if (this.briefing && this.stepsOnly) return;
+    this.offerFlowCosts(gatewayStartDate, range);
     await Promise.all([
       this.fetchGatewayBreakdown(gatewayStartDate, range),
       this.fetchModelUsage(gatewayStartDate, range),
@@ -3857,40 +4273,110 @@ export class DashboardView extends AuthedElement {
     ]);
   }
 
+  private resetFlowCosts(): void {
+    this.flowWindow = undefined;
+    this.flowCosts = undefined;
+    this.fetchingFlowCosts = false;
+  }
+
+  private offerFlowCosts(start: string, range: string): void {
+    if (
+      range !== this.gatewayTimeRange ||
+      this.fetchingFlowCosts ||
+      this.guideOnly
+    )
+      return;
+    this.flowWindow = { start, range, requested: false };
+    void this.loadFlowCosts();
+  }
+
+  private onInventoryTab = (event: CustomEvent<InventoryTab>): void => {
+    this.flowTabActive = event.detail === 'flows';
+    if (this.flowTabActive) void this.loadFlowCosts();
+  };
+
+  private get inventoryFlowCosts(): OverviewSnapshots['flowUsage'] | undefined {
+    if (!hasPermission(this.permissions, 'view_cost')) return undefined;
+    return this.flowCosts ?? this.snapshots.flowUsage;
+  }
+
+  /** Share one read for this refresh, independent of the model and tool columns. */
+  private async loadFlowCosts(): Promise<void> {
+    const current = this.flowWindow;
+    if (
+      !this.flowTabActive ||
+      !current ||
+      current.requested ||
+      !this.isConnected ||
+      !hasPermission(this.permissions, 'view_cost')
+    )
+      return;
+    current.requested = true;
+    const { start, range } = current;
+    this.fetchingFlowCosts = true;
+    try {
+      const result = await getAccountGatewayUsageSummary({
+        startDate: start,
+        includeBreakdown: true,
+        breakdowns: ['flows'],
+        attributedFlowsOnly: true,
+      });
+      if (
+        current !== this.flowWindow ||
+        !this.isConnected ||
+        range !== this.gatewayTimeRange ||
+        !hasPermission(this.permissions, 'view_cost')
+      )
+        return;
+      if (!Array.isArray(result.usage_by_flow)) return;
+      this.flowCosts = result.usage_by_flow;
+      this.saveSnapshot('flowUsage', this.flowCosts, range, start);
+    } catch (error) {
+      if (current !== this.flowWindow) return;
+      if (
+        overviewSnapshotDenied(error) ||
+        !hasPermission(this.permissions, 'view_cost')
+      ) {
+        this.flowCosts = undefined;
+        this.saveSnapshot('flowUsage', null, range, start);
+      }
+    } finally {
+      if (current === this.flowWindow) this.fetchingFlowCosts = false;
+    }
+  }
+
   private async fetchGatewayBreakdown(
     gatewayStartDate: string,
     range: string = this.gatewayTimeRange
   ): Promise<void> {
     const revision = this.rangeRevision;
+    const request = ++this.modelBreakdownRequest;
     this.fetchingUsageBreakdown = true;
     try {
       const detailed = await getAccountGatewayUsageSummary({
         startDate: gatewayStartDate,
         includeBreakdown: true,
         // Include only the sections read by the Usage card and Inventory.
-        breakdowns: ['models', 'flows', 'tool_invocations', 'days'],
+        breakdowns: ['models', 'tool_invocations', 'days'],
       });
       if (
         !detailed ||
+        request !== this.modelBreakdownRequest ||
         !this.isConnected ||
         revision !== this.rangeRevision ||
         range !== this.gatewayTimeRange
       ) {
         return;
       }
+      this.modelBreakdown = 'allowed';
       this.gatewaySummary = detailed;
       this.gatewayUsageRange = range;
-      const {
-        usage_by_model,
-        usage_by_flow,
-        usage_by_tool,
-        tool_invocations_truncated,
-      } = detailed;
+      const { usage_by_model, usage_by_tool, tool_invocations_truncated } =
+        detailed;
       this.saveSnapshot(
         'usage',
         {
-          usage_by_model,
-          usage_by_flow,
+          usage_by_model: usage_by_model?.map(withoutModelSpend),
           usage_by_tool: usage_by_tool?.map(
             ({ tool_name, invocation_count, failed_invocations }) => ({
               tool_name,
@@ -3905,10 +4391,15 @@ export class DashboardView extends AuthedElement {
       );
     } catch (error) {
       if (
+        request === this.modelBreakdownRequest &&
         revision === this.rangeRevision &&
         (overviewSnapshotDenied(error) ||
           !hasPermission(this.permissions, 'view_cost'))
       ) {
+        if (error instanceof ApiError && [401, 403].includes(error.status))
+          this.modelBreakdown = 'denied';
+        this.resetFlowCosts();
+        this.saveSnapshot('flowUsage', null, range, gatewayStartDate);
         this.saveSnapshot('usage', null, range, gatewayStartDate);
         if (this.gatewayUsageRange === range) this.gatewayUsageRange = null;
       }
@@ -3925,8 +4416,10 @@ export class DashboardView extends AuthedElement {
     range: string
   ): Promise<void> {
     const revision = this.rangeRevision;
+    const scope = this.snapshotScope;
     const isCurrent = () =>
       this.isConnected &&
+      scope === this.snapshotScope &&
       revision === this.rangeRevision &&
       range === this.gatewayTimeRange;
     this.fetchingAgentUsage = true;
@@ -3935,9 +4428,11 @@ export class DashboardView extends AuthedElement {
         startDate: gatewayStartDate,
         includeBreakdown: true,
         breakdowns: ['agents'],
+        deferAgentEstimates: true,
       });
       if (!detailed || !isCurrent()) return;
-      const data = { usage_by_agent: detailed.usage_by_agent };
+      const { usage_by_agent, period_start, period_end } = detailed;
+      const data = { usage_by_agent, period_start, period_end };
       this.gatewayAgentUsage = { range, data };
       this.saveSnapshot('agentUsage', data, range, gatewayStartDate);
       markOverviewTiming('overview-inventory-agent-usage-ready');
@@ -3952,7 +4447,71 @@ export class DashboardView extends AuthedElement {
       }
       console.error('Failed to load agent usage for the Inventory', error);
     } finally {
-      if (revision === this.rangeRevision) this.fetchingAgentUsage = false;
+      if (isCurrent()) this.fetchingAgentUsage = false;
+    }
+  }
+
+  // One explicit disclosure fills both tabs for this exact server window.
+  private async loadAgentEstimates(): Promise<void> {
+    const data = this.inventoryAgentUsage;
+    if (
+      !data ||
+      this.fetchingAgentUsage ||
+      this.estimateRequest === data ||
+      !data.period_start ||
+      !data.period_end
+    )
+      return;
+    const range = this.gatewayTimeRange;
+    const start = this.getGatewayStartDate();
+    const scope = this.snapshotScope;
+    const revision = this.rangeRevision;
+    const reader = getConsoleReaderIdentity();
+    const current = () =>
+      this.isConnected &&
+      revision === this.rangeRevision &&
+      scope === this.snapshotScope &&
+      reader === getConsoleReaderIdentity() &&
+      data === this.inventoryAgentUsage &&
+      this.estimateRequest === data;
+    this.estimateFailed = undefined;
+    this.estimateRequest = data;
+    try {
+      const { period_start, period_end, usage_by_agent } =
+        await getAccountGatewayUsageSummary({
+          startDate: data.period_start,
+          endDate: data.period_end,
+          includeBreakdown: true,
+          breakdowns: ['agents'],
+        });
+      if (!current()) return;
+      // A rolling history limit may have advanced. Use all the new row
+      // values together, never a new estimate on a wider cached total.
+      if (
+        !(Date.parse(period_start) >= Date.parse(data.period_start)) ||
+        period_end !== data.period_end
+      ) {
+        this.gatewayAgentUsage = null;
+        this.saveSnapshot('agentUsage', null, range, start);
+        return;
+      }
+      if (period_start !== data.period_start)
+        this.saveSnapshot('agentUsage', null, range, start);
+      this.gatewayAgentUsage = {
+        range,
+        data: { period_start, period_end, usage_by_agent },
+      };
+    } catch (error) {
+      if (!current()) return;
+      if (
+        overviewSnapshotDenied(error) ||
+        !hasPermission(this.permissions, 'view_cost')
+      ) {
+        this.gatewayAgentUsage = null;
+        this.saveSnapshot('agentUsage', null, range, start);
+      } else this.estimateFailed = data;
+    } finally {
+      if (this.estimateRequest === data) this.estimateRequest = undefined;
     }
   }
 
@@ -3962,37 +4521,45 @@ export class DashboardView extends AuthedElement {
   ): Promise<void> {
     const revision = this.rangeRevision;
     this.fetchingModelUsage = true;
+    const request = ++this.modelUsageRequest;
+    const permission = canReadModelSpend().then((allowed) => {
+      if (!allowed && request === this.modelUsageRequest)
+        this.modelSpendWithheld = true;
+      return allowed;
+    });
     try {
       const overview = await getAIModelsUsageOverview({
         startDate: gatewayStartDate,
       });
+      const refused =
+        modelSpendRefused(overview, overview.models) || !(await permission);
       if (
-        overview?.models &&
+        request === this.modelUsageRequest &&
         this.isConnected &&
         revision === this.rangeRevision &&
         range === this.gatewayTimeRange
       ) {
-        this.aiModelOverview = overview.models;
+        this.modelSpendWithheld = refused;
+        const counters = overview.models.map(withoutModelSpend);
+        this.aiModelOverview = refused ? counters : overview.models;
         this.modelUsageRange = range;
-        this.saveSnapshot(
-          'modelUsage',
-          overview.models,
-          range,
-          gatewayStartDate
-        );
+        this.saveSnapshot('modelUsage', counters, range, gatewayStartDate);
       }
     } catch (error) {
       if (
+        request === this.modelUsageRequest &&
         revision === this.rangeRevision &&
         (overviewSnapshotDenied(error) ||
           !hasPermission(this.permissions, 'view_ai_models'))
       ) {
+        this.modelSpendWithheld = true;
+        this.aiModelOverview = [];
         this.saveSnapshot('modelUsage', null, range, gatewayStartDate);
         if (this.modelUsageRange === range) this.modelUsageRange = null;
       }
       console.error('Failed to load model usage for the Inventory', error);
     } finally {
-      this.fetchingModelUsage = false;
+      if (request === this.modelUsageRequest) this.fetchingModelUsage = false;
     }
   }
 
@@ -4086,9 +4653,11 @@ export class DashboardView extends AuthedElement {
   ): Promise<ApprovalRequest[]> {
     const params = new URLSearchParams();
     params.set('limit', String(limit));
+    params.set('include_total', 'false');
     if (status) {
       params.set('status', status);
     }
+    if (status === 'pending' && isNewConsole()) params.set('inbox', 'true');
     const response = await fetchWithAuth(
       `${REST_API_PREFIX}/approval-requests?${params.toString()}`
     );
@@ -4306,7 +4875,10 @@ export class DashboardView extends AuthedElement {
     if (this.attentionMemo?.inputs === this.attentionInputs) {
       return this.attentionMemo.items;
     }
-    const items = deriveAttentionItems(this.attentionInputs).items;
+    const items = deriveAttentionItems({
+      ...this.attentionInputs,
+      priceAdvice: this.briefing || isNewConsole() ? undefined : this.prices,
+    }).items;
     this.attentionMemo = { inputs: this.attentionInputs, items };
     return items;
   }
@@ -4322,6 +4894,25 @@ export class DashboardView extends AuthedElement {
     publishAttentionSummary(this.attentionItems);
   }
 
+  /** Access can change while Inventory is still loading behind a visible strip. */
+  private resetAttention(): void {
+    if (!this.attentionInputs) return;
+    this.attentionInputs = null;
+    this.attentionMemo = null;
+    publishAttentionSummary(null);
+  }
+
+  /** Bind the fold's inputs even when Classic has no console session. */
+  private captureAttentionScope(): () => boolean {
+    const generation = this.dashboardLoadGeneration;
+    const scope = this.snapshotScope;
+    return () =>
+      this.isConnected &&
+      generation === this.dashboardLoadGeneration &&
+      scope === this.snapshotScope &&
+      this.attentionSource === currentConsoleSession()?.cache;
+  }
+
   /**
    * Same loader, same rules as the Attention page. Approvals, agents and
    * budget policies come from the fold; the usage breakdown is never reused
@@ -4330,19 +4921,30 @@ export class DashboardView extends AuthedElement {
    * the cards above the fold.
    */
   private async refreshAttentionInputs(
-    shared: PrefetchedAttentionInputs = {}
+    isCurrent = this.captureAttentionScope()
   ): Promise<void> {
     try {
-      this.attentionInputs = await loadAttentionInputs({
+      if (!isCurrent()) return;
+      const priceScope =
+        !this.briefing && !isNewConsole() ? this.prices.watch() : null;
+      const inputs = await loadAttentionInputs({
         now: this.overviewLoadTime,
         includeAnsweredItems: false,
         prefetched: {
           approvals: this.pendingApprovals as AttentionApproval[],
           agents: this.managedAgents,
           budgetPolicies: this.budgetPolicies,
-          ...shared,
         },
       });
+      if (!isCurrent()) return;
+      if (priceScope) {
+        if (!priceScope()) return;
+        if (!hasPermission(this.permissions, 'view_cost'))
+          inputs.usageSummary = null;
+        void this.prices.load(inputs.usageSummary);
+        if (this.prices.denied) inputs.usageSummary = null;
+      }
+      this.attentionInputs = inputs;
       this.publishAttentionCounts();
     } catch (error) {
       console.error('Failed to load attention inputs', error);
@@ -4396,7 +4998,7 @@ export class DashboardView extends AuthedElement {
 
   /**
    * Some tool asks a person first: an enabled require-approval rule or an
-   * approval workflow, the Tools page's own test. `has_approval_condition`
+   * approval route, the Tools page's own test. `has_approval_condition`
    * is not it: it marks any conditional rule, allow and deny included.
    */
   private get hasToolApproval(): boolean {
@@ -4438,15 +5040,50 @@ export class DashboardView extends AuthedElement {
     };
   }
 
+  private get canGuideBudgets(): boolean {
+    if (
+      !this.budgetPoliciesReadable ||
+      !this.profileUserId ||
+      !this.guideLogin ||
+      this.guideLogin !== getConsoleReaderIdentity()
+    )
+      return false;
+    const session = currentConsoleSession();
+    // Home embeds this card in the current reader's cache. Classic can run
+    // without a preferences service, using just its own profile.
+    if (this.briefing && this.stepsOnly && !session?.enabled) return false;
+    if (this.attentionSource !== session?.cache) return false;
+    if (session) {
+      const { account, effectivePerson } = session.cache.scope;
+      if (
+        account !== this.profileAccountId ||
+        effectivePerson !== this.profileUserId ||
+        (session.permissions !== null && this.permissions == null)
+      )
+        return false;
+    }
+    const grants = [this.permissions, this.guidePermissions];
+    if (session) grants.push(session.permissions);
+    return grants.every(
+      (permissions) =>
+        permissions !== undefined &&
+        hasPermission(permissions, 'view_cost') &&
+        hasPermission(permissions, 'manage_budgets')
+    );
+  }
+
   /** Every applicable step, ranked, with this user's skips applied. */
   private get guideSteps(): ResolvedStep[] {
-    return retainPinnedSteps(
+    const steps = retainPinnedSteps(
       resolveGuideSteps(
         this.guideInputs,
         this.guidePreference?.skipped_steps ?? {}
       ),
       this.pinnedSteps
     );
+    return this.canGuideBudgets
+      ? steps
+      : steps.filter((step) => !BUDGET_GUIDE_STEPS.has(step.id));
   }
 
   /**
@@ -4477,7 +5114,8 @@ export class DashboardView extends AuthedElement {
 
   private openGuideTarget(target: GuideTarget): void {
     if (!('action' in target)) return;
-    if (target.action === 'open-budget-limits') this.showBudgetDialog = true;
+    if (target.action === 'open-budget-limits' && this.canGuideBudgets)
+      this.showBudgetDialog = true;
     if (target.action === 'open-invite') this.isInviteDialogOpen = true;
   }
 
@@ -4567,6 +5205,18 @@ export class DashboardView extends AuthedElement {
         >
           Get started with Preloop
         </h2>
+        ${
+          this.ownerEmail
+            ? html`
+                <p
+                  style="margin: 0 0 var(--sl-spacing-large); text-align: center; overflow-wrap: anywhere;"
+                >
+                  Waiting for an invitation? Ask your admin to invite
+                  <strong>${this.ownerEmail}</strong>
+                </p>
+              `
+            : nothing
+        }
 
         <div
           class="welcome-content"
@@ -4611,7 +5261,8 @@ export class DashboardView extends AuthedElement {
     steps: ResolvedStep[];
     collapsed: ResolvedStep[];
   } | null {
-    if (this.nextStepsHidden) return null;
+    // The new Home replaces the checklist with Your plan, when there is one.
+    if ((this.briefing && this.planShown) || this.nextStepsHidden) return null;
     if (!this.nextStepsInputsResolved || !this.guideResolved) return null;
     if (!guideInputsResolved(this.guideInputs)) return null;
     const steps = this.guideSteps;
@@ -4714,7 +5365,7 @@ export class DashboardView extends AuthedElement {
   private renderAttentionLink(inStrip = false) {
     return html`<a
       class="attention-strip-all"
-      href="/console/attention"
+      href=${isNewConsole() ? '/console/inbox' : '/console/attention'}
       aria-label=${inStrip ? 'View all items needing attention' : 'Attention'}
       @pointerenter=${this.scheduleAttentionPreload}
       @pointerleave=${this.cancelAttentionPreload}
@@ -4726,17 +5377,29 @@ export class DashboardView extends AuthedElement {
 
   /** Keep the highest-priority issue readable and the full queue one click away. */
   private renderAttentionStrip() {
-    const all = this.attentionItems;
+    const session = currentConsoleSession();
+    const waiting = session?.waiting;
+    const all =
+      waiting === 0
+        ? this.attentionItems.filter((item) => item.kind !== 'approval')
+        : this.attentionItems;
     // Low-tone items (a model priced at $0) are a question, not a problem.
     // They never take a slot from something that is actually wrong, so the
     // strip shows them only when nothing louder is open.
     const loud = all.filter((item) => item.severity !== 'low');
     const lowOnly = loud.length === 0;
     const items = lowOnly ? all : loud;
-    if (items.length === 0) {
-      return nothing;
-    }
+    if (items.length === 0) return this.prices.recovery();
     const [item] = items;
+    const models = item.evidence?.unpricedModels;
+    const gap = models?.length === 1 ? models[0].gap : undefined;
+    const total = inboxWaiting();
+    const countLabel =
+      session?.enabled && !lowOnly
+        ? total
+          ? `${this.formatNumber(total)} waiting`
+          : 'Needs attention'
+        : `${this.formatNumber(items.length)} ${lowOnly ? 'worth a look' : 'need attention'}`;
 
     return html`
       <div class="attention-strip ${lowOnly ? 'low-only' : item.severity}">
@@ -4745,14 +5408,12 @@ export class DashboardView extends AuthedElement {
           name=${lowOnly ? 'info-circle' : 'exclamation-triangle'}
           aria-hidden="true"
         ></sl-icon>
-        <span class="attention-strip-count"
-          >${this.formatNumber(items.length)}
-          ${lowOnly ? 'worth a look' : 'need attention'}</span
-        >
+        <span class="attention-strip-count">${countLabel}</span>
         <div class="attention-strip-items">
           <a class="attention-chip-link" href=${attentionItemAnchor(item.id)}
             >${item.title}</a
           >
+          ${gap ? html`<span> · ${gap.model_alias}</span>` : nothing}
           ${item.detail ? html`<span> · ${item.detail}</span>` : nothing}
           ${
             item.action?.event === 'configure-limits'
@@ -4771,9 +5432,11 @@ export class DashboardView extends AuthedElement {
                   <span aria-hidden="true">→</span>
                 </a>`
           }
+          ${gap ? this.prices.advice(gap, true) : nothing}
         </div>
         ${this.renderAttentionLink(true)}
       </div>
+      ${this.prices.recovery()}
     `;
   }
 
@@ -5000,11 +5663,13 @@ export class DashboardView extends AuthedElement {
             <span>${this.gatewayRangeLabel}</span>
             ${
               this.apiKeysCount !== null
-                ? html`<span
+                ? html`<span class=${isNewConsole() ? 'key-count' : ''}
                     >${this.formatNumber(this.apiKeysCount)} active API
                     key${this.apiKeysCount === 1 ? '' : 's'}</span
                   >`
-                : nothing
+                : isNewConsole() && this.fetchingMCPAndTools
+                  ? html`<sl-skeleton class="key-count"></sl-skeleton>`
+                  : nothing
             }
             <a href="/console/settings/api-keys" class="header-action-link"
               >Manage keys</a
@@ -5076,6 +5741,12 @@ export class DashboardView extends AuthedElement {
 
   private get inventoryAgentRows(): InventoryAgentRow[] {
     const totals = agentUsageById(this.inventoryAgentUsage);
+    const deferred = new Map(
+      this.inventoryAgentUsage?.usage_by_agent?.map((row) => [
+        row.agent_id,
+        row.deferred_subscription_requests,
+      ])
+    );
     return this.inventoryAgentIdentities.map((agent) => {
       const usage = totals.get(agent.id);
       return {
@@ -5084,8 +5755,11 @@ export class DashboardView extends AuthedElement {
         tokens: usage?.tokens ?? 0,
         tokenUsage: usage?.tokenUsage ?? null,
         cost: usage?.cost ?? 0,
-        withoutSubscriptions: usage?.withoutSubscriptions ?? null,
-        subscriptionRequests: usage?.subscriptionRequests ?? 0,
+        withoutSubscriptions: deferred.get(agent.id)
+          ? null
+          : (usage?.withoutSubscriptions ?? null),
+        subscriptionRequests:
+          deferred.get(agent.id) || usage?.subscriptionRequests || 0,
       };
     });
   }
@@ -5129,7 +5803,7 @@ export class DashboardView extends AuthedElement {
     // Tokens come from the same per-flow aggregate as the cost, so the row
     // states the volume that earned the dollar figure over the same range.
     const tokens = new Map<string, GatewayTokenUsage | null>();
-    for (const flow of this.inventoryGatewayUsage?.usage_by_flow || []) {
+    for (const flow of this.inventoryFlowCosts ?? []) {
       if (flow.flow_id) {
         costs.set(flow.flow_id, flow.estimated_cost || 0);
         tokens.set(flow.flow_id, flow.token_usage || null);
@@ -5225,6 +5899,11 @@ export class DashboardView extends AuthedElement {
       modelUsage.map((item) => [item.ai_model_id, item])
     );
     const knownModelIds = new Set(models.map((model) => model.id));
+    const withheld =
+      this.modelSpendWithheld ||
+      this.modelBreakdown === 'denied' ||
+      !hasPermission(this.permissions, 'view_cost') ||
+      this.modelUsageRange !== this.gatewayTimeRange;
 
     const rows: InventoryModelRow[] = models.map((model) => {
       const used = overview.get(model.id);
@@ -5235,7 +5914,8 @@ export class DashboardView extends AuthedElement {
         requests: used?.total_requests ?? 0,
         tokens: used?.token_usage?.total_tokens ?? 0,
         tokenUsage: used?.token_usage ?? null,
-        cost: used?.estimated_cost ?? 0,
+        cost: withheld ? null : knownModelSpend(used),
+        costWithheld: withheld,
       };
     });
 
@@ -5256,7 +5936,13 @@ export class DashboardView extends AuthedElement {
         requests: model.request_count || 0,
         tokens: model.token_usage?.total_tokens || 0,
         tokenUsage: model.token_usage || null,
-        cost: model.estimated_cost || 0,
+        cost:
+          withheld ||
+          this.modelBreakdown !== 'allowed' ||
+          this.gatewayUsageRange !== this.gatewayTimeRange
+            ? null
+            : knownModelSpend(model),
+        costWithheld: withheld,
       });
     }
     return rows;
@@ -5348,8 +6034,11 @@ export class DashboardView extends AuthedElement {
         tokens: owned.tokens,
         tokenUsage: owned.tokenUsage,
         cost: owned.cost,
-        withoutSubscriptions: owned.withoutSubscriptions,
-        subscriptionRequests: owned.subscription?.request_count ?? 0,
+        withoutSubscriptions: owned.deferredRequests
+          ? null
+          : owned.withoutSubscriptions,
+        subscriptionRequests:
+          owned.deferredRequests ?? owned.subscription?.request_count ?? 0,
       };
     });
   }
@@ -5419,6 +6108,7 @@ export class DashboardView extends AuthedElement {
       (saved.users !== undefined && this.fetchingUsers) ||
       (saved.runs !== undefined && this.fetchingFlowUsage) ||
       (saved.usage !== undefined && this.fetchingUsageBreakdown) ||
+      (saved.flowUsage !== undefined && this.fetchingFlowCosts) ||
       (saved.agentUsage !== undefined && this.fetchingAgentUsage) ||
       (saved.modelUsage !== undefined && this.fetchingModelUsage)
     );
@@ -5429,8 +6119,10 @@ export class DashboardView extends AuthedElement {
    * stat strip now label its tabs, and the page range drives every column.
    */
   private renderInventoryCard() {
+    const source = this.inventoryAgentUsage;
     return html`
       <inventory-card
+        @inventory-tab=${this.onInventoryTab}
         ?refreshing=${this.inventorySnapshotRefreshing}
         .agentRows=${this.inventoryAgentRows}
         .flowRows=${this.inventoryFlowRows}
@@ -5457,12 +6149,33 @@ export class DashboardView extends AuthedElement {
         .loadingTools=${this.fetchingTools && this.snapshots.tools === undefined}
         .loadingUsers=${this.fetchingUsers && this.snapshots.users === undefined}
         .loadingDevices=${this.fetchingDevices && this.snapshots.devices === undefined}
+        .deferredEstimate=${
+          source?.usage_by_agent?.some(
+            (row) => row.deferred_subscription_requests
+          )
+            ? {
+                source,
+                state: this.fetchingAgentUsage
+                  ? 'refreshing'
+                  : this.estimateRequest === source
+                    ? 'loading'
+                    : this.estimateFailed === source
+                      ? 'failed'
+                      : 'idle',
+                load: () => {
+                  if (source === this.inventoryAgentUsage)
+                    void this.loadAgentEstimates();
+                },
+              }
+            : undefined
+        }
         .usageAvailable=${!!this.inventoryAgentUsage}
         .flowToolUsageAvailable=${!!this.inventoryGatewayUsage}
         .modelUsageAvailable=${this.modelUsageRange === this.gatewayTimeRange || this.snapshots.modelUsage !== undefined}
         ?usageLoading=${!this.inventoryAgentUsage && (this.fetchingAgentUsage || this.fetchingGatewaySummary || this.updatingUsage)}
         .usageLoadingFlows=${this.flowUsagePending}
-        .usageLoadingFlowCost=${this.usageColumnsPending}
+        .flowCostAvailable=${!!this.inventoryFlowCosts}
+        .usageLoadingFlowCost=${!this.inventoryFlowCosts && (this.fetchingFlowCosts || (!this.flowWindow && this.usageColumnsPending))}
         .usageLoadingModels=${this.modelUsagePending}
         .usageLoadingTools=${this.usageColumnsPending}
       ></inventory-card>
@@ -5613,11 +6326,12 @@ export class DashboardView extends AuthedElement {
           agents: this.managedAgents,
           executions: this.flowExecutions,
           budgetPolicies: this.budgetPolicies,
-          users: this.accountUsers,
+          users:
+            this.fetchingUsers && !this.accountUsers.length
+              ? undefined
+              : this.accountUsers,
         }}
-        ?usersFromHost=${
-          !this.profileResolved || !this.featuresResolved || this.fetchesUsers
-        }
+        usersFromHost
         ?canManageTools=${hasPermission(this.permissions, 'manage_tools') && hasPermission(this.permissions, 'view_audit_logs')}
         ?canDefineOutcomes=${hasPermission(this.permissions, 'manage_budgets')}
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
@@ -5627,8 +6341,25 @@ export class DashboardView extends AuthedElement {
 
   /** How much work the fleet delivered in the page range. */
   private renderDelivery() {
+    const modern = isNewConsole();
+    // The new console offers the account definition from the card, for
+    // people who may manage it. A confirmed empty period with nowhere to go
+    // is hidden; loading, unavailable and real outputs always show.
+    const manage =
+      modern &&
+      this.profileUserId &&
+      canManageDelivery(this.permissions, getNavigation()?.children.reports)
+        ? '/console/delivery'
+        : null;
+    if (
+      modern &&
+      !manage &&
+      isConfirmedEmptyDelivery(this.currentPulse, this.pulseFailed)
+    )
+      return nothing;
     return html`
       <delivery-card
+        .manageHref=${manage}
         .pulse=${this.currentPulse}
         ?refreshing=${this.snapshots.pulse !== undefined && this.pulseInFlight?.range === this.gatewayTimeRange}
         ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange && !this.currentPulse}
@@ -5686,6 +6417,35 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
+  /** Next steps and the dialogs its steps open, without the operator cards. */
+  private stepsShown?: boolean;
+  private renderStepsOnly() {
+    if (this.planShown) return nothing;
+    return html`${this.renderNextStepsCard(this.nextStepsView)}
+      <mcp-setup-dialog
+        ?open=${this.showSetupDialog}
+        @close=${() => (this.showSetupDialog = false)}
+      ></mcp-setup-dialog>
+      <budget-limits-dialog
+        ?open=${this.showBudgetDialog}
+        billingEnabled
+        @budget-limits-hide=${() => (this.showBudgetDialog = false)}
+        @budget-policies-changed=${this.handleBudgetPoliciesChanged}
+      ></budget-limits-dialog>
+      <preloop-invite-dialog
+        ?open=${this.isInviteDialogOpen}
+        @close=${() => {
+          this.isInviteDialogOpen = false;
+        }}
+      ></preloop-invite-dialog>`;
+  }
+
+  private pendingSection() {
+    return html`<div class="preparing" aria-hidden="true">
+      ${Array.from({ length: 5 }, () => html`<sl-skeleton></sl-skeleton>`)}
+    </div>`;
+  }
+
   render() {
     if (this.showWelcomeCard) {
       return html`
@@ -5693,7 +6453,8 @@ export class DashboardView extends AuthedElement {
           class="extra-wide"
           style="margin-top: var(--sl-spacing-large); display: flex; flex-direction: column; min-height: 80vh;"
         >
-          ${this.renderAttentionLink()} ${this.renderWelcomeCard()}
+          ${isNewConsole() ? html`<inbox-needs-you></inbox-needs-you>` : this.renderAttentionLink()}
+          ${this.renderWelcomeCard()}
         </div>
         <preloop-invite-dialog
           ?open=${this.isInviteDialogOpen}
@@ -5704,11 +6465,19 @@ export class DashboardView extends AuthedElement {
       `;
     }
 
-    const nextSteps = this.nextStepsView;
+    const modern = isNewConsole();
+    if (this.briefing)
+      return html`${
+        // Each Home section reports its own failure; a legacy read error
+        // behind Next steps must not paint a page-wide alert.
+        this.error && !this.stepsOnly
+          ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
+          : nothing
+      }${this.renderOverview(modern)}`;
     return html`
       <view-header headerText="Overview" width="extra-wide">
         <span slot="meta" class="header-meta">
-          ${this.attentionItems.length ? nothing : this.renderAttentionLink()}
+          ${isNewConsole() || this.attentionItems.length ? nothing : this.renderAttentionLink()}
           ${
             this.canOpenFleetMap
               ? html`<fleet-map-launcher
@@ -5735,54 +6504,97 @@ export class DashboardView extends AuthedElement {
             ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
             : nothing
         }
-        ${this.renderAttentionStrip()} ${this.renderWelcomeCard()}
+        ${
+          modern
+            ? html`<inbox-needs-you
+                @inbox-ready=${() => {
+                  this.inboxReady = true;
+                }}
+              ></inbox-needs-you>`
+            : this.renderAttentionStrip()
+        }
+        ${this.renderWelcomeCard()}
       </div>
 
-      <div class="overview-grid extra-wide">
-        <div class="main-stack">
-          <div class="slot slot-gateway">${this.renderGatewayCard()}</div>
-          <div class="slot slot-inventory">${this.renderInventoryCard()}</div>
-          <div class="slot slot-fleet">
-            ${this.renderFleetActivity()}${this.renderAuditTrail()}
-          </div>
-        </div>
-        <div class="side-stack">
-          ${
-            nextSteps
-              ? html`<div
-                  class="slot slot-next ${
-                    nextSteps.collapsed.some(
-                      (step) => step.kind === 'fix' && isOpenStep(step)
-                    )
-                      ? 'has-fix'
-                      : ''
-                  }"
-                >
-                  ${this.renderNextStepsCard(nextSteps)}
-                </div>`
-              : nothing
-          }
-          <div class="slot slot-usage">${this.renderUsageCard()}</div>
-          <div class="slot slot-delivery">${this.renderDelivery()}</div>
-          <div class="slot slot-compliance">${this.renderCompliance()}</div>
-        </div>
-        <mcp-setup-dialog
-          ?open=${this.showSetupDialog}
-          @close=${() => (this.showSetupDialog = false)}
-        ></mcp-setup-dialog>
-        <budget-limits-dialog
-          ?open=${this.showBudgetDialog}
-          billingEnabled
-          @budget-limits-hide=${() => (this.showBudgetDialog = false)}
-          @budget-policies-changed=${this.handleBudgetPoliciesChanged}
-        ></budget-limits-dialog>
-        <preloop-invite-dialog
-          ?open=${this.isInviteDialogOpen}
-          @close=${() => {
-            this.isInviteDialogOpen = false;
-          }}
-        ></preloop-invite-dialog>
-      </div>
+      ${this.renderOverview(modern)}
     `;
+  }
+
+  private renderOverview(modern: boolean) {
+    if (this.briefing && this.stepsOnly) return this.renderStepsOnly();
+    // The strip and dashboard read independently. Keep the first fill in
+    // skeletons until either one answers, so a slow queue can't block Home.
+    if (
+      modern &&
+      (this.briefing || !this.inboxReady) &&
+      this.fetchingMCPAndTools
+    ) {
+      return html`<div class="overview-grid extra-wide" aria-busy="true">
+        ${this.pendingSection()}${this.pendingSection()}
+      </div>`;
+    }
+    const nextSteps = this.nextStepsView;
+    const guidePending =
+      modern &&
+      !this.briefing &&
+      !this.nextStepsHidden &&
+      !this.nextStepsPainted &&
+      (!this.guideResolved ||
+        this.fetchingMCPAndTools ||
+        this.fetchingAgents ||
+        this.fetchingFlows ||
+        this.fetchingTools ||
+        this.fetchingBudget ||
+        this.fetchingRecentExecutions ||
+        (this.userManagementEnabled && this.fetchingUsers));
+    return html`<div
+      class="overview-grid extra-wide ${modern ? 'with-inbox' : ''}"
+    >
+      <div class="main-stack">
+        <div class="slot slot-gateway">${this.renderGatewayCard()}</div>
+        <div class="slot slot-inventory">${this.renderInventoryCard()}</div>
+        <div class="slot slot-fleet">
+          ${this.renderFleetActivity()}${this.renderAuditTrail()}
+        </div>
+      </div>
+      <div class="side-stack">
+        ${
+          nextSteps
+            ? html`<div
+                class="slot slot-next ${
+                  nextSteps.collapsed.some(
+                    (step) => step.kind === 'fix' && isOpenStep(step)
+                  )
+                    ? 'has-fix'
+                    : ''
+                }"
+              >
+                ${this.renderNextStepsCard(nextSteps)}
+              </div>`
+            : guidePending
+              ? this.pendingSection()
+              : nothing
+        }
+        <div class="slot slot-usage">${this.renderUsageCard()}</div>
+        <div class="slot slot-delivery">${this.renderDelivery()}</div>
+        <div class="slot slot-compliance">${this.renderCompliance()}</div>
+      </div>
+      <mcp-setup-dialog
+        ?open=${this.showSetupDialog}
+        @close=${() => (this.showSetupDialog = false)}
+      ></mcp-setup-dialog>
+      <budget-limits-dialog
+        ?open=${this.showBudgetDialog}
+        billingEnabled
+        @budget-limits-hide=${() => (this.showBudgetDialog = false)}
+        @budget-policies-changed=${this.handleBudgetPoliciesChanged}
+      ></budget-limits-dialog>
+      <preloop-invite-dialog
+        ?open=${this.isInviteDialogOpen}
+        @close=${() => {
+          this.isInviteDialogOpen = false;
+        }}
+      ></preloop-invite-dialog>
+    </div> `;
   }
 }

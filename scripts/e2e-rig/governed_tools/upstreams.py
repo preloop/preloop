@@ -13,7 +13,7 @@ Json = dict[str, Any]
 TOOLS = {
     "u1": {"echo": "text"},
     "u2": {"who": "text"},
-    "u3": {"search": "query", "execute": "code"},
+    "u3": {"search": "query", "execute": "code", "execute_sql": "query"},
     "east": {"east_only": "text"},
     "west": {"west_only": "text"},
 }

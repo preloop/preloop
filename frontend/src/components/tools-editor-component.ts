@@ -1,3 +1,10 @@
+import { observeToolLabels } from '../utils/tool-label';
+import {
+  canManageServer,
+  canWriteToolRules,
+  hasPermission,
+  type UserPermissions,
+} from '../permissions';
 import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
@@ -11,11 +18,14 @@ import {
 } from '@lit-labs/virtualizer/virtualize.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
+import type SlDropdown from '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import './upstream-connections';
+import './builtin-prefix-setting';
+import { incompleteSignIn, serverProblem } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
-import type { GatewayUsageByTool, McpDefault } from '../types';
+import type { AgentToolLimit, GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
 import '../table/table-pagination';
 import { confirmDialog } from './confirm-dialog';
@@ -57,6 +67,8 @@ class FrameResizeObserver extends ResizeObserver {
 provideResizeObserver(FrameResizeObserver);
 
 export type ToolWithRules = Omit<Tool, 'access_rules'> & {
+  in_tool_sets?: boolean | null;
+  code_inspection?: boolean;
   access_rules?: AccessRuleSummary[];
 };
 
@@ -122,15 +134,26 @@ const GROUP_TOOL_LIMIT = 25;
 
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
+  @property({ type: Boolean }) canManageDiscovery = false;
+  @property({ attribute: false }) memberId?: string;
+  @property({ attribute: false }) permissions: UserPermissions;
+  private can(permission: string): boolean {
+    return hasPermission(this.permissions, permission);
+  }
   @property({ attribute: false }) mcpDefault: McpDefault | null = null;
   /** Server-wide access messages computed before any search/filter is applied. */
   @property({ attribute: false }) serverAccess: Record<string, string> = {};
+  @property({ attribute: false }) readPresetServers = new Set<string>();
   @property({ type: Array }) tools: ToolWithRules[] = [];
   @property({ type: Array }) mcpServers: MCPServer[] = [];
+  @property({ type: Boolean }) serverStatusLoading = false;
   @property({ type: Object }) scopedToolRules: Record<
     string,
     AccessRuleSummary[]
   > = {};
+  /** The agent's tool sets; tools outside them are counted as refused. */
+  @property({ attribute: false }) toolLimit: AgentToolLimit | null = null;
+  private limitKeys?: Set<string>;
   @property({ type: Object }) toolEnabledOverrides: Record<string, boolean> =
     {};
   @property({ type: Array }) approvalPolicies: ApprovalWorkflow[] = [];
@@ -192,9 +215,10 @@ export class ToolsEditorComponent extends LitElement {
   @state() private collapsedGroups: Set<string> = new Set();
   private _hasAutoCollapsed = false;
 
-  // Inline-size containment would give the fixed, hoisted menu a different
-  // coordinate system from its anchor. Observe the available width instead.
+  // Floating UI treats a query container as the fixed menu's offset parent.
+  // Use the observed host width for wrapping, including in side columns.
   private directorySize = new FrameResizeObserver(([entry]) => {
+    this.toggleAttribute('data-narrow', entry.contentRect.width <= 600);
     if (!this.serverDirectory) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const columns = Math.max(
@@ -203,6 +227,10 @@ export class ToolsEditorComponent extends LitElement {
     );
     if (this.style.getPropertyValue('--server-columns') !== String(columns)) {
       this.style.setProperty('--server-columns', String(columns));
+      // Reflow can move the trigger without resizing it.
+      this.renderRoot
+        .querySelector<SlDropdown>('.server-card sl-dropdown[open]')
+        ?.reposition();
     }
   });
 
@@ -218,6 +246,7 @@ export class ToolsEditorComponent extends LitElement {
 
   constructor() {
     super();
+    observeToolLabels(this);
     try {
       const savedExpanded = sessionStorage.getItem('preloopExpandedTools');
       if (savedExpanded) {
@@ -234,6 +263,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
+    if (changedProperties.has('toolLimit')) this.limitKeys = undefined;
     if (changedProperties.has('query') || changedProperties.has('filtered')) {
       this.searchClosed = new Set();
     }
@@ -291,6 +321,7 @@ export class ToolsEditorComponent extends LitElement {
     }
     :host {
       display: block;
+      contain: inline-size;
     }
     .tool-groups {
       display: flex;
@@ -396,7 +427,11 @@ export class ToolsEditorComponent extends LitElement {
       align-items: center;
       gap: 0.3rem;
     }
+    .card-status {
+      overflow-wrap: anywhere;
+    }
     .card-status::before {
+      flex-shrink: 0;
       content: '';
       width: 0.4rem;
       height: 0.4rem;
@@ -430,8 +465,9 @@ export class ToolsEditorComponent extends LitElement {
       grid-template-rows: 1fr;
       opacity: 1;
       transition:
-        grid-template-rows 200ms ease,
-        opacity 200ms ease;
+        grid-template-rows var(--console-motion-duration)
+          var(--console-motion-easing),
+        opacity var(--console-motion-duration) var(--console-motion-easing);
     }
     .server-panel[hidden] {
       display: none;
@@ -646,6 +682,17 @@ export class ToolsEditorComponent extends LitElement {
       padding: 2rem;
       text-align: center;
       color: var(--console-meta-color);
+    }
+    :host([data-narrow]) {
+      .section-header,
+      .section-toggle,
+      .section-actions {
+        flex-wrap: wrap;
+      }
+      .section-meta,
+      .section-actions {
+        margin-left: 0;
+      }
     }
     @media (max-width: 600px) {
       .section-header {
@@ -995,7 +1042,9 @@ export class ToolsEditorComponent extends LitElement {
   private _effectiveRules(tool: ToolWithRules): AccessRuleSummary[] {
     return this.mode === 'scoped' && tool.name in this.scopedToolRules
       ? this.scopedToolRules[tool.name]
-      : tool.access_rules || [];
+      : this.mode === 'global' && tool.caller_rules?.length
+        ? [...tool.caller_rules, ...(tool.access_rules || [])]
+        : tool.access_rules || [];
   }
 
   /** Enabled rules over every tool in the section, by action. */
@@ -1126,6 +1175,9 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _connectionStatus(server: MCPServer): string {
+    if (!server.status && this.serverStatusLoading) return 'Checking status…';
+    const diagnostic = incompleteSignIn(server);
+    if (diagnostic) return diagnostic;
     const signInStates: Record<string, string> = {
       connected: 'Connected',
       reconnect_required: 'Reconnect required',
@@ -1164,23 +1216,25 @@ export class ToolsEditorComponent extends LitElement {
       } as Record<string, string>
     )[server.auth_type];
     return html`<section class="connection" aria-label="Connection">
-      <h2>
-        ${server.connection_mode === 'per_member' ? 'Discovery connection' : 'Connection'}
-      </h2>
       ${
         server.connection_mode === 'per_member'
-          ? html`<p>
-                Each member signs in. This administrator connection discovers
-                the tools available to the account.
-              </p>
-              <upstream-connections
-                .serverId=${server.id}
-              ></upstream-connections>`
-          : nothing
+          ? html`${
+                server.status !== 'disabled' && !server.is_shared
+                  ? html`<upstream-connections
+                      .serverId=${server.id}
+                      .inventory=${this.mcpServers}
+                    ></upstream-connections>`
+                  : nothing
+              }
+              <h2>Discovery connection</h2>
+              <p>This administrator connection lists tools for the account.</p>`
+          : html`<h2>Connection</h2>`
       }
       <p>
-        <strong>${state}</strong> ${method ? `· ${method}` : ''}
-        ${host ? `· ${host}` : ''}
+        <strong
+          >${server.connection_mode === 'per_member' ? 'Discovery · ' : ''}${state}</strong
+        >
+        ${method ? `· ${method}` : ''} ${host ? `· ${host}` : ''}
       </p>
       <p class="facts">
         ${
@@ -1195,19 +1249,26 @@ export class ToolsEditorComponent extends LitElement {
         ${server.created_at ? html` · ${formatAbsoluteTime(server.created_at)}` : nothing}
         ${server.tool_prefix ? html` · Tool prefix <code>${server.tool_prefix}_</code>` : nothing}
       </p>
-      ${server.status === 'error' ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
+      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
-        readOnly
+        readOnly ||
+        !canManageServer(
+          this.permissions,
+          this.memberId,
+          server,
+          'edit_mcp_servers'
+        ) ||
+        (server.connection_mode === 'per_member' && !this.canManageDiscovery)
           ? nothing
           : html`
               ${
                 oauth && server.status !== 'disabled'
                   ? html`<sl-button
                       size="small"
-                      ?disabled=${server.connection_state === 'connecting'}
+                      ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                       @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                     >
-                      ${server.connection_state === 'disconnected' ? 'Sign in' : 'Reconnect'}</sl-button
+                      ${server.connection_mode === 'per_member' ? 'Sign in for discovery' : incompleteSignIn(server) ? 'Retry' : server.connection_state === 'disconnected' ? 'Sign in' : 'Reconnect'}</sl-button
                     >`
                   : nothing
               }
@@ -1222,9 +1283,39 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
+    if (
+      group.type === 'builtin' &&
+      this.mode === 'global' &&
+      hasPermission(this.permissions, 'view_policies') &&
+      hasPermission(this.permissions, 'manage_policies')
+    ) {
+      return html`<builtin-server-settings
+        @click=${(event: Event) => event.stopPropagation()}
+      ></builtin-server-settings>`;
+    }
     const server = group.server;
+    const discovery = server?.connection_mode === 'per_member';
+    const canEdit =
+      (!discovery || this.canManageDiscovery) &&
+      canManageServer(
+        this.permissions,
+        this.memberId,
+        server,
+        'edit_mcp_servers'
+      );
+    const canScan =
+      server?.status !== 'disabled' &&
+      (!discovery || this.canManageDiscovery) &&
+      canManageServer(
+        this.permissions,
+        this.memberId,
+        server,
+        'manage_mcp_servers'
+      );
     return html` ${
-      group.type === 'imported' && this.mode === 'global'
+      group.type === 'imported' &&
+      this.mode === 'global' &&
+      this.can('delete_mcp_servers')
         ? html`<div
             class="section-actions"
             @click=${(e: Event) => e.stopPropagation()}
@@ -1242,7 +1333,19 @@ export class ToolsEditorComponent extends LitElement {
         : ''
     }
     ${
-      group.type === 'mcp' && server && this.mode === 'global' && !readOnly
+      group.type === 'mcp' &&
+      server &&
+      this.mode === 'global' &&
+      !readOnly &&
+      (canEdit ||
+        canScan ||
+        canManageServer(
+          this.permissions,
+          this.memberId,
+          server,
+          'delete_mcp_servers'
+        ) ||
+        canWriteToolRules(this.permissions))
         ? html`
             <div
               class="section-actions"
@@ -1251,6 +1354,7 @@ export class ToolsEditorComponent extends LitElement {
               <sl-dropdown hoist>
                 <sl-button
                   slot="trigger"
+                  data-server-actions=${group.id}
                   size="small"
                   aria-label=${`Actions for ${group.name}`}
                   title=${`Actions for ${group.name}`}
@@ -1261,7 +1365,9 @@ export class ToolsEditorComponent extends LitElement {
                 ></sl-button>
                 <sl-menu>
                   ${
-                    this.serverDirectory && this.serverAccess[group.id]
+                    this.serverDirectory &&
+                    canWriteToolRules(this.permissions) &&
+                    this.serverAccess[group.id]
                       ? html`<sl-menu-item
                           class="server-access-action"
                           @click=${() => this.dispatchEvent(new CustomEvent('choose-access', { detail: group.id }))}
@@ -1270,65 +1376,124 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    server.auth_type === 'oauth'
+                    canEdit &&
+                    server.auth_type === 'oauth' &&
+                    server.status !== 'disabled'
                       ? html`
                           <sl-menu-item
-                            data-testid="oauth-connect"
-                            ?disabled=${server.connection_state === 'connecting'}
+                            data-testid=${discovery ? 'discovery-connect' : 'oauth-connect'}
+                            ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                             @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                           >
-                            ${server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
+                            ${discovery ? 'Sign in for discovery' : incompleteSignIn(server) ? 'Retry' : server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
                           </sl-menu-item>
                           ${
                             server.connection_state &&
                             server.connection_state !== 'disconnected'
                               ? html` <sl-menu-item
-                                  data-testid="oauth-disconnect"
+                                  data-testid=${discovery ? 'discovery-disconnect' : 'oauth-disconnect'}
                                   @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: server.id }))}
                                 >
-                                  ${server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
+                                  ${
+                                    server.connection_state === 'connecting'
+                                      ? discovery
+                                        ? 'Cancel discovery sign-in'
+                                        : 'Cancel connection'
+                                      : discovery
+                                        ? 'Disconnect discovery'
+                                        : 'Disconnect'
+                                  }
                                 </sl-menu-item>`
                               : ''
                           }
                         `
                       : ''
                   }
-                  <sl-menu-item
-                    data-action="refresh"
-                    aria-label="Refresh tools"
-                    @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
-                    >Refresh tools</sl-menu-item
-                  >
-                  <sl-menu-item
-                    data-action="suggest"
-                    data-testid="suggest-server-rules"
-                    @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
-                    >Write rules for multiple tools</sl-menu-item
-                  >
-                  <sl-menu-item
-                    data-action="edit"
-                    aria-label=${`Edit server ${group.name}`}
-                    @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
-                    >Edit server</sl-menu-item
-                  >
-                  <sl-menu-item
-                    data-action="add-rule"
-                    @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
-                    >Add a rule</sl-menu-item
-                  >
-                  <sl-divider></sl-divider>
-                  <sl-menu-item
-                    data-action="delete"
-                    aria-label=${`Delete server ${group.name}`}
-                    @click=${() => void this._confirmDeleteServer(group)}
-                    >Delete server</sl-menu-item
-                  >
+                  ${
+                    canScan
+                      ? html`<sl-menu-item
+                          data-action="refresh"
+                          aria-label="Refresh tools"
+                          @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
+                          >Refresh tools</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    canWriteToolRules(this.permissions) &&
+                    this.readPresetServers.has(group.id)
+                      ? html`<sl-menu-item
+                          data-action="read-preset"
+                          @click=${() => this.dispatchEvent(new CustomEvent('read-preset', { detail: group.id }))}
+                          >Review read-only preset</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    canWriteToolRules(this.permissions)
+                      ? html`<sl-menu-item
+                          data-action="suggest"
+                          data-testid="suggest-server-rules"
+                          @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
+                          >Write rules for multiple tools</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    canEdit
+                      ? html`<sl-menu-item
+                          data-action="edit"
+                          aria-label=${`Edit server ${group.name}`}
+                          @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
+                          >Edit server</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    canWriteToolRules(this.permissions)
+                      ? html`<sl-menu-item
+                          data-action="add-rule"
+                          @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
+                          >Add a rule</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    canManageServer(
+                      this.permissions,
+                      this.memberId,
+                      server,
+                      'delete_mcp_servers'
+                    )
+                      ? html`<sl-divider></sl-divider>
+                          <sl-menu-item
+                            data-action="delete"
+                            aria-label=${`Delete server ${group.name}`}
+                            @click=${() => void this._confirmDeleteServer(group)}
+                            >Delete server</sl-menu-item
+                          >`
+                      : nothing
+                  }
                 </sl-menu>
               </sl-dropdown>
             </div>
           `
         : ''
     }`;
+  }
+
+  /** Whether the agent's tool sets leave this tool callable. */
+  private _withinLimit(tool: ToolWithRules): boolean {
+    if (!this.toolLimit || tool.source === 'agent') return true;
+    this.limitKeys ??= new Set(
+      this.toolLimit.tools.map((t) => `${t.server_id ?? ''}/${t.name}`)
+    );
+    const server = tool.source === 'mcp' ? (tool.source_id ?? '') : '';
+    return this.limitKeys.has(`${server}/${tool.name}`);
+  }
+
+  private _limitName(): string {
+    return this.toolLimit?.sets.join(' and ') || 'its tool set';
   }
 
   private _renderToolList(group: ToolGroup, readOnly: boolean) {
@@ -1355,10 +1520,15 @@ export class ToolsEditorComponent extends LitElement {
           .detailView=${this.detailView}
           .highlight=${this.query.trim()}
           .matchNote=${
-            rank === DESCRIPTION_ONLY_RANK ? 'mentioned in description' : ''
+            !this._withinLimit(tool)
+              ? `refused: outside ${this._limitName()}`
+              : rank === DESCRIPTION_ONLY_RANK
+                ? 'mentioned in description'
+                : ''
           }
           .mode=${this.mode}
-          .readOnly=${readOnly}
+          .sharedServer=${readOnly}
+          .readOnly=${readOnly || (this.mode === 'global' && !canWriteToolRules(this.permissions))}
           .tool=${{ ...tool, is_enabled: toolIsEnabled }}
           .usageStat=${this.toolStats[tool.name] || null}
           .accessRules=${rules}
@@ -1419,7 +1589,19 @@ export class ToolsEditorComponent extends LitElement {
                 >
                   No tools${this.filterText ? ' matching filter' : ''}.
                   ${
-                    group.type === 'mcp' && this.mode === 'global' && !readOnly
+                    group.type === 'mcp' &&
+                    this.mode === 'global' &&
+                    !readOnly &&
+                    this.can('manage_mcp_servers') &&
+                    server?.status !== 'disabled' &&
+                    (server?.connection_mode !== 'per_member' ||
+                      this.canManageDiscovery) &&
+                    canManageServer(
+                      this.permissions,
+                      this.memberId,
+                      server,
+                      'manage_mcp_servers'
+                    )
                       ? html`<sl-button
                           size="small"
                           variant="text"
@@ -1564,13 +1746,37 @@ export class ToolsEditorComponent extends LitElement {
         </div>
         <div class="card-meta">
           ${
-            server
-              ? html`<span
-                  role=${server.auth_type === 'oauth' ? 'status' : nothing}
-                  class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
-                  data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
-                  title=${server.last_error || nothing}
-                  >${status}</span
+            server?.connection_mode === 'per_member'
+              ? html`<upstream-connections
+                    .summary=${server}
+                  ></upstream-connections>
+                  ${server.status !== 'active' ? html`<span>Server · ${server.status}</span>` : nothing}`
+              : server
+                ? html`<span
+                    role=${server.auth_type === 'oauth' ? 'status' : nothing}
+                    class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
+                    data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
+                    title=${serverProblem(server) || nothing}
+                    >${status}</span
+                  >`
+                : nothing
+          }
+          ${
+            server &&
+            server.connection_mode !== 'per_member' &&
+            incompleteSignIn(server) &&
+            !readOnly &&
+            this.mode === 'global' &&
+            canManageServer(
+              this.permissions,
+              this.memberId,
+              server,
+              'edit_mcp_servers'
+            )
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
+                  >Retry</sl-button
                 >`
               : nothing
           }
@@ -1642,8 +1848,12 @@ export class ToolsEditorComponent extends LitElement {
         : t.is_enabled;
 
     const counts = countTools(
-      group.tools.map((t) => ({ ...t, is_enabled: isEnabled(t) }))
+      group.tools.map((t) => ({
+        ...t,
+        is_enabled: isEnabled(t) && this._withinLimit(t),
+      }))
     );
+    const limited = !!this.toolLimit && group.type !== 'agent';
     const ruleSums = this._ruleSums(group);
 
     if (this.serverDirectory) {
@@ -1688,13 +1898,14 @@ export class ToolsEditorComponent extends LitElement {
             }
             ${
               group.type === 'mcp' &&
-              server?.auth_type !== 'oauth' &&
+              (server?.connection_mode === 'per_member' ||
+                server?.auth_type !== 'oauth') &&
               server?.status === 'error'
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
-                    title=${server.last_error || ''}
-                    >Cannot connect</sl-badge
+                    title=${serverProblem(server) || ''}
+                    >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''
             }
@@ -1717,13 +1928,15 @@ export class ToolsEditorComponent extends LitElement {
                 : ''
             }
             ${
-              group.type === 'mcp' && server?.auth_type === 'oauth'
+              group.type === 'mcp' &&
+              server?.auth_type === 'oauth' &&
+              server.connection_mode !== 'per_member'
                 ? html`<sl-badge
                     data-testid="oauth-connection-state"
                     role="status"
                     variant=${server.connection_state === 'connected' ? 'success' : server.connection_state === 'reconnect_required' ? 'warning' : 'neutral'}
                   >
-                    ${({ disconnected: 'Disconnected', connecting: 'Connecting', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[server.connection_state || 'disconnected']}
+                    ${incompleteSignIn(server) || ({ disconnected: 'Disconnected', connecting: 'Connecting', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[server.connection_state || 'disconnected']}
                   </sl-badge>`
                 : ''
             }
@@ -1738,7 +1951,11 @@ export class ToolsEditorComponent extends LitElement {
                 group.type === 'imported' && counts.total === 0
                   ? 'no tools'
                   : `${counts.enabled} of ${counts.total} ${
-                      group.type === 'agent' ? 'allowed' : 'enabled'
+                      limited
+                        ? `allowed by ${this._limitName()}`
+                        : group.type === 'agent'
+                          ? 'allowed'
+                          : 'enabled'
                     }`
               }${
                 counts.unavailable > 0
@@ -1754,6 +1971,15 @@ export class ToolsEditorComponent extends LitElement {
                 >`
             )}
           </button>
+          ${
+            !this.detailView &&
+            this.mode === 'global' &&
+            server?.connection_mode === 'per_member'
+              ? html`<upstream-connections
+                  .summary=${server}
+                ></upstream-connections>`
+              : nothing
+          }
           <div class="section-line"></div>
           ${this._renderGroupActions(group, readOnly)}
         </div>

@@ -9,6 +9,9 @@ Assign roles to users and teams to control what they can do in your Preloop acco
 
 ---
 
+To check your own permissions, open [My access](../accounts-and-profiles.md#my-access).
+You can use it without permission to manage users.
+
 ## Overview
 
 **Preloop uses Role-Based Access Control (RBAC)** to manage what users can do in your account. Every user is assigned one or more roles, and each role grants a specific set of permissions.
@@ -29,9 +32,74 @@ Assign roles to users and teams to control what they can do in your Preloop acco
 
 ---
 
+## Create a custom role
+
+An account owner or admin can open **Settings → Roles** or follow **Roles**
+from **Users**. Choose **Create role**, enter a name and select permissions
+by capability. Use the search field to find a permission. **Role preview**
+shows what this role alone allows and withholds. Check the person's other
+roles and teams too, since their permissions add up.
+
+Choose **Save role**, then select it when inviting someone or use **Manage
+roles** on an existing user or team. You can only grant permissions you
+hold. Editing the role affects everyone who has it. Before deleting it,
+remove assignments, clear pending invitations that use it and update any
+single sign-on (SSO) references. Change SSO defaults and group mappings
+before renaming a role they reference.
+
+### Let developers manage their own resources
+
+| Capability | Permissions to select |
+| --- | --- |
+| Create and manage their own agents | `view_agents`, `manage_own_agents` |
+| Connect a new MCP server | `view_mcp_servers`, `create_mcp_servers` |
+| Edit, connect, rescan or delete servers they created | `manage_own_mcp_servers` |
+| Read rules and see approval routes | `view_tools`, `view_policies`, `view_approvals` |
+
+To let someone edit routes, grant both `view_approvals` and **Manage approval routes** (`manage_approval_routes`) in **Approvals**.
+
+Leave account-wide server and agent management permissions unchecked.
+Servers created before ownership was recorded, or whose creator has left,
+require account-wide rights. A developer must have attached rules removed
+through review before deleting a protected resource.
+
+### Request a rule change
+
+Give a custom role **Propose rule changes** (`propose_rule_changes`),
+**View rules** and **View tools**. Include **View requests** to choose
+approval routes. Leave **Change rules** unchecked to require review.
+The **Applies to** picker offers all callers or one account member, connected
+MCP client or agent. The role can see the names of those callers and their
+tool rules. It grants no ability to manage the callers or apply proposals.
+
+Without the new grant, rule readers keep their existing proposal options.
+A personal restriction still requires approval by a different account owner.
+
+In **Rules**, choose
+**Propose rule** or **Propose change** on an existing rule. Check the
+proposed edits in the rule editor and submit them. Use **Propose removal**
+to request deletion. Tool management alone does not grant direct rule writes.
+
+To propose several new rules at once in either console, choose **Propose rule**.
+In **Scope**, choose the caller once. Filter by tool or server and select
+individual tools or all matches. Selections survive filter changes. Select up
+to 100 tools, then choose one condition, decision and approval destination
+for the whole selection. Under **Check**, expand the tool list and choose
+**Propose** with the rule count. Only the listed tools are included.
+
+The Inbox receives one proposal with a diff for every tool. A different
+reviewer must apply or decline the whole batch. If any tool is invalid,
+correct the selection before submitting again. A failed review or write
+leaves every rule in the batch unchanged.
+
+A policy manager opens the proposal in the **Inbox** and reviews the diff.
+Approval applies the reviewed change if the policy is still current. If it
+has changed, submit a fresh proposal. Declining leaves the policy unchanged.
+The audit log records who submitted the proposal and who decided it.
+
 ## System Roles
 
-Preloop Cloud and Preloop Enterprise provide the system roles below, plus account-specific custom roles. These roles are available to all accounts and cannot be modified.
+Preloop Cloud and Preloop Enterprise provide the following system roles. System roles cannot be modified.
 
 ### 1. Owner
 
@@ -69,7 +137,7 @@ Preloop Cloud and Preloop Enterprise provide the system roles below, plus accoun
 - Manage users (invite, remove, change roles)
 - Manage teams
 - Manage all tools and MCP servers
-- Create and manage approval workflows
+- Create and manage approval routes
 - Create and manage flows
 - Manage trackers (GitHub, GitLab, Jira)
 - View all projects and activity
@@ -102,7 +170,7 @@ Preloop Cloud and Preloop Enterprise provide the system roles below, plus accoun
 
 **Permissions:**
 
-- Create and edit flows, tools, policies, and approval workflows
+- Create and edit flows, tools, rules, and approval routes
 - Manage MCP servers and AI models
 - Manage agents and runtime sessions
 - Connect trackers and projects
@@ -180,7 +248,7 @@ Preloop Cloud and Preloop Enterprise provide the system roles below, plus accoun
 - Create flows
 - Manage tools
 - Manage users
-- Access approval workflows
+- Access approval routes
 
 **Use cases:**
 
@@ -400,7 +468,7 @@ three choices.
 Custom roles appear alongside these choices. Expand **More roles** for the
 other built-in roles, including Developer for people onboarding their own
 agents. Each comparison describes one role in isolation. Direct and inherited
-permissions add together, and tool rules and approval workflows still apply.
+permissions add together, and tool rules and approval routes still apply.
 
 In open-source Preloop the same email invitation and team selection are
 available. Every member has full account access and there is no role picker.
@@ -426,9 +494,9 @@ available. Every member has full account access and there is no role picker.
 
 **Who can change roles:**
 
-- Owner can change anyone's role
-- Admin can change roles except Owner
-- No one else can change roles
+- Members with `assign_roles` can assign roles within their own permissions.
+- Only a direct owner can grant or remove ownership.
+- Only direct owners and admins can grant the Admin role.
 
 ---
 
@@ -485,32 +553,6 @@ All team members immediately get Editor permissions. See [Manage teams](managing
 
 ## Permission Hierarchies
 
-### Role Hierarchy
-
-Roles are hierarchical for role management purposes:
-
-```
-Owner (highest)
-  ↓
-Admin
-  ↓
-Editor
-  ↓
-Executor
-  ↓
-Tracker Manager
-  ↓
-Analyst
-  ↓
-Viewer (lowest)
-```
-
-**Rules:**
-
-- Owner can manage all roles
-- Admin can manage all roles except Owner
-- Others cannot manage roles
-
 ### Permission Combination
 
 **Rule:** A user gets the **union** of all permissions from all their roles, individual and team-inherited. There is no "highest role wins"; every permission granted by any assigned role applies.
@@ -529,14 +571,14 @@ Viewer (lowest)
 
 **Any role can approve IF:**
 
-1. They're listed as approver in the tool's approval workflow
+1. They're listed as approver in the tool's approval route
 2. OR they're in a team that's listed as approver
 3. OR the policy says "Any Admin/Owner"
 
 **Example:**
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: deploy-review
     approvals_required: 1
     approver_teams: [sre-team]
@@ -545,7 +587,7 @@ approval_workflows:
 tools:
   - name: deploy_production
     source: deploy-server
-    approval_workflow: deploy-review
+    approval_route: deploy-review
     conditions:
       - expression: "true"
         action: require_approval
@@ -578,7 +620,7 @@ separate filter for role or membership changes.
 When you create an API key:
 - API key inherits YOUR role
 - API calls have same permissions as you
-- Subject to same approval workflows
+- Subject to same approval routes
 
 **Example:**
 

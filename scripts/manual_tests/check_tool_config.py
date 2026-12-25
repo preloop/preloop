@@ -29,7 +29,7 @@ async def check_approval_config(tool_name: str = "estimate_compliance"):
             print("  1. Go to Preloop UI: /console/tools")
             print(f"  2. Find '{tool_name}' tool")
             print("  3. Enable 'Requires Approval'")
-            print("  4. Select or create an approval workflow")
+            print("  4. Select or create an approval route")
             return
 
         for config in configs:
@@ -37,7 +37,7 @@ async def check_approval_config(tool_name: str = "estimate_compliance"):
             print(f"Tool Name: {config.tool_name}")
             print(f"Tool Source: {config.tool_source}")
             print(f"Requires Approval: {bool(config.approval_workflow_id)}")
-            print(f"Approval Workflow ID: {config.approval_workflow_id}")
+            print(f"Approval Route ID: {config.approval_workflow_id}")
 
             if config.approval_workflow_id:
                 # Get the approval workflow
@@ -49,7 +49,7 @@ async def check_approval_config(tool_name: str = "estimate_compliance"):
                 policy = policy_result.scalar_one_or_none()
 
                 if policy:
-                    print("\n✅ Approval Workflow Configuration:")
+                    print("\n✅ Approval Route Configuration:")
                     print(f"   - Type: {policy.approval_type}")
                     print(f"   - User: {policy.user or 'N/A'}")
                     print(f"   - Channel: {policy.channel or 'N/A'}")
@@ -57,7 +57,7 @@ async def check_approval_config(tool_name: str = "estimate_compliance"):
                     print(f"   - Timeout: {policy.timeout_seconds or 300}s")
                 else:
                     print(
-                        f"\n❌ Approval workflow {config.approval_workflow_id} not found!"
+                        f"\n❌ Approval route {config.approval_workflow_id} not found!"
                     )
             else:
                 print(

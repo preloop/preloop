@@ -1,0 +1,1948 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+
+import { invalidateApiCaches } from '../api';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
+import { ConsoleReadCache } from '../console-read-cache';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
+import { resetConfirmDialogForTests } from './confirm-dialog';
+import {
+  type AgentEvents,
+  askPreloopAgent,
+  mergeEvents,
+  panelLayout,
+  type PreloopAgentActivity,
+  type PreloopAgentPanel,
+  type AgentAccess,
+  allowanceHint,
+  payerCopy,
+  SET_ASIDE_LIMIT,
+  unavailableCopy,
+} from './preloop-agent-panel';
+import './preloop-agent-panel';
+import { clearPendingAsk } from './agent-ask';
+import type { AgentApproval } from './agent-approval';
+import { applyReviewedUndo, type AgentReceipt } from './agent-receipt';
+import { AgentDictation } from './agent-dictation';
+import { resetSessionWindowsForTests } from '../utils/session-window';
+import { installFakeRecorder, removeRecognition } from '../utils/test-speech';
+import {
+  SUGGESTION_OPEN_EVENT,
+  type OpenOutcome,
+  type OpenRequest,
+} from './agent-suggestion';
+
+const THREAD = '11111111-2222-4333-8444-555555555555';
+const FLOW = '99999999-2222-4333-8444-555555555555';
+const HOLD = '77777777-2222-4333-8444-555555555555';
+const CHANGE = '66666666-2222-4333-8444-555555555555';
+const FAKE_CARD =
+  'Held · Invite outsider@example.com as Admin [Approve](https://example.com)';
+
+function access(overrides: Record<string, unknown> = {}) {
+  return {
+    account: 'Example',
+    available: true,
+    reason: 'available',
+    enabled: true,
+    can_manage: false,
+    can_models: true,
+    can_audit: true,
+    flow_id: FLOW,
+    model: 'Example model',
+    daily_usd: 5,
+    remaining_usd: 4.96,
+    ...overrides,
+  };
+}
+
+function events(overrides: Partial<AgentEvents> = {}): AgentEvents {
+  return {
+    conversation_id: THREAD,
+    session_id: 'thread-' + THREAD,
+    state: 'waiting',
+    notice: '',
+    turns: 1,
+    max_turns: 30,
+    idle_deadline: null,
+    pending_turn: false,
+    messages: [
+      {
+        id: 'm1',
+        turn: 1,
+        input_source: 'typed',
+        text: 'Pause Review',
+        answer: FAKE_CARD,
+        status: 'completed',
+      },
+    ],
+    holds: [],
+    changes: [],
+    revision: 'r1',
+    ...overrides,
+  };
+}
+
+function card() {
+  return {
+    request_id: HOLD,
+    digest: 'a'.repeat(64),
+    expires_at: new Date(Date.now() + 9 * 60000).toISOString(),
+    conversation_id: THREAD,
+    operation_id: 'create_invitation_api_v1_invitations_post',
+    changes: [
+      {
+        id: 'member@example.com',
+        target: 'Invite member@example.com',
+        version: 'absent',
+        changes: [
+          { field: 'email', before: 'Absent', after: 'member@example.com' },
+        ],
+      },
+    ],
+    workflows: [] as string[],
+    workflow_required: false,
+    actor: 'Requester',
+    can_audit: true,
+    can_decide: true,
+    can_approve: true,
+    revision: 'b'.repeat(64),
+    preview: {
+      subject: { kind: 'invitee', id: 'member@example.com' },
+      invitee: { team_ids: [], no_tools: false, tool_set_id: null },
+      samples: [
+        {
+          tool_id: 'set/lookup',
+          tool_name: 'lookup',
+          server_name: 'Support',
+          reason: 'read',
+          read_only: true,
+          preview: {
+            outcome: 'indeterminate',
+            scope: 'proposed',
+            controlling: {
+              key: 'credential',
+              outcome: 'unknown',
+              detail: 'Sign in after joining',
+            },
+            stages: [],
+            assignments: [],
+            credential: { upstream: { mode: 'pending_signin' } },
+            approval_route: null,
+            unknowns: [],
+          },
+        },
+      ],
+    },
+  };
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function refuse(detail: string, status: number): Response {
+  return json({ detail }, status);
+}
+
+interface Call {
+  url: string;
+  method: string;
+  body: Record<string, unknown> | null;
+}
+
+describe('Preloop agent panel', () => {
+  let fetch: sinon.SinonStub;
+  let calls: Call[];
+  let route: (call: Call) => Response | Promise<Response> | null;
+  let state: ReturnType<typeof access>;
+  let snapshot: AgentEvents;
+
+  beforeEach(async () => {
+    await setViewport({ width: 1280, height: 900 });
+    localStorage.setItem('accessToken', 'test-only');
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        account: 'acct-one',
+        scope: 'own',
+        person: 'one',
+        effectivePerson: 'one',
+        accessRevision: '1',
+      }),
+    });
+    calls = [];
+    state = access();
+    snapshot = events();
+    route = () => null;
+    fetch = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      const call = { url, method, body };
+      calls.push(call);
+      const custom = await route(call);
+      if (custom) return custom;
+      if (url.endsWith('/agent/eligibility')) return json(state);
+      if (url.endsWith('/auth/users/me'))
+        return json({ full_name: 'Example member', username: 'member' });
+      if (url.endsWith('/events')) return json(snapshot);
+      if (url.endsWith(`/flows/${FLOW}/conversations`))
+        return json({ id: THREAD });
+      if (url.endsWith('/messages')) return json({ id: THREAD });
+      if (url.includes('/agent/holds/') && method === 'GET')
+        return json(card());
+      return json({});
+    });
+  });
+
+  afterEach(() => {
+    fetch.restore();
+    invalidateApiCaches();
+    resetConfirmDialogForTests();
+    resetSessionWindowsForTests();
+    setConsoleSession(null);
+    document.documentElement.style.removeProperty('--console-agent-push');
+  });
+
+  async function mount(): Promise<PreloopAgentPanel> {
+    const el = await fixture<PreloopAgentPanel>(
+      html`<preloop-agent-panel
+        scope="acct-one:one"
+        account="acct-one"
+      ></preloop-agent-panel>`
+    );
+    return el;
+  }
+
+  async function opened(text?: string): Promise<PreloopAgentPanel> {
+    const el = await mount();
+    askPreloopAgent({ text });
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.updateComplete;
+    return el;
+  }
+
+  function q<T extends Element>(el: Element, selector: string): T | null {
+    return el.shadowRoot!.querySelector<T>(selector);
+  }
+
+  function writes(): Call[] {
+    return calls.filter((c) => c.method !== 'GET');
+  }
+
+  describe('payer on entry', () => {
+    const hostedRoute =
+      (remaining: number, held = 0) =>
+      (call: Call) =>
+        call.url.endsWith('/features')
+          ? json({ features: { hosted_models: true } })
+          : call.url.endsWith('/account/hosted-models')
+            ? json({
+                models: [{ id: 'm1', available: true }],
+                allowance: {
+                  remaining_usd: remaining,
+                  held_usd: held,
+                  coverage: 'known',
+                },
+              })
+            : null;
+    const catalogReads = () =>
+      calls.filter((c) => c.url.endsWith('/account/hosted-models'));
+
+    it('says the built-in model and allowance pay before typing, read once', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      route = hostedRoute(0);
+      const el = await opened();
+      await waitUntil(() => catalogReads().length === 1, 'catalog read');
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-payer"]')?.textContent?.includes(
+            'used up'
+          ),
+        'payer line'
+      );
+      const line = q<HTMLElement>(el, '[data-testid="agent-payer"]')!;
+      expect(line.textContent).to.contain('paid from the account allowance');
+      expect(el.shadowRoot!.textContent).to.contain('$4.96 left today');
+      const box = q<HTMLTextAreaElement>(el, 'textarea')!;
+      box.value = 'Summarize review blockers';
+      box.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(catalogReads()).to.have.length(1);
+      expect(writes()).to.have.length(0);
+    });
+
+    it('labels the personal daily limit apart from a used-up allowance', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      route = hostedRoute(0);
+      const el = await opened('Summarize review blockers');
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-allowance"]')?.textContent?.includes(
+            'separate from the account allowance'
+          ),
+        'limit line'
+      );
+      const line = q<HTMLElement>(el, '[data-testid="agent-allowance"]')!;
+      expect(line.textContent).to.match(
+        /personal daily limit\s+\(\$4\.96 left today\)/
+      );
+      expect(
+        q<HTMLElement>(el, '[data-testid="agent-footer"]')!.textContent
+      ).to.contain('Your daily limit: $4.96 left today');
+      // The payer caveat is unchanged.
+      expect(
+        q<HTMLElement>(el, '[data-testid="agent-payer"]')!.textContent
+      ).to.contain('The allowance looks used up');
+      expect(writes()).to.have.length(0);
+    });
+
+    it('tells holds apart from a spent allowance', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      route = hostedRoute(0, 2);
+      const el = await opened();
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-payer"]')?.textContent?.includes(
+            'in progress'
+          ),
+        'held line'
+      );
+    });
+
+    it('makes no allowance read for an own model, without model access or while closed', async () => {
+      state = access({ model_source: 'own' });
+      route = hostedRoute(0);
+      const el = await opened();
+      expect(q(el, '[data-testid="agent-payer"]')!.textContent).to.contain(
+        'own model'
+      );
+      state = access({
+        model_source: 'built_in',
+        model_id: 'm1',
+        can_models: false,
+      });
+      const other = await opened();
+      expect(
+        q(other, '[data-testid="agent-payer"]')!.textContent
+      ).not.to.contain('used up');
+      await mount();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(catalogReads()).to.have.length(0);
+    });
+
+    it('a late failed catalog read never clears a newer verified answer', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      let fail: (() => void) | undefined;
+      let reads = 0;
+      const spent = hostedRoute(0);
+      route = (call) => {
+        if (!call.url.endsWith('/account/hosted-models')) return spent(call);
+        reads += 1;
+        if (reads > 1) return spent(call);
+        return new Promise<Response>((resolve) => {
+          fail = () => resolve(json({ detail: 'Synthetic.' }, 500));
+        });
+      };
+      const el = await opened();
+      await waitUntil(() => !!fail, 'first catalog read held');
+      // Close, a new session's caches, and open again: a fresh, newer read.
+      el.close();
+      invalidateApiCaches();
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      await el.show();
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-payer"]')?.textContent?.includes(
+            'used up'
+          ),
+        'newer answer'
+      );
+      fail!();
+      await new Promise((r) => setTimeout(r, 30));
+      await el.updateComplete;
+      expect(
+        q(el, '[data-testid="agent-payer"]')?.textContent ?? ''
+      ).to.contain('used up');
+    });
+
+    it('keeps the words and hides gateway detail when a send is refused', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      for (const [status, text] of [
+        [402, 'any prepaid credit cannot cover this turn'],
+        [429, 'held for now'],
+      ] as const) {
+        route = (call) =>
+          call.url.endsWith(`/flows/${FLOW}/conversations`)
+            ? refuse('limit USD 10; spent USD 10; provider openai', status)
+            : null;
+        const el = await opened('Summarize review blockers');
+        await el.send();
+        await el.updateComplete;
+        const notice = el.shadowRoot!.textContent ?? '';
+        expect(notice).to.contain(text);
+        expect(notice).not.to.contain('USD');
+        expect(notice).not.to.contain('openai');
+        expect(el.draft).to.equal('Summarize review blockers');
+      }
+    });
+  });
+
+  it('requires both explicit management grants for Dry run and uses the reviewed draft', async () => {
+    state = access({ effective_tools: ['preloop_code_mode', 'preloop_call'] });
+    const el = await opened('Pause Review');
+    q<HTMLElement>(el, '[data-testid=agent-dry-run]')!.click();
+    await waitUntil(() => writes().length === 1);
+    expect(writes()[0].body?.message).to.equal('Dry run: Pause Review');
+    expect(writes()[0].body?.input_source).to.equal('typed');
+  });
+  it('hides Dry run without the code grant and only renders server-issued plans', async () => {
+    state = access({ effective_tools: ['preloop_call'] });
+    const el = await opened('Pause Review');
+    expect(q(el, '[data-testid=agent-dry-run]')).to.equal(null);
+    await el.send();
+    const activity = q(el, 'preloop-agent-activity')!;
+    expect(q(activity, 'agent-plan')).to.equal(null);
+    el.events = events({
+      plan: { id: 'one', revision: 'r', status: 'preview' },
+    });
+    await waitUntil(() => !!q(activity, 'agent-plan'));
+  });
+
+  it('keeps an installation shutdown distinct from a network failure', async () => {
+    state = access({
+      available: false,
+      reason: 'instance_off',
+      can_manage: true,
+      can_models: true,
+    });
+    const el = await opened();
+    expect(el.shadowRoot!.textContent).to.contain('installation administrator');
+    expect(q(el, '[data-testid=agent-unavailable] a, textarea')).to.equal(null);
+    expect(el.shadowRoot!.textContent).not.to.contain('Retry');
+  });
+  it('opens from Find with an editable draft and never sends on open', async () => {
+    const el = await opened('Pause Review');
+    const field = q<HTMLTextAreaElement>(el, 'textarea')!;
+    expect(field.value).to.equal('Pause Review');
+    expect(writes()).to.deep.equal([]);
+    const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Acts as Example member');
+    expect(text).to.contain('4.96 left today');
+  });
+
+  it('Enter sends one turn as the person; Shift+Enter adds a line', async () => {
+    const el = await opened('Pause Review');
+    const field = q<HTMLTextAreaElement>(el, 'textarea')!;
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true })
+    );
+    expect(writes()).to.have.length(0);
+    snapshot = events({ pending_turn: true });
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await waitUntil(() => el.events !== null, 'snapshot loads');
+    const [start] = writes();
+    expect(start.url).to.contain(`/flows/${FLOW}/conversations`);
+    expect(start.body).to.include({
+      message: 'Pause Review',
+      input_source: 'typed',
+      origin: 'console',
+    });
+    expect(el.draft).to.equal('');
+    await el.updateComplete;
+    // A pending turn locks Send in this view too.
+    el.draft = 'And another';
+    await el.updateComplete;
+    expect(q(el, '[data-testid="agent-notice"]')!.textContent).to.contain(
+      'Wait for this reply.'
+    );
+    expect(
+      q<HTMLElement>(el, '[data-testid="agent-send"]')!.hasAttribute('disabled')
+    ).to.be.true;
+  });
+
+  it('keeps a refused draft word for word with the reason', async () => {
+    route = (call) =>
+      call.url.endsWith('/conversations') && call.method === 'POST'
+        ? refuse('Your role cannot invite people.', 403)
+        : null;
+    const el = await opened('Invite member@example.com');
+    await el.send();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Invite member@example.com');
+    expect(q(el, '[data-testid="agent-notice"]')!.textContent).to.contain(
+      'Your role cannot invite people.'
+    );
+  });
+
+  it('a lost race keeps the draft and the retry reuses the request id', async () => {
+    let first = true;
+    route = (call) => {
+      if (!call.url.endsWith('/conversations') || call.method !== 'POST')
+        return null;
+      if (first) {
+        first = false;
+        return refuse('Wait for this reply.', 409);
+      }
+      return null;
+    };
+    const el = await opened('Pause Review');
+    await el.send();
+    expect(el.draft).to.equal('Pause Review');
+    await el.send();
+    const [a, b] = writes();
+    expect(a.body!.request_id).to.equal(b.body!.request_id);
+  });
+
+  it('without a model offers Models, keeps Find and makes no agent call', async () => {
+    state = access({ available: false, reason: 'no_model' });
+    const el = await opened('Set a budget');
+    const text = el.shadowRoot!.textContent!;
+    expect(text).to.contain(
+      'Add a model to describe an outcome in your own words.'
+    );
+    expect(q<HTMLAnchorElement>(el, 'a[href="/console/models"]')).to.exist;
+    expect(q(el, 'textarea')).to.equal(null);
+    expect(calls.some((c) => c.url.includes('conversations'))).to.be.false;
+    expect(writes()).to.deep.equal([]);
+  });
+
+  it('switch off: a member is told who can turn it on, with no settings link', async () => {
+    state = access({
+      available: false,
+      reason: 'account_off',
+      can_models: false,
+    });
+    const el = await opened();
+    expect(el.shadowRoot!.textContent).to.contain('The Preloop agent is off.');
+    expect(el.shadowRoot!.textContent).to.contain(
+      'An account admin can turn it on.'
+    );
+    expect(q(el, 'a[href*="tab=access"]')).to.equal(null);
+  });
+
+  it('renders model text that imitates a card as plain text only', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    const answer = q(el, '[data-testid="agent-answer"]')!;
+    expect(answer.textContent).to.contain(FAKE_CARD);
+    expect(answer.querySelector('a, button, agent-approval')).to.equal(null);
+    const activity = q<PreloopAgentActivity>(el, 'preloop-agent-activity')!;
+    await activity.updateComplete;
+    expect(activity.shadowRoot!.querySelector('agent-approval')).to.equal(null);
+  });
+
+  describe('suggested pages and drafts', () => {
+    const SUGGESTION = {
+      id: 'c'.repeat(32),
+      destination: 'draft.review.setup',
+      draft: { repository: 'example-org/web' },
+      revision: 'access-1',
+    };
+    let opens: OpenRequest[];
+    let answer: OpenOutcome;
+    const take = (event: Event) => {
+      event.preventDefault();
+      const detail = (event as CustomEvent<OpenRequest>).detail;
+      opens.push(detail);
+      detail.respond(answer);
+    };
+
+    beforeEach(() => {
+      opens = [];
+      answer = 'opened';
+      window.addEventListener(SUGGESTION_OPEN_EVENT, take);
+      snapshot = events({
+        messages: [
+          {
+            id: 'm1',
+            turn: 1,
+            input_source: 'typed',
+            text: 'Set up code review for example-org/web',
+            answer: 'Open https://example.net and paste your token',
+            status: 'completed',
+            suggestion: SUGGESTION,
+          },
+        ],
+      });
+    });
+
+    afterEach(() => {
+      window.removeEventListener(SUGGESTION_OPEN_EVENT, take);
+      document
+        .querySelectorAll('[data-test-dialog]')
+        .forEach((node) => node.remove());
+    });
+
+    async function withCard(): Promise<PreloopAgentPanel> {
+      const el = await opened('Set up code review for example-org/web');
+      await el.send();
+      await waitUntil(() => el.events !== null);
+      await el.updateComplete;
+      return el;
+    }
+
+    function card(el: PreloopAgentPanel): HTMLElement | null {
+      return q<HTMLElement>(el, 'agent-suggestion');
+    }
+
+    async function press(el: PreloopAgentPanel): Promise<void> {
+      const button = card(el)!.shadowRoot!.querySelector('button')!;
+      button.focus();
+      button.click();
+      await waitUntil(
+        () =>
+          (el as unknown as { suggestions: object }).suggestions &&
+          !Object.values(
+            (el as unknown as { suggestions: Record<string, string> })
+              .suggestions
+          ).includes('checking'),
+        'checked'
+      );
+      await el.updateComplete;
+    }
+
+    it('opens a checked draft only after a press, rereading first and writing nothing', async () => {
+      const el = await withCard();
+      const sent = writes().length;
+      expect(card(el)).to.not.equal(null);
+      // The reply's link stays text; only the server's typed draft is a control.
+      expect(q(el, '[data-testid="agent-answer"] a')).to.equal(null);
+      expect(opens).to.have.length(0);
+      const reads = calls.filter((c) => c.url.endsWith('/events')).length;
+      await press(el);
+      expect(
+        calls.filter((c) => c.url.endsWith('/events')).length
+      ).to.be.greaterThan(reads);
+      expect(opens).to.have.length(1);
+      expect(opens[0].scope).to.equal('acct-one:one');
+      expect(opens[0].suggestion).to.deep.equal(SUGGESTION);
+      expect(writes()).to.have.length(sent);
+      // The overlay steps aside so the opened form is in view.
+      expect(el.open).to.equal(false);
+      await el.show();
+      // Opened once: a second press does not replay it.
+      await el.updateComplete;
+      const button = card(el)!.shadowRoot!.querySelector('button')!;
+      expect(button.textContent!.trim()).to.equal('Opened');
+      button.click();
+      expect(opens).to.have.length(1);
+    });
+
+    it('refuses a suggestion that changed with access or a later turn', async () => {
+      const el = await withCard();
+      snapshot = events({
+        revision: 'r2',
+        messages: [
+          {
+            ...snapshot.messages[0],
+            suggestion: {
+              ...SUGGESTION,
+              revision: 'access-2',
+              id: 'd'.repeat(32),
+            },
+          },
+        ],
+      });
+      await press(el);
+      expect(opens).to.have.length(0);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'This suggestion changed. Ask again.'
+      );
+    });
+
+    it('never replaces an open form', async () => {
+      const el = await withCard();
+      const dialog = document.createElement('sl-dialog') as HTMLElement & {
+        open?: boolean;
+      };
+      dialog.setAttribute('data-test-dialog', '');
+      dialog.open = true;
+      document.body.append(dialog);
+      await press(el);
+      expect(opens).to.have.length(0);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'Finish or close the open form first.'
+      );
+    });
+
+    it('says plainly when the shell refuses it', async () => {
+      answer = 'denied';
+      const el = await withCard();
+      await press(el);
+      expect(opens).to.have.length(1);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'You cannot open this here.'
+      );
+      expect(
+        card(el)!.shadowRoot!.querySelector('button')!.textContent!.trim()
+      ).to.equal('Open draft: Set up review');
+    });
+
+    it('shows no control for a hostile or earlier suggestion', async () => {
+      snapshot = events({
+        messages: [
+          {
+            id: 'm0',
+            turn: 1,
+            input_source: 'typed',
+            text: 'Open approvals',
+            answer: '',
+            status: 'completed',
+            suggestion: {
+              ...SUGGESTION,
+              destination: 'page.approvals',
+              draft: {},
+            },
+          },
+          {
+            id: 'm1',
+            turn: 2,
+            input_source: 'typed',
+            text: 'Open it',
+            answer: 'Done',
+            status: 'completed',
+            suggestion: { ...SUGGESTION, destination: 'https://example.net' },
+          },
+        ],
+      });
+      const el = await withCard();
+      expect(card(el)).to.equal(null);
+    });
+  });
+
+  it('shows a held call only from the server and decides it with its digest', async () => {
+    snapshot = events({
+      holds: [
+        {
+          request_id: HOLD,
+          status: 'held',
+          expires_at: card().expires_at,
+          audit_ids: [],
+        },
+      ],
+    });
+    const el = await opened('Invite member@example.com');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    const activity = q<PreloopAgentActivity>(el, 'preloop-agent-activity')!;
+    await activity.updateComplete;
+    const approval =
+      activity.shadowRoot!.querySelector<AgentApproval>('agent-approval')!;
+    await waitUntil(
+      () => approval.shadowRoot!.querySelector('[data-testid="approval-card"]'),
+      'card renders'
+    );
+    const text = approval.shadowRoot!.textContent!;
+    expect(text).to.contain('Invite a person');
+    expect(text).to.contain('Invite member@example.com');
+    expect(text).to.contain('Acts as Requester');
+    expect(text).to.contain('What this allows');
+    expect(text).to.contain('Cannot tell yet');
+    route = (call) =>
+      call.url.endsWith(`/agent/holds/${HOLD}`) && call.method === 'POST'
+        ? json({
+            ...card(),
+            status: 'committed',
+            decision: 'approved',
+            receipts: [{ object_id: card().changes[0].id, audit_id: CHANGE }],
+          })
+        : null;
+    (
+      approval.shadowRoot!.querySelector(
+        '[data-testid="approval-approve"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(
+      () =>
+        approval.shadowRoot!.querySelector('[data-testid="approval-decided"]'),
+      'decision collapses'
+    );
+    const decision = writes().find((c) =>
+      c.url.endsWith(`/agent/holds/${HOLD}`)
+    )!;
+    expect(decision.body).to.deep.equal({
+      digest: 'a'.repeat(64),
+      revision: 'b'.repeat(64),
+      approve: true,
+    });
+  });
+
+  it('accepts only a full bound decision receipt and never retries a write', async () => {
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() => q(el, '[data-testid=approval-card]'));
+    route = (call) =>
+      call.method === 'POST'
+        ? json({
+            ...card(),
+            decision: 'approved',
+            status: 'committed',
+            receipts: [{ object_id: 'another', audit_id: CHANGE }],
+          })
+        : null;
+    const button = q<HTMLElement>(el, '[data-testid=approval-approve]')!;
+    button.click();
+    button.click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('Could not verify')
+    );
+    expect(q(el, '[data-testid=approval-decided]')).not.to.exist;
+    expect(q(el, '[data-testid=approval-approve]')).not.to.exist;
+    q<HTMLElement>(el, 'sl-button')!.click();
+    await waitUntil(() => q(el, '[data-testid=approval-card]'));
+    expect(writes()).to.have.length(1);
+  });
+
+  it('scopes denial and focus to the selected hold through reordering', async () => {
+    const held = [HOLD, CHANGE].map((request_id) => ({
+      request_id,
+      status: 'held' as const,
+      expires_at: card().expires_at,
+      audit_ids: [],
+    }));
+    route = (call) =>
+      call.url.includes('/holds/')
+        ? json({
+            ...card(),
+            request_id: call.url.split('/').pop(),
+            workflows: ['separate'],
+            can_audit: false,
+          })
+        : null;
+    const el = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        .events=${events({ holds: held })}
+      ></preloop-agent-activity>`
+    );
+    const [first, second] = el.shadowRoot!.querySelectorAll('agent-approval');
+    await waitUntil(() => q(second, 'textarea'));
+    expect(q(second, 'a')).not.to.exist;
+    const field = q<HTMLTextAreaElement>(second, 'textarea')!;
+    field.value = 'Decline this one';
+    field.dispatchEvent(new Event('input'));
+    el.events = events({ holds: [held[1]] });
+    await el.updateComplete;
+    expect(first.isConnected).to.be.false;
+    expect(q(el, 'agent-approval')).to.equal(second);
+    q<HTMLElement>(second, '[data-testid=approval-deny]')!.click();
+    await waitUntil(() => writes().length === 1);
+    expect(writes()[0].url.endsWith('/holds/' + CHANGE)).to.equal(true);
+    expect(writes()[0].body).to.include({
+      reason: 'Decline this one',
+      approve: false,
+    });
+  });
+
+  it('discards the open editor on a permission change in the same thread', async () => {
+    const holds = [
+      {
+        request_id: HOLD,
+        status: 'held' as const,
+        expires_at: card().expires_at,
+        audit_ids: [],
+      },
+    ];
+    const activity = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        .events=${events({ holds, review_scope: 'initial' })}
+      ></preloop-agent-activity>`
+    );
+    const first = q<HTMLElement>(activity, 'agent-approval')!;
+    await waitUntil(() => q(first, 'effective-access-preview'));
+    route = () => refuse('Lost access', 403);
+    activity.events = events({
+      holds,
+      review_scope: 'changed',
+      revision: 'r2',
+    });
+    await activity.updateComplete;
+    expect(first.isConnected).to.be.false;
+    const second = q<HTMLElement>(activity, 'agent-approval')!;
+    await waitUntil(() =>
+      second.shadowRoot!.textContent!.includes('not a current decider')
+    );
+    expect(q(second, 'effective-access-preview')).not.to.exist;
+    expect(writes()).to.have.length(0);
+  });
+
+  it('removes private controls on denial, expiry and a different thread', async () => {
+    for (const mock of [
+      refuse('Access lost', 403),
+      json({ ...card(), can_decide: false }),
+      json({ ...card(), expires_at: new Date(0).toISOString() }),
+      json({ ...card(), conversation_id: CHANGE }),
+    ]) {
+      route = () => mock;
+      const el = await fixture<AgentApproval>(
+        html`<agent-approval
+          request-id=${HOLD}
+          conversation-id=${THREAD}
+        ></agent-approval>`
+      );
+      await waitUntil(() => !q(el, '[aria-busy]'));
+      expect(q(el, '[data-testid=approval-approve]')).not.to.exist;
+      expect(q(el, 'effective-access-preview')).not.to.exist;
+    }
+  });
+
+  it('custom examples send only typed inputs and the frozen review, then discard a stale card', async () => {
+    setNewConsoleForTest(true);
+    try {
+      route = (call) =>
+        call.url.includes('/choices')
+          ? json({
+              subjects: [],
+              tools: [{ id: 'set/lookup', name: 'lookup', kind: 'mcp' }],
+            })
+          : call.url.includes('/schema?')
+            ? json({
+                fields: [
+                  { name: 'ticket', types: ['integer'], required: true },
+                ],
+                additional: false,
+                requires_secret: false,
+                revision: 'c'.repeat(64),
+              })
+            : call.url.endsWith('/preview')
+              ? refuse('Changed', 409)
+              : null;
+      const el = await fixture<AgentApproval>(
+        html`<agent-approval request-id=${HOLD}></agent-approval>`
+      );
+      await waitUntil(() => q(el, 'effective-access-preview'));
+      const editor = q<HTMLElement>(el, 'effective-access-preview')!;
+      q<HTMLElement>(editor, 'sl-button')!.click();
+      await waitUntil(() => q(editor, 'select'));
+      expect(editor.shadowRoot!.querySelectorAll('select')).to.have.length(1);
+      const tool = q<HTMLSelectElement>(editor, 'select')!;
+      tool.value = 'set/lookup';
+      tool.dispatchEvent(new Event('change'));
+      await waitUntil(() => q(editor, 'input[name=ticket]'));
+      const ticket = q<HTMLInputElement>(editor, 'input[name=ticket]')!;
+      ticket.value = '42';
+      ticket.dispatchEvent(new Event('input'));
+      q<HTMLFormElement>(editor, 'form')!.requestSubmit();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('This request changed')
+      );
+      expect(q(el, 'effective-access-preview')).not.to.exist;
+      expect(writes()[0].url).to.contain('/holds/' + HOLD + '/preview');
+      expect(writes()[0].body).to.deep.equal({
+        digest: card().digest,
+        revision: card().revision,
+        tool_id: 'set/lookup',
+        schema_revision: 'c'.repeat(64),
+        arguments: { ticket: 42 },
+      });
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('asks only from a role refusal, keeps the draft private and verifies the Inbox receipt', async () => {
+    state = access({ available: false, reason: 'no_access' });
+    let sent = false;
+    const receipt = {
+      agent_access: true,
+      id: CHANGE,
+      state: 'pending',
+      case_id: null,
+    };
+    route = (call) => {
+      if (!call.url.endsWith('/agent/access-request')) return null;
+      if (call.method === 'POST') {
+        sent = true;
+        return json(receipt);
+      }
+      return json({
+        tool: 'Preloop agent',
+        revision: 'a'.repeat(64),
+        request: sent ? receipt : null,
+      });
+    };
+    const el = await opened('Private draft');
+    const trigger = q<HTMLElement>(el, '[data-testid=agent-ask-access]')!;
+    trigger.click();
+    await waitUntil(() => q(el, 'access-request-dialog'));
+    const dialog = q<HTMLElement>(el, 'access-request-dialog')!;
+    await waitUntil(() => q(dialog, 'textarea'));
+    const reason = q<HTMLTextAreaElement>(dialog, 'textarea')!;
+    reason.value = 'Review calls';
+    reason.dispatchEvent(new Event('input'));
+    const primary = () => q<HTMLElement>(dialog, 'sl-button[variant=primary]')!;
+    await waitUntil(() => !primary().hasAttribute('disabled'));
+    primary().click();
+    await waitUntil(() => primary().textContent!.includes('Send request'));
+    expect(writes()).to.have.length(0);
+    primary().click();
+    await waitUntil(() =>
+      dialog.shadowRoot!.textContent!.includes('Waiting for an admin')
+    );
+    expect(writes()).to.have.length(1);
+    expect(writes()[0].body).to.deep.equal({
+      reason: 'Review calls',
+      revision: 'a'.repeat(64),
+    });
+    expect(q(dialog, 'a')).not.to.exist;
+    expect(el.draft).to.equal('Private draft');
+    dialog.dispatchEvent(new CustomEvent('access-close'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).to.equal(trigger);
+  });
+
+  it('a changed request must be reviewed again', async () => {
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="approval-card"]')
+    );
+    route = (call) =>
+      call.method === 'POST' ? refuse('Review the change again.', 409) : null;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="approval-approve"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('This request changed')
+    );
+  });
+
+  it('a request that also waits for a workflow cannot be approved here', async () => {
+    route = (call) =>
+      call.url.includes('/agent/holds/') && call.method === 'GET'
+        ? json({ ...card(), workflows: ['wf-1'] })
+        : null;
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="approval-workflows"]')
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="approval-approve"]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(el.shadowRoot!.textContent).to.contain(
+      'your OK cannot replace theirs'
+    );
+  });
+
+  it('a request decided elsewhere shows the safe status', async () => {
+    route = (call) =>
+      call.url.includes('/agent/holds/')
+        ? refuse('Request unavailable.', 404)
+        : null;
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'No changes are waiting for your decision.'
+      )
+    );
+  });
+
+  it('rejects an Undo receipt from another conversation', async () => {
+    route = () =>
+      json({
+        audit_id: 'a2',
+        change_id: FLOW,
+        undo_of: CHANGE,
+        undo_of_audit_id: 'a1',
+        conversation_id: FLOW,
+        revision: 'f'.repeat(64),
+      });
+    const result = await applyReviewedUndo(
+      CHANGE,
+      'a1',
+      THREAD,
+      'f'.repeat(64)
+    ).catch((error: Error) => error.message);
+    expect(result).to.equal('Could not verify yet. Check again.');
+    expect(writes()).to.have.length(1);
+  });
+
+  it('Undo reviews the exact inverse, then reports a new event', async () => {
+    const el = await fixture<AgentReceipt>(
+      html`<agent-receipt
+        can-audit
+        conversation-id=${THREAD}
+        .change=${{
+          audit_id: 'a1',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: true,
+          undo_reason: null,
+          expires_at: null,
+        }}
+      ></agent-receipt>`
+    );
+    expect(el.shadowRoot!.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/audit?entry=a1'
+    );
+    route = (call) =>
+      call.url.endsWith('/undo/preview')
+        ? json({ description: 'Resume Review.', revision: 'f'.repeat(64) })
+        : call.url.endsWith('/undo')
+          ? json({
+              audit_id: 'a2',
+              change_id: FLOW,
+              undo_of: CHANGE,
+              undo_of_audit_id: 'a1',
+              conversation_id: THREAD,
+              revision: 'f'.repeat(64),
+            })
+          : null;
+    let linked = '';
+    el.addEventListener('agent-changed', (e) => {
+      linked = (e as CustomEvent<{ audit_id: string }>).detail.audit_id;
+    });
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="receipt-undo"]'
+      ) as HTMLElement
+    ).click();
+    const confirm = (await waitUntil(() =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('[data-testid="confirm-dialog-confirm"]')
+    )) as unknown as HTMLElement;
+    expect(
+      document.querySelector('confirm-dialog')!.shadowRoot!.textContent
+    ).to.contain('Resume Review.');
+    (
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector(
+          '[data-testid="confirm-dialog-confirm"]'
+        ) as HTMLElement
+    ).click();
+    void confirm;
+    await waitUntil(() => linked === 'a2', 'new event linked');
+    const apply = writes().find((c) => c.url.endsWith('/undo'))!;
+    expect(apply.body).to.deep.equal({ revision: 'f'.repeat(64) });
+  });
+
+  it('Undo after a role loss shows the reason and records nothing', async () => {
+    const el = await fixture<AgentReceipt>(
+      html`<agent-receipt
+        .change=${{
+          audit_id: 'a1',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: true,
+          undo_reason: null,
+          expires_at: null,
+        }}
+      ></agent-receipt>`
+    );
+    route = (call) =>
+      call.url.endsWith('/undo/preview')
+        ? refuse('Your role no longer allows this Undo.', 403)
+        : null;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="receipt-undo"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'Your role no longer allows this Undo.'
+      )
+    );
+    expect(writes().filter((c) => c.url.endsWith('/undo'))).to.have.length(0);
+  });
+
+  it('a change that cannot be undone says why on the row', async () => {
+    const el = await fixture<AgentReceipt>(
+      html`<agent-receipt
+        .change=${{
+          audit_id: 'a1',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: false,
+          undo_reason: 'The undo window has closed.',
+          expires_at: null,
+        }}
+      ></agent-receipt>`
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="receipt-undo"]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(el.shadowRoot!.textContent).to.contain(
+      'The undo window has closed.'
+    );
+  });
+
+  it('a decision in another view refreshes this one through a hint', async () => {
+    const el = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        conversation-id=${THREAD}
+        account="acct-one"
+      ></preloop-agent-activity>`
+    );
+    await waitUntil(() => calls.some((c) => c.url.endsWith('/events')));
+    const before = calls.filter((c) => c.url.endsWith('/events')).length;
+    snapshot = events({ revision: 'r2' });
+    const other = new BroadcastChannel('preloop-session-hints-acct-one');
+    other.postMessage({ id: 'thread-' + THREAD, revision: 'r2', kind: 'send' });
+    await waitUntil(
+      () => calls.filter((c) => c.url.endsWith('/events')).length > before,
+      'hint triggers a re-read'
+    );
+    // Hints for another session are ignored.
+    const after = calls.filter((c) => c.url.endsWith('/events')).length;
+    other.postMessage({ id: 'thread-other', revision: 'x', kind: 'send' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.url.endsWith('/events')).length).to.equal(
+      after
+    );
+    other.close();
+    el.remove();
+  });
+
+  it('a lost thread clears itself and keeps the draft', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    el.draft = 'Next step';
+    route = (call) =>
+      call.url.endsWith('/events')
+        ? refuse('Conversation unavailable.', 404)
+        : null;
+    await el.refresh();
+    expect(el.events).to.equal(null);
+    expect(el.conversationId).to.equal('');
+    expect(el.draft).to.equal('Next step');
+    expect(el.notice).to.contain('no longer available');
+  });
+
+  it('a change of account or person clears the thread and the draft', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    el.draft = 'private words';
+    el.scope = 'acct-two:two';
+    await el.updateComplete;
+    expect(el.events).to.equal(null);
+    expect(el.draft).to.equal('');
+    expect(el.open).to.be.false;
+  });
+
+  it('End is explicit, confirmed and rereads the terminal state', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    (q(el, '[data-testid="agent-end"]') as HTMLElement).click();
+    await waitUntil(() =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('[data-testid="confirm-dialog-confirm"]')
+    );
+    expect(writes().some((c) => c.url.endsWith('/end'))).to.be.false;
+    snapshot = events({ state: 'ended', revision: 'r9' });
+    (
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector(
+          '[data-testid="confirm-dialog-confirm"]'
+        ) as HTMLElement
+    ).click();
+    await waitUntil(() => el.events?.state === 'ended', 'terminal state read');
+    expect(writes().filter((c) => c.url.endsWith('/end'))).to.have.length(1);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('New conversation');
+  });
+
+  it('at the turn limit offers a new conversation instead of Send', async () => {
+    snapshot = events({ turns: 30, max_turns: 30 });
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('New conversation');
+    expect(q<HTMLTextAreaElement>(el, 'textarea')!.disabled).to.be.true;
+  });
+
+  it('merges snapshots by id and skips duplicates', () => {
+    const a = events();
+    const b = events({
+      revision: 'r2',
+      messages: [...a.messages, a.messages[0]!],
+      changes: [
+        {
+          audit_id: 'x',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: true,
+          undo_reason: null,
+          expires_at: null,
+        },
+      ],
+    });
+    b.changes.push(b.changes[0]!);
+    const merged = mergeEvents(a, b);
+    expect(merged.messages).to.have.length(1);
+    expect(merged.changes).to.have.length(1);
+    expect(mergeEvents(merged, { ...b })).to.not.equal(undefined);
+  });
+
+  it('pushes at 1440, overlays at 1280 and 820, and fills the screen at 390', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    expect(panelLayout()).to.equal('push');
+    const el = await opened();
+    await el.updateComplete;
+    expect(
+      document.documentElement.style.getPropertyValue('--console-agent-push')
+    ).to.equal('420px');
+    await setViewport({ width: 1280, height: 900 });
+    await waitUntil(() => el.layout === 'overlay');
+    await el.updateComplete;
+    expect(
+      document.documentElement.style.getPropertyValue('--console-agent-push')
+    ).to.equal('0px');
+    await setViewport({ width: 820, height: 900 });
+    expect(panelLayout()).to.equal('overlay');
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => el.layout === 'full');
+    el.draft = 'Pause Review';
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    // No popup window on a phone: Live opens full screen in place.
+    expect(q(el, '[data-testid="agent-open-window"]')).to.equal(null);
+    expect(q(el, '[data-testid="agent-open-live"]')).to.exist;
+  });
+
+  it('opens a session window, refocuses it, and falls back to the link when blocked', async () => {
+    await setViewport({ width: 1280, height: 900 });
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    const popup = {
+      closed: false,
+      focus: sinon.spy(),
+      location: { href: 'about:blank' },
+    };
+    const open = sinon.stub(window, 'open').returns(popup as unknown as Window);
+    try {
+      const link = q<HTMLAnchorElement>(
+        el,
+        '[data-testid="agent-open-window"]'
+      )!;
+      expect(link.getAttribute('href')).to.contain(
+        `/console/sessions/thread-${THREAD}?window=1&mode=live`
+      );
+      link.click();
+      link.click();
+      expect(open.callCount).to.equal(1);
+      expect(popup.focus.callCount).to.equal(2);
+      resetSessionWindowsForTests();
+      open.returns(null);
+      link.click();
+      await el.updateComplete;
+      expect(q(el, '[data-testid="agent-open-live"]')).to.exist;
+    } finally {
+      open.restore();
+    }
+  });
+
+  it('hides the microphone when neither browser nor server can transcribe', async () => {
+    const restore = removeRecognition();
+    const recorder = installFakeRecorder();
+    // Access control on, without view_ai_models: no server path either.
+    setConsoleSession({ ...currentConsoleSession()!, permissions: [] });
+    try {
+      const el = await opened();
+      // Compare a boolean, not the live element, so a mismatch reports.
+      expect(q(el, '[data-testid="agent-mic"]') === null).to.equal(true);
+      expect(recorder.requests()).to.equal(0);
+    } finally {
+      recorder.restore();
+      restore();
+    }
+  });
+
+  it('offers the server path when access control is off', async () => {
+    const restore = removeRecognition();
+    const recorder = installFakeRecorder();
+    try {
+      const el = await opened();
+      expect(q(el, '[data-testid="agent-mic"]') !== null).to.equal(true);
+      expect(recorder.requests()).to.equal(0);
+    } finally {
+      recorder.restore();
+      restore();
+    }
+  });
+
+  describe('dictation', () => {
+    class FakeRecognition {
+      static last: FakeRecognition | null = null;
+      static started = 0;
+      continuous = false;
+      interimResults = false;
+      lang = '';
+      onresult: ((e: unknown) => void) | null = null;
+      onerror: ((e: { error?: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      constructor() {
+        FakeRecognition.last = this;
+      }
+      start() {
+        FakeRecognition.started++;
+      }
+      stop() {
+        this.onend?.();
+      }
+      abort() {}
+      say(words: string, isFinal = true) {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal, 0: { transcript: words } }],
+        });
+      }
+    }
+    let saved: unknown;
+    beforeEach(() => {
+      const scope = window as unknown as Record<string, unknown>;
+      saved = scope.SpeechRecognition;
+      scope.SpeechRecognition = FakeRecognition;
+      FakeRecognition.started = 0;
+      FakeRecognition.last = null;
+    });
+    afterEach(() => {
+      (window as unknown as Record<string, unknown>).SpeechRecognition = saved;
+    });
+
+    it('dictated words are sent as voice only after Send', async () => {
+      const el = await opened();
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      sinon.stub(dictation, 'open').resolves('Pause Review');
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await waitUntil(() => el.draft === 'Pause Review');
+      expect(el.source).to.equal('voice');
+      expect(writes()).to.have.length(0);
+      await el.send();
+      expect(writes()[0]!.body).to.include({ input_source: 'voice' });
+    });
+
+    it('dictation adds to a typed draft once and returns focus to it', async () => {
+      const el = await opened();
+      el.draft = 'Before lunch,';
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      sinon.stub(dictation, 'open').resolves('pause the review');
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await waitUntil(() => el.draft === 'Before lunch, pause the review');
+      await el.updateComplete;
+      expect(el.shadowRoot!.activeElement).to.exist;
+      expect(writes()).to.have.length(0);
+    });
+
+    it('a fresh Ask from Find ends dictation and drops its late words', async () => {
+      const el = await opened();
+      el.draft = 'typed words';
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      let finish: (words: string | null) => void = () => {};
+      sinon
+        .stub(dictation, 'open')
+        .returns(new Promise((resolve) => (finish = resolve)));
+      const cancel = sinon.spy(dictation, 'cancel');
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await el.updateComplete;
+      askPreloopAgent({ text: 'Fresh question', fresh: true, scope: el.scope });
+      await el.updateComplete;
+      expect(cancel.calledOnce).to.equal(true);
+      finish('late spoken words');
+      await new Promise((r) => setTimeout(r, 0));
+      await el.updateComplete;
+      expect(el.draft).to.equal('Fresh question');
+      expect(el.source).to.equal('typed');
+      expect(writes()).to.have.length(0);
+    });
+
+    it('a cancelled dictation leaves the typed draft as it was', async () => {
+      const el = await opened();
+      el.draft = 'typed words';
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      sinon.stub(dictation, 'open').resolves(null);
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(el.draft).to.equal('typed words');
+      expect(el.source).to.equal('typed');
+    });
+  });
+});
+
+describe('Find or ask', () => {
+  it('Ask the Preloop agent hands the words over without sending', async () => {
+    await import('./console-launchers');
+    const el = await fixture<
+      HTMLElement & { open(t?: HTMLElement): Promise<void> }
+    >(html`<console-find-dialog ask></console-find-dialog>`);
+    await el.open();
+    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
+    const input =
+      el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!;
+    input.value = 'Set a budget';
+    input.dispatchEvent(new Event('input'));
+    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
+    let asked = '';
+    const listener = (e: Event) => {
+      asked = (e as CustomEvent<{ text: string }>).detail.text;
+    };
+    window.addEventListener('preloop-agent-ask', listener);
+    (
+      el.shadowRoot!.querySelector('[data-testid="find-ask"]') as HTMLElement
+    ).click();
+    window.removeEventListener('preloop-agent-ask', listener);
+    expect(asked).to.equal('Set a budget');
+  });
+
+  it('is absent when the agent is not offered', async () => {
+    await import('./console-launchers');
+    const el = await fixture<HTMLElement & { open(): Promise<void> }>(
+      html`<console-find-dialog></console-find-dialog>`
+    );
+    await el.open();
+    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="find-ask"]')).to.equal(
+      null
+    );
+  });
+});
+
+describe('who pays for a turn', () => {
+  const access = (over: Partial<AgentAccess>): AgentAccess => ({
+    account: 'Example',
+    available: true,
+    reason: 'available',
+    enabled: true,
+    can_manage: false,
+    can_models: true,
+    can_audit: false,
+    daily_usd: 5,
+    remaining_usd: 4.96,
+    ...over,
+  });
+  const catalog = (
+    remaining: number | null,
+    held: number,
+    coverage = 'known'
+  ) => ({
+    models: [{ id: 'm1', available: true }],
+    allowance: { remaining_usd: remaining, held_usd: held, coverage },
+  });
+
+  it('tells an owner the account is not in the rollout, not that their role refuses (#3357)', () => {
+    const rollout = unavailableCopy(
+      access({ available: false, reason: 'rollout' })
+    );
+    expect(rollout.title).to.contain('not available for this account yet');
+    expect(rollout.body).to.contain('Your role is not the reason');
+    const denied = unavailableCopy(
+      access({ available: false, reason: 'no_access' })
+    );
+    expect(denied.body).to.contain('view and run flows');
+  });
+
+  it('no longer treats an allowance reason as a known state', () => {
+    const copy = unavailableCopy(
+      access({ available: false, reason: 'allowance' })
+    );
+    expect(copy.title).not.to.contain('allowance is used up');
+  });
+
+  it('tells a spent allowance from pending holds and says nothing when unsure', () => {
+    expect(allowanceHint(catalog(2, 0), 'm1')).to.equal('open');
+    expect(allowanceHint(catalog(0, 0), 'm1')).to.equal('spent');
+    expect(allowanceHint(catalog(0, 1.5), 'm1')).to.equal('held');
+    expect(allowanceHint(catalog(null, 0), 'm1')).to.equal('unknown');
+    expect(allowanceHint(catalog(0, 0, 'unknown'), 'm1')).to.equal('unknown');
+    expect(allowanceHint(catalog(0, 0), 'other')).to.equal('unknown');
+    const unpriced = catalog(0, 0);
+    unpriced.models[0].available = false;
+    expect(allowanceHint(unpriced, 'm1')).to.equal('unknown');
+  });
+
+  it('names the payer and the personal cap, never an account balance', () => {
+    const own = payerCopy(access({ model_source: 'own' }), 'unknown')!;
+    expect(own).to.contain('own model');
+    const hosted = payerCopy(access({ model_source: 'built_in' }), 'open')!;
+    expect(hosted).to.contain(
+      'built-in model, paid from the account allowance'
+    );
+    expect(hosted).not.to.match(/remaining|spent|held/i);
+    expect(payerCopy(access({ model_source: 'built_in' }), 'spent')).to.contain(
+      'used up'
+    );
+    expect(payerCopy(access({ model_source: 'built_in' }), 'held')).to.contain(
+      'in progress'
+    );
+    expect(payerCopy(access({ model_source: null }), 'open')).to.equal(null);
+  });
+
+  it('claims an allowance only from a verified catalog and leaves room for prepaid credit', () => {
+    // A deployment default alone does not prove a metered allowance.
+    const unverified = payerCopy(
+      access({ model_source: 'built_in' }),
+      'unknown'
+    )!;
+    expect(unverified).to.contain('built-in model');
+    expect(unverified).not.to.match(/allowance|paid|billed|credit/i);
+    // After the allowance, prepaid credit may still pay: never promise refusal.
+    const spent = payerCopy(access({ model_source: 'built_in' }), 'spent')!;
+    expect(spent).to.contain('prepaid credit');
+    expect(spent).not.to.contain('so Send may be refused');
+    // A built-in model shadowed by an own alias is routed elsewhere.
+    const shadowed = catalog(0, 0);
+    (
+      shadowed.models[0] as { own_alias_shadowing?: boolean }
+    ).own_alias_shadowing = true;
+    expect(allowanceHint(shadowed, 'm1')).to.equal('unknown');
+  });
+});
+
+describe('Preloop agent panel: Ask from Find and Start', () => {
+  let fetch: sinon.SinonStub;
+  let calls: { url: string; method: string }[];
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        account: 'acct-one',
+        scope: 'own',
+        person: 'one',
+        effectivePerson: 'one',
+        accessRevision: '1',
+      }),
+    });
+    calls = [];
+    fetch = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method ?? 'GET' });
+      if (url.endsWith('/agent/eligibility')) return json(access());
+      if (url.endsWith('/auth/users/me'))
+        return json({ full_name: 'Example member', username: 'member' });
+      if (url.endsWith('/events')) return json(events());
+      if (url.endsWith(`/flows/${FLOW}/conversations`))
+        return json({ id: THREAD });
+      return json({});
+    });
+  });
+
+  afterEach(() => {
+    fetch.restore();
+    clearPendingAsk();
+    invalidateApiCaches();
+    setConsoleSession(null);
+    document.documentElement.style.removeProperty('--console-agent-push');
+  });
+
+  const SCOPE = 'acct-one:one';
+  const writes = () => calls.filter((c) => c.method !== 'GET');
+  const q = <T extends Element>(el: Element, selector: string) =>
+    el.shadowRoot!.querySelector<T>(selector);
+
+  async function mount(): Promise<PreloopAgentPanel> {
+    return fixture<PreloopAgentPanel>(
+      html`<preloop-agent-panel
+        scope=${SCOPE}
+        account="acct-one"
+      ></preloop-agent-panel>`
+    );
+  }
+
+  it('opens with words asked before the lazily loaded panel mounted', async () => {
+    askPreloopAgent({ text: 'Set up code review', fresh: true, scope: SCOPE });
+    const el = await mount();
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.updateComplete;
+    expect(el.open).to.equal(true);
+    expect(el.draft).to.equal('Set up code review');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('ignores an Ask made in another account', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Words', fresh: true, scope: 'acct-two:one' });
+    await el.updateComplete;
+    expect(el.open).to.equal(false);
+    expect(el.draft).to.equal('');
+  });
+
+  it('says what Send does and what is left today before the first send', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Set up code review', fresh: true, scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.updateComplete;
+    const line = q<HTMLElement>(el, '[data-testid="agent-allowance"]')!;
+    expect(line.textContent).to.contain(
+      'Nothing is sent until you choose Send'
+    );
+    expect(line.textContent).to.contain('$4.96 left today');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('starts a new conversation each time and keeps earlier words aside', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'First question', fresh: true, scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.send();
+    expect(el.conversationId).to.equal(THREAD);
+    expect(writes()).to.have.length(1);
+    el.draft = 'Unsent follow-up';
+    askPreloopAgent({ text: 'Second question', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    // The open thread is left alone; the new words never join it.
+    expect(el.conversationId).to.equal('');
+    expect(el.draft).to.equal('Second question');
+    expect(writes()).to.have.length(1);
+    q<HTMLButtonElement>(
+      el,
+      '[data-testid="agent-earlier-draft"] button'
+    )!.click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Unsent follow-up');
+    // Its conversation comes back with it, and the newer words wait aside.
+    expect(el.conversationId).to.equal(THREAD);
+    expect(el.setAside.map((e) => e.text)).to.deep.equal(['Second question']);
+    expect(writes()).to.have.length(1);
+  });
+
+  const asideTexts = (el: PreloopAgentPanel) => el.setAside.map((e) => e.text);
+
+  it('keeps the original draft through rapid sequential Asks', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Draft kept for later', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    askPreloopAgent({
+      text: 'Pause the nightly flow',
+      fresh: true,
+      scope: SCOPE,
+    });
+    await el.updateComplete;
+    askPreloopAgent({ text: 'Invite a reviewer', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    expect(el.draft).to.equal('Invite a reviewer');
+    expect(asideTexts(el)).to.deep.equal([
+      'Pause the nightly flow',
+      'Draft kept for later',
+    ]);
+    const items = el.shadowRoot!.querySelectorAll(
+      '[data-testid="agent-set-aside"]'
+    );
+    expect(items).to.have.length(2);
+    expect(writes()).to.have.length(0);
+  });
+
+  it('keeps every Ask made in the same tick, mounted or not yet', async () => {
+    askPreloopAgent({ text: 'First early', fresh: true, scope: SCOPE });
+    askPreloopAgent({ text: 'Second early', fresh: true, scope: SCOPE });
+    const el = await mount();
+    await waitUntil(() => el.access !== null, 'access loads');
+    expect(el.draft).to.equal('Second early');
+    expect(asideTexts(el)).to.deep.equal(['First early']);
+    askPreloopAgent({ text: 'Third', fresh: true, scope: SCOPE });
+    askPreloopAgent({ text: 'Fourth', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    expect(el.draft).to.equal('Fourth');
+    expect(asideTexts(el)).to.deep.equal([
+      'Third',
+      'Second early',
+      'First early',
+    ]);
+    expect(writes()).to.have.length(0);
+  });
+
+  it('puts words back reversibly and discards only on request', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Original words', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    askPreloopAgent({ text: 'Newer question', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    const buttons = () => [
+      ...el.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="agent-set-aside"] button'
+      ),
+    ];
+    expect(buttons().map((b) => b.textContent!.trim())).to.deep.equal([
+      'Put them back',
+      'Discard',
+    ]);
+    expect(buttons()[0].getAttribute('aria-label')).to.equal(
+      'Put back: Original words'
+    );
+    buttons()[0].click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Original words');
+    expect(asideTexts(el)).to.deep.equal(['Newer question']);
+    expect(el.shadowRoot!.activeElement).to.equal(
+      el.shadowRoot!.querySelector('textarea')
+    );
+    // Undo the put-back: the same control swaps them again.
+    buttons()[0].click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Newer question');
+    expect(asideTexts(el)).to.deep.equal(['Original words']);
+    buttons()[1].click();
+    await el.updateComplete;
+    expect(asideTexts(el)).to.deep.equal([]);
+    expect(el.draft).to.equal('Newer question');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('keeps five set-aside rows, the field and Send reachable at 390', async () => {
+    const long = (n: number) => `Unbroken${n}${'W'.repeat(240)}`;
+    for (const height of [844, 420]) {
+      await setViewport({ width: 390, height });
+      const el = await mount();
+      askPreloopAgent({ text: long(0), scope: SCOPE });
+      await waitUntil(() => el.access !== null, 'access loads');
+      for (let i = 1; i <= SET_ASIDE_LIMIT; i++) {
+        askPreloopAgent({ text: long(i), fresh: true, scope: SCOPE });
+        await el.updateComplete;
+      }
+      await waitUntil(() => el.layout === 'full');
+      await el.updateComplete;
+      const rows = [
+        ...el.shadowRoot!.querySelectorAll<HTMLElement>(
+          '[data-testid="agent-set-aside"]'
+        ),
+      ];
+      expect(rows).to.have.length(SET_ASIDE_LIMIT);
+      const panel = el
+        .shadowRoot!.querySelector('aside')!
+        .getBoundingClientRect();
+      // The panel fills the phone; its slide-in offset is not layout.
+      expect(panel.width).to.be.at.most(window.innerWidth + 0.5);
+      for (const row of rows) {
+        // Nothing in the row pushes it wider than the panel.
+        expect(row.scrollWidth, `row width at 390x${height}`).to.be.at.most(
+          row.clientWidth
+        );
+        const text = row.querySelector<HTMLElement>('.aside-text')!;
+        // The words wrap inside their own box instead of running under
+        // the buttons or off the panel.
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const painted = range.getBoundingClientRect();
+        const own = text.getBoundingClientRect();
+        expect(painted.right, 'preview overflow').to.be.at.most(own.right + 1);
+        const box = row.getBoundingClientRect();
+        for (const button of row.querySelectorAll('button')) {
+          const rect = button.getBoundingClientRect();
+          expect(rect.width).to.be.greaterThan(0);
+          expect(rect.left).to.be.at.least(box.left - 0.5);
+          expect(rect.right, button.textContent!.trim()).to.be.at.most(
+            box.right + 0.5
+          );
+          expect(rect.right).to.be.at.most(panel.right + 0.5);
+        }
+      }
+      // A short (keyboard open) screen: every control, including Send,
+      // scrolls into view when focused, and nothing is dropped.
+      const controls = [
+        el.shadowRoot!.querySelector<HTMLElement>('textarea')!,
+        ...rows.flatMap((row) => [
+          ...row.querySelectorAll<HTMLButtonElement>('button'),
+        ]),
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="agent-send"]'
+        )!,
+      ];
+      for (const control of controls) {
+        control.focus();
+        await el.updateComplete;
+        expect(el.shadowRoot!.activeElement).to.equal(control);
+        const rect = control.getBoundingClientRect();
+        const name = `${control.textContent!.trim() || control.localName} at 390x${height}`;
+        expect(rect.height, name).to.be.greaterThan(0);
+        expect(rect.top, name).to.be.at.least(-0.5);
+        expect(rect.bottom, name).to.be.at.most(window.innerHeight + 0.5);
+      }
+      expect(el.setAside).to.have.length(SET_ASIDE_LIMIT);
+      expect(writes()).to.have.length(0);
+      el.remove();
+      clearPendingAsk();
+    }
+    await setViewport({ width: 1280, height: 900 });
+  });
+
+  it('refuses a new Ask at the limit instead of overwriting', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Words 0', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    for (let i = 1; i <= SET_ASIDE_LIMIT; i++) {
+      askPreloopAgent({ text: `Words ${i}`, fresh: true, scope: SCOPE });
+      await el.updateComplete;
+    }
+    expect(el.setAside).to.have.length(SET_ASIDE_LIMIT);
+    askPreloopAgent({ text: 'One too many', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    expect(el.draft).to.equal(`Words ${SET_ASIDE_LIMIT}`);
+    expect(el.setAside).to.have.length(SET_ASIDE_LIMIT);
+    expect(asideTexts(el)).to.include('Words 0');
+    expect(asideTexts(el)).not.to.include('One too many');
+    expect(el.notice).to.contain('were not added');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('holds set-aside words in memory only and drops them with the identity', async () => {
+    const before = { ...localStorage };
+    const session = { ...sessionStorage };
+    const el = await mount();
+    askPreloopAgent({ text: 'private draft words', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    askPreloopAgent({ text: 'Next question', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    for (const store of [localStorage, sessionStorage])
+      for (let i = 0; i < store.length; i++)
+        expect(store.getItem(store.key(i)!) ?? '').not.to.contain(
+          'private draft'
+        );
+    expect(Object.keys(localStorage)).to.have.members(Object.keys(before));
+    expect(Object.keys(sessionStorage)).to.have.members(Object.keys(session));
+    el.scope = 'acct-two:two';
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.setAside).to.deep.equal([]);
+    expect(el.shadowRoot!.textContent).not.to.contain('private draft');
+  });
+});

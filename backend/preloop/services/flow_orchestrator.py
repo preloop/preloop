@@ -10,11 +10,16 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 import re
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
 from preloop.agents.docker_lifecycle import retire_successful_agent
+from preloop.services.review_publication import (
+    github_review_prompt,
+    managed_github_reviewer,
+)
 from preloop.services.flow_handoff import wait_for_poll
 from preloop.models import models, schemas
 from preloop.models.crud import (
@@ -1820,7 +1825,13 @@ class FlowExecutionOrchestrator:
                 isinstance(merged_result, dict)
                 and str(merged_result.get("status") or "").lower() == "success"
             )
-            progress = summarize_review_progress(activities, result_confirmed=confirmed)
+            progress = summarize_review_progress(
+                activities,
+                result_confirmed=confirmed,
+                managed_reaction=managed_github_reviewer(
+                    self.flow, getattr(self, "trigger_event_data", None)
+                ),
+            )
         except Exception:
             logger.warning(
                 "Could not read the review progress of execution %s",
@@ -1878,6 +1889,134 @@ class FlowExecutionOrchestrator:
         }:
             return True
         return merged_result.get("_review_integrity") is not None
+
+    async def _review_reaction(
+        self, client: Any, *, pending: Optional[Dict[str, Any]] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Best-effort indicator, scoped to the status client's triggering PR."""
+        try:
+            if self._tracker_kind(client) != "github":
+                return None
+            details = client.connection_details
+            repo = f"{details['owner']}/{details['repo']}".lower()
+            async with asyncio.timeout(6):
+                if pending is not None:
+                    eyes = pending.get("eyes")
+                    if isinstance(eyes, dict) and eyes.get("repo") == repo:
+                        await client.delete_issue_reaction_by_id(
+                            eyes["number"], eyes["id"]
+                        )
+                    return None
+                if not managed_github_reviewer(self.flow, self.trigger_event_data):
+                    return None
+                tools = self.flow.allowed_mcp_tools or []
+                if not any(
+                    (
+                        tool.get("name") or tool.get("tool_name")
+                        if isinstance(tool, dict)
+                        else tool
+                    )
+                    == "update_pull_request"
+                    for tool in tools
+                ):
+                    return None
+                payload = self.trigger_event_data.get("payload") or {}
+                number = str((payload.get("pull_request") or {}).get("number"))
+                if (
+                    not re.fullmatch(r"[1-9][0-9]*", number)
+                    or (payload.get("repository") or {}).get("full_name", "").lower()
+                    != repo
+                ):
+                    return None
+                reaction = await client.add_issue_reaction(number, "eyes")
+                # HTTP 200 means the identity already had a reaction. Only
+                # take ownership of one this execution actually created.
+                if reaction.get("created") and isinstance(reaction.get("id"), int):
+                    return {"repo": repo, "number": number, "id": reaction["id"]}
+        except Exception as exc:
+            logger.warning("GitHub review reaction unavailable: %s", type(exc).__name__)
+        return None
+
+    def _preserve_review_status(self, state: str, context: str) -> bool:
+        """Leave the prior GitHub status alone during an opted-in delivery retry.
+
+        Only the status write is suppressed. Never manufacture a successful
+        check, accept a summary as a receipt or change an execution outcome.
+        """
+        from preloop.services.review_publication import (
+            REASON_NO_RECEIPT,
+            REVIEW_PUBLICATION_INCOMPLETE,
+            STATUS_NOT_PUBLISHED,
+            trigger_pull_request,
+        )
+
+        current = getattr(self, "execution_log", None)
+        original_id = getattr(current, "retry_of_execution_id", None)
+        if not original_id or not self._review_publication_required():
+            return False
+        config = self.flow.git_clone_config
+        if (
+            config["review_publication"].get("preserve_success_on_retry") is not True
+            or config.get("publication_mode") == "read_only"
+            or self.trigger_event_data.get("source") != "github"
+        ):
+            return False
+        if state != "pending":
+            result = current.result
+            if (
+                state != "failure"
+                or current.status != "FAILED"
+                or current.error_message
+                != f"{REVIEW_PUBLICATION_INCOMPLETE}: {REASON_NO_RECEIPT}"
+                or not isinstance(result, dict)
+                or result.get("blocker")
+                or result.get("findings_count")
+                or result.get("findings")
+                or result.get("review_action") not in (None, "approve")
+                or result.get("status") not in (None, "success")
+                or result.get("_review_integrity") is not None
+                or result.get("review_publication")
+                != {"status": STATUS_NOT_PUBLISHED, "reason": REASON_NO_RECEIPT}
+            ):
+                return False
+            review = result.get("review")
+            if review is not None and (
+                not isinstance(review, dict)
+                or review.get("findings")
+                or review.get("action") not in (None, "approve")
+            ):
+                return False
+        target = trigger_pull_request(self.trigger_event_data)
+        if not all(target):
+            return False
+        try:
+            original = crud_flow_execution.get_without_workspace(
+                self.db, id=original_id, account_id=self.flow.account_id
+            )
+        except SQLAlchemyError:
+            self.db.rollback()
+            logger.warning("Cannot verify the original review status")
+            return False
+        if (
+            original is None
+            or original.flow_id != current.flow_id
+            or original.status != "SUCCEEDED"
+            or not isinstance(original.trigger_event_details, dict)
+            or original.trigger_event_details.get("source") != "github"
+            or trigger_pull_request(original.trigger_event_details) != target
+        ):
+            return False
+        record = crud_flow_execution.commit_status_record(original)
+        started = record.get("pending")
+        finished = record.get("final")
+        return (
+            isinstance(started, dict)
+            and started.get("sha") == self._commit_sha
+            and started.get("context") == context
+            and isinstance(finished, dict)
+            and finished.get("state") == "success"
+            and bool(finished.get("posted_at"))
+        )
 
     async def _update_commit_status(
         self,
@@ -1938,6 +2077,12 @@ class FlowExecutionOrchestrator:
         status_target = "the triggering repository"
         claimed_final = False
         try:
+            # A pending status already posted by this run must always settle.
+            if pending is None and self._preserve_review_status(state, status_context):
+                logger.info(
+                    "[CommitStatus] Preserving the previous review status on retry"
+                )
+                return
             logger.info(
                 f"[CommitStatus] Getting tracker client. "
                 f"Flow ID: {self.flow_id}, "
@@ -1996,6 +2141,8 @@ class FlowExecutionOrchestrator:
                 )
                 return
             claimed_final = terminal
+            if pending and pending.get("eyes"):
+                await self._review_reaction(tracker_client, pending=pending)
 
             # Log the API call we're about to make
             logger.info(
@@ -2022,7 +2169,8 @@ class FlowExecutionOrchestrator:
             if terminal:
                 self._record_final_commit_status(posted=True)
             else:
-                self._record_pending_commit_status(status_context, refname)
+                eyes = await self._review_reaction(tracker_client)
+                self._record_pending_commit_status(status_context, refname, eyes)
 
         except Exception as e:
             if claimed_final:
@@ -2059,7 +2207,10 @@ class FlowExecutionOrchestrator:
         return pending
 
     def _record_pending_commit_status(
-        self, context: str, refname: Optional[str]
+        self,
+        context: str,
+        refname: Optional[str],
+        eyes: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Remember the pending status so a terminal path can replace it."""
         execution = getattr(self, "execution_log", None)
@@ -2072,6 +2223,7 @@ class FlowExecutionOrchestrator:
                 sha=self._commit_sha,
                 context=context,
                 refname=refname,
+                eyes=eyes,
             )
         except Exception:
             self.db.rollback()
@@ -2228,6 +2380,21 @@ class FlowExecutionOrchestrator:
     # NATS max payload is typically 1MB; use 900KB to leave headroom
     NATS_MAX_PAYLOAD_BYTES = 900 * 1024
 
+    def _event_flow(self) -> models.Flow | None:
+        """Return the matching execution snapshot, independent of trigger fields."""
+        flow, run = self.flow, self.execution_log
+        if (
+            not flow
+            or not run
+            or not flow.account_id
+            or not getattr(flow, "id", None)
+            or not run.id
+            or str(flow.id) != str(self.flow_id)
+            or str(getattr(run, "flow_id", None)) != str(flow.id)
+        ):
+            return None
+        return flow
+
     async def _publish_update(
         self,
         message_type: str,
@@ -2241,15 +2408,33 @@ class FlowExecutionOrchestrator:
         Includes account_id for proper filtering to prevent cross-account data leaks.
         Automatically truncates large payloads to avoid NATS MaxPayloadError.
         """
-        if not self.nats_client or not self.nats_client.is_connected:
-            logger.warning("NATS client not available, skipping update publish.")
-            return
-
         if not self.execution_log:
             logger.warning("Execution log not created yet, skipping update publish.")
             return
 
         try:
+            flow = self._event_flow()
+            if flow is None:
+                return
+            if flow.builtin_agent is not False:
+                # Legacy subscribers hear every execution subject. Keep the
+                # same scrubbed storage path without putting a frame on it.
+                if not stored_log_id and flow.builtin_agent is True:
+                    from preloop.services.db_executor import run_db_async
+                    from preloop.services.execution_realtime import persistence_entry
+
+                    entry = persistence_entry(
+                        str(self.execution_log.id),
+                        {"type": message_type, "payload": payload},
+                    )
+                    await run_db_async(
+                        lambda db: crud_flow_execution_log.append_logs(db, [entry])
+                    )
+                return
+            if not self.nats_client or not self.nats_client.is_connected:
+                logger.warning("NATS client not available, skipping update publish.")
+                return
+
             if message_type in {"execution_started", "status_update"}:
                 payload = {
                     **payload,
@@ -2266,9 +2451,7 @@ class FlowExecutionOrchestrator:
             message = {
                 "execution_id": str(self.execution_log.id),
                 "flow_id": str(self.flow_id),
-                "account_id": str(self.flow.account_id)
-                if self.flow and self.flow.account_id
-                else None,
+                "account_id": str(flow.account_id),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "type": message_type,
                 "payload": payload,
@@ -2316,10 +2499,24 @@ class FlowExecutionOrchestrator:
                     )
                     return
 
+            from preloop.services.realtime_visibility import event_visible
+
+            if not await event_visible(message, message.get("account_id")):
+                # The shared subject also feeds the log persister. When
+                # withholding the live copy, keep that write local instead.
+                if not stored_log_id:
+                    from preloop.services.db_executor import run_db_async
+                    from preloop.services.execution_realtime import persistence_entry
+
+                    entry = persistence_entry(str(self.execution_log.id), message)
+                    await run_db_async(
+                        lambda db: crud_flow_execution_log.append_logs(db, [entry])
+                    )
+                return
             await self.nats_client.publish(subject, encoded_message)
             logger.debug(f"Published {message_type} to NATS subject '{subject}'")
         except Exception as e:
-            logger.error(f"Failed to publish update to NATS: {type(e).__name__}")
+            logger.error("Execution update failed: %s", type(e).__name__)
 
     def _get_flow_details(
         self, *, refresh: bool = False, selected_flow: Optional[models.Flow] = None
@@ -2564,6 +2761,9 @@ class FlowExecutionOrchestrator:
         self._ensure_resolvers_registered()
 
         prompt_template = self.flow.prompt_template
+        managed_reviewer = managed_github_reviewer(self.flow, self.trigger_event_data)
+        if managed_reviewer:
+            prompt_template = github_review_prompt(prompt_template)
         # Raw placeholder text -> what replaces it. Applied in one pass at the
         # end, so a resolved value is never itself scanned for placeholders.
         replacements: Dict[str, str] = {}
@@ -2688,6 +2888,23 @@ class FlowExecutionOrchestrator:
             self._effective_git_clone_config()
         )
 
+        # Existing reviewer clones can still carry an earlier preset prompt.
+        # Apply the tool contract at runtime without editing the saved template.
+        if (
+            not managed_reviewer
+            and self._review_publication_required()
+            and not getattr(self.flow, "prompt_customized", False)
+            and "<!-- preloop-review:flow-id:pr-reviewer -->" in prompt_template
+        ):
+            resolved_prompt += (
+                "\n\nFor the initial eyes reaction, call "
+                'update_pull_request once with just pull_request and add_reaction="eyes". '
+                "Skip progress comments. Continue with get_pull_request even if the reaction fails. "
+                "Omit title, state and unused fields. Never send null placeholders. "
+                "Submit findings with review_action. If a call returns unchanged or fails, "
+                "do not repeat identical arguments. Metadata edits never publish a review."
+            )
+
         feedback_prompt = (self.trigger_event_data or {}).get("_feedback_prompt")
         if isinstance(feedback_prompt, str):
             resolved_prompt += "\n\n" + feedback_prompt
@@ -2806,19 +3023,25 @@ class FlowExecutionOrchestrator:
         """Create or update the shared runtime session for this flow execution."""
         if not self.flow or not self.execution_log or not self.flow.account_id:
             return None
+        if self._event_flow() is None:
+            raise ValueError("Runtime source unavailable")
 
         now = datetime.now(timezone.utc)
         execution_started_at = getattr(self.execution_log, "start_time", None) or now
-        previous_runtime_session = crud_runtime_session.get_by_source(
-            self.db,
-            account_id=self.flow.account_id,
-            session_source_type="flow_execution",
-            session_source_id=str(self.execution_log.id),
-        )
+        with self.db.no_autoflush:
+            previous_runtime_session = crud_runtime_session.get_by_source(
+                self.db,
+                account_id=self.flow.account_id,
+                session_source_type="flow_execution",
+                for_execution=True,
+                session_source_id=str(self.execution_log.id),
+            )
         self.runtime_session = crud_runtime_session.upsert_by_source(
             self.db,
             account_id=self.flow.account_id,
             session_source_type="flow_execution",
+            for_execution=True,
+            execution_flow_id=self.flow_id,
             session_source_id=str(self.execution_log.id),
             session_reference=session_reference,
             runtime_principal_type="flow_execution",
@@ -2863,7 +3086,10 @@ class FlowExecutionOrchestrator:
                         flow_execution_id=self.execution_log.id,
                     )
             except Exception:
-                logger.debug("Failed to audit runtime session lifecycle", exc_info=True)
+                logger.debug("Failed to audit runtime session lifecycle")
+            flow = self._event_flow()
+            if flow is None or getattr(flow, "builtin_agent", None) is not False:
+                return self.runtime_session
             emit_account_event(
                 build_account_event(
                     account_id=str(self.flow.account_id),
@@ -2920,6 +3146,20 @@ class FlowExecutionOrchestrator:
             )
         return self.runtime_session
 
+    def _record_runtime_attempt(self, *, launch_name: str | None = None) -> None:
+        """Record the same launch scope at preparation and container start."""
+        flow = self._event_flow()
+        if flow is None or not self.execution_log or self._runtime_attempt_id is None:
+            raise ValueError("Runtime source unavailable")
+        crud_flow_execution.record_runtime_attempt(
+            self.db,
+            account_id=str(flow.account_id),
+            flow_id=self.flow_id,
+            execution_id=self.execution_log.id,
+            attempt_id=self._runtime_attempt_id,
+            launch_name=launch_name,
+        )
+
     def _create_temporary_api_token(self) -> tuple[Optional[str], Optional[uuid.UUID]]:
         """
         Create a temporary API token for this flow execution.
@@ -2929,20 +3169,15 @@ class FlowExecutionOrchestrator:
         """
         try:
             runtime_session = self._sync_runtime_session()
-            if self.execution_log and self._runtime_attempt_id:
-                crud_flow_execution.record_runtime_attempt(
-                    self.db,
-                    execution_id=self.execution_log.id,
-                    attempt_id=self._runtime_attempt_id,
-                )
+            if runtime_session is None or not self.execution_log:
+                return None, None
+            self._record_runtime_attempt()
             return create_flow_runtime_token(
                 self.db,
                 flow=self.flow,
                 attempt_id=self._runtime_attempt_id,
-                execution_id=self.execution_log.id if self.execution_log else None,
-                runtime_session_id=(
-                    runtime_session.id if runtime_session is not None else None
-                ),
+                execution_id=self.execution_log.id,
+                runtime_session_id=runtime_session.id,
                 # The model this execution actually runs, after overrides,
                 # routing and the unavailable-routing fallback.
                 ai_model_id=getattr(getattr(self, "ai_model", None), "id", None),
@@ -2957,32 +3192,56 @@ class FlowExecutionOrchestrator:
             self.db.rollback()
             return None, None
 
-    def _execution_reached_terminal_state(self) -> bool:
-        """Read this execution's committed status back from the database.
+    def _execution_reached_terminal_state(self, *, for_attempt: bool = False) -> bool:
+        """Check committed state after refreshing the original execution.
 
-        The in-memory row can be stale (another worker may have finished the
-        execution), so the status is re-read rather than trusted.
+        Args:
+            for_attempt: Also recognize a released park owned by this attempt
+                if a continuation already claimed it.
+
+        Returns:
+            Whether the original execution finished or parked for this scope.
         """
         if self.execution_log is None:
             return False
+        execution_id = None
         try:
-            row = crud_flow_execution.get(self.db, id=self.execution_log.id)
-            if row is not None:
-                # Another worker may have finished this execution; without an
-                # explicit refresh the identity map hands back this session's
-                # own, possibly stale, copy of the row.
-                self.db.refresh(row)
+            execution_id = self.execution_log.id
+            row = crud_flow_execution.get(self.db, id=execution_id)
+            if row is None:
+                return False
+            # The identity map may still contain the pre-claim status.
+            self.db.refresh(row)
+            status = str(row.status).upper()
+            if status in TERMINAL_EXECUTION_STATUSES or status in PARKED_STATUSES:
+                return True
+            if not for_attempt or status != crud_flow_execution.RESUMING_STATUS:
+                return False
+
+            # Both claims leave the release stamp on the original execution.
+            # The continuation gets a separate execution and may not be linked yet.
+            attempt_id = self._runtime_attempt_id
+            return (
+                isinstance(execution_id, uuid.UUID)
+                and row.id == execution_id
+                and isinstance(attempt_id, uuid.UUID)
+                and row.runtime_attempt_id == attempt_id
+                and isinstance(row.parked_at, datetime)
+                and isinstance(row.park_request_id, uuid.UUID)
+                # A null kind identifies a human park predating the column.
+                and (
+                    row.park_kind is None
+                    or row.park_kind in crud_flow_execution.PARKED_STATUS_BY_KIND
+                )
+                and row.resume_execution_id != execution_id
+            )
         except Exception as exc:
             logger.warning(
                 "Could not read execution status for %s: %s",
-                self.execution_log.id,
+                execution_id,
                 type(exc).__name__,
             )
             return False
-        if row is None:
-            return False
-        status = str(row.status).upper()
-        return status in TERMINAL_EXECUTION_STATUSES or status in PARKED_STATUSES
 
     def _revoke_execution_runtime_tokens(self) -> int:
         """Retire the credentials of the runtime attempt this monitor owns."""
@@ -3024,12 +3283,9 @@ class FlowExecutionOrchestrator:
         if not self.temporary_api_key_id and self.execution_log is None:
             return
 
-        if not self._execution_reached_terminal_state():
-            logger.info(
-                "Leaving runtime token active for execution %s: not terminal "
-                "(handed off to another worker)",
-                self.execution_log.id if self.execution_log else "unknown",
-            )
+        if not self._execution_reached_terminal_state(for_attempt=True):
+            # A failed refresh can leave even the execution ID expired.
+            logger.info("No confirmed terminal state or release for this attempt")
             return
 
         self._revoke_execution_runtime_tokens()
@@ -4728,6 +4984,13 @@ class FlowExecutionOrchestrator:
             account_api_token, self.temporary_api_key_id = (
                 self._create_temporary_api_token()
             )
+            if (
+                not account_api_token
+                and getattr(self.flow, "builtin_agent", False) is True
+            ):
+                raise ValueError(
+                    "The Preloop agent requires an active owner credential."
+                )
             if not account_api_token:
                 logger.warning(
                     "Could not create temporary API key record for account %s",
@@ -5725,12 +5988,7 @@ class FlowExecutionOrchestrator:
                         flow_id=str(self.flow_id),
                         require_finished=True,
                     )
-                crud_flow_execution.record_runtime_attempt(
-                    self.db,
-                    execution_id=self.execution_log.id,
-                    attempt_id=self._runtime_attempt_id,
-                    launch_name=launch,
-                )
+                self._record_runtime_attempt(launch_name=launch)
                 agent_executor.pull_progress = self._record_pull_progress
                 agent_executor.check_launch_claim = self._check_launch_claim
 
@@ -11111,8 +11369,10 @@ class FlowExecutionOrchestrator:
                 self.db, execution_id=self.execution_log.id
             )
         status = getattr(self.execution_log, "status", None) or "STOPPED"
-        self._emit_execution_finished_webhook(
-            status, getattr(self.execution_log, "failure_category", None)
+        await run_in_threadpool(
+            self._emit_execution_finished_webhook,
+            status,
+            getattr(self.execution_log, "failure_category", None),
         )
         await self._publish_update("status_update", {"status": status})
         self._sync_runtime_session(ended_at=datetime.now(timezone.utc))
@@ -11276,36 +11536,50 @@ class FlowExecutionOrchestrator:
             total_tokens=self.total_tokens,
             estimated_cost=self.estimated_cost,
         )
+        # The runtime commit and any rollback can expire the ORM row.
+        execution_id = str(self.execution_log.id)
         # The container is gone; the runtime token must not stay live for
         # however many days the approval takes.
         self._sync_runtime_session(ended_at=datetime.now(timezone.utc))
+
+        def rollback() -> bool:
+            """Keep a failed park transaction out of the terminal error path."""
+            try:
+                self.db.rollback()
+            except Exception:
+                logger.error("Park transaction rollback failed for %s", execution_id)
+                return False
+            return True
+
         try:
-            crud_flow_execution.confirm_park(
+            confirmed = crud_flow_execution.confirm_park(
                 self.db,
-                execution_id=str(self.execution_log.id),
+                execution_id=execution_id,
                 compute_seconds=int(park.get("compute_seconds") or 0),
                 kind=park_kind,
             )
         except Exception:
-            logger.error(
-                "Could not confirm the park of execution %s; the sweep will retry",
-                self.execution_log.id,
-            )
-        if self.execution_log is not None:
-            try:
-                self.db.refresh(self.execution_log)
-            except Exception:
-                logger.debug(
-                    "Could not refresh execution %s after park confirm",
-                    getattr(self.execution_log, "id", "unknown"),
+            logger.error("Could not confirm park for execution %s", execution_id)
+            if not rollback():
+                return
+        else:
+            # A continuation can claim the row before refresh. Report only
+            # what this conditional write confirmed.
+            if confirmed is True:
+                logger.info("Confirmed park for execution %s", execution_id)
+            else:
+                logger.warning(
+                    "No park confirmation from this write for execution %s",
+                    execution_id,
                 )
-        logger.info(
-            "Flow execution %s parked on %s %s (%ss of agent time spent so far)",
-            self.execution_log.id,
-            park_kind,
-            park.get("approval_request_id"),
-            park.get("compute_seconds"),
-        )
+
+        try:
+            self.db.refresh(self.execution_log)
+        except Exception:
+            logger.debug(
+                "Could not refresh execution %s after park attempt", execution_id
+            )
+            rollback()
 
     async def _write_pull_request_back_to_jira(
         self, result: Optional[Dict[str, Any]] = None
@@ -11472,8 +11746,10 @@ class FlowExecutionOrchestrator:
                 self.db.refresh(self.execution_log)
             except Exception:
                 logger.debug("Could not refresh the execution after posting")
-            self._emit_execution_finished_webhook(
-                status, getattr(self.execution_log, "failure_category", None)
+            await run_in_threadpool(
+                self._emit_execution_finished_webhook,
+                status,
+                getattr(self.execution_log, "failure_category", None),
             )
             # Flows chained on this flow's result (#1417). Never raises and
             # never touches the status or result that were just stored.

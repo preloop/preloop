@@ -334,7 +334,7 @@ rather than erase machine markers and turn a CI key into an owner key.
 **Plugin System:**
 - Extensible plugin architecture for adding custom functionality
 - Plugins can provide services, API routes, middleware, and dependencies
-- Built-in plugins: Argument-based condition evaluator for approval workflows
+- Built-in plugins: Argument-based condition evaluator for approval routes
 - Plugin discovery via module paths or file system paths
 - Lifecycle hooks: `on_startup()` and `on_shutdown()`
 
@@ -474,8 +474,9 @@ Enforcement lives in `preloop.services.authentication_policy`
 Core also refuses non-SSO sessions whose `nsg` claim is behind the
 membership's non-SSO generation, with or without a policy plugin.
 
-Lost device: an operator runs `python scripts/reset_passkey_only.py --email
-<address> --reason <text>` in the API container. It clears the setting, ends
+For a lost device, an operator runs
+`python scripts/reset_passkey_only.py --email <address> --reason <text>`
+in the API container. It clears the setting, ends
 the user's non-SSO sessions and writes `auth.passkey_only.reset`. There is no
 self-service recovery by email, which would reduce the account to one factor.
 Audit events `auth.passkey_only.enabled`, `.disabled`, `.login_refused` and
@@ -666,3 +667,20 @@ intent commit together. Only the winner emits live account events. This does not
 remove or rewrite historical audit records. Every end request retries idempotent
 runner-stop and managed-agent binding cleanup, including after a native hook
 ended the session or an earlier cleanup attempt failed.
+
+## Optional browser security history
+
+Successful standard registration, email verification with sign-in, onboarding,
+password login, OAuth password consent, passkey sign-in, MFA completion and
+session refresh place the authenticated membership and verified login
+session identifiers in request state. They are available only to server
+middleware. Failed sign-ins and incomplete challenges provide no observation.
+
+Core sets no browser cookie and writes no history on its own. An optional
+operator extension can use `preloop.models.crud.browser_observation` to store
+keyed browser and session digests separately from client analytics. A refresh
+updates the same session row. Membership deletion cascades to its history.
+The extension must restrict cross-account matches to system administrators,
+publish a retention policy and run the bounded prune operation. Shared devices
+and cleared or copied cookies make matches unsuitable for authentication or
+automatic enforcement.

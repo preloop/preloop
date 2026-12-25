@@ -4,15 +4,23 @@ from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
+from preloop.route_fields import RouteFields
 
 # role_ids/team_ids are stored comma-separated in String(500) columns:
 # 13 UUIDs (13 * 36 + 12 commas = 480 chars) fit, 14 do not.
 MAX_INVITATION_IDS = 13
 
 
-class InvitationCreate(BaseModel):
+class InvitationCreate(RouteFields):
     """Schema for creating a user invitation."""
 
     email: EmailStr
@@ -22,6 +30,25 @@ class InvitationCreate(BaseModel):
     team_ids: Optional[List[UUID]] = Field(
         default_factory=list, max_length=MAX_INVITATION_IDS
     )
+    # Exact mode: the reviewed tool set applied when the user is created.
+    tool_set_id: Optional[UUID] = None
+    # Explicit "No tools": use (or create) the account's empty deny-all set.
+    no_tools: bool = False
+    # Approver intent: the invitee joins this workflow's approvers.
+    workflow_id: Optional[UUID] = None
+
+
+class ReviewedInvitationCreate(InvitationCreate):
+    """Require a single explicit tool scope, including for approvers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def require_scope(self) -> "ReviewedInvitationCreate":
+        """Prevent the reviewed route from issuing a legacy invitation."""
+        if (self.tool_set_id is not None) == self.no_tools:
+            raise ValueError("Choose either tool_set_id or no_tools")
+        return self
 
 
 class InvitationAccept(BaseModel):
@@ -33,14 +60,18 @@ class InvitationAccept(BaseModel):
     full_name: Optional[str] = Field(None, max_length=255)
 
 
-class InvitationSsoAccept(BaseModel):
-    """Redeem an invitation without adding a password before SSO sign-in."""
+class InvitationJoin(BaseModel):
+    """Redeem an invitation without supplying new credentials."""
 
     model_config = ConfigDict(extra="forbid")
     token: str
 
 
-class InvitationResponse(BaseModel):
+class InvitationSsoAccept(InvitationJoin):
+    """Redeem an invitation before SSO sign-in."""
+
+
+class InvitationResponse(RouteFields):
     """Invitation metadata; redemption credentials are delivered by email."""
 
     id: UUID
@@ -53,13 +84,21 @@ class InvitationResponse(BaseModel):
     created_at: datetime
     accepted_at: Optional[datetime]
     expires_at: datetime
+    accepted_by: Optional[UUID] = None
+    # Planned scope; all None for legacy invitations.
+    tool_set_id: Optional[UUID] = None
+    tool_set_name: Optional[str] = None
+    workflow_id: Optional[UUID] = None
+    workflow_name: Optional[str] = None
+    team_names: List[str] = Field(default_factory=list)
+    scope_digest: Optional[str] = None
 
     @field_serializer("id", "account_id")
     def serialize_uuid(self, value: UUID) -> str:
         """Serialize UUID to string for JSON response."""
         return str(value)
 
-    @field_serializer("invited_by")
+    @field_serializer("invited_by", "accepted_by", "tool_set_id", "workflow_id")
     def serialize_invited_by(self, value: Optional[UUID]) -> Optional[str]:
         """Serialize UUID to string for JSON response."""
         return str(value) if value is not None else None
@@ -83,6 +122,20 @@ class InvitationCreated(InvitationResponse, InvitationEmailDelivery):
     """A new invitation and the outcome of its email."""
 
 
+class ReviewedInvitationCreated(InvitationCreated):
+    """Confirm the scope, including a server-resolved No tools selection."""
+
+    no_tools: bool
+    tool_set_id: UUID
+    scope_digest: str
+
+
+class InvitationResendResult(InvitationEmailDelivery):
+    """The resent invitation, unchanged, and the outcome of its email."""
+
+    id: UUID | None = None
+
+
 class InvitationListResponse(BaseModel):
     """Response schema for paginated invitation list."""
 
@@ -92,7 +145,7 @@ class InvitationListResponse(BaseModel):
     limit: int
 
 
-class InvitationPublicInfo(BaseModel):
+class InvitationPublicInfo(RouteFields):
     """Public information about an invitation (for accept page)."""
 
     email: Optional[EmailStr] = None
@@ -100,6 +153,9 @@ class InvitationPublicInfo(BaseModel):
     expires_at: datetime
     is_valid: bool
     sso_available: bool = False
+    tool_set_name: str | None = None
+    workflow_name: str | None = None
+    existing_account: bool = False
     error_message: Optional[str] = None
     role_names: Optional[List[str]] = Field(default_factory=list)
     team_names: Optional[List[str]] = Field(default_factory=list)

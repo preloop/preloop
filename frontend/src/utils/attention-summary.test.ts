@@ -4,10 +4,11 @@
  */
 import { expect } from '@open-wc/testing';
 
-import type {
-  AttentionItem,
-  AttentionKind,
-  AttentionSeverity,
+import {
+  deriveAttentionItems,
+  type AttentionItem,
+  type AttentionKind,
+  type AttentionSeverity,
 } from './attention';
 import { invalidateApiCaches } from '../api';
 import {
@@ -112,6 +113,32 @@ describe('attention summary', () => {
 // #2822: approvals come from the header's live list, other kinds from the
 // snapshot, so the bell matches the sidebar's Approvals badge.
 describe('withLiveApprovalCount', () => {
+  it('keeps rule reviews when live tool approvals arrive and clear', () => {
+    const { items } = deriveAttentionItems({
+      policyProposals: [
+        {
+          id: 'change',
+          kind: 'policy_change',
+          status: 'pending',
+          summary: { added: 1, changed: 0, removed: 0, loosens: false },
+          proposer: { user_id: 'member' },
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          checks: { schema: 'passed', examples: [], warnings: [] },
+          simulation: { days: 7, compared: 1, changed: 1, sampled: 1 },
+          diff: { changes: [] },
+        },
+      ],
+    });
+    publishAttentionSummary(items);
+    const policyOnly = withLiveApprovalCount(readAttentionSummary(), 0);
+    expect(formatAttentionSummary(policyOnly)).to.equal(
+      '1 item needs attention: 1 approval'
+    );
+    const mixed = withLiveApprovalCount(policyOnly, 2);
+    expect(mixed?.total).to.equal(3);
+    expect(withLiveApprovalCount(mixed, 0)).to.deep.equal(policyOnly);
+  });
+
   it('keeps no summary as none', () => {
     expect(withLiveApprovalCount(null, 1)).to.equal(null);
   });

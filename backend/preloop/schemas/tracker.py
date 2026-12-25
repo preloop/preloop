@@ -365,6 +365,10 @@ class TrackerTestRequest(BaseModel):
 
 
 class ProjectIdentifier(BaseModel):
+    # Listing a repository proves visibility only.
+    readable: bool = True
+    can_register_hook: bool | None = None
+    can_post_review: bool | None = None
     key: Optional[str] = Field(
         None, description="Jira project key, retained for legacy scope rule matching."
     )

@@ -64,7 +64,7 @@ export async function getFlowGovernor(
 
 export async function updateFlowGovernor(
   draft: GovernorPolicyDraft,
-  options: { revision?: number | null } = {}
+  options: { revision?: number | null; summary?: boolean } = {}
 ): Promise<GovernorPolicy> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -72,11 +72,15 @@ export async function updateFlowGovernor(
   if (typeof options.revision === 'number') {
     headers['If-Match'] = `"${options.revision}"`;
   }
-  const response = await fetchWithAuth(GOVERNOR_PATH, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify(draft),
-  });
+  const response = await fetchWithAuth(
+    GOVERNOR_PATH + (options.summary ? '?summary=true' : ''),
+    {
+      passive: options.summary,
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(draft),
+    }
+  );
   if (response.status === 412) {
     const body = await response.json().catch(() => ({}));
     const current = body?.detail?.current_revision;
@@ -86,7 +90,10 @@ export async function updateFlowGovernor(
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(body, 'Could not save the governor'));
+    throw Object.assign(
+      new Error(extractErrorMessage(body, 'Could not save the governor')),
+      { status: response.status }
+    );
   }
   return normalise(await response.json());
 }

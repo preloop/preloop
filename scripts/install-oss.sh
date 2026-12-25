@@ -723,9 +723,15 @@ write_tls_assets() {
   # Phase 1: HTTP only. Serves the ACME challenge and proxies everything else,
   # so the instance is usable while the certificate is being issued.
   cat > "${INSTALL_DIR}/tls/http.conf" <<EOF
+map \$uri \$log_console_request {
+    default 1;
+    ~^/api/v1/mcp-servers/(?:[^/]+/oauth/authorize|oauth/callback)/?\$ 0;
+}
+
 server {
     listen 80;
     server_name ${host};
+    access_log /var/log/nginx/access.log main if=\$log_console_request;
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/certbot;
@@ -735,6 +741,9 @@ $(gateway_proxy_locations)
 
     location / {
         proxy_pass http://console:80;
+        proxy_buffer_size 32k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -749,9 +758,15 @@ EOF
 
   # Phase 2: HTTPS, with HTTP kept for ACME renewal + redirect.
   cat > "${INSTALL_DIR}/tls/https.conf" <<EOF
+map \$uri \$log_console_request {
+    default 1;
+    ~^/api/v1/mcp-servers/(?:[^/]+/oauth/authorize|oauth/callback)/?\$ 0;
+}
+
 server {
     listen 80;
     server_name ${host};
+    access_log /var/log/nginx/access.log main if=\$log_console_request;
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/certbot;
@@ -766,6 +781,7 @@ server {
     listen 443 ssl;
     http2 on;
     server_name ${host};
+    access_log /var/log/nginx/access.log main if=\$log_console_request;
 
     ssl_certificate     /etc/letsencrypt/live/${host}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${host}/privkey.pem;
@@ -781,6 +797,9 @@ $(gateway_proxy_locations)
 
     location / {
         proxy_pass http://console:80;
+        proxy_buffer_size 32k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -917,6 +936,7 @@ services:
   api:
     environment:
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
+      REGISTRATION_ALTCHA_ENABLED: ${REGISTRATION_ALTCHA_ENABLED:-false}
       PRELOOP_BOOTSTRAP_TOKEN: ${PRELOOP_BOOTSTRAP_TOKEN:-}
       PRELOOP_DISABLE_TELEMETRY: ${PRELOOP_DISABLE_TELEMETRY:-}
       DISABLE_VERSION_CHECK: ${DISABLE_VERSION_CHECK:-}

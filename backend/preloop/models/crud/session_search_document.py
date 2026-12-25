@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple
+from uuid import UUID
 
 from sqlalchemy import (
     Float,
@@ -44,10 +45,13 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
-from preloop.services.artifact_access import audited_search, search_document_conditions
+from preloop.services.artifact_access import (
+    audited_search,
+    search_document_conditions,
+)
 
 from preloop.config import settings
 
@@ -63,10 +67,14 @@ from ..models.session_search_document import (
     REDACTION_STATE_CLEAR,
     REDACTION_STATE_WITHHELD,
     SOURCE_KIND_ARTIFACT,
+    SOURCE_KIND_GATEWAY_INTERACTION,
     TEXT_RETURNABLE_REDACTION_STATES,
     SessionSearchDocument,
 )
 from .base import CRUDBase
+from .gateway_usage_search_document import _CHARGE_LINE
+from .session_supervision import _owned_sessions
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
 #: indexed with (``session_search_document.search_vector`` is generated as
@@ -259,11 +267,77 @@ class SessionSearchFilters:
 
     session_ids: Optional[List[Any]] = None
     session_principals: Optional[List[tuple[str, str]]] = None
+    owner_user_id: UUID | None = None
     session_source_types: Optional[List[str]] = None
     session_source_type: Optional[str] = None
     session_status: Optional[str] = None
     session_has_artifacts: Optional[str] = None
     session_workspace_id: Optional[str] = None
+    withhold_gateway_cost: bool = False
+
+
+def _gateway_text() -> Any:
+    """Apply the gateway index's generated-path filter to its second copy."""
+    from preloop.services.session_search_index import CHUNK_OVERLAP_CHARS
+
+    # A chunk can start midway through a generated line. Reconstruct only
+    # that path from the previous chunk when the writer's overlap matches.
+    # This is an indexed existence check in the same statement. An identical
+    # number in a request or ordinary output must stay searchable.
+    doc = SessionSearchDocument
+    previous = aliased(SessionSearchDocument)
+    first = func.split_part(doc.content, "\n", 1)
+    overlap = func.ltrim(func.right(previous.content, CHUNK_OVERLAP_CHARS), " \n")
+    prefix = func.split_part(
+        func.left(previous.content, -func.length(overlap)), "\n", -1
+    )
+    repeated_charge = (
+        select(1)
+        .where(
+            previous.account_id == doc.account_id,
+            previous.runtime_session_id == doc.runtime_session_id,
+            previous.source_kind == doc.source_kind,
+            previous.source_id == doc.source_id,
+            previous.chunk_index == doc.chunk_index - 1,
+            func.starts_with(doc.content, overlap),
+            func.concat(prefix, first).op("~")(_CHARGE_LINE),
+        )
+        .correlate(doc)
+        .exists()
+    )
+    content = case(
+        (
+            and_(doc.chunk_index > 0, repeated_charge),
+            func.substr(doc.content, func.length(first) + 1),
+        ),
+        else_=doc.content,
+    )
+    return func.regexp_replace(content, _CHARGE_LINE, "", "gn")
+
+
+def _reader_content(withhold_gateway_cost: bool) -> Any:
+    """Remove indexed model charges before clipping or highlighting gateway text."""
+    document = SessionSearchDocument
+    if not withhold_gateway_cost:
+        return document.content
+    return case(
+        (document.source_kind == SOURCE_KIND_GATEWAY_INTERACTION, _gateway_text()),
+        else_=document.content,
+    )
+
+
+def _reader_vector(filters: SessionSearchFilters | None) -> Any:
+    """Use the same visible text for matching, counts and keyword scores."""
+    document = SessionSearchDocument
+    if not filters or not filters.withhold_gateway_cost:
+        return document.search_vector
+    return case(
+        (
+            document.source_kind == SOURCE_KIND_GATEWAY_INTERACTION,
+            func.to_tsvector(SEARCH_CONFIG, _gateway_text()),
+        ),
+        else_=document.search_vector,
+    )
 
 
 @dataclass
@@ -951,6 +1025,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             for value in (
                 active.session_ids,
                 active.session_principals,
+                active.owner_user_id,
                 active.session_source_types,
                 active.session_source_type,
                 active.session_status,
@@ -967,6 +1042,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                         account_id=account_id,
                         session_ids=active.session_ids,
                         principals=active.session_principals,
+                        owner_user_id=active.owner_user_id,
                         source_types=active.session_source_types,
                         source_type=active.session_source_type,
                         status=active.session_status,
@@ -1012,13 +1088,23 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         db: Session,
         account_id: Any,
         tsquery: ColumnElement[Any],
+        normalized: str,
         filters: Optional[SessionSearchFilters],
     ) -> List[ColumnElement[bool]]:
         """The scoped conditions plus the full text match term."""
         conditions = self._scoped_conditions(
             db=db, account_id=account_id, filters=filters
         )
-        conditions.insert(1, SessionSearchDocument.search_vector.op("@@")(tsquery))
+        if (
+            filters
+            and filters.withhold_gateway_cost
+            and not any(term in normalized for term in ('"', "-"))
+        ):
+            # Plain positive terms can use the index to narrow candidates.
+            # Removing a line can create a phrase or a negated match, so
+            # those queries must only consult the projected text.
+            conditions.append(SessionSearchDocument.search_vector.op("@@")(tsquery))
+        conditions.insert(1, _reader_vector(filters).op("@@")(tsquery))
         return conditions
 
     def indexed_through(self, db: Session, *, account_id: Any) -> Optional[datetime]:
@@ -1087,12 +1173,14 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
 
         tsquery = func.websearch_to_tsquery(SEARCH_CONFIG, normalized)
         conditions = self._match_conditions(
-            db=db, account_id=account_id, tsquery=tsquery, filters=filters
+            db=db,
+            account_id=account_id,
+            tsquery=tsquery,
+            normalized=normalized,
+            filters=filters,
         )
 
-        chunk_rank = cast(
-            func.ts_rank(SessionSearchDocument.search_vector, tsquery), Float
-        )
+        chunk_rank = cast(func.ts_rank(_reader_vector(filters), tsquery), Float)
         best_rank = func.max(chunk_rank)
         matched_chunks = func.count(SessionSearchDocument.id)
         score = (
@@ -1166,6 +1254,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                     account_id=account_id,
                     session_ids=active.session_ids,
                     principals=active.session_principals,
+                    owner_user_id=active.owner_user_id,
                     source_types=active.session_source_types,
                     source_type=active.session_source_type,
                     status=active.session_status,
@@ -1220,6 +1309,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             snippets = self._snippets_for_sessions(
                 db,
                 conditions=conditions,
+                filters=filters,
                 tsquery=tsquery,
                 session_ids=[row.runtime_session_id for row in ranked_rows],
                 max_per_session=snippet_budget,
@@ -1235,6 +1325,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         db: Session,
         *,
         conditions: Sequence[ColumnElement[bool]],
+        filters: SessionSearchFilters | None,
         tsquery: ColumnElement[Any],
         session_ids: Sequence[Any],
         max_per_session: int,
@@ -1248,9 +1339,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         set down to ``max_per_session`` rows per session, because a headline
         costs a re-parse of the chunk text.
         """
-        chunk_rank = cast(
-            func.ts_rank(SessionSearchDocument.search_vector, tsquery), Float
-        )
+        chunk_rank = cast(func.ts_rank(_reader_vector(filters), tsquery), Float)
         columns: List[Any] = [
             SessionSearchDocument.id.label("document_id"),
             SessionSearchDocument.runtime_session_id.label("runtime_session_id"),
@@ -1283,7 +1372,10 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                 TEXT_RETURNABLE_REDACTION_STATES
             )
             guarded_content = case(
-                (returnable, SessionSearchDocument.content),
+                (
+                    returnable,
+                    _reader_content(bool(filters and filters.withhold_gateway_cost)),
+                ),
                 else_="",
             )
             columns.append(guarded_content.label("content"))
@@ -1395,8 +1487,13 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         tsquery = func.websearch_to_tsquery(SEARCH_CONFIG, normalized)
         return self._snippets_for_sessions(
             db,
+            filters=filters,
             conditions=self._match_conditions(
-                db=db, account_id=account_id, tsquery=tsquery, filters=filters
+                db=db,
+                account_id=account_id,
+                tsquery=tsquery,
+                normalized=normalized,
+                filters=filters,
             ),
             tsquery=tsquery,
             session_ids=wanted,
@@ -1505,6 +1602,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         db: Session,
         *,
         account_id: Any,
+        withhold_gateway_cost: bool = False,
         document_ids: Sequence[Any],
         query: str,
     ) -> Dict[str, Optional[str]]:
@@ -1526,7 +1624,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             TEXT_RETURNABLE_REDACTION_STATES
         )
         guarded_content = case(
-            (returnable, SessionSearchDocument.content),
+            (returnable, _reader_content(withhold_gateway_cost)),
             else_="",
         )
         rows = db.execute(
@@ -1563,6 +1661,8 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         the lookup is account scoped for the same reason every other read
         here is: a session id from another account must resolve to nothing.
         """
+        from .agent_settings import private_aliases
+
         wanted = [value for value in session_ids if value is not None]
         if not wanted:
             return {}
@@ -1578,6 +1678,10 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             ).where(
                 RuntimeSession.account_id == account_id,
                 RuntimeSession.id.in_(wanted),
+                *(
+                    RuntimeSession.id.notin_(hidden)
+                    for hidden in private_aliases(db, account_id)
+                ),
             )
         ).all()
         return {
@@ -1828,6 +1932,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         account_id: Any,
         probes: Sequence[ProbeChunk],
         exclude_session_id: Any,
+        owner_user_id: UUID | None = None,
         neighbours_per_probe: int = SIMILAR_NEIGHBOURS_PER_PROBE,
         min_similarity: float = MIN_SIMILAR_SIMILARITY,
         start_date: Optional[datetime] = None,
@@ -1863,6 +1968,12 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         floor = float(min_similarity)
 
         scope_conditions = search_document_conditions(db, account_id)
+        if owner_user_id is not None:
+            scope_conditions.append(
+                SessionSearchDocument.runtime_session_id.in_(
+                    _owned_sessions(str(account_id), owner_user_id)
+                )
+            )
         branches = []
         for probe in usable:
             distance = SessionSearchDocument.embedding.cosine_distance(
@@ -1926,6 +2037,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         db: Session,
         *,
         account_id: Any,
+        withhold_gateway_cost: bool = False,
         document_ids: Sequence[Any],
         max_chars: int = SIMILAR_PREVIEW_CHARS,
     ) -> Dict[str, Optional[str]]:
@@ -1949,7 +2061,10 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                 SessionSearchDocument.id.label("document_id"),
                 SessionSearchDocument.redaction_state.label("redaction_state"),
                 case(
-                    (returnable, func.left(SessionSearchDocument.content, width)),
+                    (
+                        returnable,
+                        func.left(_reader_content(withhold_gateway_cost), width),
+                    ),
                     else_=null(),
                 ).label("preview"),
             ).where(
@@ -2086,6 +2201,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         )
         filters = [
             SessionSearchDocument.account_id == account_id,
+            ordinary_session_id(SessionSearchDocument.runtime_session_id, account_id),
             claimable_state,
             SessionSearchDocument.redaction_state == REDACTION_STATE_CLEAR,
             SessionSearchDocument.embedding.is_(None),

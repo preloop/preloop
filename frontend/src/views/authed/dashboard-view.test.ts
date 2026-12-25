@@ -9,7 +9,13 @@ import {
   readAttentionSummary,
 } from '../../utils/attention-summary';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './dashboard-control-plane-view';
 import { fleetHistoryHref } from '../../components/fleet-activity-card';
@@ -48,6 +54,7 @@ describe('DashboardView', () => {
   let usersResponse: any;
   let budgetPoliciesResponse: any[];
   let budgetPoliciesFail = false;
+  let budgetPoliciesDenied: boolean;
   /** Set by a test that wants to hold the secondary pass open. */
   let aiModelsGate: Promise<void> | null;
   /** Holds `GET /api/v1/tools` so Next steps and the Tools tab can wait. */
@@ -65,6 +72,8 @@ describe('DashboardView', () => {
   let breakdownGate: Promise<void> | null;
   let agentUsageGate: Promise<void> | null;
   let breakdownCalls = 0;
+  let flowAnswer: Promise<Response> | null;
+  let denyModelBreakdown = false;
   let pulseGate: Promise<void> | null;
   let pulseStatus: number;
   let profileAccount: string;
@@ -105,6 +114,8 @@ describe('DashboardView', () => {
     breakdownGate = null;
     agentUsageGate = null;
     breakdownCalls = 0;
+    flowAnswer = null;
+    denyModelBreakdown = false;
     pulseGate = null;
     pulseStatus = 200;
     profileAccount = 'overview-account';
@@ -113,6 +124,7 @@ describe('DashboardView', () => {
     seriesGate = null;
     auditCountGate = null;
     auditSecondaryGate = null;
+    budgetPoliciesDenied = false;
     mePermissions = null;
     failNext = new Map();
     extraFeatures = {};
@@ -523,6 +535,10 @@ describe('DashboardView', () => {
           }
           if (url.includes('include_breakdown=true')) {
             breakdownCalls += 1;
+            if (flowAnswer && url.includes('breakdown=flows'))
+              return flowAnswer;
+            if (denyModelBreakdown && url.includes('breakdown=models'))
+              return new Response('', { status: 403 });
             if (breakdownGate) {
               await breakdownGate;
             }
@@ -660,6 +676,7 @@ describe('DashboardView', () => {
             email: 'tester@example.com',
             email_verified: true,
             is_superuser: meSuperuser,
+            is_account_owner: true,
             permissions: mePermissions,
           });
         }
@@ -677,6 +694,8 @@ describe('DashboardView', () => {
           if (toolsGate) await toolsGate;
           return json(toolsResponse);
         }
+
+        if (url === '/api/v1/runners') return json([]);
 
         if (url.startsWith('/api/v1/flows/executions')) {
           if (executionsGate) await executionsGate;
@@ -711,6 +730,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/budget/policies')) {
+          if (budgetPoliciesDenied) return new Response('{}', { status: 403 });
           if (budgetPoliciesFail) {
             return new Response('{}', { status: 500 });
           }
@@ -758,6 +778,7 @@ describe('DashboardView', () => {
     const url = new URL(window.location.href);
     url.searchParams.delete('onboard');
     history.replaceState(history.state, '', url);
+    setConsoleSession(null);
     fetchStub.restore();
     connectStub.restore();
     subscribeStub.restore();
@@ -895,6 +916,35 @@ describe('DashboardView', () => {
       expect(query.get('prior_end_date')).to.equal(prior.endDate);
     } finally {
       releaseSummary();
+    }
+  });
+
+  it('cancels the pulse on a range change and on leaving Overview', async () => {
+    let release!: () => void;
+    pulseGate = new Promise<void>((resolve) => (release = resolve));
+    try {
+      const element = await mountDashboard();
+      const pulses = () =>
+        fetchStub
+          .getCalls()
+          .filter((call) =>
+            String(call.args[0]).startsWith('/api/v1/overview/pulse')
+          );
+      await waitUntil(() => pulses().length === 1);
+      const signal = () => pulses().at(-1)!.args[1].signal as AbortSignal;
+      const first = signal();
+      const range = element['gatewayTimeRange'];
+      void element['loadPulse'](range);
+      expect(first.aborted).to.equal(false);
+      void element['loadPulse'](range === 'last-7' ? 'last-30' : 'last-7');
+      await waitUntil(() => pulses().length === 2);
+      expect(first.aborted).to.equal(true);
+      const second = signal();
+      expect(second.aborted).to.equal(false);
+      element.remove();
+      expect(second.aborted).to.equal(true);
+    } finally {
+      release();
     }
   });
 
@@ -1050,7 +1100,7 @@ describe('DashboardView', () => {
     expect(urls).to.include('/api/v1/flows/summary');
     // Raised from 10 in wave 6: the Inventory Flows tab counts runs and
     // failures per flow across the range, not the last five runs.
-    expect(urls).to.include('/api/v1/flows/executions?limit=100');
+    expect(urls).to.include('/api/v1/flows/executions?part=page&limit=100');
     expect(urls.some((url) => url.startsWith('/api/v1/approval-requests'))).to
       .be.true;
 
@@ -1604,6 +1654,32 @@ describe('DashboardView', () => {
       ).to.exist;
     });
 
+    it('uses only the owner profile for the hint and withdraws it on account change', async () => {
+      mePermissions = ['view_agents', 'view_flows'];
+      agentsResponse = { ...agentsResponse, total: 0, items: [] };
+      flowsResponse = [];
+      flowExecutionsResponse = [];
+      runtimeSessionsResponse = { items: [], total: 0 };
+      const element = await mountDashboard();
+      const hint = (): boolean =>
+        !!element.shadowRoot
+          ?.querySelector('.welcome-container')
+          ?.textContent?.includes('tester@example.com');
+      await waitUntil(hint);
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) =>
+            /\/api\/v1\/(users|invitations)(?:[/?]|$)/.test(
+              String(call.args[0])
+            )
+          )
+      ).to.equal(false);
+      invalidateApiCaches();
+      await element.updateComplete;
+      expect(hint()).to.equal(false);
+    });
+
     it('remembers a dismissed get-started card even before any agent exists', async () => {
       // An admin who starts with policies or teams dismisses the takeover,
       // goes elsewhere and comes back: it must not take the Overview again.
@@ -1616,6 +1692,13 @@ describe('DashboardView', () => {
       await waitUntil(
         () => element.shadowRoot?.querySelector('.welcome-container'),
         'get-started card never rendered'
+      );
+      expect(
+        element.shadowRoot
+          ?.querySelector('.welcome-container')
+          ?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain(
+        'Waiting for an invitation? Ask your admin to invite tester@example.com'
       );
       // The theme-aware badge is decorative for screen readers.
       expect(
@@ -2520,7 +2603,35 @@ describe('DashboardView', () => {
         },
       ];
 
+      runtimeSessionsResponse.total = 42;
       const element = await mountLoaded();
+      await element['refreshFleet']();
+      const sessionReads = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/runtime-sessions')
+        .map((url) => url.searchParams);
+      // The initial fold and realtime fleet refresh only need the total
+      // and presence. Attention still reads its own page of recent activity.
+      const fold = sessionReads.filter((query) => query.get('limit') === '1');
+      expect(fold).to.have.length(2);
+      expect(fold.every((query) => query.get('sort') === 'started')).to.be.true;
+
+      expect(
+        sessionReads.every(
+          (query) => query.get('include_prompt_previews') === 'false'
+        )
+      ).to.be.true;
+      const approvals = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/approval-requests');
+      expect(approvals.length).to.be.at.least(2);
+      expect(
+        approvals.every(
+          (url) => url.searchParams.get('include_total') === 'false'
+        )
+      ).to.be.true;
 
       const strip = element.shadowRoot?.querySelector(
         '.audit-trail'
@@ -2537,7 +2648,7 @@ describe('DashboardView', () => {
       const linkText = (link: HTMLAnchorElement) =>
         (link.textContent ?? '').replace(/\s+/g, ' ').trim();
       expect(linkText(links[0])).to.contain('2 approvals decided');
-      expect(linkText(links[1])).to.contain('1 session');
+      expect(linkText(links[1])).to.contain('42 sessions');
       expect(linkText(links[2])).to.contain('1 audit event');
 
       // It is a line under the Inventory, not a row inside it.
@@ -2894,6 +3005,268 @@ describe('DashboardView', () => {
       );
     });
 
+    async function deferredSpend() {
+      agentsResponse.items[0].owner_user_id = 'user-1';
+      gatewaySummaryResponse.usage_by_agent[0].deferred_subscription_requests = 10;
+      gatewaySummaryResponse.usage_by_agent[0].estimated_cost = 0.34;
+      gatewaySummaryResponse.period_end = '2026-03-31T00:00:00.123456Z';
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector(
+        'inventory-card'
+      ) as any;
+      await inventory.updateComplete;
+      const tooltip = inventory.shadowRoot.querySelector(
+        'td[data-label="Spend"] sl-tooltip'
+      );
+      const detail = fetchStub.withArgs(
+        sinon.match(
+          (url: string) =>
+            url.includes('breakdown=agents') &&
+            !url.includes('defer_agent_estimates=true')
+        )
+      );
+      const priced = () =>
+        new Response(
+          JSON.stringify({
+            ...gatewaySummaryResponse,
+            usage_by_agent: [
+              {
+                ...gatewaySummaryResponse.usage_by_agent[0],
+                deferred_subscription_requests: undefined,
+                subscription_usage: {
+                  request_count: 10,
+                  api_equivalent_cost: 2,
+                  covered_requests: 10,
+                },
+              },
+            ],
+          })
+        );
+      return { element, tooltip, detail, priced };
+    }
+
+    it('defers Inventory pricing until focus and shares the dated result with Users', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      element['accountUsers'] = [
+        { id: 'user-1', username: 'ada', is_active: true, roles: [] },
+      ] as any;
+      expect(element['inventoryUserRows'][0]).to.include({
+        subscriptionRequests: 10,
+        cost: 0.34,
+        withoutSubscriptions: null,
+      });
+      expect(detail.callCount).to.equal(0);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      const button = tooltip.querySelector('button');
+      try {
+        button.focus();
+        await waitUntil(() => detail.called);
+        expect(button.getAttribute('aria-label')).to.include(
+          'Loading estimate'
+        );
+        const params = new URL(detail.firstCall.args[0], location.href)
+          .searchParams;
+        expect(params.get('start_date')).to.equal(
+          gatewaySummaryResponse.period_start
+        );
+        expect(params.get('end_date')).to.equal(
+          gatewaySummaryResponse.period_end
+        );
+        tooltip.dispatchEvent(new CustomEvent('sl-show'));
+        release();
+        await waitUntil(() =>
+          button.title.includes('$2.34 without subscriptions')
+        );
+        expect(button.getAttribute('aria-label')).to.equal(button.title);
+        expect(tooltip.querySelector('button')).to.equal(button);
+        expect(
+          element['inventoryUserRows'][0].withoutSubscriptions?.text
+        ).to.equal('$2.34');
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+        );
+        await waitUntil(() => !tooltip.open);
+        expect(detail.callCount).to.equal(1);
+      } finally {
+        release();
+      }
+    });
+
+    for (const [covered, figure] of [
+      [4, '≥ $2.34 without subscriptions'],
+      [0, 'Unknown without subscriptions'],
+    ] as const) {
+      it(`keeps Inventory coverage explicit with ${covered} priced requests`, async () => {
+        const { element, tooltip, detail, priced } = await deferredSpend();
+        const data = await priced().json();
+        data.usage_by_agent[0].subscription_usage.covered_requests = covered;
+        detail.resolves(new Response(JSON.stringify(data)));
+        const button = tooltip.querySelector('button');
+        button.click();
+        await waitUntil(() => button.title.includes(figure));
+        expect(button.getAttribute('aria-label')).to.include(figure);
+        expect(element['inventoryAgentRows'][0].cost).to.equal(0.34);
+      });
+    }
+
+    it('waits for the refreshed Inventory before pricing an open tooltip', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      agentUsageGate = new Promise<void>((resolve) => (release = resolve));
+      gatewaySummaryResponse.period_end = '2026-03-31T12:00:00Z';
+      detail.callsFake(async () => priced());
+      try {
+        const refreshed = element['fetchAgentUsage'](
+          element['getGatewayStartDate'](),
+          element['gatewayTimeRange']
+        );
+        await element.updateComplete;
+        await tooltip.show();
+        expect(detail.called).to.be.false;
+        release();
+        await refreshed;
+        await waitUntil(() => detail.called);
+        expect(
+          new URL(detail.firstCall.args[0], location.href).searchParams.get(
+            'end_date'
+          )
+        ).to.equal(gatewaySummaryResponse.period_end);
+        expect(detail.callCount).to.equal(1);
+      } finally {
+        release();
+      }
+    });
+
+    it('retries Inventory pricing on another tap and clears spend on denial', async () => {
+      const { element, tooltip, detail } = await deferredSpend();
+      detail.onFirstCall().resolves(new Response('{}', { status: 500 }));
+      detail.onSecondCall().resolves(
+        new Response(
+          JSON.stringify({
+            detail: { code: 'analytics_history_unavailable' },
+          }),
+          { status: 403 }
+        )
+      );
+      const button = tooltip.querySelector('button');
+      button.click();
+      await waitUntil(() => button.title.includes('Reopen to retry'));
+      expect(element['inventoryAgentRows'][0].cost).to.equal(0.34);
+      await tooltip.hide();
+      button.click();
+      await waitUntil(() => !element['inventoryAgentUsage']);
+      expect(detail.callCount).to.equal(2);
+      expect(element['snapshots'].agentUsage).to.be.undefined;
+    });
+
+    it('updates both Inventory figures when a rolling plan cutoff advances', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      const narrowed = await priced().json();
+      narrowed.period_start = '2026-03-02T00:00:00Z';
+      narrowed.usage_by_agent[0].estimated_cost = 0.1;
+      detail.resolves(new Response(JSON.stringify(narrowed)));
+      tooltip.querySelector('button').click();
+      await waitUntil(() => element['inventoryAgentRows'][0].cost === 0.1);
+      expect(
+        element['inventoryAgentRows'][0].withoutSubscriptions?.text
+      ).to.equal('$2.10');
+    });
+
+    it('drops pending Inventory pricing on a login change', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      try {
+        tooltip.querySelector('button').click();
+        await waitUntil(() => detail.called);
+        profileAccount = 'different-account';
+        localStorage.setItem('accessToken', 'other-reader');
+        invalidateApiCaches();
+        release();
+        await element['snapshotScope'];
+        await element.updateComplete;
+        expect(element['inventoryAgentUsage']).to.be.undefined;
+      } finally {
+        release();
+      }
+    });
+
+    it('discards late Inventory estimates after a range change', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      try {
+        tooltip.querySelector('button').click();
+        await waitUntil(() => detail.called);
+        ++element['rangeRevision'];
+        release();
+        await waitUntil(() => !element['estimateRequest']);
+        expect(element['inventoryAgentRows'][0].withoutSubscriptions).to.be
+          .null;
+      } finally {
+        release();
+      }
+    });
+
+    it('keeps model counts but no legacy spend without the current grant', async () => {
+      mePermissions = ['view_ai_models'];
+      const element = await mountLoaded();
+      expect(element['inventoryModelRows'][0]).to.include({
+        requests: 10,
+        tokens: 1000,
+        cost: null,
+        costWithheld: true,
+      });
+    });
+
+    it('hides legacy model spend after a breakdown refusal', async () => {
+      const element = await mountLoaded();
+      expect(element['inventoryModelRows'][0].cost).to.equal(5.5);
+      denyModelBreakdown = true;
+      await element['fetchGatewayBreakdown'](element['getGatewayStartDate']());
+      expect(element['inventoryModelRows'][0]).to.include({
+        requests: 10,
+        cost: null,
+        costWithheld: true,
+      });
+    });
+
+    it('drops both configured and alias spend on a later model refusal', async () => {
+      const element = await mountLoaded();
+      expect(element['inventoryModelRows'][0].cost).to.equal(5.5);
+      const summary = element['gatewaySummary']!;
+      element['gatewaySummary'] = {
+        ...summary,
+        usage_by_model: [
+          {
+            ...summary.usage_by_model[0],
+            ai_model_id: 'retired',
+            model_alias: 'retired',
+            estimated_cost: 9.99,
+          },
+        ],
+      };
+      aiModelsOverviewResponse.cost_withheld = true;
+      await element['fetchModelUsage'](element['getGatewayStartDate']());
+      const rows = element['inventoryModelRows'];
+      expect(rows).to.have.length(2);
+      expect(rows.map((row) => row.cost)).to.eql([null, null]);
+      expect(rows[0].requests).to.equal(10);
+    });
+
     it('reads each tab from a fetch the page already made', async () => {
       const element = await mountLoaded();
 
@@ -3170,6 +3543,141 @@ describe('DashboardView', () => {
       expect(
         inventory.shadowRoot.querySelector('[data-label="Spend"]').textContent
       ).to.contain('$0.00');
+    });
+
+    const flowRequests = () =>
+      fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) =>
+          url.searchParams.getAll('breakdown').includes('flows')
+        );
+
+    it('defers flow spend until Flows opens and shares it across tab switches', async () => {
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      await waitUntil(() => inventory.flowToolUsageAvailable === true);
+      expect(flowRequests()).to.have.length(0);
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      try {
+        inventory['selectTab']('flows');
+        await waitUntil(() => flowRequests().length === 1);
+        const query = flowRequests()[0].searchParams;
+        expect(query.getAll('breakdown')).to.deep.equal(['flows']);
+        expect(query.get('attributed_flows_only')).to.equal('true');
+        expect(inventory.usageLoadingFlowCost).to.equal(true);
+        expect(inventory.usageLoadingTools).to.equal(false);
+        inventory['selectTab']('tools');
+        await inventory.updateComplete;
+        inventory['selectTab']('flows');
+        await inventory.updateComplete;
+        expect(flowRequests()).to.have.length(1);
+      } finally {
+        release(new Response('{}', { status: 503 }));
+      }
+      await waitUntil(() => !inventory.usageLoadingFlowCost);
+      expect(inventory.flowCostAvailable).to.equal(false);
+      expect(
+        inventory
+          .shadowRoot!.querySelector('[data-label="Spend"]')
+          ?.textContent?.trim()
+      ).to.equal('—');
+    });
+
+    it('drops old range responses and clears saved flow spend after denial', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      await waitUntil(() => flowRequests().length === 1);
+      const old = flowRequests()[0].searchParams.get('start_date');
+      gatewaySummaryResponse.usage_by_flow = [
+        { flow_id: 'flow-1', estimated_cost: 3 },
+      ];
+      flowAnswer = null;
+      element['gatewayTimeRange'] = 'last-7';
+      element['changeUsageRange']();
+      await waitUntil(() => element['inventoryFlowRows'][0]?.cost === 3);
+      expect(flowRequests()).to.have.length(2);
+      expect(flowRequests()[1].searchParams.get('start_date')).not.to.equal(
+        old
+      );
+      release(
+        new Response(
+          JSON.stringify({
+            usage_by_flow: [{ flow_id: 'flow-1', estimated_cost: 99 }],
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(element['inventoryFlowRows'][0].cost).to.equal(3);
+      flowAnswer = Promise.resolve(new Response('{}', { status: 403 }));
+      await element['refreshUsageBreakdown'](element['getGatewayStartDate']());
+      await waitUntil(() => !inventory.flowCostAvailable);
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+      expect(inventory.flowToolUsageAvailable).to.equal(true);
+    });
+
+    it('retires a pending flow read when the account breakdown is refused', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      const element = await mountLoaded();
+      await waitUntil(() => flowRequests().length === 1);
+      denyModelBreakdown = true;
+      await element['fetchGatewayBreakdown'](element['getGatewayStartDate']());
+      release(
+        new Response(
+          JSON.stringify({
+            usage_by_flow: [{ flow_id: 'flow-1', estimated_cost: 99 }],
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+    });
+
+    it('does not request flow spend with a narrowed cost permission', async () => {
+      const element = await mountLoaded();
+      element['permissions'] = ['view_flows'];
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      inventory['selectTab']('flows');
+      await inventory.updateComplete;
+      expect(flowRequests()).to.have.length(0);
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+    });
+
+    it('restores a saved Flows tab and ignores a legacy unassigned bucket', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      gatewaySummaryResponse.usage_by_flow = [
+        { flow_id: null, estimated_cost: 300 },
+        {
+          flow_id: 'flow-1',
+          estimated_cost: 2.5,
+          token_usage: { total_tokens: 100 },
+        },
+      ];
+      const element = await mountLoaded();
+      await waitUntil(() => element['inventoryFlowRows'][0]?.cost === 2.5);
+      const urls = fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => url.includes('attributed_flows_only=true'));
+      expect(urls).to.have.length(1);
+      expect(urls[0]).to.include('breakdown=flows');
+      expect(element['inventoryFlowRows']).to.have.length(1);
+      expect(element['inventoryFlowRows'][0]).to.include({
+        id: 'flow-1',
+        cost: 2.5,
+      });
+      expect(element['inventoryFlowRows'][0].tokenUsage?.total_tokens).to.equal(
+        100
+      );
+      expect(element['gatewaySummary']?.estimated_cost).to.equal(
+        gatewaySummaryResponse.estimated_cost
+      );
     });
 
     it('counts flow runs in the range the $ est. column already covers', async () => {
@@ -3465,9 +3973,9 @@ describe('DashboardView', () => {
       );
 
       // Same filter the report quotes next to the 30 from code reading.
-      // Child widgets own: activity-feed /audit-logs and /users (the
-      // feed also falls back after HOST_USERS_WAIT_MS), invite-dialog
-      // /teams /roles. The 30 includes three page audit-logs this
+      // Exclude the feed's audit reads and the invite dialog's team and
+      // role reads. Overview owns /users, counted separately in the
+      // realtime subscription test. The 30 includes three page audit-logs this
       // filter drops, so the measured set is 27. /ai-models is the
       // Inventory list once; preloop-deploy-wizard does not mount on
       // an onboarded account. The Attention inputs also read
@@ -3483,7 +3991,7 @@ describe('DashboardView', () => {
       // classifier-unavailable cards read /policies/classifiers/status
       // once (#2760): 36. Independent agent attribution adds one: 37.
       // The flow governor's active holds feed one attention rule (#2542):
-      // 38.
+      // 38. Policy managers also read the pending proposal queue once.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -3494,7 +4002,9 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(38);
+      const proposals = '/api/v1/policies/proposals?offset=0';
+      expect(pageUrls.filter((url) => url === proposals)).to.have.length(1);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(39);
       // AC 17: one guide read, and a cold load with an empty browser writes
       // nothing.
       expect(
@@ -3689,7 +4199,7 @@ describe('DashboardView', () => {
           summaryQueries
             .find((query) => query.get('include_breakdown') === 'true')
             ?.getAll('breakdown')
-        ).to.deep.equal(['models', 'flows', 'tool_invocations', 'days']);
+        ).to.deep.equal(['models', 'tool_invocations', 'days']);
         expect(
           summaryQueries.filter(
             (query) => query.getAll('breakdown').join(',') === 'agents'
@@ -4435,6 +4945,176 @@ describe('DashboardView', () => {
       return element;
     }
 
+    function homeSession(permissions: string[]): ConsoleReadCache {
+      const cache = new ConsoleReadCache({
+        account: profileAccount,
+        person: 'overview-user',
+        effectivePerson: 'overview-user',
+        scope: 'home',
+        accessRevision: 'one',
+      });
+      setConsoleSession({ enabled: true, cache, permissions });
+      return cache;
+    }
+
+    async function mountHome(): Promise<DashboardView> {
+      const element = await fixture<DashboardView>(
+        html`<dashboard-view briefing steps-only></dashboard-view>`
+      );
+      await settleNextSteps(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      return element;
+    }
+
+    it('skips checklist reads and realtime subscriptions when Home steps are hidden', async () => {
+      guideResponse = { ...guideResponse!, next_steps_hidden: true };
+      mePermissions = ['view_agents', 'manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await fixture<DashboardView>(
+        html`<dashboard-view briefing steps-only></dashboard-view>`
+      );
+      await waitUntil(() => element['guideResolved'] && !element['loading']);
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(element['canOpenFleetMap']).to.be.true;
+      const paths = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin).pathname);
+      for (const path of [
+        'agents',
+        'flows/summary',
+        'flows/executions',
+        'tools/summary',
+        'mcp-servers',
+        'budget/policies',
+        'users',
+      ]) {
+        expect(paths, path).not.to.include('/api/v1/' + path);
+      }
+      expect(
+        subscribeStub.getCalls().map((call) => call.args[0])
+      ).not.to.include('managed_agents');
+    });
+
+    it('loads only checklist inputs at /console and keeps guide topics live', async () => {
+      const url = location.href;
+      history.replaceState(history.state, '', '/console');
+      mePermissions = ['manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      try {
+        const element = await mountHome();
+        expect(stepIdsOf(element)).to.include('grow-second-agent');
+        const paths = fetchStub
+          .getCalls()
+          .map(
+            (call) => new URL(String(call.args[0]), location.origin).pathname
+          );
+        expect(
+          paths.filter((path) => path === '/api/v1/agents')
+        ).to.have.length(1);
+        for (const prefix of [
+          'overview/',
+          'account/gateway-usage/',
+          'runtime-sessions',
+          'audit-logs/',
+          'ai-models',
+          'approval-requests',
+        ]) {
+          expect(paths.filter((path) => path.startsWith('/api/v1/' + prefix)))
+            .to.be.empty;
+        }
+        const topics = subscribeStub.getCalls().map((call) => call.args[0]);
+        expect(topics).to.include.members([
+          'managed_agents',
+          'runtime_sessions',
+          'flow_executions',
+          'budget_health',
+        ]);
+        expect(topics).not.to.include('gateway_activity');
+        expect(element['backgroundTimer']).to.equal(null);
+      } finally {
+        history.replaceState(history.state, '', url);
+      }
+    });
+
+    it('skips hidden Inventory breakdowns on Home load and refresh', async () => {
+      mePermissions = ['manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await mountHome();
+      await element['refreshUsageBreakdown'](element['getGatewayStartDate']());
+      const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+      expect(urls.some((url) => url.includes('breakdown=agents'))).to.be.false;
+      expect(urls.some((url) => url.includes('breakdown=flows'))).to.be.false;
+    });
+
+    it('keeps other Home steps when the budget list is forbidden', async () => {
+      mePermissions = ['manage_agents', 'manage_budgets'];
+      homeSession(mePermissions);
+      budgetPoliciesDenied = true;
+      const element = await mountHome();
+      expect(stepIdsOf(element)).to.include('grow-second-agent');
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+    });
+
+    it('drops a pinned Home budget step when management access ends', async () => {
+      budgetPoliciesResponse = [];
+      mePermissions = ['manage_agents', 'manage_budgets', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await mountHome();
+      expect(element['pinnedSteps'].has('setup-budget')).to.be.true;
+      element['permissions'] = ['manage_agents', 'view_cost'];
+      await element.updateComplete;
+      await nextStepsOf(element).updateComplete;
+      expect(stepIdsOf(element)).to.include('grow-second-agent');
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(element['pinnedSteps'].has('setup-budget')).to.be.false;
+    });
+
+    for (const change of ['refusal', 'scope', 'grant', 'profile', 'login']) {
+      it(`rejects stale Home budget actions after a ${change} change`, async () => {
+        mePermissions = ['view_agents', 'manage_budgets', 'view_cost'];
+        const cache = homeSession(mePermissions);
+        budgetPoliciesResponse.find(
+          (p) => p.subject_type === 'managed_agent'
+        ).current_spend_usd = 30;
+        guideResponse!.delivery_report_enabled = false;
+        const element = await mountHome();
+        const card = nextStepsOf(element);
+        card.expanded = true;
+        await card.updateComplete;
+        const pins = element['pinnedSteps'];
+        expect(pins.has('fix-budget')).to.be.true;
+        if (change === 'refusal') {
+          budgetPoliciesDenied = true;
+          await element['fetchBudgetSummary']();
+        } else if (change === 'login') {
+          localStorage.setItem('accessToken', 'other-inert');
+        } else if (change === 'profile') {
+          mePermissions = ['view_agents', 'view_cost'];
+          invalidateUserProfileCache();
+          await getUserProfile();
+        } else if (change === 'grant') {
+          setConsoleSession({
+            enabled: true,
+            cache,
+            permissions: ['view_agents', 'manage_budgets'],
+          });
+        } else {
+          homeSession(mePermissions);
+        }
+        element['openGuideTarget']({ action: 'open-budget-limits' });
+        expect(element['showBudgetDialog']).to.be.false;
+        element.requestUpdate();
+        await element.updateComplete;
+        await card.updateComplete;
+        expect(nextStepsOf(element) === card && card.expanded).to.be.true;
+        expect(pins.has('fix-budget')).to.be.false;
+        expect(stepIdsOf(element)).not.to.include('fix-budget');
+        expect(stepIdsOf(element)).to.include('grow-delivery-report');
+        expect(guidePatches).to.be.empty;
+      });
+    }
+
     /** An account with nothing yet, so the get-started takeover shows. */
     function emptyAccount(): void {
       agentsResponse = { ...agentsResponse, total: 0, items: [] };
@@ -4465,6 +5145,149 @@ describe('DashboardView', () => {
         ...wizard.shadowRoot.querySelectorAll('.wizard-option-button'),
       ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
     }
+
+    it('never suggests budget setup after a refused policy read', async () => {
+      mePermissions = ['view_agents', 'manage_agents', 'manage_budgets'];
+      budgetPoliciesDenied = true;
+      const element = await mountSettled();
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'setup-budget'
+      );
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'fix-budget'
+      );
+      expect(element['unansweredInputs'].has('budget')).to.be.false;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('holds the initial checklist on a policy veto despite a cost grant', async () => {
+      mePermissions = [
+        'view_agents',
+        'manage_agents',
+        'manage_budgets',
+        'view_cost',
+      ];
+      budgetPoliciesDenied = true;
+      const element = await mountDashboard();
+      await waitUntil(
+        () =>
+          element['unansweredInputs'].has('budget') &&
+          !element['fetchingBudget'] &&
+          element['onboardingResolved']
+      );
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'setup-budget'
+      );
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('removes a pinned over-budget row when cost access is lost', async () => {
+      budgetPoliciesResponse.find(
+        (p) => p.subject_type === 'managed_agent'
+      ).current_spend_usd = 30;
+      mePermissions = ['view_agents', 'manage_budgets', 'view_cost'];
+      guideResponse!.delivery_report_enabled = false;
+      const element = await mountSettled();
+      const pins = element['pinnedSteps'];
+      await waitUntil(
+        () => pins.has('fix-budget') && pins.has('grow-delivery-report')
+      );
+      expect(stepIdsOf(element)).to.include('fix-budget');
+      element['permissions'] = ['view_agents', 'manage_budgets'];
+      await element.updateComplete;
+      await nextStepsOf(element).updateComplete;
+      expect(stepIdsOf(element)).not.to.include('fix-budget');
+      expect(pins.has('fix-budget')).to.be.false;
+      expect(stepIdsOf(element)).to.include('grow-delivery-report');
+      expect(pins.has('grow-delivery-report')).to.be.true;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('retires only the budget pins after losing access', async () => {
+      const policies = budgetPoliciesResponse;
+      budgetPoliciesResponse = [];
+      mePermissions = [
+        'view_agents',
+        'manage_agents',
+        'manage_budgets',
+        'view_cost',
+      ];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const pins = element['pinnedSteps'];
+      expect(pins.has('setup-budget')).to.be.true;
+      const others = [...pins.keys()].filter((id) => id !== 'setup-budget');
+      expect(others.length).to.be.greaterThan(0);
+      const toggle = card.shadowRoot.querySelector('.next-steps-toggle');
+      toggle.click();
+      await card.updateComplete;
+      toggle.focus();
+      expect(card.expanded).to.be.true;
+      expect(card.shadowRoot.activeElement === toggle).to.be.true;
+
+      // The account can refuse independently of the grants in the profile.
+      budgetPoliciesDenied = true;
+      await element['fetchBudgetSummary']();
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(nextStepsOf(element) === card).to.be.true;
+      expect(card.expanded).to.be.true;
+      expect(card.shadowRoot.activeElement === toggle).to.be.true;
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(pins.has('setup-budget')).to.be.false;
+      expect(others.every((id) => pins.has(id))).to.be.true;
+      element['openGuideTarget']({ action: 'open-budget-limits' });
+      expect(element['showBudgetDialog']).to.be.false;
+
+      budgetPoliciesDenied = false;
+      budgetPoliciesResponse = policies;
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      const budget = () =>
+        element['guideSteps'].find((step) => step.id === 'setup-budget');
+      expect(budget()?.done).to.be.true;
+      budgetPoliciesResponse = [];
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(budget()?.done).to.be.false;
+      expect(pins.has('setup-budget')).to.be.true;
+      element['permissions'] = ['view_agents', 'manage_agents', 'view_cost'];
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(pins.has('setup-budget')).to.be.false;
+      expect(others.every((id) => pins.has(id))).to.be.true;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('keeps the expanded Next steps card mounted across budget refreshes', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      card.expanded = true;
+      await card.updateComplete;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+
+      failNext.set('/api/v1/budget/policies', 1);
+      const refresh = element['fetchBudgetSummary']();
+      await element.updateComplete;
+      expect(element['fetchingBudget']).to.be.true;
+      expect(nextStepsOf(element) === card, 'during a budget event').to.be.true;
+      await refresh;
+      await element.updateComplete;
+      expect(nextStepsOf(element) === card, 'after a failed refresh').to.be
+        .true;
+      expect(stepIdsOf(element)).to.include('setup-budget');
+
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      expect(nextStepsOf(element) === card, 'after recovery').to.be.true;
+      expect(card.expanded).to.be.true;
+    });
 
     // Protects AC 16: the card waits for its own read. Rejects a card drawn
     // from defaults while the server may still say it is hidden.
@@ -4783,6 +5606,28 @@ describe('DashboardView', () => {
       } finally {
         await setViewport({ width: 800, height: 600 });
       }
+    });
+
+    it('keeps Next steps on the new Home only while no plan step shows', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      expect(hasNextSteps(element)).to.be.true;
+      const headers: unknown[] = [];
+      element.addEventListener('briefing-header', (e) =>
+        headers.push((e as CustomEvent).detail)
+      );
+      element.briefing = true;
+      element.planShown = false;
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.true;
+      element.planShown = true;
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      element['lastUpdatedAt'] = '2026-01-01T00:00:00Z';
+      await element.updateComplete;
+      expect(headers.at(-1)).to.deep.include({
+        updatedAt: '2026-01-01T00:00:00Z',
+      });
     });
 
     it('puts Next steps first on a phone when it holds a fix step', async () => {

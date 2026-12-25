@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 from uuid import UUID, uuid4
 
@@ -19,8 +20,13 @@ from preloop.models.schemas.webhook_urls import workflow_urls
 
 import yaml
 from pydantic import BaseModel, ValidationError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from preloop.models import models
+from preloop.models.crud.audit_chain import postgres_sqlstate
+
+from preloop.route_fields import DEFAULT_ROUTE, LEGACY_DEFAULT
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.policy.schema import (
     ApprovalWorkflowDefinition,
@@ -88,7 +94,10 @@ def _detect_condition_type(expression: str) -> str:
 
     from preloop.services.policy_evaluator import references_code
 
-    if references_code(expression, members_only=True):
+    if any(
+        references_code(expression, members_only=True, name=name)
+        for name in ("code", "sql")
+    ):
         return "cel"
     expression_lower = expression.lower()
 
@@ -335,6 +344,9 @@ def load_policy_from_string(
                 PolicyValidationError(
                     path=f"$.{path}" if path else "$",
                     message=error["msg"],
+                    error_code=error["type"]
+                    if error["type"] == "approval_route_conflict"
+                    else "policy_invalid",
                 )
             )
         return None, PolicyValidationResult(
@@ -352,7 +364,7 @@ def load_policy_from_string(
             if requires_approval and not tool.approval_workflow:
                 warnings.append(
                     f"Tool '{tool.name}' has a 'require_approval' condition but no "
-                    "approval_workflow set. It uses the account default workflow; without one the call is blocked."
+                    "approval_route set. It uses the account default route; without one the call is blocked."
                 )
 
     if policy.model_io:
@@ -367,7 +379,7 @@ def load_policy_from_string(
             if has_require and not rule.approval_workflow:
                 warnings.append(
                     f"model_io rule '{rule.id}' has require_approval but no "
-                    "approval_workflow set."
+                    "approval_route set."
                 )
 
     # Add warnings for AI-driven policies with escalate behavior but no escalation_workflow
@@ -380,7 +392,7 @@ def load_policy_from_string(
             ):
                 warnings.append(
                     f"AI-driven policy '{ap.name}' has fallback_behavior='escalate' "
-                    "but no escalation_workflow specified. Requests will fail to escalate "
+                    "but no escalation_route specified. Requests will fail to escalate "
                     "when AI confidence is below threshold."
                 )
 
@@ -467,7 +479,7 @@ def export_policy_to_yaml(
 
     # Convert to dict, excluding None values for cleaner output
     # mode='json' ensures enums are serialized as their values, not Python objects
-    data = policy.model_dump(exclude_none=True, mode="json")
+    data = policy.model_dump(exclude_none=True, mode="json", context="policy_export")
 
     # Use safe_dump to avoid Python-specific YAML tags
     yaml_content = yaml.safe_dump(
@@ -520,7 +532,9 @@ def export_policy_to_json(policy: PolicyDocument, indent: int = 2) -> str:
     Returns:
         JSON string representation.
     """
-    return policy.model_dump_json(exclude_none=True, indent=indent)
+    return policy.model_dump_json(
+        exclude_none=True, indent=indent, context="policy_export"
+    )
 
 
 def compute_policy_diff(
@@ -819,7 +833,7 @@ class MissingWorkflowError:
     def to_message(self) -> str:
         """Format as a user-friendly error message."""
         return (
-            f"Tool '{self.tool_name}' references approval workflow '{self.workflow_name}' "
+            f"Tool '{self.tool_name}' references approval route '{self.workflow_name}' "
             f"which is not defined. {self.suggestion}"
         )
 
@@ -844,7 +858,7 @@ def invalid_default_settings(
         or defaults.require_approval_for_new_tools
     ) and not workflow:
         errors.append(
-            "defaults.default_approval_workflow is required when "
+            "defaults.default_approval_route is required when "
             "defaults.unknown_tools=require_approval or defaults.require_approval_for_new_tools=true"
         )
     if (
@@ -852,8 +866,17 @@ def invalid_default_settings(
         and available_workflows is not None
         and workflow not in available_workflows
     ):
-        errors.append(f"defaults.default_approval_workflow='{workflow}' does not exist")
+        errors.append(f"defaults.default_approval_route='{workflow}' does not exist")
     return errors
+
+
+def policy_write_conflict(error: BaseException) -> bool:
+    """Identify lock contention, deadlock and serialization failures."""
+    return isinstance(error, DBAPIError) and postgres_sqlstate(error) in {
+        "55P03",
+        "40P01",
+        "40001",
+    }
 
 
 class PolicyApplier:
@@ -900,12 +923,14 @@ class PolicyApplier:
         resolve_env: bool = False,
         skip_missing_servers: bool = False,
         prune: bool = False,
+        commit: bool = True,
     ) -> PolicyImportResult:
         """Apply a policy document to the database.
 
         Args:
             policy: The policy document to apply.
             dry_run: If True, validate only without making changes.
+            commit: Leave the transaction to the caller when False.
             resolve_env: Accepted for compatibility; references remain literal.
             skip_missing_servers: If True, skip tools that reference missing
                 MCP servers instead of failing. Skipped tools are reported
@@ -918,6 +943,12 @@ class PolicyApplier:
         self._skipped_tools = []
 
         try:
+            if not dry_run:
+                # Match proposal review's account-first lock order. No tool or
+                # workflow write may precede the lock on the account defaults.
+                from preloop.models.crud import crud_account
+
+                crud_account.lock_for_update(self.db, account_id=self.account_id)
             policy = self._resolve_server_labels(policy)
             if policy.tool_sets:
                 from preloop.models.crud import tool_sets
@@ -1035,13 +1066,15 @@ class PolicyApplier:
                     policy.resource_shares,
                 )
 
-            if not dry_run:
+            if not dry_run and commit:
                 self.db.commit()
 
             self._result.success = True
             self._result.tools_skipped = len(self._skipped_tools)
 
         except Exception as e:
+            if policy_write_conflict(e):
+                raise
             logger.error(f"Failed to apply policy: {type(e).__name__}")
             self._result.errors.append(str(e))
             if not dry_run:
@@ -1206,7 +1239,7 @@ class PolicyApplier:
                         and condition.approval_workflow not in all_available_workflows
                     ):
                         errors.append(
-                            f"Unknown approval workflow '{condition.approval_workflow}'"
+                            f"Unknown approval route '{condition.approval_workflow}'"
                         )
                 # Check approval workflow references
                 if tool.approval_workflow:
@@ -1251,7 +1284,7 @@ class PolicyApplier:
                         )
                         errors.append(
                             f"model_io rule '{rule.id}' references approval "
-                            f"workflow '{rule.approval_workflow}' which is "
+                            f"route '{rule.approval_workflow}' which is "
                             f"not defined. {suggestion}"
                         )
 
@@ -1266,7 +1299,7 @@ class PolicyApplier:
                     )
                     errors.append(
                         f"sensitive_data rule '{sensitive_rule.id}' references "
-                        f"approval workflow '{sensitive_rule.approval_workflow}' "
+                        f"approval route '{sensitive_rule.approval_workflow}' "
                         f"which is not defined. {suggestion}"
                     )
 
@@ -1312,8 +1345,8 @@ class PolicyApplier:
                     workflow.escalation_workflow, all_available_workflows
                 )
                 errors.append(
-                    f"Approval workflow '{workflow.name}' references escalation "
-                    f"workflow '{workflow.escalation_workflow}' which is not "
+                    f"Approval route '{workflow.name}' references escalation "
+                    f"route '{workflow.escalation_workflow}' which is not "
                     f"defined. {suggestion}"
                 )
 
@@ -1433,14 +1466,14 @@ class PolicyApplier:
             A suggestion string for how to fix the issue.
         """
         if available_workflows:
-            available_list = ", ".join(sorted(available_workflows))
+            available_list = ", ".join(sorted(available_workflows - {LEGACY_DEFAULT}))
             return (
-                f"Either add the policy to your policy file under 'approval_workflows', "
+                f"Either add the route to your policy file under 'approval_routes', "
                 f"or configure it in the console first. "
-                f"Available policies: [{available_list}]"
+                f"Available approval routes: [{available_list}]"
             )
         return (
-            "Add the policy to your policy file under 'approval_workflows', "
+            "Add the route to your policy file under 'approval_routes', "
             "or configure it in the console first."
         )
 
@@ -1493,6 +1526,8 @@ class PolicyApplier:
                         "transport": server_def.transport,
                         "auth_type": server_def.auth_type,
                     }
+                    if "agent_key_header" in server_def.model_fields_set:
+                        changes["agent_key_header"] = server_def.agent_key_header
                     if "connection_mode" in server_def.model_fields_set:
                         changes["connection_mode"] = server_def.connection_mode
                     if "tool_prefix" in server_def.model_fields_set:
@@ -1553,6 +1588,7 @@ class PolicyApplier:
                             "url": server_def.url,
                             "tool_prefix": server_def.tool_prefix,
                             "connection_mode": server_def.connection_mode,
+                            "agent_key_header": server_def.agent_key_header,
                             "transport": server_def.transport,
                             "auth_type": server_def.auth_type,
                             "auth_config": actual_auth_config,
@@ -1608,6 +1644,10 @@ class PolicyApplier:
             else uuid4()
             for item in policies
         }
+        if len(set(self._policy_map.values())) != len(self._policy_map):
+            raise ValueError(
+                "Multiple approval route definitions target the same default"
+            )
         self._resolved_workflows = {}
         for item in policies:
             existing = existing_by_name[item.name]
@@ -1628,6 +1668,12 @@ class PolicyApplier:
                     "ai_fallback_behavior",
                 )
             }
+            if item.name == LEGACY_DEFAULT:
+                if not item.is_default:
+                    raise ValueError(
+                        "The former seed name is reserved for the default route"
+                    )
+                data["name"] = existing.name if existing else DEFAULT_ROUTE
             external_options = {
                 key: getattr(item, key)
                 for key in (
@@ -1681,7 +1727,7 @@ class PolicyApplier:
                     )
                     if target is None:
                         raise ValueError(
-                            f"Unknown escalation workflow: {item.escalation_workflow}"
+                            f"Unknown escalation route: {item.escalation_workflow}"
                         )
                     escalation_id = target.id
             elif existing is not None:
@@ -1823,7 +1869,7 @@ class PolicyApplier:
                         approval_workflow_id = policy.id
                     else:
                         self._result.warnings.append(
-                            f"Approval workflow '{tool_def.approval_workflow}' not found "
+                            f"Approval route '{tool_def.approval_workflow}' not found "
                             f"for tool '{tool_def.name}'"
                         )
 
@@ -1993,6 +2039,7 @@ class PolicyApplier:
                 priority=priority,
                 description=condition.description,
                 is_enabled=condition.enabled,
+                approval_behavior=condition.approval_behavior,
                 approval_workflow_id=self._condition_workflow(
                     condition.approval_workflow
                 ),
@@ -2011,7 +2058,7 @@ class PolicyApplier:
             self.db, account_id=self.account_id, name=name
         )
         if workflow is None:
-            raise ValueError(f"Unknown approval workflow '{name}'")
+            raise ValueError(f"Unknown approval route '{name}'")
         return workflow.id
 
     def _apply_defaults(
@@ -2160,12 +2207,27 @@ def _export_workflow_timeout(workflow: Any) -> Optional[int]:
     return clamped
 
 
+@dataclass
+class PolicyExportOrigins:
+    """Optional row identities for checking an editor against this exact export.
+
+    Keep database IDs out of portable conditions and the policy digest.
+    """
+
+    tools: dict[tuple[str, str], tuple[UUID, list[models.ToolAccessRule]]] = field(
+        default_factory=dict
+    )
+    workflows: dict[str, UUID] = field(default_factory=dict)
+
+
 def export_current_policy(
     db: Session,
     account_id: Union[str, UUID],
     policy_name: str = "Exported Policy",
     include_mcp_servers: bool = True,
     include_credentials: bool = False,
+    *,
+    origins: PolicyExportOrigins | None = None,
 ) -> PolicyDocument:
     """Export the current configuration as a policy document.
 
@@ -2173,6 +2235,7 @@ def export_current_policy(
         db: SQLAlchemy database session.
         account_id: The account ID to export from.
         policy_name: Name for the exported policy.
+        origins: Collect the original rows in exported condition order when supplied.
         include_mcp_servers: Whether to include MCP server definitions.
             When True, servers are included but credentials are redacted by default.
             When False, the mcp_servers section is omitted entirely.
@@ -2221,6 +2284,7 @@ def export_current_policy(
                     server_id=server.id,
                     tool_prefix=server.tool_prefix,
                     connection_mode=server.connection_mode,
+                    agent_key_header=server.agent_key_header,
                     transport=server.transport,
                     auth_type=server.auth_type,
                     auth_config=auth_config,
@@ -2239,6 +2303,8 @@ def export_current_policy(
 
     # Build workflow name lookup first (needed for escalation workflow resolution)
     workflow_name_map = {str(p.id): p.name for p in policies}
+    if origins is not None:
+        origins.workflows = {p.name: p.id for p in policies}
 
     policy_defs = []
     for policy in policies:
@@ -2313,8 +2379,10 @@ def export_current_policy(
         # Get access rules and convert to conditions
         # Rules are stored with priority, so sort by priority for consistent export
         conditions = []
-        if config.access_rules:
-            sorted_rules = sorted(config.access_rules, key=lambda r: r.priority)
+        sorted_rules = sorted(config.access_rules or [], key=lambda r: r.priority)
+        if origins is not None:
+            origins.tools[(source, config.tool_name)] = (config.id, sorted_rules)
+        if sorted_rules:
             for rule in sorted_rules:
                 # A rule without a condition matches every call. Export it
                 # as ``true`` so applying the export does not delete it.
@@ -2332,6 +2400,7 @@ def export_current_policy(
                         action=action,
                         description=rule.description,
                         condition_type=rule.condition_type,
+                        approval_behavior=rule.approval_behavior,
                         enabled=rule.is_enabled,
                         approval_workflow=workflow_name_map.get(
                             str(rule.approval_workflow_id)

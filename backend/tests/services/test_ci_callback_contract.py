@@ -220,9 +220,13 @@ def test_partial_machine_marker_never_falls_back_to_broad_human_envelope(
     assert result.delivery_ids == []
 
 
+@pytest.mark.parametrize(
+    "matching_execution", [True, False], ids=["matching-subject", "conflicting-subject"]
+)
 def test_outbox_rebuilds_machine_body_but_preserves_human_envelope(
-    db_session: Session, callback: tuple[Any, ...]
+    db_session: Session, callback: tuple[Any, ...], matching_execution: bool
 ) -> None:
+    """Only a human envelope consistent with its subject can be replayed."""
     _, _, _, endpoint, _, execution = callback
     human = CRUDBase(models.WebhookEndpoint).create(
         db_session,
@@ -233,16 +237,18 @@ def test_outbox_rebuilds_machine_body_but_preserves_human_envelope(
             "secret_encrypted": "fixture-ciphertext",
         },
     )
+    data = {
+        "execution_id": str(execution.id if matching_execution else uuid4()),
+        "flow_id": str(execution.flow_id),
+        "head_sha": "forged-head",
+        "prompt": "caller-private-material",
+    }
     result = outbox.enqueue_event(
         db_session,
         account_id=endpoint.account_id,
         event_type=FINISHED,
         subject_id=execution.id,
-        data={
-            "execution_id": str(uuid4()),
-            "head_sha": "forged-head",
-            "prompt": "caller-private-material",
-        },
+        data=data,
     )
     assert len(result.delivery_ids) == 2
     rows = [
@@ -251,25 +257,29 @@ def test_outbox_rebuilds_machine_body_but_preserves_human_envelope(
     ]
     machine = next(row for row in rows if row.endpoint_id == endpoint.id)
     broad = next(row for row in rows if row.endpoint_id == human.id)
-    assert str(execution.id) in json.dumps(machine.payload)
-    assert "a" * 40 in json.dumps(machine.payload)
+    assert machine.payload["data"]["execution_id"] == str(execution.id)
+    assert machine.payload["data"]["head_sha"] == "a" * 40
     assert "caller-private-material" not in json.dumps(machine.payload)
     assert "forged-head" not in json.dumps(machine.payload)
-    assert broad.payload["data"]["prompt"] == "caller-private-material"
-    assert (
-        outbox.replay_event(
+    assert broad.subject_id == execution.id
+    assert broad.payload["data"] == data
+
+    for generation in (1, 2):
+        replay = outbox.replay_event(
             db_session, account_id=endpoint.account_id, event_id=result.event_id
         )
-        != []
-    )
-    replay = outbox.replay_event(
-        db_session, account_id=endpoint.account_id, event_id=result.event_id
-    )
-    assert all(
-        CRUDBase(models.WebhookDelivery).get(db_session, id=value).endpoint_id
-        == human.id
-        for value in replay
-    )
+        if not matching_execution:
+            assert replay == []
+            continue
+
+        assert len(replay) == 1
+        replayed = CRUDBase(models.WebhookDelivery).get(db_session, id=replay[0])
+        assert replayed is not None
+        assert replayed.endpoint_id == human.id
+        assert replayed.event_id == result.event_id
+        assert replayed.subject_id == execution.id
+        assert replayed.generation == generation
+        assert replayed.payload == broad.payload
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type {
@@ -111,7 +112,7 @@ export function attributionParts(
       key: 'key',
       label: 'Key',
       text: keyName,
-      href: `/console/settings/api-keys/${keyId}`,
+      href: consoleHref(`/console/settings/api-keys/${keyId}`),
       title: keyId,
     });
   }
@@ -125,9 +126,9 @@ export function attributionParts(
       key: 'session',
       label: 'Session',
       text: sessionName,
-      href: `/console/runtime-sessions?sessionId=${encodeURIComponent(
-        sessionId
-      )}`,
+      href: consoleHref(
+        `/console/runtime-sessions?sessionId=${encodeURIComponent(sessionId)}`
+      ),
       title: sessionId,
     });
   }
@@ -143,7 +144,9 @@ export function attributionParts(
           : origin.sessionId,
       title: origin.sessionId,
       href: origin.runtimeSessionId
-        ? `/console/runtime-sessions?sessionId=${encodeURIComponent(origin.runtimeSessionId)}`
+        ? consoleHref(
+            `/console/runtime-sessions?sessionId=${encodeURIComponent(origin.runtimeSessionId)}`
+          )
         : undefined,
     });
   } else if (adapter && !origin?.sessionId) {
@@ -166,7 +169,7 @@ export function attributionParts(
       key: 'flow',
       label: 'Flow run',
       text: runName,
-      href: `/console/flows/executions/${runId}`,
+      href: consoleHref(`/console/flows/executions/${runId}`),
       title: runId,
     });
   }
@@ -212,6 +215,13 @@ export class AttributionLine extends LitElement {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    :host([wrap]) .value {
+      max-width: none;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      overflow: visible;
     }
 
     a.value {

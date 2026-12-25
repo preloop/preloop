@@ -109,6 +109,38 @@ describe('SessionReplayPanel', () => {
     ).to.contain('Example 1');
   });
 
+  it('tells the case header when there is nothing to replay, and says it once', async () => {
+    const told: boolean[] = [];
+    const element = await fixture<SessionReplayPanel>(
+      html`<session-replay-panel
+        headerTransport
+        replayMode="replay"
+        .session=${{ ...SESSION, endedAt: '2026-11-25T10:00:00Z' }}
+        @replay-available=${(e: CustomEvent) => told.push(e.detail.replayable)}
+      ></session-replay-panel>`
+    );
+    expect(told).to.deep.equal([false]);
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.empty')!.textContent!.trim()).to.equal(
+      'No messages to replay.'
+    );
+    // The header has the state already; a waiting call brings the strip back.
+    const strip = root.querySelector('session-live-activity')!.parentElement!;
+    expect(strip.hidden).to.equal(true);
+    strip.firstElementChild!.dispatchEvent(
+      new CustomEvent('session-approvals-changed', {
+        detail: {
+          requests: [{ id: 'a', status: 'pending' }],
+          canDecide: false,
+          author: '',
+          now: 0,
+        },
+      })
+    );
+    await element.updateComplete;
+    expect(strip.hidden).to.equal(false);
+  });
+
   it('names both optimization scope sliders distinctly', async () => {
     const element = await fixture<SessionReplayPanel>(html`
       <session-replay-panel
@@ -290,6 +322,35 @@ describe('SessionReplayPanel', () => {
     const occurrences = (text.match(/FIRST_USER_MESSAGE/g) || []).length;
     expect(occurrences, 'shared message rendered once').to.equal(1);
     expect(text).to.include('SECOND_USER_MESSAGE');
+  });
+
+  it('does not total an unknown request as zero or reuse a price after refusal', async () => {
+    const event = previewEvent(
+      'one',
+      '2026-06-07T12:00:00Z',
+      [{ role: 'user', text: 'A request about $20' }],
+      { estimated_cost: null }
+    );
+    const panel = await fixture<SessionReplayPanel>(
+      html` <session-replay-panel
+        replayMode="timeline"
+        .session=${SESSION}
+        .events=${[event]}
+      ></session-replay-panel>`
+    );
+    const root = panel.shadowRoot!;
+    expect(root.querySelector('.chat-summary-bar')!.textContent).to.contain(
+      'Unknown'
+    );
+    expect(root.textContent).not.to.contain('$0.00');
+    panel.session = { ...panel.session!, raw: { cost_withheld: true } };
+    panel.events = [
+      { ...event, payload: { ...event.payload, estimated_cost: 8.76 } },
+    ];
+    await panel.updateComplete;
+    expect(root.textContent).not.to.contain('$8.76');
+    expect(root.textContent).to.contain('A request about $20');
+    expect(root.querySelector('option[value="costliest"]')).not.to.exist;
   });
 
   it('renders a per-turn cost/token/tool header for every turn', async () => {
@@ -1737,6 +1798,16 @@ describe('SessionReplayPanel Requests summary and replay start', () => {
       replayIndex: number;
       getVisibleReplayMessages(): Array<{ text: string | null }>;
     };
+    const controls = element.shadowRoot!.querySelectorAll('.transport-button');
+    expect(
+      Array.from(controls, (button) => button.getAttribute('aria-label'))
+    ).to.deep.equal([
+      'Jump to start',
+      'Previous event',
+      'Play',
+      'Next event',
+      'Jump to end',
+    ]);
     const messages = internals.getVisibleReplayMessages();
     expect(messages[internals.replayIndex]?.text).to.equal(
       'Move the Columns button'

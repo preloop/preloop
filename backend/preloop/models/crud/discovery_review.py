@@ -1,0 +1,534 @@
+"""Transactional discovery reconciliation and personal, cursor-paged Inbox reads."""
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import Text, cast, func, literal, or_, select, tuple_
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import discovery_rule
+from preloop.models.crud.expected_device import crud_expected_device
+from preloop.models.crud.extension_approval import effective_state
+from preloop.schemas.discovery_rule import DiscoveryRuleDraft
+
+Subject = tuple[str, str, str]
+Review = models.DiscoveryReview
+
+
+def inventory(
+    db: Session,
+    account: UUID,
+    draft: DiscoveryRuleDraft,
+    subjects: set[Subject] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Fold only identical evidence. Missing bytes stay scoped to an installation."""
+    d, a, p = (
+        models.DiscoveredExtension,
+        models.ExtensionApproval,
+        models.ExtensionApprovalPin,
+    )
+    found: dict[str, dict[str, Any]] = {}
+    query = (
+        select(d, a)
+        .outerjoin(
+            a,
+            (a.account_id == d.account_id)
+            & (a.agent_kind == d.agent_kind)
+            & (a.extension_kind == d.extension_kind)
+            & (a.extension_id == d.extension_id),
+        )
+        .where(
+            d.account_id == account,
+            d.present,
+            d.agent_kind.in_(draft.agent_kinds),
+            d.extension_kind.in_(draft.extension_kinds),
+        )
+    )
+    if subjects is not None:
+        query = query.where(
+            tuple_(d.agent_kind, d.extension_kind, d.extension_id).in_(subjects)
+        )
+    query = query.execution_options(populate_existing=True)
+    pins: dict[UUID, set[str]] = {}
+    pin_query = (
+        select(p.approval_id, p.content_hash)
+        .join(a, p.approval_id == a.id)
+        .where(a.account_id == account)
+    )
+    if subjects is not None:
+        pin_query = pin_query.where(
+            tuple_(a.agent_kind, a.extension_kind, a.extension_id).in_(subjects)
+        )
+    for ident, content in db.execute(pin_query):
+        pins.setdefault(ident, set()).add(content)
+    # A name denial still applies, but newly observed bytes need their own review.
+    previous = select(Review).where(
+        Review.account_id == account,
+        Review.state == "decided",
+        Review.facts["declined_revision"].as_integer().is_not(None),
+    )
+    if subjects is not None:
+        previous = previous.where(
+            tuple_(Review.agent_kind, Review.kind, Review.subject).in_(subjects)
+        )
+    declined: dict[tuple[str, str, str, int], set[str]] = {}
+    for prior in db.scalars(previous):
+        declined.setdefault(
+            (
+                prior.agent_kind,
+                prior.kind,
+                prior.subject,
+                prior.facts["declined_revision"],
+            ),
+            set(),
+        ).add(prior.facts["identity"])
+    for row, decision in db.execute(query):
+        state = effective_state(
+            row,
+            decision,
+            pins.get(decision.id) if decision else None,
+            require_evidence=True,
+        )
+        if state == "approved" or (
+            row.extension_kind == "mcp_server" and row.extension_id == "preloop"
+        ):
+            continue
+        redacted = row.id_hashed or row.extension_id.strip().casefold() in (
+            "",
+            "unknown",
+            "[redacted]",
+            "redacted",
+        )
+        incomplete = redacted or (
+            not row.content_hash and row.extension_kind != "mcp_server"
+        )
+        key = discovery_rule.digest(
+            row.agent_kind,
+            row.extension_kind,
+            row.extension_id,
+            row.content_hash or row.version,
+            row.id if incomplete else None,
+        )
+        if state == "unapproved":
+            reviewed = declined.get(
+                (
+                    row.agent_kind,
+                    row.extension_kind,
+                    row.extension_id,
+                    decision.revision,
+                )
+            )
+            if not reviewed or key in reviewed:
+                continue
+            state = "content_changed"
+        item = found.setdefault(
+            key,
+            dict(
+                agent_kind=row.agent_kind,
+                extension_kind=row.extension_kind,
+                extension_id=row.extension_id,
+                approval_state=decision.approval_state if decision else "unknown",
+                decision_revision=decision.revision if decision else 0,
+                effective_state=state,
+                content_hash=row.content_hash,
+                pin_count=len(pins.get(decision.id, ())) if decision else 0,
+                evidence_only=redacted,
+                missing_hash=incomplete,
+                versions=set(),
+                sources=set(),
+                machines=set(),
+                first_seen_at=row.first_seen_at,
+                last_seen_at=row.last_seen_at,
+            ),
+        )
+        if row.version:
+            item["versions"].add(row.version)
+        item["sources"].add(row.source_kind)
+        item["machines"].add(row.workstation_fingerprint)
+        item["first_seen_at"] = min(item["first_seen_at"], row.first_seen_at)
+        item["last_seen_at"] = max(item["last_seen_at"], row.last_seen_at)
+    if "agent" in draft.extension_kinds:
+        c, b = models.DiscoveredAgentCandidate, models.AgentApproval
+        agents = (
+            select(c, b)
+            .outerjoin(
+                b, (b.account_id == c.account_id) & (b.agent_kind == c.agent_kind)
+            )
+            .where(
+                c.account_id == account,
+                c.status != "ignored",
+                c.agent_kind.in_(draft.agent_kinds),
+            )
+        )
+        if subjects is not None:
+            agents = agents.where(
+                c.agent_kind.in_([k for k, t, _ in subjects if t == "agent"])
+            )
+        for candidate, policy in db.execute(agents):
+            if (
+                policy
+                and policy.approval_state != "unknown"
+                and not (
+                    policy.approval_state == "approved"
+                    and policy.exact_version
+                    and policy.exact_version != candidate.agent_version
+                )
+            ):
+                continue
+            version = candidate.agent_version
+            key = discovery_rule.digest(
+                candidate.agent_kind,
+                "agent",
+                version,
+                candidate.id if not version else None,
+            )
+            item = found.setdefault(
+                key,
+                dict(
+                    agent_kind=candidate.agent_kind,
+                    extension_kind="agent",
+                    extension_id="",
+                    decision_revision=policy.revision if policy else 0,
+                    versions={version} if version else set(),
+                    sources={"discovery"},
+                    machines=set(),
+                    first_seen_at=candidate.first_seen_at,
+                    last_seen_at=candidate.last_seen_at,
+                ),
+            )
+            item["machines"].add(candidate.workstation_fingerprint)
+            item["first_seen_at"] = min(item["first_seen_at"], candidate.first_seen_at)
+            item["last_seen_at"] = max(item["last_seen_at"], candidate.last_seen_at)
+    for key, item in found.items():
+        item["identity"] = key
+        for field in ("versions", "sources", "machines"):
+            item[field] = sorted(item[field])
+        for field in ("first_seen_at", "last_seen_at"):
+            item[field] = item[field].replace(tzinfo=UTC).isoformat()
+        item["devices"] = len(item["machines"])
+    return found
+
+
+def reported(db: Session, account: UUID, device: str, *, folded: bool = False) -> None:
+    """Reconcile the reporting machine, including definitions just removed.
+
+    A profile fold may retire another fingerprint, so use the full scope for it.
+    """
+    if folded:
+        refresh(db, account)
+        return
+    rule = discovery_rule.get(db, account)
+    if not rule or not rule.enabled:
+        return
+    d, c = models.DiscoveredExtension, models.DiscoveredAgentCandidate
+    subjects = {
+        (kind, ext, ident)
+        for kind, ext, ident in db.execute(
+            select(d.agent_kind, d.extension_kind, d.extension_id)
+            .where(d.account_id == account, d.workstation_fingerprint == device)
+            .distinct()
+        )
+    }
+    subjects.update(
+        (kind, "agent", "")
+        for kind in db.scalars(
+            select(c.agent_kind)
+            .where(c.account_id == account, c.workstation_fingerprint == device)
+            .distinct()
+        )
+    )
+    if subjects:
+        refresh(db, account, subjects=subjects)
+
+
+def active_keys(db: Session, account: UUID) -> set[str]:
+    """Pending identities survive a workflow edit without including the backlog."""
+    return set(
+        db.scalars(
+            select(Review.facts["identity"].as_string()).where(
+                Review.account_id == account,
+                Review.rule_id.is_not(None),
+                Review.state == "waiting",
+            )
+        )
+    )
+
+
+def publish(db: Session, row: models.DiscoveryReview) -> None:
+    """Store the event in the same transaction. No file text or external send."""
+    db.flush()
+    db.add(models.DiscoveryNotice(review_id=row.id))
+
+
+def close(row: models.DiscoveryReview, state: str, actor: UUID | None = None) -> None:
+    """Retain the original evidence and terminal reason."""
+    row.state = state
+    row.closed_at = datetime.now(UTC)
+    row.closed_by = actor
+
+
+def refresh(
+    db: Session,
+    account: UUID,
+    *,
+    configure: bool = False,
+    actor: UUID | None = None,
+    subjects: set[Subject] | None = None,
+) -> None:
+    """Reconcile the affected identities under the same lock as decision writes."""
+    crud_expected_device.lock_account(db, account_id=account)
+    db.flush()
+    rule = discovery_rule.get(db, account)
+    if not rule or (not rule.enabled and not configure):
+        return
+    draft = DiscoveryRuleDraft.model_validate(rule, from_attributes=True)
+    current = inventory(db, account, draft, subjects) if rule.enabled else {}
+    query = select(Review).where(
+        Review.account_id == account,
+        Review.rule_id == rule.id,
+        Review.state.in_(("waiting", "excluded")),
+    )
+    if subjects is not None:
+        query = query.where(
+            tuple_(Review.agent_kind, Review.kind, Review.subject).in_(subjects)
+        )
+    pending = set()
+    for row in db.scalars(query):
+        identity = row.facts["identity"]
+        if configure:
+            if row.state == "waiting":
+                pending.add(identity)
+            close(row, "superseded" if rule.enabled else "withdrawn", actor)
+        elif identity in current:
+            row.facts = current.pop(identity)
+        elif row.state == "waiting":
+            if actor and row.kind != "agent":
+                a = models.ExtensionApproval
+                denied = db.scalar(
+                    select(a.revision).where(
+                        a.account_id == account,
+                        a.agent_kind == row.agent_kind,
+                        a.extension_kind == row.kind,
+                        a.extension_id == row.subject,
+                        a.approval_state == "unapproved",
+                    )
+                )
+                if denied:
+                    row.facts = {**row.facts, "declined_revision": denied}
+            close(row, "decided" if actor else "superseded", actor)
+    now = datetime.now(UTC)
+    prior = select(Review).where(
+        Review.account_id == account,
+        Review.rule_id == rule.id,
+        Review.revision == rule.revision,
+        Review.state == "superseded",
+    )
+    if subjects is not None:
+        prior = prior.where(
+            tuple_(Review.agent_kind, Review.kind, Review.subject).in_(subjects)
+        )
+    existing = (
+        {item.event_key: item for item in db.scalars(prior)}
+        if current and not configure
+        else {}
+    )
+    new_notices = []
+    for key, facts in current.items():
+        excluded = configure and not rule.include_backlog and key not in pending
+        event_key = discovery_rule.digest(
+            rule.id, rule.revision, key, facts["decision_revision"]
+        )
+        # A complete scan can remove a definition and a later one restore it.
+        old = existing.get(event_key)
+        if old is not None:
+            if old.state == "superseded":
+                old.state = "waiting"
+                old.closed_at = None
+                old.facts = facts
+            continue
+        row = Review(
+            id=uuid4(),
+            account_id=account,
+            rule_id=rule.id,
+            revision=rule.revision,
+            event_key=event_key,
+            agent_kind=facts["agent_kind"],
+            kind=facts["extension_kind"],
+            subject=facts["extension_id"],
+            facts=facts,
+            state="excluded" if excluded else "waiting",
+            opened_at=now,
+            opened_by=actor,
+        )
+        db.add(row)
+        if not excluded:
+            new_notices.append(models.DiscoveryNotice(review_id=row.id))
+    db.flush()
+    db.add_all(new_notices)
+    db.flush()
+
+
+def require_waiting(
+    db: Session, account: UUID, actor: UUID, review_id: UUID, subject: Subject
+) -> models.DiscoveryReview:
+    """Reject stale, rerouted and cross-subject Inbox submissions."""
+    from .extension_approval import PinConflictError
+
+    row = db.scalar(
+        select(Review).where(
+            Review.account_id == account,
+            Review.id == review_id,
+            Review.state == "waiting",
+        )
+    )
+    user = db.scalar(
+        select(models.User).where(
+            models.User.account_id == account, models.User.id == actor
+        )
+    )
+    rule = discovery_rule.get(db, account)
+    if (
+        not row
+        or not user
+        or not rule
+        or not rule.enabled
+        or row.rule_id != rule.id
+        or row.revision != rule.revision
+        or (row.agent_kind, row.kind, row.subject) != subject
+        or row.facts.get("evidence_only")
+        or not discovery_rule.eligible(db, user)
+        or not discovery_rule.eligible(db, user, "view_agents")
+        or not discovery_rule.routed(db, user, rule)
+    ):
+        raise PinConflictError("This review changed. Refresh Inbox.")
+    return row
+
+
+def inbox(
+    db: Session,
+    user: models.User,
+    access: Any,
+    *,
+    state: str,
+    search: str | None,
+    since: datetime | None,
+    after: tuple[Any, ...] | None = None,
+    limit: int = 50,
+    count: bool = False,
+) -> Any:
+    """Use one authorized predicate for counts, Home and stable queue cursors."""
+    from .console_inbox import FAR_FUTURE, PRIORITY, InboxEntry, _epoch, _from_epoch
+
+    r, n = Review, models.DiscoveryNotice
+    rule = discovery_rule.get(db, user.account_id)
+    waiting = state == "waiting"
+    filters: list[Any] = []
+    if access.view_agents:
+        device = (r.kind == "device") & (r.recipient_id == user.id)
+        if not discovery_rule.can_view_roster(db, user):
+            device = device & (r.facts["reason"].as_string() != "missing")
+        filters.append(device)
+    if (
+        rule
+        and access.manage_agents
+        and access.view_agents
+        and discovery_rule.routed(db, user, rule)
+    ):
+        filters.append(r.rule_id == rule.id)
+    if not filters or not user.is_active:
+        return 0 if count else []
+    q = (
+        select(r)
+        .join(n, n.review_id == r.id)
+        .where(r.account_id == user.account_id, or_(*filters), r.state == state)
+    )
+    if search:
+        q = q.where(
+            or_(
+                *(
+                    column.icontains(search, autoescape=True)
+                    for column in (
+                        r.kind,
+                        r.agent_kind,
+                        r.subject,
+                        r.facts["reason"].as_string(),
+                    )
+                )
+            )
+        )
+    if not waiting and since:
+        q = q.where(r.closed_at >= since)
+    if count:
+        return db.scalar(q.with_only_columns(func.count(r.id))) or 0
+    prefix = "review:"
+    priority = PRIORITY["discoveries"]
+    ident = func.concat(prefix, cast(r.id, Text))
+    if waiting:
+        if after:
+            fixed = (priority, _epoch(FAR_FUTURE))
+            if fixed < after[:2]:
+                return []
+            if fixed == after[:2]:
+                q = q.where(
+                    tuple_(r.opened_at, ident)
+                    > tuple_(literal(_from_epoch(after[2])), literal(after[3]))
+                )
+        q = q.order_by(r.opened_at, r.id)
+    else:
+        if after:
+            stamp = _from_epoch(-after[0])
+            q = q.where(
+                (r.closed_at < stamp) | ((r.closed_at == stamp) & (ident > after[1]))
+            )
+        q = q.order_by(r.closed_at.desc(), r.id)
+    entries = []
+    for row in db.scalars(q.limit(limit)):
+        facts = {
+            k: v
+            for k, v in row.facts.items()
+            if k
+            not in ("identity", "machines", "declined_revision", "pins", "expected")
+        }
+        title = row.subject or row.agent_kind
+        detail = (
+            "Changed content"
+            if facts.get("effective_state") == "content_changed"
+            else "Review discovery"
+        )
+        if row.kind == "device":
+            title = (
+                "Check device settings"
+                if facts["reason"] != "missing"
+                else "Check missing report"
+            )
+            detail = {
+                "failed": "Write failed",
+                "version": "Outside the release pin",
+                "missing": "No complete report",
+                "removed": "Settings removed",
+                "stale": "Older settings",
+            }[facts["reason"]]
+        elif facts.get("evidence_only"):
+            title = "Unidentified extension"
+            detail = "Request better evidence"
+        entries.append(
+            InboxEntry(
+                id=prefix + str(row.id),
+                kind="discoveries",
+                priority=priority,
+                deadline=None,
+                requested=row.opened_at,
+                decided_at=row.closed_at,
+                state=state,
+                revision=discovery_rule.digest(row.event_key, facts),
+                eligible=waiting,
+                title=title,
+                detail=detail,
+                evidence=dict(
+                    **facts, review_id=str(row.id), rule_revision=row.revision
+                ),
+            )
+        )
+    return entries

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -284,49 +285,48 @@ export class SessionRecordingPlayer extends LitElement {
           >Timing</span
         >
       </header>
-      ${
-        this.collapsed
-          ? nothing
-          : html`
-              ${
-                unavailable
-                  ? html`<p role="status">
-                      ${artifactUnavailableReason(unavailable)}
-                    </p>`
-                  : this.load?.status === 'ok'
-                    ? keyed(
-                        `${this.sessionId}:${selected.id}`,
-                        selected.content_type === 'image/gif'
-                          ? html`<img
-                              src=${this.load.url}
-                              alt=${selected.name ?? 'Session screencast'}
-                            />`
-                          : html`<video
-                              controls
-                              muted
-                              playsinline
-                              preload="metadata"
-                              src=${this.load.url}
-                              aria-label="Session recording video"
-                              @loadedmetadata=${this.applySeek}
-                              @timeupdate=${() => this.updatePlayhead()}
-                              @seeked=${() => this.updatePlayhead(true)}
-                            ></video>`
-                      )
-                    : html`<button
-                        ?disabled=${this.loading}
-                        @click=${this.loadRecording}
-                      >
-                        ${this.loading ? 'Loading recording…' : 'Load recording'}
-                      </button>`
-              }
-              ${selected.media_timing && !this.mapping ? html`<p class="notice">Timeline synchronization is unavailable</p>` : nothing}
-              ${!selected.media_timing ? html`<p class="notice">This recording has no timing data</p>` : nothing}
-              ${selected.content_type === 'image/gif' ? html`<p class="notice">Seek not supported for GIF in this browser</p>` : nothing}
-              ${this.load?.status === 'error' ? html`<p class="notice" role="alert">${this.load.message}</p>` : nothing}
-              ${this.notice ? html`<p class="notice" role="status">${this.notice}</p>` : nothing}
-            `
-      }
+      ${disclose(
+        !this.collapsed,
+        () => html`
+          ${
+            unavailable
+              ? html`<p role="status">
+                  ${artifactUnavailableReason(unavailable)}
+                </p>`
+              : this.load?.status === 'ok'
+                ? keyed(
+                    `${this.sessionId}:${selected.id}`,
+                    selected.content_type === 'image/gif'
+                      ? html`<img
+                          src=${this.load.url}
+                          alt=${selected.name ?? 'Session screencast'}
+                        />`
+                      : html`<video
+                          controls
+                          muted
+                          playsinline
+                          preload="metadata"
+                          src=${this.load.url}
+                          aria-label="Session recording video"
+                          @loadedmetadata=${this.applySeek}
+                          @timeupdate=${() => this.updatePlayhead()}
+                          @seeked=${() => this.updatePlayhead(true)}
+                        ></video>`
+                  )
+                : html`<button
+                    ?disabled=${this.loading}
+                    @click=${this.loadRecording}
+                  >
+                    ${this.loading ? 'Loading recording…' : 'Load recording'}
+                  </button>`
+          }
+          ${selected.media_timing && !this.mapping ? html`<p class="notice">Timeline synchronization is unavailable</p>` : nothing}
+          ${!selected.media_timing ? html`<p class="notice">This recording has no timing data</p>` : nothing}
+          ${selected.content_type === 'image/gif' ? html`<p class="notice">Seek not supported for GIF in this browser</p>` : nothing}
+          ${this.load?.status === 'error' ? html`<p class="notice" role="alert">${this.load.message}</p>` : nothing}
+          ${this.notice ? html`<p class="notice" role="status">${this.notice}</p>` : nothing}
+        `
+      )}
     </section>`;
   }
 }

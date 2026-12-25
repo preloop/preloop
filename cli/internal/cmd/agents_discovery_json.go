@@ -52,7 +52,7 @@ func safeDiscoveryJSON(agents []AgentConfig) []discoveryJSON {
 		result = append(result, discoveryJSON{
 			CodexManagedPolicy: agent.codexPolicy, ClaudeOrgPolicy: agent.orgPolicy, Name: agent.Name, AppID: id, MCPServerCount: discoveredMCPServerCount(agent), MCPRoutes: routes,
 			IsOnboarded:     agent.IsOnboarded,
-			OnboardingState: allowDiscoveryEnum(agent.OnboardingState, "fully_onboarded", "mcp_proxy_only", "gateway_only", "incomplete"),
+			OnboardingState: allowDiscoveryEnum(agent.OnboardingState, "fully_onboarded", "organization_managed", "mcp_proxy_only", "gateway_only", "incomplete"),
 			AuthState:       allowDiscoveryEnum(agent.AuthState, "ready", "not_logged_in", "unknown"),
 			SupportLevel:    allowDiscoveryEnum(agent.SupportLevel, "full", "mcp-only"),
 			RuntimeState:    allowDiscoveryEnum(agent.RuntimeState, "present", "missing", "unknown"),

@@ -258,6 +258,86 @@ async def test_central_hard_denial_before_policy_approval_or_upstream(
 
 
 @pytest.mark.asyncio
+async def test_optional_reason_uses_the_same_owner_as_dispatch(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An omitted optional reason must not trigger a second route lookup."""
+    mcp, _, policy, _, _, _ = runtime
+    row = server()
+    resolve = MagicMock(side_effect=[row, None])
+    monkeypatch.setattr(gateway, "_resolve_proxied_tool_server", resolve)
+    config = SimpleNamespace(
+        tool_name="first_read",
+        tool_source="mcp",
+        mcp_server_id=row.id,
+        upstream_name="read",
+        managed_agent_id=None,
+        justification_mode="optional",
+    )
+    monkeypatch.setattr(
+        gateway.crud_tool_configuration,
+        "get_multi_by_account",
+        MagicMock(return_value=[config]),
+    )
+    monkeypatch.setattr(
+        gateway.grant_introspector,
+        "evaluate",
+        AsyncMock(return_value=GrantResult(deepcopy(BINDING))),
+    )
+    policy.return_value = ("deny", None, None)
+    await mcp.call_tool("first_read", {})
+    resolve.assert_called_once()
+    assert policy.await_args.kwargs["server_name"] == row.name
+
+
+@pytest.mark.asyncio
+async def test_rejected_personal_sign_in(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A rejected personal connection returns the member's reconnect link once."""
+    from preloop.services.mcp_client_pool import MCPAuthenticationError
+
+    mcp, user, _, _, _, wrapper = runtime
+    snapshot = gateway.GrantDispatchSnapshot(
+        account_id=user.account_id,
+        tool_name="first_read",
+        upstream_name="read",
+        server_name="Example",
+        client_config={"server_id": "server-a"},
+        identity={"mode": "member", "connection_id": "private-member-connection"},
+    )
+    client = MagicMock(
+        call_tool=AsyncMock(side_effect=MCPAuthenticationError(401, dispatched=True))
+    )
+    pool = MagicMock(get_client=AsyncMock(return_value=client))
+    monkeypatch.setitem(wrapper.__globals__, "get_mcp_client_pool", lambda: pool)
+    monkeypatch.setattr(mcp, "_grant_dispatch_denial", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "preloop.services.approval_helper.require_approval",
+        AsyncMock(return_value=(True, None)),
+    )
+    record_error = MagicMock()
+    monkeypatch.setattr(gateway, "_record_mcp_server_error", record_error)
+    token = gateway._grant_dispatch_var.set(snapshot)
+    try:
+        result = await wrapper()
+    finally:
+        gateway._grant_dispatch_var.reset(token)
+    client.call_tool.assert_awaited_once()
+    record_error.assert_not_called()
+    assert result.is_error
+    assert result.structured_content["code"] == "upstream_reconnect_required"
+    assert result.structured_content["connect_url"].endswith(
+        "/console/tools?connect=server-a"
+    )
+    assert "Reconnect" in result.content[0].text
+    assert "dispatched=True" in caplog.text
+    assert (
+        "private-member-connection" not in repr(result.structured_content) + caplog.text
+    )
+
+
+@pytest.mark.asyncio
 async def test_policy_and_approval_share_exact_prefix_owner_and_token_snapshot(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -929,3 +1009,35 @@ async def test_restricted_approved_dispatch(
     else:
         assert result.is_error
         pool.get_client.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_member_refresh_pools_the_current_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pool metadata must describe the token returned after refresh."""
+    from uuid import uuid4
+
+    row = server()
+    row.id = uuid4()
+    row.connection_mode = "per_member"
+    row.auth_type = "oauth"
+    identity = {"mode": "member", "connection_id": str(uuid4())}
+    monkeypatch.setattr(gateway, "get_db", lambda: iter([MagicMock()]))
+    monkeypatch.setattr(
+        gateway, "_resolve_proxied_tool_server", MagicMock(return_value=row)
+    )
+    monkeypatch.setattr(
+        gateway, "select_connection", MagicMock(return_value=({}, identity, 1))
+    )
+    current = SimpleNamespace(config={"access_token": "example"}, version=2)
+    monkeypatch.setattr(
+        "preloop.services.upstream_mcp_oauth.UpstreamMCPOAuthService.credentials",
+        AsyncMock(return_value=current),
+    )
+    snapshot, _ = await gateway._prepare_grant_dispatch("account", "first_read")
+    assert snapshot is not None
+    assert (
+        snapshot.connection_version == snapshot.client_config["connection_version"] == 2
+    )
+    assert snapshot.client_config["auth_config"] == current.config

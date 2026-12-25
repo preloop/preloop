@@ -4,6 +4,10 @@ import { setViewport } from '@web/test-runner-commands';
 
 import { Router } from '../../router/router';
 import { invalidateApiCaches } from '../../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import './approval-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ApprovalView } from './approval-view';
@@ -68,6 +72,81 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('distinguishes a dedicated upstream key from the incoming caller', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        rule_context: {
+          upstream_identity: {
+            mode: 'service',
+            connection_id: 'example',
+            credential_kind: 'key',
+          },
+        },
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'service example · Dedicated API key'
+      )
+    );
+  });
+
+  it('leads with the stated intent and treats it as text', async () => {
+    const reason = '<img src=x onerror=alert(1)>';
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        agent_reasoning: reason,
+        summary: 'Check files',
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.textContent!.includes(reason));
+    expect(
+      el.shadowRoot!.querySelector('.content-section')?.textContent
+    ).to.include(reason);
+    expect(el.shadowRoot!.querySelector('.content-section img')).to.be.null;
+  });
+
+  it('shows SQL statement evidence above the held arguments', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        tool_name: 'execute_sql',
+        tool_args: { query: '/* archive */ DELETE FROM sales.orders' },
+        rule_context: {
+          sql_inspection: {
+            language: 'sql',
+            argument: 'query',
+            statements: [{ kind: 'DELETE', relations: ['sales.orders'] }],
+            complete: true,
+          },
+        },
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('approval-request-content'));
+    const evidence = root.querySelector('section.content-section code');
+    expect(evidence?.textContent).to.equal('DELETE sales.orders');
+    expect(
+      evidence!.compareDocumentPosition(
+        root.querySelector('approval-request-content')!
+      )
+    ).to.equal(Node.DOCUMENT_POSITION_FOLLOWING);
+    const args = root.querySelector('approval-request-content')!;
+    await waitUntil(() => !!args.shadowRoot?.querySelector('approval-code'));
+    expect(args.shadowRoot!.querySelector('approval-code')).to.have.property(
+      'language',
+      'sql'
+    );
+  });
+
   it('shows a saved decline and the remaining approver on reload', async () => {
     fetchStub = createFetchStub({
       request: pendingRequest({
@@ -84,6 +163,52 @@ describe('ApprovalView', () => {
       )
     );
     expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;
+  });
+
+  it('links an approved member call gated by the account default', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          decision: 'require_approval',
+          mcp_execution: 'poll',
+          upstream_identity: { mode: 'member' },
+        },
+      }),
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => !!view.shadowRoot!.querySelector('sl-card'));
+    expect(
+      view
+        .shadowRoot!.querySelector('a[href*="from_approval"]')
+        ?.getAttribute('href')
+    ).to.equal(
+      '/console/rule-editor?from_approval=req-1&select_arguments=none'
+    );
+  });
+
+  it('explains when a redacted tool call cannot seed a rule', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          tool_args_redacted: true,
+        },
+      }),
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => !!view.shadowRoot!.querySelector('sl-card'));
+    expect(view.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Call arguments were redacted'
+    );
   });
 
   it('explains why a redacted native call cannot be turned into a rule', async () => {
@@ -493,6 +618,7 @@ describe('ApprovalView', () => {
             id: 'req-1',
             tool_name: 'shell_command',
             tool_args: { command: 'ls -la' },
+            rule_draft_eligible: opts.publicData?.rule_draft_eligible,
             agent_reasoning: null,
             status: 'approved',
             requested_at: '2026-06-01T10:00:00Z',
@@ -1703,14 +1829,14 @@ describe('ApprovalView', () => {
       ).to.not.contain('Expires');
     });
 
-    it('puts the command before the reasoning', async () => {
+    it('puts the stated reason before the command', async () => {
       const element = await stripOf();
 
       const headings = Array.from(
         element.shadowRoot!.querySelectorAll('.content-section h2')
       ).map((h) => h.textContent!.trim());
       expect(headings).to.include('Command');
-      expect(headings.indexOf('Command')).to.be.lessThan(
+      expect(headings.indexOf('Command')).to.be.greaterThan(
         headings.indexOf('Why the agent wants this')
       );
     });
@@ -1771,6 +1897,13 @@ describe('ApprovalView', () => {
           status: 'approved',
           resolved_at: new Date(Date.now() + 1000).toISOString(),
           auto_approved_reason: 'bypass',
+          rule_context: {
+            source: 'agent_permission_hook',
+            decision: 'require_approval',
+            rule_name: 'Agent permission hook',
+            explanation:
+              "The agent's own permission hook escalated this call for human approval. No Preloop access rule matched this call.",
+          },
         }),
         history: [],
       });
@@ -1793,6 +1926,49 @@ describe('ApprovalView', () => {
       const subtitle = element.shadowRoot!.querySelector('.header p')!;
       expect(subtitle.textContent).to.contain('ran without review');
       expect(subtitle.textContent).to.not.contain('Review');
+      const context = element.shadowRoot!.querySelector(
+        'approval-rule-context-block'
+      )!.shadowRoot!;
+      expect(context.textContent).to.contain('Why approval was requested');
+      expect(context.textContent).to.contain('requested review');
+      expect(context.textContent).not.to.contain('escalated this call');
+    });
+
+    it("links one of Claude Code's own prompts to its setting", async () => {
+      const open = async (rule_context: object | null, extra = {}) => {
+        fetchStub?.restore?.();
+        fetchStub = createFetchStub({
+          request: pendingRequest({
+            managed_agent_id: 'agent-1',
+            rule_context: rule_context as any,
+            ...extra,
+          }),
+          history: [],
+        });
+        const element = await fixture<ApprovalView>(
+          html`<approval-view .requestId=${'req-1'}></approval-view>`
+        );
+        await waitUntil(() => !(element as any).loading);
+        (element as any).permissions = null;
+        (element as any).permissionsLoaded = true;
+        await element.updateComplete;
+        return element.shadowRoot!.querySelector('[data-prompt-setting]');
+      };
+      const prompt = {
+        source: 'agent_permission_hook',
+        asked_locally_on_expiry: true,
+      };
+      expect((await open(prompt))!.getAttribute('href')).to.contain(
+        '/console/agents/agent-1?tab=tools#claude-code-prompts'
+      );
+      expect(
+        await open(prompt, {
+          status: 'approved',
+          auto_approved_reason: 'claude_code_prompts_auto',
+        }),
+        'an automatic answer is where people look for the setting'
+      ).to.exist;
+      expect(await open({ source: 'agent_permission_hook' })).to.not.exist;
     });
 
     it('names the standing native setting without a bypass id', async () => {
@@ -1816,7 +1992,7 @@ describe('ApprovalView', () => {
       );
     });
 
-    it("names the flow's approval policy", async () => {
+    it("names the flow's auto-approval rule", async () => {
       fetchStub = createFetchStub({
         request: pendingRequest({
           status: 'approved',
@@ -1833,7 +2009,7 @@ describe('ApprovalView', () => {
 
       expect(
         element.shadowRoot!.querySelector('.resolved-info h3')!.textContent
-      ).to.contain("Approved by the flow's approval policy");
+      ).to.contain("Approved by the flow's auto-approval rule");
     });
   });
 
@@ -2103,6 +2279,33 @@ describe('ApprovalView', () => {
     expect(element.shadowRoot?.querySelector('.actions')).to.not.exist;
   });
 
+  it('says that Claude Code asks an expired prompt itself', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'expired',
+        resolved_at: '2026-06-01T11:00:00Z',
+        rule_context: {
+          source: 'agent_permission_hook',
+          decision: 'require_approval',
+          asked_locally_on_expiry: true,
+        },
+      }),
+    });
+    const element = (await fixture(
+      html`<approval-view .requestId=${'req-1'}></approval-view>`
+    )) as ApprovalView;
+    await waitUntil(() => !(element as any).loading, 'still loading');
+    await element.updateComplete;
+
+    const banner = element.shadowRoot?.querySelector('.expired-banner');
+    expect(banner?.textContent).to.contain(
+      'Claude Code may have asked in its terminal.'
+    );
+    expect(banner?.textContent).to.contain('Not answered in Preloop');
+    expect(element.shadowRoot?.textContent).to.not.contain('Timed out');
+    expect(banner?.textContent).to.not.contain('no response');
+  });
+
   it('renders the workflow-history timeline', async () => {
     fetchStub = createFetchStub({ request: pendingRequest() });
     const element = (await fixture(
@@ -2118,7 +2321,7 @@ describe('ApprovalView', () => {
 
     const timeline = element.shadowRoot?.querySelector('.timeline');
     expect(timeline).to.exist;
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
       "Approval requested for tool 'shell_command'"
     );
@@ -2142,6 +2345,7 @@ describe('ApprovalView', () => {
         ['mobile_push', 'no_devices'],
         ['email', 'failed'],
         ['mobile_push', 'failed'],
+        ['email', 'not_configured'],
       ].map(([channel, status]) => ({
         event_type: 'notification_sent',
         detail: `Notification via ${channel} to 1 recipient (${status})`,
@@ -2161,10 +2365,30 @@ describe('ApprovalView', () => {
     expect(timeline.textContent).to.contain('Mobile push notification failed');
     expect(
       timeline.querySelectorAll('sl-icon[name="info-circle"]')
-    ).to.have.length(4);
+    ).to.have.length(5);
+    expect(timeline.textContent).to.contain(
+      'Email notification not sent: no mail server is configured'
+    );
     expect(element.shadowRoot!.textContent).to.contain(
       'Claude Code, signed in as Example member'
     );
+  });
+
+  it('reads the request id from the new approvals path on connection', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/console/approvals/req-7?token=tok-123'
+    );
+    fetchStub = createFetchStub({ request: null });
+    const element = document.createElement('approval-view') as ApprovalView;
+    document.body.append(element);
+    try {
+      expect((element as any).requestId).to.equal('req-7');
+    } finally {
+      element.remove();
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('hides the flow grant checkbox on the signed-out token page', async () => {
@@ -2242,8 +2466,13 @@ describe('ApprovalView', () => {
     await element.updateComplete;
 
     expect((element as any).publicOnly).to.be.true;
+    expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+    expect(
+      element.shadowRoot!.querySelector('a[href="/console/approval/req-1"]')
+    ).to.exist;
     expect(element.shadowRoot?.textContent).to.contain('Timed out');
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
       'Expired: no response within the approval window'
     );
@@ -2274,7 +2503,61 @@ describe('ApprovalView', () => {
         );
 
     afterEach(() => {
+      resetConsolePreferencesForTest();
       window.history.replaceState({}, '', '/');
+    });
+
+    for (const status of ['expired', 'cancelled']) {
+      for (const newConsole of [false, true]) {
+        it(`links a stored ${status} call only in Classic (new console: ${newConsole})`, async () => {
+          setNewConsoleForTest(newConsole);
+          const element = await mountWithToken({
+            getStatus: 403,
+            publicData: pendingRequest({ status, rule_draft_eligible: true }),
+          });
+          const root = element.shadowRoot!;
+          expect(!!root.querySelector('[href*="from_approval"]')).to.equal(
+            !newConsole
+          );
+          expect(root.querySelector('a[href$="/req-1"]')).to.exist;
+        });
+      }
+    }
+
+    it('links a public call to the console without the token or arguments', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({ rule_draft_eligible: true }),
+      });
+      const root = element.shadowRoot!;
+      const link = root.querySelector('a[href*="from_approval"]')!;
+      expect(link.textContent?.trim()).to.equal('Create a rule from this call');
+      expect(link.getAttribute('href')).to.equal(
+        '/console/rule-editor?from_approval=req-1'
+      );
+      expect(link.getAttribute('referrerpolicy')).to.equal('no-referrer');
+      expect(root.textContent).not.to.contain('ls -la');
+      expect(root.querySelector('approval-request-content, .raw-details')).not
+        .to.exist;
+      expect(root.querySelector('.decision-bar .approve')).to.exist;
+      expect(root.querySelector('.always-allow')).not.to.exist;
+      await (element as any).handleApprove();
+      await element.updateComplete;
+      expect(
+        root.querySelector('a[href*="from_approval"]')?.getAttribute('href')
+      ).to.equal('/console/rule-editor?from_approval=req-1');
+    });
+
+    it('does not infer eligibility from an empty public argument object', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({
+          rule_draft_eligible: false,
+          tool_args: {},
+        }),
+      });
+      expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not
+        .to.exist;
     });
 
     it('asks signed-out approvers to sign in to review a policy hold', async () => {
@@ -2298,6 +2581,7 @@ describe('ApprovalView', () => {
         'Sign in to review the held content.'
       );
       expect(root.querySelector('approval-request-content')).to.equal(null);
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
       expect(
         fetchStub
           .getCalls()
@@ -2333,8 +2617,46 @@ describe('ApprovalView', () => {
         'Runner approval'
       );
       expect(root.querySelector('runner-flow-approval-context')).to.exist;
-      expect(root.querySelector('details.runner-flow-ids')).to.exist;
+      expect(root.querySelector('details.runner-flow-ids')).not.to.exist;
+      const link = root.querySelector('a[href="/console/approval/req-1"]')!;
+      expect(link.textContent).to.contain('View consent in the console');
+      expect(link.getAttribute('referrerpolicy')).to.equal('no-referrer');
+      expect(root.textContent).to.include('Owner consent can’t be used');
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
     });
+
+    for (const [ran, words] of [
+      [false, 'Not answered in Preloop'],
+      [true, 'Allowed in the terminal'],
+    ] as const) {
+      it(`says "${words}" on the public token page`, async () => {
+        const element = await mountWithToken({
+          getStatus: 401,
+          publicData: {
+            id: 'req-1',
+            tool_name: 'Write',
+            tool_args: {},
+            agent_reasoning: null,
+            rule_context: {
+              asked_locally_on_expiry: true,
+              ...(ran && {
+                local_run: { at: '2026-06-01T11:01:00Z', status: 'executed' },
+              }),
+            },
+            status: 'expired',
+            requested_at: '2026-06-01T10:00:00Z',
+            expires_at: '2026-06-01T11:00:00Z',
+            resolved_at: '2026-06-01T11:00:00Z',
+            history: [],
+          },
+        });
+        expect((element as any).publicOnly).to.equal(true);
+        const text = element.shadowRoot!.textContent;
+        expect(text).to.contain(words);
+        expect(text).to.not.contain('Timed out');
+        expect(text).to.not.contain('no response within the window');
+      });
+    }
 
     // Issue #335: an escalation recipient holding a valid link sees the
     // request whatever went wrong with the signed-in read.
@@ -2460,12 +2782,12 @@ describe('ApprovalView', () => {
     );
     await element.updateComplete;
 
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     await (element as any).handleApprove();
     await element.updateComplete;
 
     expect((element as any).history.length).to.equal(2);
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
       "Approval requested for tool 'shell_command'"
     );

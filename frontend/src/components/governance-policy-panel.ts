@@ -1,3 +1,9 @@
+import './console-windowed-list';
+import type { ConsoleRow } from './console-windowed-list';
+import { statusBadge } from '../utils/status-badge';
+import type { ConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
+import { request } from './tool-directory';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
@@ -147,6 +153,84 @@ export class GovernancePolicyPanel extends LitElement {
       :host {
         display: block;
       }
+      .guidance {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--sl-spacing-medium);
+        overflow-wrap: anywhere;
+      }
+      .guidance .panel {
+        background: var(--console-surface);
+        padding: var(--sl-spacing-medium);
+        border-radius: var(--sl-border-radius-large);
+      }
+      .guidance section {
+        padding-block: var(--sl-spacing-small);
+      }
+      .guidance h3 {
+        margin: 0;
+        padding-bottom: var(--sl-spacing-medium);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .guidance textarea {
+        min-height: 8rem;
+      }
+      .guidance .fact {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-medium);
+      }
+      .guidance .fact span {
+        color: var(--console-meta-color);
+      }
+      .guidance .toolbar,
+      .guidance .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+      }
+      .guidance :is(summary, a) {
+        cursor: pointer;
+        min-height: var(--target);
+        align-content: center;
+      }
+      .guidance a {
+        color: var(--console-link-color);
+      }
+      .guidance [data-skeleton-facts] {
+        min-height: 14rem;
+        align-content: space-evenly;
+      }
+      .guidance sl-skeleton {
+        margin-block: var(--sl-spacing-large);
+      }
+      .guidance :is(sl-select, sl-input, sl-button, sl-radio-group, sl-switch) {
+        --sl-input-height-small: var(--target);
+        max-width: 100%;
+      }
+      .guidance :is(sl-switch, sl-radio) {
+        min-height: var(--target);
+        align-content: center;
+      }
+      @media (max-width: 767px) {
+        .guidance .settings-grid,
+        .guidance .switch-row,
+        .guidance .threshold-group {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .guidance .versions thead {
+          display: none;
+        }
+        .guidance .versions tr {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+        }
+        .guidance .versions td {
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+      }
       section {
         padding: var(--sl-spacing-large) 0;
         border-bottom: 1px solid var(--console-hairline);
@@ -284,9 +368,387 @@ export class GovernancePolicyPanel extends LitElement {
     `,
   ];
 
+  @property({ attribute: false }) session?: ConsoleSession;
+  @property({ attribute: false }) warmModels?: () => void;
+  @state() private warning = '';
+  @state() private saved = '';
+  @state() private offset = 0;
+  @state() private versionsFailed = false;
+  @state() private newer?: GovernancePolicyDocument;
+  @state() private historyLoading = false;
+  private historyGeneration = 0;
+  private generation = 0;
+  @state() private policyVerified = false;
+  @state() private settingsVerified = false;
+  private reportedReady = false;
+
+  private get canSaveGuidance(): boolean {
+    return (
+      this.live &&
+      this.canManage &&
+      this.policyVerified &&
+      !this._loading &&
+      !this._saving &&
+      !this._converting &&
+      this._restoring === null &&
+      !this.newer &&
+      this._dirty &&
+      !!this._draft.trim()
+    );
+  }
+
+  protected updated(): void {
+    if (!this.session || this.reportedReady === this.canSaveGuidance) return;
+    this.reportedReady = this.canSaveGuidance;
+    this.dispatchEvent(
+      new CustomEvent('guidance-ready', { detail: this.reportedReady })
+    );
+  }
+
+  private get live(): boolean {
+    return this.isConnected && !!this.session && !this.session.cache.disposed;
+  }
+  disconnectedCallback(): void {
+    ++this.generation;
+    ++this.historyGeneration;
+    super.disconnectedCallback();
+  }
+  private async readPanel(): Promise<void> {
+    if (!this.session || !this.live) return;
+    const generation = ++this.generation;
+    const cache = this.session.cache;
+    this.warning = this._error = '';
+    this.policyVerified = this.settingsVerified = false;
+    const read = async <T>(
+      resource: string,
+      fetch: () => Promise<T>,
+      fill: (value: T, verified: boolean) => void
+    ): Promise<void> => {
+      const result = cache.read({ resource }, fetch);
+      if (result.hit) fill(result.hit.value, false);
+      try {
+        const data = await result.refresh;
+        if (this.live && generation === this.generation) fill(data, true);
+      } catch {
+        if (!this.live || generation !== this.generation) return;
+        this.warning =
+          'Could not refresh all review settings. ' +
+          (result.hit
+            ? 'Last read ' +
+              formatRelativeTime(new Date(result.hit.savedAt).toISOString()) +
+              '.'
+            : '');
+      }
+    };
+    if (hasPermission(this.session.permissions, 'view_users'))
+      void getUsers(0, 50)
+        .then((page) => {
+          if (this.live && generation === this.generation)
+            this._userNames = new Map(
+              page.users.map((u) => [
+                u.id,
+                u.full_name || u.username || 'A team member',
+              ])
+            );
+        })
+        .catch(() => {});
+    void getWeeklyReportPreferences()
+      .then((email) => {
+        if (this.live && generation === this.generation) this._email = email;
+      })
+      .catch(() => {});
+    if (
+      this.canManage &&
+      hasPermission(this.session.permissions, 'view_ai_models')
+    )
+      void getAIModels()
+        .then((models) => {
+          if (this.live && generation === this.generation)
+            this._models = models.filter(isOwnGatewayModel);
+        })
+        .catch(() => {});
+    await Promise.all([
+      read('guidance', getGovernancePolicy, (p, verified) => {
+        this.policyVerified = verified;
+        if (!this._dirty) this._applyPolicy(p);
+        else if (this._policy?.version !== p.version) {
+          this.newer = p;
+          this.warning =
+            'Guidance changed. Keep your draft and review the current version before saving.';
+        }
+        this._loading = false;
+      }),
+      read('guidance.settings', getGovernanceReviewSettings, (s, verified) => {
+        this.settingsVerified = verified;
+        if (
+          !this._settings ||
+          (this._modeDraft ===
+            (this._settings.mode === 'off_over_budget'
+              ? 'off'
+              : this._settings.mode) &&
+            this._modelDraft === (this._settings.analysis_model_id || ''))
+        )
+          this._applySettings(s);
+      }),
+      read('guidance.thresholds', getGovernanceThresholds, (t) => {
+        if (!this._thresholdsDirty) this._applyThresholds(t);
+      }),
+    ]);
+    if (!this.live || generation !== this.generation) return;
+    this._loading = false;
+    if (!this._policy) this._error = 'Could not load the usage guidance.';
+  }
+  private async history(offset = 0): Promise<void> {
+    if (!this.live || !this.session) return;
+    const generation = ++this.historyGeneration;
+    this.versionsFailed = false;
+    const page = this.session.cache.read(
+      { resource: 'guidance.history', filters: { offset } },
+      () => listGovernancePolicyVersions(50, offset)
+    );
+    if (page.hit) {
+      this._versions = page.hit.value;
+      this.offset = offset;
+    }
+    this.historyLoading = true;
+    try {
+      const versions = await page.refresh;
+      if (this.live && generation === this.historyGeneration) {
+        this._versions = versions;
+        this.offset = offset;
+      }
+    } catch {
+      if (generation === this.historyGeneration) this.versionsFailed = true;
+    } finally {
+      if (generation === this.historyGeneration) this.historyLoading = false;
+    }
+  }
+  private invalidate(): void {
+    this.session?.cache.invalidate(
+      'guidance',
+      'guidance.settings',
+      'guidance.thresholds',
+      'guidance.history',
+      'home'
+    );
+  }
+  /** Older review plugins expose their versions on reads only. */
+  private async current(
+    section: 'policy' | 'settings' | 'thresholds' | 'email'
+  ): Promise<boolean> {
+    if (!this.session) return true;
+    if (!this.live) return false;
+    const response = await request<{ features: Record<string, boolean> }>(
+      '/features'
+    );
+    if (!this.live) return false;
+    if (response.features.governance_review !== true) {
+      this.invalidate();
+      this.dispatchEvent(new CustomEvent('capability-off'));
+      return false;
+    }
+    const current =
+      section === 'policy'
+        ? await this.session.cache.read(
+            { resource: 'guidance' },
+            getGovernancePolicy
+          ).refresh
+        : undefined;
+    if (!this.live) return false;
+    if (current && current.version !== this._policy?.version)
+      this.newer = current;
+    const matches = current
+      ? current.version === this._policy?.version
+      : section === 'thresholds'
+        ? JSON.stringify(await getGovernanceThresholds()) ===
+          JSON.stringify(this._thresholds)
+        : section === 'email'
+          ? JSON.stringify(await getWeeklyReportPreferences()) ===
+            JSON.stringify(this._email)
+          : JSON.stringify(await getGovernanceReviewSettings()) ===
+            JSON.stringify(this._settings);
+    if (!matches)
+      this.warning =
+        'These settings changed. Your draft is kept. Review the current settings before saving again.';
+    if (matches) this.invalidate();
+    return matches && this.live;
+  }
+  async saveGuidance(): Promise<void> {
+    if (!this.canSaveGuidance || !this._policy || !this.session) return;
+    const draft = this._draft;
+    this._saving = true;
+    try {
+      if (
+        !(await this.confirm({
+          title: 'Save guidance?',
+          message:
+            'The next weekly review will use this text with the saved thresholds. It cannot refuse a call.',
+          detail:
+            'This replaces version ' +
+            this._policy.version +
+            '. You can restore it from history.',
+          confirmLabel: 'Save guidance',
+          variant: 'primary',
+        })) ||
+        !this.live ||
+        !this.canManage
+      )
+        return;
+      this.warning = this.saved = '';
+      if (
+        !(await this.current('policy')) ||
+        !this.canManage ||
+        draft !== this._draft
+      )
+        return;
+      const result = await saveGovernancePolicy(draft);
+      if (!this.live) return;
+      const verified = await this.session.cache.read(
+        { resource: 'guidance' },
+        getGovernancePolicy
+      ).refresh;
+      if (!this.live) return;
+      if (
+        verified.version !== result.version ||
+        verified.body_markdown !== result.body_markdown
+      )
+        throw Error();
+      this._applyPolicy(verified);
+      this.saved =
+        'Version ' +
+        verified.version +
+        ' is active. Check the next Weekly review for findings.';
+      if (this._versions.length) void this.history();
+    } catch {
+      this.policyVerified = false;
+      this.warning =
+        'Could not verify the current version. Your draft is kept.';
+    } finally {
+      this._saving = false;
+    }
+  }
+  private renderGuidance(): unknown {
+    const settings = this._settings as
+      (GovernanceReviewSettings & { next_review_at?: string }) | null;
+    const model = this._models.find((m) => m.id === this._modelDraft);
+    const own = this._modeDraft === 'on_own_model';
+    const unavailable = own && !model;
+    if (this._loading)
+      return html`<div class="guidance">
+        <div class="panel" aria-busy="true" data-skeleton-facts>
+          ${[1, 2, 3, 4].map(() => html`<sl-skeleton data-skeleton-row effect="none"></sl-skeleton>`)}
+        </div>
+      </div>`;
+    return html`<div class="guidance">
+      ${this.warning || this._error ? html`<p role="alert">${this._error || this.warning} <sl-button size="small" @click=${this.readPanel}>Retry</sl-button></p>` : nothing}
+      ${
+        this.newer
+          ? html`<section class="panel">
+              <h3>Current guidance · Version ${this.newer.version}</h3>
+              <p>${this.newer.body_markdown}</p>
+              <sl-button
+                size="small"
+                @click=${() => {
+                  this._policy = this.newer!;
+                  this.newer = undefined;
+                  this.warning = '';
+                }}
+                >Keep draft against this version</sl-button
+              >
+              <sl-button
+                size="small"
+                @click=${() => {
+                  this._applyPolicy(this.newer!);
+                  this.warning = '';
+                }}
+                >Discard draft</sl-button
+              >
+            </section>`
+          : nothing
+      }
+      ${this.saved ? html`<p role="status">${this.saved}</p>` : nothing}
+      ${this._renderBanner()}
+      <div class="panel">
+        <h3>Review guidance</h3>
+        ${this._renderEditor()}
+        <div class="fact">
+          <strong>Review schedule</strong
+          ><span
+            >${settings?.next_review_at && Number.isFinite(Date.parse(settings.next_review_at)) ? formatLocalDateTime(settings.next_review_at) : 'Schedule unavailable'}</span
+          >
+        </div>
+        <div class="fact">
+          <strong>Model analysis</strong
+          ><span
+            >${!this.policyVerified || !this.settingsVerified || !settings ? 'Cannot tell yet' : settings.model_analysis_enabled === false || settings.mode.startsWith('off') ? 'Off' : settings.analysis_model_alias || settings.platform_analysis_model || 'Platform model'}</span
+          >
+        </div>
+      </div>
+      <div class="panel">
+        <h3>What this allows</h3>
+        <p>
+          ${this._dirty ? 'The next review will use the revised guidance once saved.' : 'The weekly review reports findings. Guidance alone cannot refuse a call.'}
+        </p>
+        <div class="meta">
+          Review thresholds are separate from budget warnings.
+          ${unavailable ? 'Cannot tell yet. Choose an available model before enabling analysis.' : ''}
+        </div>
+        <div class="links">
+          <a href="/console/reports/weekly-review">Weekly review</a>
+          ${hasPermission(this.session?.permissions, 'view_ai_models') ? html`<a href="/console/models" @focus=${this.warmModels} @pointerenter=${this.warmModels}>Models</a>` : nothing}
+        </div>
+      </div>
+      <details>
+        <summary>Thresholds and measured checks</summary>
+        ${this._thresholds ? this._renderThresholds() : 'Measured checks are unavailable.'}
+      </details>
+      <details>
+        <summary>Review schedule, model and email</summary>
+        ${this._renderSwitches()}${this._renderSettings()}
+        ${own ? html`<p class="meta">${!model ? 'Choose an available gateway model. Analysis cannot start without one.' : model.unpriced ? 'Unpriced · Cost cannot be estimated.' : 'Check model prices in Models.'}</p>` : nothing}
+      </details>
+      <details
+        @toggle=${(e: Event) => {
+          if ((e.target as HTMLDetailsElement).open) void this.history();
+        }}
+      >
+        <summary>Version history</summary>
+        ${this.versionsFailed ? html`<p role="alert">Could not refresh version history. <sl-button @click=${() => this.history(this.offset)}>Retry history</sl-button></p>` : nothing}
+        ${
+          this._versions.length || this.historyLoading
+            ? html`<console-windowed-list
+                label="Guidance versions"
+                .loading=${!this._versions.length && this.historyLoading}
+                .columns=${[{ label: 'Version' }, { label: 'State' }, { label: 'Saved by' }, { label: 'Time' }]}
+                .rows=${this._versions}
+                .present=${this.historyRow}
+              ></console-windowed-list>`
+            : this.versionsFailed
+              ? nothing
+              : html`<p>No guidance versions on this page.</p>`
+        }
+        ${
+          this.offset || this._versions.length === 50
+            ? html`<sl-button
+                  ?disabled=${!this.offset}
+                  @click=${() => this.history(this.offset - 50)}
+                  >Previous</sl-button
+                >
+                <sl-button
+                  ?disabled=${this._versions.length < 50}
+                  @click=${() => this.history(this.offset + 50)}
+                  >Next</sl-button
+                >`
+            : nothing
+        }
+      </details>
+    </div>`;
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
-    void this._load();
+    if (this.session) void this.readPanel();
+    else void this._load();
   }
 
   private async _load(): Promise<void> {
@@ -304,7 +766,9 @@ export class GovernancePolicyPanel extends LitElement {
       this._applySettings(settings);
     } catch (error) {
       this._error =
-        error instanceof Error ? error.message : 'Failed to load the policy';
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to load the policy';
     } finally {
       this._loading = false;
     }
@@ -430,6 +894,7 @@ export class GovernancePolicyPanel extends LitElement {
     if (this._savingThresholds || (!reset && !this._thresholdsValid)) return;
     this._savingThresholds = true;
     try {
+      if (this.session && !(await this.current('thresholds'))) return;
       this._applyThresholds(
         await saveGovernanceThresholds(
           reset ? null : this._thresholdOverrides()
@@ -443,7 +908,9 @@ export class GovernancePolicyPanel extends LitElement {
       );
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Failed to save',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to save',
         'danger'
       );
     } finally {
@@ -454,6 +921,7 @@ export class GovernancePolicyPanel extends LitElement {
   private async _convertLegacy(): Promise<void> {
     this._converting = true;
     try {
+      if (this.session && !(await this.current('policy'))) return;
       const converted = await convertGovernanceLegacyRules();
       this._applyPolicy(converted);
       await Promise.all([this._reloadVersions(), this._loadThresholds()]);
@@ -463,7 +931,9 @@ export class GovernancePolicyPanel extends LitElement {
       );
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Failed to convert',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to convert',
         'danger'
       );
     } finally {
@@ -472,6 +942,7 @@ export class GovernancePolicyPanel extends LitElement {
   }
 
   private _applyPolicy(policy: GovernancePolicyDocument): void {
+    this.newer = undefined;
     this._policy = policy;
     this._draft = policy.body_markdown;
   }
@@ -490,6 +961,7 @@ export class GovernancePolicyPanel extends LitElement {
     if (this._switching) return;
     this._switching = 'review';
     try {
+      if (this.session && !(await this.current('settings'))) return;
       const last = localStorage.getItem(LAST_ON_MODE_KEY);
       const mode: ChosenMode = !on
         ? 'off'
@@ -499,18 +971,29 @@ export class GovernancePolicyPanel extends LitElement {
       const body: { mode: ChosenMode; analysis_model_id?: string | null } = {
         mode,
       };
+      if (
+        this.session &&
+        mode === 'on_own_model' &&
+        !this._models.some((m) => m.id === this._settings?.analysis_model_id)
+      ) {
+        this.warning =
+          'Choose an available gateway model before turning review on.';
+        return;
+      }
       if (mode === 'on_own_model')
         body.analysis_model_id = this._settings?.analysis_model_id ?? null;
       this._applySettings(await updateGovernanceReviewSettings(body));
       showToast(
         on
-          ? 'The AI usage policy review is on.'
-          : 'The AI usage policy review is off. No sessions are read and nothing is spent.',
+          ? 'The AI usage rules review is on.'
+          : 'The AI usage rules review is off. No sessions are read and nothing is spent.',
         'success'
       );
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Could not change the review',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Could not change the review',
         'danger'
       );
     } finally {
@@ -525,6 +1008,7 @@ export class GovernancePolicyPanel extends LitElement {
     if (this._switching) return;
     this._switching = field;
     try {
+      if (this.session && !(await this.current('email'))) return;
       this._email = await updateWeeklyReportPreferences({ [field]: on });
       showToast(
         field === 'account_enabled'
@@ -538,7 +1022,9 @@ export class GovernancePolicyPanel extends LitElement {
       );
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Could not change the email',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Could not change the email',
         'danger'
       );
     } finally {
@@ -551,6 +1037,7 @@ export class GovernancePolicyPanel extends LitElement {
     const value = select.value;
     this._switching = 'model-analysis';
     try {
+      if (this.session && !(await this.current('settings'))) return;
       this._applySettings(
         await updateGovernanceModelAnalysis(
           value === 'inherit' ? null : value === 'on'
@@ -567,7 +1054,7 @@ export class GovernancePolicyPanel extends LitElement {
               : 'off';
       }
       showToast(
-        error instanceof Error
+        !this.session && error instanceof Error
           ? error.message
           : 'Could not save model analysis',
         'danger'
@@ -623,7 +1110,7 @@ export class GovernancePolicyPanel extends LitElement {
                     void this._toggleReview(
                       (event.target as HTMLInputElement).checked
                     )}
-                  >AI usage policy review</sl-switch
+                  >AI usage rules review</sl-switch
                 >
                 <div class="meta">
                   ${
@@ -633,7 +1120,7 @@ export class GovernancePolicyPanel extends LitElement {
                         ? 'Off: the last review used up its analysis allowance.'
                         : settings.effective_reason ===
                             'explicit_analysis_opt_in_required'
-                          ? 'Off. Automatic analysis now requires an explicit opt-in. Turn this switch on to enable policy review; factual exception emails work without it.'
+                          ? 'Off. Automatic analysis now requires an explicit opt-in. Turn this switch on to enable rule review; factual exception emails work without it.'
                           : 'Off. No sessions are read, no review runs and nothing is spent.'
                   }
                 </div>
@@ -671,7 +1158,7 @@ export class GovernancePolicyPanel extends LitElement {
                       'user_enabled',
                       (event.target as HTMLInputElement).checked
                     )}
-                  >Send it to me</sl-switch
+                  >${this.session ? 'Personal notices · Send the weekly report to me' : 'Send it to me'}</sl-switch
                 >
               </div>`
           : nothing
@@ -680,6 +1167,7 @@ export class GovernancePolicyPanel extends LitElement {
   }
 
   private async _reloadVersions(): Promise<void> {
+    if (this.session) return this.history();
     this._versions = await listGovernancePolicyVersions();
   }
 
@@ -697,7 +1185,9 @@ export class GovernancePolicyPanel extends LitElement {
       showToast(`Saved as version ${saved.version}.`, 'success');
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Failed to save the policy',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to save the policy',
         'danger'
       );
     } finally {
@@ -718,7 +1208,15 @@ export class GovernancePolicyPanel extends LitElement {
     if (!confirmed) return;
     this._restoring = version.version;
     try {
+      if (this.session && !(await this.current('policy'))) return;
       const restored = await restoreGovernancePolicyVersion(version.version);
+      if (
+        this.session &&
+        (await getGovernancePolicy()).version !== restored.version
+      ) {
+        this.warning = 'Could not verify the restored version.';
+        return;
+      }
       this._applyPolicy(restored);
       await this._reloadVersions();
       showToast(
@@ -727,7 +1225,9 @@ export class GovernancePolicyPanel extends LitElement {
       );
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Failed to restore',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to restore',
         'danger'
       );
     } finally {
@@ -736,8 +1236,28 @@ export class GovernancePolicyPanel extends LitElement {
   }
 
   private async _saveSettings(): Promise<void> {
+    if (
+      this.session &&
+      this._modeDraft === 'on_own_model' &&
+      !this._models.some((m) => m.id === this._modelDraft)
+    ) {
+      this.warning = 'Choose an available gateway model.';
+      return;
+    }
+    if (
+      this.session &&
+      !(await this.confirm({
+        title: 'Change review settings?',
+        message:
+          'The next Monday review will use the selected analysis setting for this account.',
+        confirmLabel: 'Save settings',
+        variant: 'primary',
+      }))
+    )
+      return;
     this._savingSettings = true;
     try {
+      if (this.session && !(await this.current('settings'))) return;
       const body: { mode: ChosenMode; analysis_model_id?: string | null } = {
         mode: this._modeDraft,
       };
@@ -748,7 +1268,9 @@ export class GovernancePolicyPanel extends LitElement {
       showToast('Analysis model saved.', 'success');
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Failed to save settings',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to save settings',
         'danger'
       );
     } finally {
@@ -759,13 +1281,16 @@ export class GovernancePolicyPanel extends LitElement {
   private async _keepOn(): Promise<void> {
     this._keepingOn = true;
     try {
+      if (this.session && !(await this.current('settings'))) return;
       this._applySettings(
         await keepGovernanceReviewOn(this._modelDraft || null)
       );
       showToast('The review is on with your model.', 'success');
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Failed to keep the review on',
+        !this.session && error instanceof Error
+          ? error.message
+          : 'Failed to keep the review on',
         'danger'
       );
     } finally {
@@ -787,6 +1312,8 @@ export class GovernancePolicyPanel extends LitElement {
         ? 'Default template'
         : 'Preloop';
     }
+    if (this.session?.cache.scope.effectivePerson === version.created_by_id)
+      return 'You';
     return this._userNames.get(version.created_by_id) ?? 'A team member';
   }
 
@@ -804,7 +1331,7 @@ export class GovernancePolicyPanel extends LitElement {
             ? html`<div class="toolbar">
                 <sl-button
                   size="small"
-                  variant="primary"
+                  variant=${this.session ? 'default' : 'primary'}
                   class="keep-on"
                   ?loading=${this._keepingOn}
                   @click=${this._keepOn}
@@ -813,7 +1340,7 @@ export class GovernancePolicyPanel extends LitElement {
                 </sl-button>
               </div>`
             : html`<div class="meta">
-                Ask someone who manages policies to turn it back on.
+                Ask someone who manages rules to turn it back on.
               </div>`
         }
       </sl-alert>
@@ -828,7 +1355,7 @@ export class GovernancePolicyPanel extends LitElement {
     if (!blocks) return nothing;
     return html`<sl-alert variant="neutral" open class="legacy-blocks">
       <sl-icon slot="icon" name="info-circle"></sl-icon>
-      This policy still has ${blocks} hidden rule
+      This guidance still has ${blocks} hidden rule
       block${blocks === 1 ? '' : 's'} from the old format. You no longer need
       them: the review reads the text, and the numbers now live in What the
       review measures below.
@@ -853,14 +1380,17 @@ export class GovernancePolicyPanel extends LitElement {
     if (!policy) return nothing;
     return html`
       <section>
-        <h3>AI usage policy</h3>
-        <div class="meta policy-intro">
-          Write your policy in plain language, or paste the one you already
-          have. Each week the review reads all of it and reports what your
-          team's agent sessions did against it. It never blocks work. Rules you
-          call a requirement are reported as violations, preferences as
-          inefficiencies.
-        </div>
+        ${
+          this.session
+            ? nothing
+            : html`<h3>AI usage rules</h3>
+                <div class="meta policy-intro">
+                  Write your rules in plain language or paste existing rules.
+                  Each week the review checks your team's agent sessions against
+                  them. It reports unmet requirements as violations and missed
+                  preferences as inefficiencies. It never blocks work.
+                </div>`
+        }
         ${this._renderLegacyNotice()}
         <div class="toolbar">
           <sl-radio-group
@@ -886,23 +1416,26 @@ export class GovernancePolicyPanel extends LitElement {
               ? html`
                   <sl-button
                     size="small"
-                    ?disabled=${!this._dirty}
+                    ?disabled=${!this._dirty || (!!this.session && this._saving)}
                     @click=${() => (this._draft = policy.body_markdown)}
                     >Discard</sl-button
                   >
-                  <sl-button
-                    size="small"
-                    variant="primary"
-                    class="save-policy"
-                    ?disabled=${!this._dirty}
-                    ?loading=${this._saving}
-                    @click=${this._save}
-                    >Save as new version</sl-button
-                  >
+                  ${
+                    this.session
+                      ? nothing
+                      : html`<sl-button
+                          size="small"
+                          variant=${this.session ? 'default' : 'primary'}
+                          class="save-policy"
+                          ?disabled=${!this._dirty}
+                          ?loading=${this._saving}
+                          @click=${this._save}
+                          >Save as new version</sl-button
+                        >`
+                  }
                 `
               : html`<span class="meta read-only-note"
-                  >Read only. Editing needs the manage policies
-                  permission.</span
+                  >Read only. Editing needs the manage rules permission.</span
                 >`
           }
         </div>
@@ -910,8 +1443,8 @@ export class GovernancePolicyPanel extends LitElement {
           this._view === 'edit'
             ? html`<textarea
                 class="policy-source"
-                aria-label="AI usage policy"
-                ?readonly=${!this.canManage}
+                aria-label="AI usage rules"
+                ?readonly=${!this.canManage || this._saving}
                 .value=${this._draft}
                 @input=${(event: Event) =>
                   (this._draft = (event.target as HTMLTextAreaElement).value)}
@@ -1013,7 +1546,7 @@ export class GovernancePolicyPanel extends LitElement {
               ? html`<div class="toolbar">
                   <sl-button
                     size="small"
-                    variant="primary"
+                    variant=${this.session ? 'default' : 'primary'}
                     class="save-thresholds"
                     ?disabled=${!this._thresholdsDirty || !this._thresholdsValid}
                     ?loading=${this._savingThresholds}
@@ -1034,6 +1567,30 @@ export class GovernancePolicyPanel extends LitElement {
       </section>
     `;
   }
+
+  private historyRow = (version: GovernancePolicyVersion): ConsoleRow => ({
+    id: version.id,
+    name: 'Version ' + version.version,
+    href: '/console/rules/governance#version-' + version.version,
+    activate: () =>
+      this.shadowRoot
+        ?.querySelector('console-windowed-list')
+        ?.shadowRoot?.querySelector<HTMLButtonElement>(
+          'tr[data-id="' + CSS.escape(version.id) + '"] .action button'
+        )
+        ?.click(),
+    facts: [
+      version.is_active
+        ? statusBadge('Active', 'success')
+        : statusBadge('Saved'),
+      this._who(version),
+      formatRelativeTime(version.created_at),
+    ],
+    actions: html`<section>
+      <p class="full">${version.body_markdown}</p>
+      ${this.canManage && !version.is_active ? html`<sl-button size="small" ?disabled=${this._restoring !== null} @click=${() => this._restore(version)}>Restore</sl-button>` : nothing}
+    </section>`,
+  });
 
   private _renderHistory() {
     return html`
@@ -1148,9 +1705,9 @@ export class GovernancePolicyPanel extends LitElement {
               ? html`<div>
                   <sl-button
                     size="small"
-                    variant="primary"
+                    variant=${this.session ? 'default' : 'primary'}
                     class="save-settings"
-                    ?disabled=${ownModel && !this._modelDraft}
+                    ?disabled=${ownModel && (!this._modelDraft || (!!this.session && !this._models.some((m) => m.id === this._modelDraft)))}
                     ?loading=${this._savingSettings}
                     @click=${this._saveSettings}
                     >Save settings</sl-button
@@ -1164,6 +1721,7 @@ export class GovernancePolicyPanel extends LitElement {
   }
 
   render() {
+    if (this.session) return this.live ? this.renderGuidance() : nothing;
     if (this._loading) {
       return html`<sl-spinner></sl-spinner>`;
     }

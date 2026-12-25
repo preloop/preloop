@@ -146,6 +146,8 @@ async def test_slack_only_edits_private_dms_with_held_content(
     message = send.await_args.kwargs
     blocks = message["blocks"]
     assert "Allow it?" in blocks[0]["text"]["text"]
+    assert blocks[0]["text"]["text"].startswith("Example agent wants to")
+    assert str(blocks).count("Example agent") == 1
     assert any(
         block.get("type") == "context"
         and {"type": "plain_text", "text": "Rule: Review sensitive text"}
@@ -218,6 +220,8 @@ async def test_email_opt_in(
     assert result["sent"] == 1
     _, subject, plain, html = send.call_args.args
     assert subject.startswith("ESCALATED: ") is escalated
+    assert subject.count("Example agent") == 1
+    assert "Example agent wants to" in subject
     assert (
         f"respond by {request_row.expires_at:%Y-%m-%d %H:%M UTC}" in plain
     ) is escalated
@@ -306,8 +310,9 @@ async def test_push_excerpts_only_reach_decision_capable_devices(
         assert message["platform"] == platform
         assert "Review sensitive text" in message["body"]
         assert REASON in message["body"]
-        assert message["priority"] == ("high" if escalated else "normal")
-        assert (message["title"] == "Escalated Approval") is escalated
+        assert message["priority"] == "high"
+        title = "Escalated Approval" if escalated else "New Approval Request"
+        assert message["title"] == f"{title} · Example agent"
         assert message["data"]["request_path"] == f"/console/approval/{request_row.id}"
 
 
@@ -375,3 +380,193 @@ async def test_policy_hold_escalation_delivers_escalated_notifications(
     push.assert_awaited_once_with(
         request_row, workflow, user_ids=[recipient], escalated=True
     )
+
+
+@pytest.mark.parametrize("recipient", ["shared", "restricted", "self", "permitted"])
+def test_slack_composite_visibility(
+    monkeypatch: pytest.MonkeyPatch, request_row: models.ApprovalRequest, recipient: str
+) -> None:
+    """The same visibility decision covers fallback text, blocks and review forms."""
+    from preloop.services import approval_attribution, member_scope
+
+    db = Mock(spec=Session)
+    actor = models.User(id=uuid4(), account_id=request_row.account_id)
+    request_row.managed_agent_name = "Example client, signed in as Example member"
+    monkeypatch.setattr(
+        request_row,
+        "requester_user_id",
+        actor.id if recipient == "self" else uuid4(),
+        raising=False,
+    )
+    monkeypatch.setattr(request_row, "requester_name", "Example member", raising=False)
+    monkeypatch.setattr(approval_attribution, "attach_attribution", Mock())
+    monkeypatch.setattr(
+        member_scope,
+        "own_work_user_id",
+        Mock(return_value=None if recipient == "permitted" else actor.id),
+    )
+    requester = slack_approvals.visible_requester(
+        db, request_row, None if recipient == "shared" else actor
+    )
+    visible = recipient in {"self", "permitted"}
+    for kind in ("hold", "runner", "question", "ordinary"):
+        if kind != "hold":
+            request_row.rule_context = (
+                {"runner_flow": {"runner": {"name": "Runner"}}}
+                if kind == "runner"
+                else {}
+            )
+            request_row.tool_name = (
+                "ask_user" if kind == "question" else "update_record"
+            )
+            request_row.tool_args = (
+                {"question": "Continue?"} if kind == "question" else {}
+            )
+        message, _ = slack_approvals.approval_message(
+            request_row, uuid4(), [], requester=requester
+        )
+        for part in (message["text"], str(message["blocks"])):
+            assert "Example client" in part
+            assert ("Example member" in part) is visible
+        if kind == "ordinary":
+            modal = slack_approvals.review_modal(
+                request_row, "receipt", None, requester
+            )
+            assert ("Example member" in str(modal)) is visible
+            assert message["text"].count("Example member") == 2 * int(visible)
+    assert request_row.managed_agent_name.endswith("Example member")
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current"),
+    [
+        ("Previous name", "Updated name"),
+        ("Example member", "Example   member"),
+        ("m" * 140, "m" * 160),
+    ],
+)
+def test_private_requester_is_authorized_by_identity(
+    request_row: models.ApprovalRequest, recorded: str, current: str
+) -> None:
+    """Profile edits and MCP display limits do not change who can see a label."""
+    request_row.rule_context = {}
+    request_row.tool_args = {}
+    request_row.managed_agent_name = f"Example client, signed in as {recorded}"
+    for requester in (current, None):
+        message, _ = slack_approvals.approval_message(
+            request_row, uuid4(), [], requester=requester
+        )
+        expected = request_row.managed_agent_name if requester else "Example client"
+        assert message["text"].splitlines()[1] == f"Asked by {expected}"
+        assert current not in str(message)
+        if not requester:
+            assert recorded not in str(message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [True, False])
+@pytest.mark.parametrize(
+    "caller", [None, "Example client", "🧪" * 2000], ids=["absent", "short", "long"]
+)
+async def test_question_transport_bodies(
+    monkeypatch: pytest.MonkeyPatch,
+    request_row: models.ApprovalRequest,
+    proxy: bool,
+    caller: str | None,
+) -> None:
+    """Serialize a single question to both devices without contacting providers."""
+    import httpx
+    from firebase_admin import messaging
+    from preloop.services.push_notifications import fcm_service
+    from preloop.services.push_notifications.apns_service import APNsService
+
+    request_row.managed_agent_name = caller
+    request_row.tool_name = "ask_user"
+    request_row.tool_args = {"question": "Continue?", "options": ["Yes", "No"]}
+    request_row.rule_context = {}
+    prefs = Mock(enable_mobile_push=True)
+    prefs.get_device_entries.return_value = [("ios-fixture", None)]
+    prefs.get_device_tokens.return_value = ["synthetic:" + "a" * 110]
+    monkeypatch.setattr(session, "get_db_session", lambda: iter([Mock(spec=Session)]))
+    monkeypatch.setattr(
+        notification_preferences, "get_by_user", Mock(return_value=prefs)
+    )
+    monkeypatch.setattr(
+        approval_service, "_operator_present_at_machine", Mock(return_value=False)
+    )
+    apns = APNsService("fixture", "fixture", "com.example.app", auth_key="fixture")
+    monkeypatch.setattr(apns, "_generate_jwt_token", Mock(return_value="fixture"))
+    monkeypatch.setattr(
+        push_notifications, "get_apns_service", lambda: None if proxy else apns
+    )
+    monkeypatch.setattr(push_notifications, "is_fcm_configured", lambda: not proxy)
+    monkeypatch.setattr(fcm_service, "_initialize_fcm", lambda: True)
+    monkeypatch.setattr(push_proxy, "PUSH_PROXY_URL", "https://example.com/push")
+    monkeypatch.setattr(push_proxy, "PUSH_PROXY_API_KEY", "fixture")
+    bodies: list[bytes] = []
+
+    async def capture_http(
+        client: httpx.AsyncClient, request: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        bodies.append(request.content)
+        return httpx.Response(200, json={"success": True}, request=request)
+
+    def capture_fcm(message: messaging.Message) -> str:
+        bodies.append(str(message).encode())
+        return "example"
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", capture_http)
+    monkeypatch.setattr(messaging, "send", capture_fcm)
+    service = approval_service.ApprovalService(AsyncMock(), "https://example.com")
+    result = await service._send_push_notification(
+        request_row, request_row.approval_workflow, user_ids=[uuid4()]
+    )
+    assert result["sent"] == len(bodies) == 2
+    assert all(len(body) <= 4096 for body in bodies)
+    ios, android = map(json.loads, bodies)
+    title = android["data"]["title"]
+    if caller:
+        assert title.startswith("Agent question · " + caller[:10])
+    else:
+        assert title == "Agent question"
+    assert android["data"]["request_kind"] == "question"
+    if proxy:
+        assert android["title"] == ios["title"] == ios["data"]["title"] == title
+    else:
+        assert "notification" not in android
+        assert ios["aps"]["alert"]["title"] == ios["data"]["title"] == "Agent question"
+        if caller:
+            assert caller[:10] in ios["aps"]["alert"]["subtitle"]
+
+
+def test_private_delivery_resolves_each_recipient(
+    monkeypatch: pytest.MonkeyPatch, request_row: models.ApprovalRequest
+) -> None:
+    """Sharing a delivery batch must not share visibility between recipients."""
+    from preloop.services import approval_attribution, member_scope
+
+    db = Mock(spec=Session)
+    owner, viewer, restricted = [
+        models.User(id=uuid4(), account_id=request_row.account_id) for _ in range(3)
+    ]
+    label = "Example client, signed in as Example member"
+    request_row.managed_agent_name = label
+    monkeypatch.setattr(request_row, "requester_user_id", owner.id, raising=False)
+    monkeypatch.setattr(request_row, "requester_name", "Updated name", raising=False)
+    monkeypatch.setattr(crud_approval_request, "get", Mock(return_value=request_row))
+    monkeypatch.setattr(
+        crud_user, "get_by_ids", Mock(return_value=[owner, viewer, restricted])
+    )
+    monkeypatch.setattr(approval_attribution, "attach_attribution", Mock())
+    monkeypatch.setattr(
+        member_scope,
+        "own_work_user_id",
+        lambda db, actor: None if actor is viewer else actor.id,
+    )
+    assert approval_attribution.notification_callers(
+        db, request_row, [owner.id, viewer.id, restricted.id]
+    ) == {
+        str(owner.id): label,
+        str(viewer.id): label,
+        str(restricted.id): "Example client",
+    }

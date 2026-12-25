@@ -57,6 +57,7 @@ async def test_chat_decision_channel_takes_precedence(provider: str) -> None:
 async def test_live_request_publishes_question_choices_and_form() -> None:
     """Live readers receive the same question context as the request API."""
     request = make_request()
+    request.execution_id = request.runtime_session_id = None
     request.tool_name = "ask_user"
     request.tool_args = {
         "question": "Which team?",
@@ -67,9 +68,12 @@ async def test_live_request_publishes_question_choices_and_form() -> None:
     }
     publish = AsyncMock()
     service, _ = make_service()
-    with patch(
-        "preloop.services.approval_service.get_task_publisher",
-        new=AsyncMock(return_value=MagicMock(nc=MagicMock(publish=publish))),
+    with (
+        patch(
+            "preloop.services.approval_service.get_task_publisher",
+            new=AsyncMock(return_value=MagicMock(nc=MagicMock(publish=publish))),
+        ),
+        patch("preloop.services.realtime_visibility.run_db_async", return_value=True),
     ):
         await service._broadcast_approval_update(request, "created", webhook=False)
 
@@ -130,6 +134,8 @@ def make_request(status: str = "pending") -> MagicMock:
     request.expires_at = datetime.utcnow() + timedelta(minutes=5)
     request.approval_token = "tok"
     request.responses = []
+    # A spec mock answers every attribute; an ordinary request carries no plan.
+    request.rule_context = {}
     return request
 
 

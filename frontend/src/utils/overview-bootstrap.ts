@@ -57,7 +57,6 @@ export function readOverviewInput(
   const parsed = new URL(url, window.location.origin);
   if (parsed.origin !== window.location.origin) return null;
   const path = parsed.pathname.replace(REST_API_PREFIX + '/', '');
-  if (path === 'features' && !shell) beginOverviewShell();
   // These independent reads start immediately beside the bootstrap stream:
   // neither stream serves them, so waiting for a stream's manifest only to
   // learn that held them for nothing (the Fleet activity, Delivery and
@@ -86,7 +85,19 @@ export function beginOverviewLoad(
   active = createLoad(
     REST_API_PREFIX +
       '/overview/bootstrap?' +
-      new URLSearchParams({ ...params, phase })
+      new URLSearchParams({
+        ...params,
+        phase,
+        rate_limit_totals_only: 'true',
+        ...(phase === 'full'
+          ? {
+              attributed_flows_only: 'true',
+              defer_agent_estimates: 'true',
+              defer_flow_breakdown: 'true',
+              lean_lists: 'true',
+            }
+          : {}),
+      })
   );
   return active;
 }
@@ -116,11 +127,68 @@ function createLoad(endpoint: string): OverviewLoad {
       // Only inputs declared by this stream belong to its cancellation scope.
       // Keep keys (not response data) after close so pending callers can tell
       // unrelated ordinary reads from canceled snapshot reads.
-      if (!manifestKeys.has(key(url))) return null;
+      let input = key(url);
+      if (!manifestKeys.has(input)) {
+        // Older servers compute the full response. Join that
+        // read only when every selector except the optional hint matches.
+        const legacy = new URL(url, window.location.origin);
+        const params = legacy.searchParams;
+        const hint =
+          legacy.pathname === REST_API_PREFIX + '/runtime-sessions'
+            ? 'include_prompt_previews'
+            : legacy.pathname === REST_API_PREFIX + '/approval-requests'
+              ? 'include_total'
+              : legacy.pathname ===
+                  REST_API_PREFIX + '/account/gateway-usage/rate-limits'
+                ? 'include_breakdown'
+                : null;
+        if (hint) {
+          if (params.getAll(hint).join(',') !== 'false') return null;
+          params.delete(hint);
+        } else if (
+          legacy.pathname ===
+          REST_API_PREFIX + '/account/gateway-usage/summary'
+        ) {
+          const sections = params.getAll('breakdown');
+          if (
+            sections.join(',') === 'models,tool_invocations,days' ||
+            (sections.length === 1 &&
+              sections[0] === 'flows' &&
+              params.get('attributed_flows_only') === 'true')
+          ) {
+            // A previous server dispatched both halves together. Only reuse
+            // that exact manifest entry, retaining every date and scope filter.
+            params.delete('breakdown');
+            for (const section of [
+              'models',
+              'flows',
+              'tool_invocations',
+              'days',
+            ])
+              params.append('breakdown', section);
+            params.set('attributed_flows_only', 'true');
+            if (!manifestKeys.has(key(legacy.href)))
+              params.delete('attributed_flows_only');
+          } else if (
+            params.get('defer_agent_estimates') === 'true' &&
+            sections.length === 1 &&
+            sections[0] === 'agents'
+          )
+            params.delete('defer_agent_estimates');
+          else if (
+            params.get('attributed_flows_only') === 'true' &&
+            sections.includes('flows')
+          )
+            params.delete('attributed_flows_only');
+          else return null;
+        } else return null;
+        input = key(legacy.href);
+        if (!manifestKeys.has(input)) return null;
+      }
       if (closed || callerToken !== localStorage.getItem('accessToken')) {
         throw new DOMException('Overview load canceled', 'AbortError');
       }
-      const result = responses.get(key(url)) ?? (await pending.get(key(url)));
+      const result = responses.get(input) ?? (await pending.get(input));
       if (closed || token !== localStorage.getItem('accessToken')) {
         throw new DOMException('Overview load canceled', 'AbortError');
       }

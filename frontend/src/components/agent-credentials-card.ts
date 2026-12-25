@@ -28,11 +28,24 @@ import {
   type ManagedAgentCredentialSummary,
 } from '../api';
 import { hasPermission } from '../permissions';
+import { isNewConsole } from '../utils/console-preferences';
 import { relativeTime } from '../utils/relative-time';
 import { parseUTCDate } from '../utils/date';
 import { confirmDialog } from './confirm-dialog';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
+
+export function credentialStatus(
+  credential: ManagedAgentCredentialSummary
+): string {
+  if (credential.status === 'revoked') return 'Revoked';
+  if (
+    credential.expires_at &&
+    parseUTCDate(credential.expires_at).getTime() <= Date.now()
+  )
+    return 'Expired';
+  return credential.status === 'active' ? 'Active' : credential.status;
+}
 
 /** Durable agent keys. Full keys live only in the open creation result. */
 @customElement('agent-credentials-card')
@@ -52,6 +65,47 @@ export class AgentCredentialsCard extends LitElement {
   @state() private busy = false;
   @state() private revokingId = '';
   @state() private sets: ToolSet[] | null = null;
+  /** New console: revoked keys stay behind a toggle that is off by default. */
+  @state() private showRevoked = false;
+
+  /**
+   * Keys in reading order. The new console lists active keys first and keeps
+   * revoked ones (history) behind "Show revoked"; the classic list is as
+   * the server returns it.
+   */
+  private visibleCredentials(): ManagedAgentCredentialSummary[] {
+    if (!isNewConsole()) return this.credentials;
+    const active = this.credentials.filter((item) => item.status !== 'revoked');
+    if (!this.showRevoked) return active;
+    return [
+      ...active,
+      ...this.credentials.filter((item) => item.status === 'revoked'),
+    ];
+  }
+
+  private renderRevokedToggle(): TemplateResult | typeof nothing {
+    if (!isNewConsole()) return nothing;
+    const revoked = this.credentials.filter(
+      (item) => item.status === 'revoked'
+    ).length;
+    if (!revoked) return nothing;
+    const active = this.credentials.filter(
+      (key) => credentialStatus(key) === 'Active'
+    ).length;
+    const inactive = this.credentials.length - revoked - active;
+    return html`<p class="revoked-line" data-testid="credential-counts">
+      ${active} active${inactive ? ` · ${inactive} inactive` : nothing} ·
+      ${revoked} revoked
+      <sl-button
+        size="small"
+        variant="text"
+        data-show-revoked
+        aria-pressed=${this.showRevoked ? 'true' : 'false'}
+        @click=${() => (this.showRevoked = !this.showRevoked)}
+        >${this.showRevoked ? 'Hide revoked' : 'Show revoked'}</sl-button
+      >
+    </p>`;
+  }
   private generation = 0;
   private resolveCreate:
     ((result: ManagedAgentCredentialCreateResult | null) => void) | null = null;
@@ -312,16 +366,6 @@ export class AgentCredentialsCard extends LitElement {
     }
   }
 
-  private status(credential: ManagedAgentCredentialSummary): string {
-    if (credential.status === 'revoked') return 'Revoked';
-    if (
-      credential.expires_at &&
-      parseUTCDate(credential.expires_at).getTime() <= Date.now()
-    )
-      return 'Expired';
-    return credential.status === 'active' ? 'Active' : credential.status;
-  }
-
   render(): TemplateResult | typeof nothing {
     if (!this.loading && !this.canView && !this.error) return nothing;
     return html`
@@ -338,8 +382,9 @@ export class AgentCredentialsCard extends LitElement {
             ? html`<p role="status">Loading credentials…</p>`
             : this.canView
               ? html`
+                  ${this.renderRevokedToggle()}
                   ${
-                    this.credentials.length
+                    this.visibleCredentials().length
                       ? html`<table aria-label="Agent credentials">
                           <thead>
                             <tr>
@@ -354,7 +399,7 @@ export class AgentCredentialsCard extends LitElement {
                             </tr>
                           </thead>
                           <tbody>
-                            ${this.credentials.map(
+                            ${this.visibleCredentials().map(
                               (credential) =>
                                 html`<tr>
                                   <td data-label="Name">${credential.name}</td>
@@ -376,7 +421,7 @@ export class AgentCredentialsCard extends LitElement {
                                     ${relativeTime(credential.expires_at, 'Never')}
                                   </td>
                                   <td data-label="Status">
-                                    ${this.status(credential) === 'Active' ? html`<sl-badge class="chip" pill variant="success">Active</sl-badge>` : html`<sl-badge class="chip" pill variant="neutral">${this.status(credential)}</sl-badge>`}
+                                    ${credentialStatus(credential) === 'Active' ? html`<sl-badge class="chip" pill variant="success">Active</sl-badge>` : html`<sl-badge class="chip" pill variant="neutral">${credentialStatus(credential)}</sl-badge>`}
                                   </td>
                                   ${this.canManage ? html`<td data-label="Actions">${credential.status !== 'revoked' ? html`<sl-button data-revoke size="small" variant="danger" outline ?disabled=${!!this.revokingId} ?loading=${this.revokingId === credential.id} @click=${() => void this.revoke(credential)}>Revoke</sl-button>` : nothing}</td>` : nothing}
                                 </tr>`
@@ -384,7 +429,9 @@ export class AgentCredentialsCard extends LitElement {
                           </tbody>
                         </table>`
                       : !this.error
-                        ? html`<p>No credentials yet.</p>`
+                        ? html`<p>
+                            ${this.credentials.length ? 'No active keys.' : 'No credentials yet.'}
+                          </p>`
                         : nothing
                   }
                 `

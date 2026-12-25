@@ -1,14 +1,37 @@
 """CRUD operations for Permission and Role models."""
 
 import uuid
-from typing import List, Optional
+from typing import Any, List, Optional
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, union
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 
 from .base import CRUDBase
+
+ROUTE_PERMISSION = "manage_approval_routes"
+LEGACY_ROUTE_PERMISSION = "manage_approval_workflows"
+
+
+def canonical_permission(name: str) -> str:
+    """Normalize permissions from role requests and imported grants."""
+    return ROUTE_PERMISSION if name == LEGACY_ROUTE_PERMISSION else name
+
+
+def public_permission_names(names: list[str]) -> list[str]:
+    """Keep clients from either generation working with the same grant."""
+    if ROUTE_PERMISSION in names or LEGACY_ROUTE_PERMISSION in names:
+        return list(dict.fromkeys([*names, ROUTE_PERMISSION, LEGACY_ROUTE_PERMISSION]))
+    return names
+
+
+def _permission_match(name: str) -> Any:
+    """Match either grant during the migration window."""
+    if canonical_permission(name) == ROUTE_PERMISSION:
+        return models.Permission.name.in_((ROUTE_PERMISSION, LEGACY_ROUTE_PERMISSION))
+    return models.Permission.name == name
+
 
 LAST_OWNER_MESSAGE = (
     "This change would leave the account without an owner. "
@@ -27,6 +50,195 @@ class LastOwnerError(Exception):
     def __init__(self) -> None:
         """Carry the fixed, caller-safe message."""
         super().__init__(LAST_OWNER_MESSAGE)
+
+
+def _held_role_ids(user_id: object, account_id: object) -> Any:
+    """Role ids assigned directly or through a team in the user's account.
+
+    Roles granted by a team in another account are excluded here. Callers
+    still drop roles whose own ``account_id`` belongs to a different account,
+    so a system role (``account_id`` is null) can be held and a custom role
+    from elsewhere cannot.
+    """
+    direct_role_ids = select(models.UserRole.role_id).where(
+        models.UserRole.user_id == user_id
+    )
+    team_role_ids = (
+        select(models.TeamRole.role_id)
+        .join(
+            models.TeamMembership,
+            models.TeamMembership.team_id == models.TeamRole.team_id,
+        )
+        .join(models.Team, models.Team.id == models.TeamRole.team_id)
+        .where(
+            models.TeamMembership.user_id == user_id,
+            models.Team.account_id == account_id,
+        )
+    )
+    return union(direct_role_ids, team_role_ids)
+
+
+def _scoped_held_roles(user_id: object, account_id: object) -> Any:
+    """Roles the user holds that belong to their account.
+
+    System roles (``account_id`` is null) count. A custom role scoped to
+    another account does not. Shared by the boolean check and the listing
+    so the two cannot drift.
+    """
+    return and_(
+        models.Role.id.in_(_held_role_ids(user_id, account_id)),
+        or_(
+            and_(
+                models.Role.account_id.is_(None), models.Role.is_system_role.is_(True)
+            ),
+            and_(
+                models.Role.account_id == account_id,
+                models.Role.is_system_role.is_(False),
+            ),
+        ),
+    )
+
+
+def holds_permission(
+    db: Session, current_user: models.User, permission_name: str
+) -> bool:
+    """Check one permission through direct and inherited roles in one query."""
+    user_id = current_user.id
+    account_id = current_user.account_id
+
+    role_grants_permission = (
+        select(models.RolePermission.id)
+        .join(
+            models.Permission,
+            models.Permission.id == models.RolePermission.permission_id,
+        )
+        .where(
+            models.RolePermission.role_id == models.Role.id,
+            _permission_match(permission_name),
+            models.Permission.is_active.is_(True),
+        )
+        .exists()
+    )
+    held_role = select(models.Role.id).where(
+        _scoped_held_roles(user_id, account_id),
+        or_(
+            and_(models.Role.name == "owner", models.Role.is_system_role.is_(True)),
+            role_grants_permission,
+        ),
+    )
+    return bool(db.scalar(select(held_role.exists())))
+
+
+def permission_holders(
+    db: Session,
+    account_id: object,
+    user_ids: list[uuid.UUID],
+    permission_name: str,
+) -> set[uuid.UUID]:
+    """Which of ``user_ids`` hold ``permission_name``, in one query.
+
+    The batch form of :func:`holds_permission` with the same rules: roles are
+    held directly or through a team in the account, a custom role from
+    another account never counts, and the system owner role grants
+    everything.
+
+    Args:
+        db: Database session.
+        account_id: The members' account.
+        user_ids: The members to check.
+        permission_name: The permission to look for.
+
+    Returns:
+        The ids from ``user_ids`` that hold the permission.
+    """
+    if not user_ids:
+        return set()
+    direct = select(
+        models.UserRole.user_id.label("user_id"),
+        models.UserRole.role_id.label("role_id"),
+    ).where(models.UserRole.user_id.in_(user_ids))
+    teams = (
+        select(
+            models.TeamMembership.user_id.label("user_id"),
+            models.TeamRole.role_id.label("role_id"),
+        )
+        .join(
+            models.TeamRole,
+            models.TeamRole.team_id == models.TeamMembership.team_id,
+        )
+        .join(models.Team, models.Team.id == models.TeamRole.team_id)
+        .where(
+            models.TeamMembership.user_id.in_(user_ids),
+            models.Team.account_id == account_id,
+        )
+    )
+    held = union(direct, teams).subquery()
+    grants = (
+        select(models.RolePermission.id)
+        .join(
+            models.Permission,
+            models.Permission.id == models.RolePermission.permission_id,
+        )
+        .where(
+            models.RolePermission.role_id == models.Role.id,
+            _permission_match(permission_name),
+            models.Permission.is_active.is_(True),
+        )
+        .exists()
+    )
+    query = (
+        select(held.c.user_id)
+        .join(models.Role, models.Role.id == held.c.role_id)
+        .where(
+            or_(
+                and_(
+                    models.Role.account_id.is_(None),
+                    models.Role.is_system_role.is_(True),
+                ),
+                and_(
+                    models.Role.account_id == account_id,
+                    models.Role.is_system_role.is_(False),
+                ),
+            ),
+            or_(
+                and_(models.Role.name == "owner", models.Role.is_system_role.is_(True)),
+                grants,
+            ),
+        )
+        .distinct()
+    )
+    return set(db.scalars(query).all())
+
+
+def permission_names(
+    db: Session, current_user: models.User, *, unrestricted: bool
+) -> list[str]:
+    """Expand the system owner and include only active grants for scoped users."""
+    if unrestricted:
+        return list(db.scalars(select(models.Permission.name)).all())
+
+    user_id = current_user.id
+    account_id = current_user.account_id
+
+    system_owner_held = (
+        select(models.Role.id)
+        .where(
+            _scoped_held_roles(user_id, account_id),
+            models.Role.name == "owner",
+            models.Role.is_system_role.is_(True),
+        )
+        .exists()
+    )
+    granted_permission_ids = (
+        select(models.RolePermission.permission_id)
+        .join(models.Role, models.Role.id == models.RolePermission.role_id)
+        .where(_scoped_held_roles(user_id, account_id))
+    )
+    names = select(models.Permission.name).where(
+        models.Permission.is_active.is_(True),
+        or_(system_owner_held, models.Permission.id.in_(granted_permission_ids)),
+    )
+    return list(db.scalars(names).all())
 
 
 def _owner_role_ids(db: Session) -> set[uuid.UUID]:
@@ -116,9 +328,10 @@ class CRUDPermission(CRUDBase[models.Permission]):
         Returns:
             Permission if found, None otherwise.
         """
-        return (
-            db.query(models.Permission).filter(models.Permission.name == name).first()
-        )
+        query = db.query(models.Permission).filter(_permission_match(name))
+        if canonical_permission(name) == ROUTE_PERMISSION:
+            query = query.order_by((models.Permission.name == ROUTE_PERMISSION).desc())
+        return query.first()
 
     def get_by_category(
         self, db: Session, *, category: str, skip: int = 0, limit: int = 100
@@ -220,7 +433,7 @@ class CRUDRole(CRUDBase[models.Role]):
             .distinct()
             .all()
         )
-        return {name for (name,) in permissions}
+        return {canonical_permission(name) for (name,) in permissions}
 
     def get_by_name(
         self, db: Session, *, name: str, account_id: Optional[str] = None
@@ -474,6 +687,15 @@ class CRUDUserRole(CRUDBase[models.UserRole]):
             .first()
         )
         if user_role:
+            if user:
+                from .agent_settings import cancel
+
+                cancel(
+                    db,
+                    user.account_id,
+                    "Access changed. Start a new conversation.",
+                    owner_id=user.id,
+                )
             db.delete(user_role)
             db.commit()
             return True

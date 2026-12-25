@@ -2386,6 +2386,69 @@ def _fail_as(
 
 
 @pytest.mark.asyncio
+async def test_operator_recovers_validated_error(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """An explicit error allows a fresh operator review, never automatic replay."""
+    from preloop.services.event_review import (
+        EventReviewDeniedError,
+        ensure_event_review_admission,
+    )
+    from preloop.services.native_review_recovery import recover_native_review
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    route = f"/api/v1/flows/executions/{original.id}"
+    result = {
+        "verdict": "error",
+        "success": False,
+        "head_sha": original.ci_review_binding["head_sha"],
+        "base_sha": original.ci_review_binding["base_sha"],
+    }
+    for changes in (
+        {"verdict": "request_changes"},
+        {"head_sha": "f" * 40},
+        {"success": True},
+    ):
+        _fail_as(
+            world,
+            original,
+            "agent_reported_failure",
+            result=result | changes,
+            result_schema_validation={"valid": True},
+        )
+        assert client.get(route).json()["native_review_recoverable"] is False
+    _fail_as(
+        world,
+        original,
+        "agent_reported_failure",
+        result=result,
+        result_schema_validation={"valid": True},
+    )
+    assert client.get(route).json()["native_review_recoverable"] is True
+    with pytest.raises(EventReviewDeniedError):
+        await recover_native_review(world.db, original=original, operator=None)
+    assert dispatched == []
+    recovery = client.post(route + "/recover-native-review")
+    assert recovery.status_code == 200, recovery.text
+    assert (
+        client.post(route + "/recover-native-review").json()["id"]
+        == recovery.json()["id"]
+    )
+    assert dispatched == [recovery.json()["id"]]
+    row = crud.crud_flow_execution.get(
+        db_session, id=recovery.json()["id"], account_id=str(world.account.id)
+    )
+    await ensure_event_review_admission(db_session, execution=row)
+
+
+@pytest.mark.asyncio
 async def test_a_review_whose_container_died_is_recoverable(
     client: TestClient,
     db_session: Session,
@@ -2934,3 +2997,120 @@ async def test_native_review_recovery_refuses_ineligible_candidates(
     assert len(_rows(db_session, world.flow)) == (
         2 if change in {"successful", "active"} else 1
     )
+
+
+@pytest.mark.asyncio
+async def test_paused_project_recovery_requires_owner_confirmation(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    from preloop.services.event_review import (
+        authorize_event_review,
+        ensure_event_review_admission,
+    )
+    from preloop.services.native_review_recovery import recover_native_review
+
+    world = world_for(db_session, test_user, projects=2)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    _fail_without_result(world, original)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    remaining = [str(world.projects[1].id)]
+    world.flow.trigger_project_ids = remaining
+    db_session.commit()
+    db_session.refresh(world.flow)
+    revision = world.flow.config_revision
+    path = f"/api/v1/flows/executions/{original.id}"
+    route = path + "/recover-native-review"
+    monkeypatch.setattr(test_user, "_auth_session_digest", "console", raising=False)
+    with monkeypatch.context() as token:
+        token.setattr(test_user, "_auth_api_key", object(), raising=False)
+        assert not client.get(path).json()["native_review_recoverable"]
+        assert (
+            client.post(f"{route}?paused_project_revision={revision}").status_code
+            == 409
+        )
+    with pytest.raises(platform_review.PlatformReviewError):
+        authorize_event_review(
+            db_session, original, operator_id=uuid4(), paused_project_revision=revision
+        )
+    assert client.get(path).json()["paused_project_revision"] == revision
+    assert client.post(route).status_code == 409
+    assert (
+        client.post(f"{route}?paused_project_revision={revision + 1}").status_code
+        == 409
+    )
+    with pytest.raises((platform_review.PlatformReviewError, EventReviewDeniedError)):
+        await recover_native_review(
+            db_session,
+            original=original,
+            operator=None,
+            paused_project_revision=revision,
+        )
+    assert not dispatched
+    confirmed = f"{route}?paused_project_revision={revision}"
+    response = client.post(confirmed)
+    assert response.status_code == 200, response.text
+    assert client.post(confirmed).json() == response.json()
+    assert dispatched == [response.json()["id"]]
+    recovery = next(
+        row for row in _rows(db_session, world.flow) if row.id != original.id
+    )
+    assert recovery.ci_review_binding["paused_project_revision"] == revision
+    assert recovery.ci_principal_id is None
+    assert world.flow.trigger_project_ids == remaining
+    await ensure_event_review_admission(db_session, execution=recovery)
+    with pytest.raises(platform_review.PlatformReviewError):
+        authorize_event_review(db_session, original)
+    github = publish_github(world, monkeypatch)
+    await post(world, finish(world, recovery))
+    assert github.reviews[(world.projects[0].slug, 7)][0]["commit_id"] == HEAD
+    assert github.statuses[(world.projects[0].slug, HEAD)]
+    _edit_flow(world)
+    with pytest.raises(platform_review.PlatformReviewError):
+        authorize_event_review(db_session, recovery)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["checkout", "scope", "empty", "head"])
+async def test_paused_project_confirmation_preserves_other_checks(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+    change: str,
+) -> None:
+    world = world_for(db_session, test_user, projects=2)
+    broker = arm(monkeypatch, world)
+    project = world.projects[0]
+    original = (await deliver(world, _event(world, project)))[0]
+    _fail_without_result(world, original)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    remaining = [str(world.projects[1].id)]
+    world.flow.trigger_project_ids = [] if change == "empty" else remaining
+    config = dict(world.flow.git_clone_config)
+    if change == "checkout":
+        config["repositories"] = config["repositories"][1:]
+    elif change == "scope":
+        config["platform_review"] = {
+            **config["platform_review"],
+            "project_ids": remaining,
+        }
+    elif change == "head":
+        changed = _document(project)
+        changed["head"]["sha"] = OTHER
+        broker.add(str(project.identifier), 7, changed)
+    world.flow.git_clone_config = config
+    db_session.commit()
+    db_session.refresh(world.flow)
+    monkeypatch.setattr(test_user, "_auth_session_digest", "console", raising=False)
+    path = f"/api/v1/flows/executions/{original.id}"
+    response = client.post(
+        f"{path}/recover-native-review?paused_project_revision={world.flow.config_revision}"
+    )
+    assert response.status_code == 409, response.text
+    assert not dispatched

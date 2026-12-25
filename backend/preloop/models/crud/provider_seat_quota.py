@@ -184,12 +184,15 @@ def move_placeholder(
     )
 
 
-def list_for_account(db: Session, account_id: UUID) -> dict[UUID, list[Window]]:
+def list_for_account(
+    db: Session, account_id: UUID, *, seat_ids: list[UUID] | None = None
+) -> dict[UUID, list[Window]]:
     """Load windows for every seat with one account-scoped query."""
     result: dict[UUID, list[Window]] = {}
     for window in db.scalars(
         select(Window)
         .where(Window.account_id == account_id)
+        .where(Window.seat_id.in_(seat_ids) if seat_ids is not None else True)
         .order_by(Window.window_key)
         .execution_options(populate_existing=True)
     ):

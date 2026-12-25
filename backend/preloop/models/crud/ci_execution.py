@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import Query, Session, defer
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud.ci_principal import CiAuthorizationContext, crud_ci_principal
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.models.schemas.flow_revision import (
@@ -161,6 +162,7 @@ class CRUDCiExecution:
             .populate_existing()
             .join(models.Flow, models.Flow.id == models.FlowExecution.flow_id)
             .filter(
+                ordinary_flow(),
                 models.Flow.account_id == fresh.account_id,
                 models.FlowExecution.flow_id == fresh.flow_id,
                 models.FlowExecution.ci_principal_id == fresh.principal_id,

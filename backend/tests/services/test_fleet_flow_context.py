@@ -2,7 +2,7 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
@@ -113,8 +113,11 @@ async def test_publisher_attaches_context_without_copying_trigger(
     run = FlowExecutionOrchestrator.__new__(FlowExecutionOrchestrator)
     run.nats_client = SimpleNamespace(is_connected=True, publish=AsyncMock())
     run.flow_id = UUID("00000000-0000-4000-8000-000000000003")
-    run.flow = SimpleNamespace(name="Issue triage", account_id="account-1")
+    run.flow = SimpleNamespace(
+        id=run.flow_id, builtin_agent=False, name="Issue triage", account_id="account-1"
+    )
     run.execution_log = SimpleNamespace(
+        flow_id=run.flow_id,
         id=UUID("00000000-0000-4000-8000-000000000004"),
         trigger_event_id="event-41",
         trigger_event_details={
@@ -128,7 +131,14 @@ async def test_publisher_attaches_context_without_copying_trigger(
         retry_of_execution_id=None,
         resume_execution_id=None,
     )
-    await run._publish_update(event_type, {"status": "RUNNING"})
+    with (
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event_async",
+            side_effect=lambda event, **kwargs: event,
+        ),
+        patch("preloop.services.realtime_visibility.event_visible", return_value=True),
+    ):
+        await run._publish_update(event_type, {"status": "RUNNING"})
     topic, encoded = run.nats_client.publish.await_args.args
     event = json.loads(encoded)
     assert topic == f"flow-updates.{run.execution_log.id}"

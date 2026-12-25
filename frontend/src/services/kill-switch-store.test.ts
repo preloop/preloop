@@ -126,6 +126,8 @@ describe('kill-switch-store', () => {
 
       release();
       await clock.nextAsync();
+      // Join the tick while it acquires the cross-tab lock.
+      await refreshKillSwitch();
       expect(statusCalls(), 'the following interval asks again').to.equal(2);
     } finally {
       off();
@@ -146,6 +148,8 @@ describe('kill-switch-store', () => {
       expect(statusCalls(), 'the first held tick is the cold load').to.equal(1);
 
       await clock.nextAsync();
+      // Join the tick while it acquires the cross-tab lock.
+      await refreshKillSwitch();
       expect(statusCalls(), 'a hung load cannot skip a second tick').to.equal(
         2
       );

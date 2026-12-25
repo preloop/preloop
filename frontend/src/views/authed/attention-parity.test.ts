@@ -1,8 +1,16 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { invalidateApiCaches } from '../../api';
 import '../../components/view-header.ts';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { readAttentionSummary } from '../../utils/attention-summary';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import './attention-view';
 import './dashboard-control-plane-view';
 import type { AttentionView } from './attention-view';
@@ -189,6 +197,40 @@ describe('attention count parity', () => {
         if (url.startsWith('/api/v1/audit-logs/grouped')) {
           return json({ groups: [], total: 0 });
         }
+        if (url.startsWith('/api/v1/audit-logs/overview')) {
+          return json({
+            exceptions: { groups: [], total: 0 },
+            events_total: 41,
+            tool_calls_total: 0,
+            tool_calls_failed: 0,
+          });
+        }
+        if (url.startsWith('/api/v1/overview/pulse')) {
+          const query = new URL(url, location.href).searchParams;
+          return json({
+            since: query.get('start_date'),
+            until: query.get('end_date'),
+            granularity: query.get('granularity'),
+            buckets: [],
+            activity: {
+              activity: [],
+              errors: [],
+              activity_total: 0,
+              errors_total: 0,
+            },
+            delivery: {
+              total: 0,
+              pull_requests: 0,
+              merge_requests: 0,
+              issues: 0,
+              artifacts: 0,
+              buckets: [],
+              items: [],
+              truncated: false,
+            },
+            governance: { policy_blocks: 0, redactions: 0 },
+          });
+        }
         if (url === '/api/v1/auth/users/me') {
           return json({
             username: 'tester',
@@ -226,12 +268,283 @@ describe('attention count parity', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
     fetchStub.restore();
     connectStub.restore();
     subscribeStub.restore();
     localStorage.clear();
     sessionStorage.clear();
   });
+
+  function holdRead(path: string | RegExp): {
+    read: sinon.SinonStub;
+    release: (response: Response) => void;
+  } {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (release = resolve));
+    const read = fetchStub
+      .withArgs(typeof path === 'string' ? path : sinon.match(path))
+      .returns(pending);
+    return { read, release };
+  }
+
+  const mount = (): Promise<DashboardView> =>
+    fixture(html`<dashboard-view></dashboard-view>`);
+
+  for (const first of ['budget', 'inventory'] as const) {
+    it(`uses the fold and dismissals when ${first} finishes first`, async () => {
+      if (first === 'inventory') setNewConsoleForTest(false);
+      const budget = holdRead('/api/v1/budget/policies');
+      const decisions = holdRead(
+        '/api/v1/approval-requests?limit=100&include_total=false'
+      );
+      const runs = holdRead(/\/flows\/executions\?.*limit=100/);
+      const search = holdRead(/gateway-usage\/search\?.*limit=100/);
+      const dismissals = holdRead('/api/v1/attention/dismissals');
+      const releaseInventory = (): void => {
+        decisions.release(
+          json([{ status: 'approved', resolved_at: ago(1000) }])
+        );
+        runs.release(json(recentExecutions));
+        search.release(json({ items: [] }));
+      };
+      const dashboard = await mount();
+      try {
+        await waitUntil(() => budget.read.called && decisions.read.called);
+        expect(dashboard['loading']).to.be.false;
+        expect(dashboard['fetchingBudget']).to.be.true;
+        expect(runs.read.calledOnce && search.read.calledOnce).to.be.true;
+        if (first === 'inventory') {
+          releaseInventory();
+          await waitUntil(() => !dashboard['fetchingRecentExecutions']);
+        }
+        expect(dismissals.read.called).to.be.false;
+        budget.release(
+          json([
+            {
+              id: 'monthly',
+              period: 'monthly',
+              subject_type: 'global',
+              soft_limit_usd: 10,
+              current_spend_usd: 11,
+            },
+          ])
+        );
+        await waitUntil(
+          () => dismissals.read.called,
+          'Attention blocked on Inventory'
+        );
+        expect(dashboard['attentionInputs']).to.be.null;
+        expect(readAttentionSummary()).to.be.null;
+        dismissals.release(
+          json({
+            items: [{ item_id: 'flow:flow-2', fingerprint: 'run:execution-3' }],
+          })
+        );
+        await waitUntil(() => dashboard['attentionInputs'] !== null);
+        await dashboard.updateComplete;
+        const ids = (): string[] =>
+          dashboard['attentionItems'].map((item) => item.id);
+        const expected = [
+          'approval:approval-1',
+          'delivery_report:report-1',
+          'agent:agent-1',
+          'flow:flow-1',
+          'budget:monthly',
+        ];
+        expect(ids()).to.eql(expected);
+        const root = dashboard.shadowRoot!;
+        expect(
+          root.querySelector('.attention-strip-count')?.textContent?.trim()
+        ).to.equal('5 need attention');
+        expect(
+          root.querySelector('.attention-chip-link')?.getAttribute('href')
+        ).to.equal('/console/attention#item-approval%3Aapproval-1');
+        expect(readAttentionSummary()?.total).to.equal(5);
+        if (first === 'budget') {
+          expect(dashboard['refreshInFlight']).to.be.true;
+          expect(dashboard['fetchingRecentExecutions']).to.be.true;
+          releaseInventory();
+        }
+        await waitUntil(() => !dashboard['refreshInFlight']);
+        expect(ids()).to.eql(expected);
+        expect(dashboard['decidedApprovalTimes']).to.have.length(1);
+        expect(dashboard['flowExecutionsCount']).to.equal(1);
+        expect(dashboard['auditEventCount']).to.equal(41);
+        expect(budget.read.calledOnce && dismissals.read.calledOnce).to.be.true;
+        const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+        expect(
+          urls.filter((url) => url.includes('/approval-requests?'))
+        ).to.eql([
+          '/api/v1/approval-requests?limit=100&include_total=false&status=pending',
+          '/api/v1/approval-requests?limit=100&include_total=false',
+        ]);
+        expect(urls.filter((url) => url.includes('/agents?'))).to.have.length(
+          1
+        );
+        const sessions = urls
+          .filter((url) => url.includes('/runtime-sessions?'))
+          .map((url) => new URL(url, location.href).searchParams);
+        expect(sessions.map((query) => query.get('limit'))).to.eql([
+          '1',
+          '100',
+        ]);
+        expect(urls.filter((url) => url.includes('/flows/executions?'))).to.eql(
+          [
+            '/api/v1/flows/executions?part=page&limit=100',
+            '/api/v1/flows/executions?part=page&limit=25&status=FAILED',
+          ]
+        );
+        expect(urls.some((url) => url.includes('/mcp-findings'))).to.be.false;
+        expect(
+          fetchStub
+            .getCalls()
+            .every(({ args }) => (args[1]?.method ?? 'GET') === 'GET')
+        ).to.be.true;
+      } finally {
+        budget.release(json([]));
+        dismissals.release(json({ items: [] }));
+        releaseInventory();
+      }
+    });
+
+    it(`keeps independent answers on failed and empty pages with ${first} first`, async () => {
+      const budget = holdRead('/api/v1/budget/policies');
+      const inventory = holdRead(
+        '/api/v1/approval-requests?limit=100&include_total=false'
+      );
+      fetchStub
+        .withArgs(
+          '/api/v1/approval-requests?limit=100&include_total=false&status=pending'
+        )
+        .rejects(new Error('403'));
+      fetchStub
+        .withArgs(sinon.match(/\/flows\/executions\?/))
+        .callsFake(async () => json([]));
+      fetchStub
+        .withArgs(sinon.match(/\/policies\/notices\/summary/))
+        .resolves(new Response(null, { status: 403 }));
+      const dashboard = await mount();
+      try {
+        await waitUntil(() => budget.read.called && inventory.read.called);
+        if (first === 'inventory') {
+          inventory.release(new Response(null, { status: 503 }));
+          await waitUntil(() => !dashboard['fetchingRecentExecutions']);
+          expect(dashboard['attentionInputs']).to.be.null;
+        }
+        budget.release(new Response(null, { status: 503 }));
+        await waitUntil(() => dashboard['attentionInputs'] !== null);
+        expect(dashboard['unansweredInputs'].has('budget')).to.be.true;
+        expect(dashboard['attentionItems'].map((item) => item.id)).to.eql([
+          'delivery_report:report-1',
+          'agent:agent-1',
+        ]);
+        if (first === 'budget')
+          inventory.release(new Response(null, { status: 503 }));
+        await waitUntil(() => !dashboard['refreshInFlight']);
+        expect(readAttentionSummary()?.total).to.equal(2);
+        expect(dashboard['auditEventCount']).to.equal(41);
+        expect(dashboard['fetchingFlowUsage']).to.be.false;
+        expect(dashboard['error']).to.be.null;
+      } finally {
+        budget.release(json([]));
+        inventory.release(json([]));
+      }
+    });
+  }
+
+  const session = (accessRevision: string): void =>
+    setConsoleSession({
+      enabled: false,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'reader',
+        effectivePerson: 'reader',
+        scope: 'self',
+        accessRevision,
+      }),
+    });
+
+  it('revokes an already visible strip if access changes before Inventory finishes', async () => {
+    session('first');
+    const inventory = holdRead(
+      '/api/v1/approval-requests?limit=100&include_total=false'
+    );
+    const dashboard = await mount();
+    try {
+      await waitUntil(() => dashboard['attentionInputs'] !== null);
+      await dashboard.updateComplete;
+      expect(dashboard.shadowRoot!.querySelector('.attention-strip')).to.exist;
+      expect(readAttentionSummary()?.total).to.equal(5);
+      session('second');
+      await dashboard.updateComplete;
+      expect(!!dashboard.shadowRoot!.querySelector('.attention-strip')).to.be
+        .false;
+      expect(readAttentionSummary()).to.be.null;
+    } finally {
+      inventory.release(json([]));
+    }
+    await waitUntil(() => !dashboard['refreshInFlight']);
+    expect(dashboard['attentionInputs']).to.be.null;
+    expect(readAttentionSummary()).to.be.null;
+  });
+
+  it('keeps the load open after a section rejects until Attention settles', async () => {
+    const pending = holdRead(
+      '/api/v1/approval-requests?limit=100&include_total=false&status=pending'
+    );
+    const dismissals = holdRead('/api/v1/attention/dismissals');
+    const dashboard = await mount();
+    let fail!: (error: Error) => void;
+    const breakdown = sinon
+      .stub(dashboard as any, 'refreshUsageBreakdown')
+      .returns(new Promise<void>((_, reject) => (fail = reject)));
+    try {
+      expect(dashboard['loading']).to.be.true;
+      expect(dismissals.read.called).to.be.false;
+      pending.release(json(pendingApprovals));
+      await waitUntil(() => dismissals.read.called);
+      fail(new Error('section unavailable'));
+      await waitUntil(() => !dashboard['fetchingRecentExecutions']);
+      expect(dashboard['refreshInFlight']).to.be.true;
+      dismissals.release(json({ items: [] }));
+      await waitUntil(() => !dashboard['refreshInFlight']);
+      expect(dashboard['error']).to.equal(
+        'Failed to load some overview dashboard data.'
+      );
+      expect(readAttentionSummary()?.total).to.equal(5);
+      expect(dashboard['auditEventCount']).to.equal(41);
+    } finally {
+      breakdown.restore();
+      dismissals.release(json({ items: [] }));
+    }
+  });
+
+  for (const stage of ['budget', 'dismissals'] as const) {
+    for (const change of ['disconnect', 'scope', 'reset'] as const) {
+      it(`drops Attention on ${change} during ${stage}`, async () => {
+        if (change === 'scope') session('first');
+        const path =
+          stage === 'budget' ? 'budget/policies' : 'attention/dismissals';
+        const gate = holdRead('/api/v1/' + path);
+        const dashboard = await mount();
+        await waitUntil(() => gate.read.called);
+        if (change === 'disconnect') dashboard.remove();
+        if (change === 'scope') session('second');
+        if (change === 'reset') invalidateApiCaches();
+        gate.release(json(stage === 'budget' ? [] : { items: [] }));
+        await waitUntil(() => !dashboard['refreshInFlight']);
+        expect(dashboard['attentionInputs']).to.be.null;
+        expect(readAttentionSummary()).to.be.null;
+        if (stage === 'budget') {
+          expect(fetchStub.calledWith('/api/v1/attention/dismissals')).to.be
+            .false;
+        }
+      });
+    }
+  }
 
   it('shows the same count on the Overview strip and the Attention page', async () => {
     const dashboard = (await fixture(

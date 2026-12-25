@@ -416,6 +416,12 @@ def test_managed_agent_control_fields_keep_unknown_kinds_unsupported():
     assert fields["control_state"] == "unsupported"
 
 
+def test_organization_inventory_respects_pending_local_enrollment() -> None:
+    assert _managed_agent_onboarding_flags(
+        {"status": "pending_local_config"}, session_source_type="claude_org_device"
+    ) == (False, False, "waiting_for_local_config")
+
+
 def test_onboarding_flags_downgrade_failed_live_gateway_to_mcp_only():
     """Failed gateway validation must not leave the UI showing fully onboarded."""
     mcp_configured, gateway_configured, state = _managed_agent_onboarding_flags(
@@ -1409,6 +1415,7 @@ def test_account_agent_detail_endpoint_includes_session_history(
     assert detail_body["agent"]["session_source_id"] == principal_id
     assert detail_body["aggregate"]["session_count"] == 2
     assert detail_body["aggregate"]["total_requests"] == 2
+    assert "model_requests" not in detail_body["aggregate"]
     assert detail_body["aggregate"]["successful_requests"] == 1
     assert detail_body["aggregate"]["failed_requests"] == 1
     assert detail_body["aggregate"]["token_usage"]["prompt_tokens"] == 150
@@ -2513,6 +2520,19 @@ def test_account_agent_governance_native_tool_approvals(client, db_session, test
     )
     assert clear_response.status_code == 200
     assert clear_response.json()["config"]["native_tool_approvals"] is None
+
+    # Claude Code's own prompts are a separate choice, unset until chosen.
+    url = f"/api/v1/agents/{agent_id}/governance"
+    assert clear_response.json()["config"]["claude_code_prompts"] is None
+    assert client.put(url, json={"claude_code_prompts": "off"}).status_code == 422
+    for choice in ("ask", "rules", "auto", "terminal"):
+        stored = client.put(url, json={"claude_code_prompts": choice})
+        assert stored.json()["config"]["claude_code_prompts"] == choice
+    # A client that does not know the choice must not reset it.
+    config = client.put(url, json={"native_tool_approvals": "off"}).json()["config"]
+    assert config["claude_code_prompts"] == "terminal"
+    config = client.put(url, json={"claude_code_prompts": None}).json()["config"]
+    assert config["claude_code_prompts"] is None
 
 
 def test_account_agent_enrollment_validate_and_restore(client, db_session, test_user):

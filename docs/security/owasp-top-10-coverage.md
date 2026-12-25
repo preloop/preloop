@@ -115,7 +115,7 @@ sent to the provider, which is not the same property.
 ### ASI07:2026 Insecure Inter-Agent Communication
 
 **Partially covered.** A flow can start a child flow of the same account. Children run
-as the same account principal, resolve the same approval workflows, and any approval
+as the same account principal, resolve the same approval routes, and any approval
 they raise reaches the same humans, bounded by the account's approval deadline cap.
 Operator notes delivered to a running agent are recorded with the identity of the
 sender. Preloop does not authenticate, sign or inspect agent-to-agent messages that
@@ -149,7 +149,7 @@ arguments with sensitive fields redacted, the agent's `justification` if configu
 and the rule that gated the call. Approvals are delivered on mobile, watch, Slack,
 Mattermost, email or webhook, and are recorded with approver identity and decision.
 
-**Polarity.** AI-driven approval workflows (Enterprise) let a model decide approvals
+**Polarity.** AI-driven approval routes (Enterprise) let a model decide approvals
 against operator criteria. Decisions below the workflow's confidence threshold follow
 its fallback (`escalate` to a human, `deny`, or `approve`). With a permissive threshold
 or an `approve` fallback, an AI approver is itself a trust surface an agent could

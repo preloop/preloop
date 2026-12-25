@@ -10,8 +10,10 @@ from sqlalchemy import select, or_, and_, case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud.audit_chain import postgres_sqlstate
 
+from . import settings_lists
 from .base import CRUDBase
 from .flow_execution import CRUDFlowExecution
 
@@ -165,7 +167,9 @@ class CRUDChat:
             db.query(models.Flow)
             .filter(
                 models.Flow.account_id == account_id,
+                ordinary_flow(),
                 models.Flow.chat_alias.is_not(None),
+                models.Flow.builtin_agent.is_(False),
                 models.Flow.is_enabled.is_(True),
             )
             .order_by(models.Flow.chat_alias)
@@ -183,7 +187,9 @@ class CRUDChat:
         """Resolve one enabled chat flow without loading the account catalog."""
         query = db.query(models.Flow).filter(
             models.Flow.account_id == account_id,
+            ordinary_flow(),
             models.Flow.chat_alias.is_not(None),
+            models.Flow.builtin_agent.is_(False),
             models.Flow.is_enabled.is_(True),
         )
         return query.filter(
@@ -288,7 +294,7 @@ class CRUDChat:
         query = (
             db.query(models.FlowExecution)
             .join(models.Flow)
-            .filter(models.Flow.account_id == parent.account_id)
+            .filter(ordinary_flow(), models.Flow.account_id == parent.account_id)
         )
         if parent.run_execution_id is not None:
             query = query.filter(models.FlowExecution.id == parent.run_execution_id)
@@ -304,6 +310,59 @@ class CRUDChat:
             parent.run_execution_id = execution.id
             db.commit()
         return execution
+
+    def connected_providers(self, db: Session, account_id: uuid.UUID) -> list[str]:
+        """List enabled providers independently of pagination and visibility."""
+        connection = models.ChatConnection
+        return [
+            provider
+            for (provider,) in db.query(connection.provider)
+            .filter_by(account_id=account_id, enabled=True)
+            .distinct()
+            .order_by(connection.provider)
+        ]
+
+    def page_connections(
+        self,
+        db: Session,
+        account_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        search: str,
+        visibility: str,
+        cursor: uuid.UUID | None,
+        limit: int,
+        count_only: bool,
+    ) -> list[models.ChatConnection] | dict[str, int]:
+        """Page the active account's workspaces before resolving personal state."""
+        connection = models.ChatConnection
+        facts = func.concat_ws(
+            " ", connection.name, connection.workspace_id, connection.provider
+        )
+        scope = connection.account_id == account_id
+        if visibility != "all":
+            identity = models.ChatIdentity
+            linked = (
+                select(identity.id)
+                .where(
+                    identity.account_id == account_id,
+                    identity.connection_id == connection.id,
+                    identity.user_id == user_id,
+                )
+                .exists()
+            )
+            scope = scope & (
+                linked if visibility == "linked" else or_(linked, connection.enabled)
+            )
+        return settings_lists.newest(
+            db,
+            connection,
+            scope,
+            matches=facts.icontains(search.strip(), autoescape=True),
+            cursor=cursor,
+            limit=limit,
+            count_only=count_only,
+        )
 
     def connection_states(
         self, db: Session, connection_ids: list[uuid.UUID], user_id: uuid.UUID
@@ -502,7 +561,7 @@ class CRUDChat:
                 )
                 if workflows and not can_move_workflows:
                     raise PermissionError(
-                        "Approval workflow management permission is required to replace "
+                        "Approval route management permission is required to replace "
                         "this Slack connection"
                     )
                 for row in workflows:
@@ -661,20 +720,26 @@ class CRUDChat:
         user_id: uuid.UUID,
         delivery_id: uuid.UUID | None = None,
         include_channels: bool = False,
-    ) -> list[models.ChatWork]:
+        cursor: uuid.UUID | None = None,
+        limit: int = 50,
+        count_only: bool = False,
+    ) -> list[models.ChatWork] | dict[str, int]:
         """Return the member's receipts, including legacy Slack DM samples."""
         work = models.ChatWork
-        query = db.query(work).filter(
+        scope = and_(
             work.account_id == account_id,
             work.connection_id == connection_id,
             self._member_receipts(user_id, include_channels=include_channels),
         )
         if delivery_id:
-            query = query.filter(work.id == delivery_id)
-        return (
-            query.order_by(models.ChatWork.created_at.desc(), models.ChatWork.id.desc())
-            .limit(50)
-            .all()
+            scope = and_(scope, work.id == delivery_id)
+        return settings_lists.newest(
+            db,
+            work,
+            scope,
+            cursor=cursor,
+            limit=limit,
+            count_only=count_only,
         )
 
     @staticmethod
@@ -887,9 +952,13 @@ class CRUDChat:
     def eligible_approver(
         self, db: Session, user: models.User, request_id: uuid.UUID
     ) -> bool:
+        """Check the pending request against the same live route as a vote."""
+        from .approval_request import crud_approval_request
+
         request = (
             db.query(models.ApprovalRequest)
             .filter_by(id=request_id, account_id=user.account_id, status="pending")
+            .populate_existing()
             .first()
         )
         if request is None:
@@ -908,32 +977,7 @@ class CRUDChat:
                 and user.id != view.user_id
                 and user_holds_permission(db, user, "decide_approvals")
             )
-        workflow = (
-            db.query(models.ApprovalWorkflow)
-            .filter_by(id=request.approval_workflow_id, account_id=user.account_id)
-            .first()
-        )
-        if workflow is None:
-            return False
-        users, teams = (
-            workflow.approver_user_ids or [],
-            workflow.approver_team_ids or [],
-        )
-        if str(user.id) in {str(value) for value in users}:
-            return True
-        if teams:
-            return (
-                db.query(models.TeamMembership)
-                .join(models.Team, models.Team.id == models.TeamMembership.team_id)
-                .filter(
-                    models.TeamMembership.user_id == user.id,
-                    models.Team.id.in_(teams),
-                    models.Team.account_id == user.account_id,
-                )
-                .first()
-                is not None
-            )
-        return not users
+        return crud_approval_request.workflow_routes_to(db, request, user)
 
     def approval_identities(
         self,
@@ -972,7 +1016,11 @@ class CRUDChat:
         )
 
     def offer_slack_link(
-        self, db: Session, connection: models.ChatConnection, external_user_id: str
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        external_user_id: str,
+        handle: str | None = None,
     ) -> str:
         """Store only the digest of a private ten-minute Slack linking offer."""
         db.query(models.ChatWork).filter(
@@ -988,21 +1036,21 @@ class CRUDChat:
                 "external_user_id": external_user_id,
                 "status": "link_offered",
                 "event_id": "link:" + hashlib.sha256(proof.encode()).hexdigest(),
-                "payload": {},
+                "payload": {"handle": handle},
                 "next_attempt_at": datetime.utcnow() + timedelta(minutes=10),
             },
         )
         return proof
 
-    def accept_slack_link(
+    def slack_offer(
         self,
         db: Session,
         connection: models.ChatConnection,
         user: models.User,
         proof: str,
         external_user_id: str,
-    ) -> None:
-        """Bind the signed Slack actor to the consenting console user exactly once."""
+    ) -> models.ChatWork:
+        """Validate a member-bound offer without consuming it."""
         offer = (
             db.query(models.ChatWork)
             .filter_by(
@@ -1017,12 +1065,64 @@ class CRUDChat:
         )
         if (
             not offer
+            or connection.provider != "slack"
+            or connection.account_id != user.account_id
             or offer.next_attempt_at <= datetime.utcnow()
             or not connection.enabled
         ):
             raise ValueError("This Slack link has expired or was used")
+        return offer
+
+    def accept_slack_link(
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        user: models.User,
+        proof: str,
+        external_user_id: str,
+        approval_notifications: bool = False,
+    ) -> models.ChatIdentity:
+        """Bind the signed Slack actor to the consenting console user exactly once."""
+        offer = self.slack_offer(db, connection, user, proof, external_user_id)
         offer.status = "linked"
-        self._link_identity(db, connection, user, offer.external_user_id)
+        return self._link_identity(
+            db,
+            connection,
+            user,
+            external_user_id,
+            approval_notifications=approval_notifications,
+            method="slack_offer",
+            handle=offer.payload.get("handle"),
+        )
+
+    def audit_identity(
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        identity: models.ChatIdentity,
+        *,
+        linked: bool,
+    ) -> None:
+        """Record identity changes in the same transaction without link material."""
+        from preloop.models.crud import crud_audit_log
+
+        crud_audit_log.log_action(
+            db,
+            account_id=connection.account_id,
+            user_id=identity.user_id,
+            action="chat_identity_linked" if linked else "chat_identity_unlinked",
+            resource_type="chat_connection",
+            resource_id=str(connection.id),
+            status="success",
+            details={
+                "provider": connection.provider,
+                "connection_id": str(connection.id),
+                "chat_member_id": identity.external_user_id,
+                "method": (identity.provider_state or {}).get("link_method", "code"),
+                "approval_notifications": bool(identity.approval_notifications),
+            },
+            commit=False,
+        )
 
     def consume_code(
         self,
@@ -1077,6 +1177,8 @@ class CRUDChat:
         external_user_id: str,
         *,
         approval_notifications: bool = False,
+        method: str = "code",
+        handle: str | None = None,
     ) -> models.ChatIdentity:
         """Commit both proofs and the unique identity together."""
         existing = self.identity(db, connection.id, external_user_id=external_user_id)
@@ -1095,6 +1197,10 @@ class CRUDChat:
         )
         if approval_notifications:
             identity.approval_notifications = True
+        if not existing:
+            if method == "slack_offer":
+                identity.provider_state = {"link_method": method, "handle": handle}
+            self.audit_identity(db, connection, identity, linked=True)
         db.add(identity)
         try:
             db.commit()
@@ -1144,6 +1250,23 @@ class CRUDChat:
                 .one()
             )
         return row
+
+    def wake_approval_copies(
+        self, db: Session, account_id: uuid.UUID, request_ids: list[uuid.UUID]
+    ) -> None:
+        """Wake pending copies in the transaction recording votes or expiry."""
+        if not request_ids:
+            return
+        work = models.ChatWork
+        ids = [str(item) for item in request_ids]
+        db.query(work).filter(
+            work.account_id == account_id,
+            work.status == "pending",
+            or_(
+                work.payload["slack_approval"].as_string().in_(ids),
+                work.payload["approval_request_id"].as_string().in_(ids),
+            ),
+        ).update({"next_attempt_at": datetime.utcnow()}, synchronize_session=False)
 
     def wake_slack_approval(self, db: Session, receipt_id: uuid.UUID) -> None:
         """Refresh the clicked copy on the worker’s next pass after a vote."""
@@ -1207,7 +1330,23 @@ class CRUDChat:
                     ),
                 )
             )
-            .order_by(models.ChatWork.created_at)
+            .order_by(
+                case(
+                    (
+                        or_(
+                            models.ChatWork.payload["slack_decision"]
+                            .as_string()
+                            .is_not(None),
+                            models.ChatWork.payload["mattermost_decision"]
+                            .as_string()
+                            .is_not(None),
+                        ),
+                        0,
+                    ),
+                    else_=1,
+                ),
+                models.ChatWork.created_at,
+            )
             .with_for_update(skip_locked=True)
             .first()
         )

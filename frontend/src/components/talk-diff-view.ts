@@ -2,6 +2,7 @@
  * A unified diff for an edit made by the agent: one collapsible section per
  * file with added and removed lines coloured, as native agent UIs show edits.
  */
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
@@ -117,19 +118,19 @@ export class TalkDiffView extends LitElement {
         <span class="added">+${file.added}</span>
         <span class="removed">-${file.removed}</span>
       </button>
-      ${
-        open
-          ? html`<pre>
+      ${disclose(
+        open,
+        () =>
+          html`<pre>
 ${file.lines.map(
-                (line) =>
-                  html`<span class="line ${line.kind}" data-kind=${line.kind}
-                    ><span class="sign"
-                      >${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span
-                    >${line.text}</span
-                  >`
-              )}</pre>`
-          : nothing
-      }
+              (line) =>
+                html`<span class="line ${line.kind}" data-kind=${line.kind}
+                  ><span class="sign"
+                    >${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span
+                  >${line.text}</span
+                >`
+            )}</pre>`
+      )}
     </div>`;
   }
 

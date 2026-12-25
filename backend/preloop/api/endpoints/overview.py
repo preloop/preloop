@@ -3,13 +3,14 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -18,11 +19,83 @@ from preloop.models.models.user import User
 from preloop.services.configuration_gating import configuration_capabilities
 from sqlalchemy.orm import Session
 
-router = APIRouter()
+
+def _release_outer_session(db: Session = Depends(get_db_session)) -> Iterator[None]:
+    """Return the auth/plan checkout before streaming independently authorized reads."""
+    yield
+    db.close()
+
+
 logger = logging.getLogger(__name__)
 MAX_CONCURRENT_READS = 4
 MAX_PENDING_READS = 64
 READ_DEADLINE_SECONDS = 30.0
+# Wait as one manifest, without creating any child requests. Each lane
+# dispatches at most 4 manifests × 4 workers within the existing read budget.
+MAX_ACTIVE_STREAMS_PER_LANE = 4
+MAX_STREAMS_PER_LANE = 64
+# These requests have no session, child workers or checked-out connections.
+MAX_AUTH_REQUESTS_PER_LANE = 256
+
+
+class _StreamLane:
+    """FIFO admission for one worker's shell or bootstrap streams."""
+
+    def __init__(self) -> None:
+        self.active = asyncio.Semaphore(MAX_ACTIVE_STREAMS_PER_LANE)
+        self.outstanding = 0
+
+    @asynccontextmanager
+    async def admit(self, deadline: float, limit: int) -> AsyncIterator[bool]:
+        """Reject overflow and count queue time toward the original deadline."""
+        if self.outstanding >= limit or asyncio.get_running_loop().time() >= deadline:
+            yield False
+            return
+        self.outstanding += 1
+        try:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self.active.acquire()
+            except TimeoutError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                self.active.release()
+        finally:
+            self.outstanding -= 1
+
+
+def _lane(request: Request, name: str) -> _StreamLane:
+    """Get one lazily initialized per-worker admission queue."""
+    lane = getattr(request.app.state, name, None)
+    if lane is None:
+        lane = _StreamLane()
+        setattr(request.app.state, name, lane)
+    return lane
+
+
+async def _admit_auth(request: Request) -> AsyncIterator[None]:
+    """Bound checkouts before FastAPI resolves the shared session dependency."""
+    deadline = asyncio.get_running_loop().time() + READ_DEADLINE_SECONDS
+    request.state.overview_deadline = deadline
+    shell = request.url.path.endswith("/overview/shell")
+    name = "overview_shell_auth" if shell else "overview_bulk_auth"
+    async with _lane(request, name).admit(
+        deadline, MAX_AUTH_REQUESTS_PER_LANE
+    ) as admitted:
+        if not admitted:
+            raise HTTPException(503, "Overview authentication unavailable")
+        yield
+
+
+router = APIRouter(
+    dependencies=[
+        Depends(_admit_auth, scope="function"),
+        Depends(_release_outer_session, scope="function"),
+    ]
+)
 
 
 def overview_reads(
@@ -32,6 +105,11 @@ def overview_reads(
     now: datetime,
     phase: Literal["full", "gateway"] = "full",
     price_overrides: bool = True,
+    attributed_flows_only: bool = False,
+    defer_agent_estimates: bool = False,
+    rate_limit_totals_only: bool = False,
+    defer_flow_breakdown: bool = False,
+    lean_lists: bool = False,
 ) -> list[str]:
     """Build only the reads used by Overview; callers cannot supply paths.
 
@@ -41,6 +119,11 @@ def overview_reads(
         prior_end: Prior window end, ISO.
         now: Current time.
         phase: ``full`` or ``gateway``.
+        defer_agent_estimates: Return subscription counts for Inventory.
+        rate_limit_totals_only: Skip unused session, model and snapshot reads.
+        lean_lists: Omit unused session previews and approval totals.
+        defer_flow_breakdown: Leave Inventory flow spend for its tab.
+        attributed_flows_only: Omit the unassigned flow group in Inventory.
         price_overrides: False when the account's plan has no custom model
             prices; the read would only answer 402.
 
@@ -65,7 +148,11 @@ def overview_reads(
             end_date=prior_end,
             include_breakdown="false",
         ),
-        url("account/gateway-usage/rate-limits", start_date=start_date),
+        url(
+            "account/gateway-usage/rate-limits",
+            start_date=start_date,
+            **({"include_breakdown": "false"} if rate_limit_totals_only else {}),
+        ),
     ]
     if phase == "gateway":
         return gateway_reads + [
@@ -77,7 +164,9 @@ def overview_reads(
             )
         ]
 
-    # These four reads claim the initial slots. Inventory can show identities
+    sessions = {"include_prompt_previews": "false"} if lean_lists else {}
+    approvals = {"include_total": "false"} if lean_lists else {}
+    # These reads lead the bootstrap queue. Inventory can show identities
     # before the comparison, rate-limit and detailed usage aggregates finish.
     return [
         gateway_reads[0],
@@ -86,13 +175,20 @@ def overview_reads(
         url("ai-models"),
         url("tools/summary"),
         *gateway_reads[1:],
-        url("runtime-sessions", start_date=start_date, status="all", limit=20),
-        url("approval-requests", limit=100, status="pending"),
-        url("approval-requests", limit=100),
+        url(
+            "runtime-sessions",
+            sort="started",
+            start_date=start_date,
+            status="all",
+            limit=1,
+            **sessions,
+        ),
+        url("approval-requests", limit=100, status="pending", **approvals),
+        url("approval-requests", limit=100, **approvals),
         url("fleet/device-fleet"),
         url("users", skip=0, limit=100),
         url("audit-logs/overview", start_date=start_date, exceptions_limit=12),
-        url("flows/executions", limit=100),
+        url("flows/executions", part="page", limit=100),
         url(
             "account/gateway-usage/search",
             start_date=start_date,
@@ -108,24 +204,33 @@ def overview_reads(
             summary,
             start_date=start_date,
             include_breakdown="true",
-            breakdown=["models", "flows", "tool_invocations", "days"],
+            breakdown=["models", "tool_invocations", "days"]
+            if defer_flow_breakdown
+            else ["models", "flows", "tool_invocations", "days"],
+            **(
+                {"attributed_flows_only": "true"}
+                if attributed_flows_only and not defer_flow_breakdown
+                else {}
+            ),
         ),
         url(
             summary,
             start_date=start_date,
             include_breakdown="true",
             breakdown=["agents"],
+            **({"defer_agent_estimates": "true"} if defer_agent_estimates else {}),
         ),
         url("budget/policies"),
         url("account/gateway-usage/search", limit=12, include_total="false"),
-        url("flows/executions", limit=25, status="FAILED"),
+        url("flows/executions", part="page", limit=25, status="FAILED"),
         url(
             "runtime-sessions",
             start_date=iso(now - timedelta(days=7)),
             status="all",
             limit=100,
+            **sessions,
         ),
-        url("policies/notices/summary", days=7),
+        url("policies/notices/summary", days=7, include_blocks="true"),
         url("attention/extension-items", include_delivery_reports="true"),
         url(
             summary,
@@ -140,7 +245,6 @@ def overview_reads(
         ),
         url("attention/spend-outliers"),
         url("attention/dismissals"),
-        url("mcp-findings"),
     ]
 
 
@@ -176,6 +280,11 @@ async def overview_bootstrap(
     now: datetime,
     phase: Literal["full", "gateway"] = "full",
     price_overrides: bool = Depends(price_overrides_readable),
+    attributed_flows_only: bool = False,
+    defer_agent_estimates: bool = False,
+    rate_limit_totals_only: bool = False,
+    defer_flow_breakdown: bool = False,
+    lean_lists: bool = False,
 ) -> StreamingResponse:
     """Stream independently authorized results, with no cross-request cache.
 
@@ -194,6 +303,11 @@ async def overview_bootstrap(
         now,
         phase,
         price_overrides=price_overrides,
+        attributed_flows_only=attributed_flows_only,
+        defer_agent_estimates=defer_agent_estimates,
+        rate_limit_totals_only=rate_limit_totals_only,
+        defer_flow_breakdown=defer_flow_breakdown,
+        lean_lists=lean_lists,
     )
     return stream_reads(request, paths)
 
@@ -226,10 +340,12 @@ async def overview_shell(
         "me/memberships",
         "flows/executions?limit=10&status=PENDING&status=STARTING&status=INITIALIZING&status=RUNNING",
     ]
-    return stream_reads(request, ["/api/v1/" + path for path in paths])
+    return stream_reads(request, ["/api/v1/" + path for path in paths], shell=True)
 
 
-def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
+def stream_reads(
+    request: Request, paths: list[str], *, shell: bool = False
+) -> StreamingResponse:
     """Dispatch a server-owned manifest through ordinary route dependencies."""
     # Forward authentication, never hop-by-hop or caller-controlled routing.
     headers = {
@@ -238,7 +354,34 @@ def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
         if name in request.headers
     }
 
+    def unavailable(path: str) -> dict[str, object]:
+        return {
+            "url": path,
+            "status": 503,
+            "body": '{"detail":"Overview input unavailable"}',
+            "headers": {"content-type": "application/json"},
+        }
+
     async def stream() -> AsyncIterator[str]:
+        deadline = getattr(
+            request.state,
+            "overview_deadline",
+            asyncio.get_running_loop().time() + READ_DEADLINE_SECONDS,
+        )
+        name = "overview_shell_lane" if shell else "overview_bulk_lane"
+        async with _lane(request, name).admit(
+            deadline, MAX_STREAMS_PER_LANE
+        ) as admitted:
+            if not admitted:
+                yield json.dumps({"paths": paths}) + "\n"
+                for path in paths:
+                    yield json.dumps(unavailable(path)) + "\n"
+                return
+            async with aclosing(dispatch(deadline)) as lines:
+                async for line in lines:
+                    yield line
+
+    async def dispatch(deadline: float) -> AsyncGenerator[str, None]:
         transport = httpx.ASGITransport(
             app=request.app,
             raise_app_exceptions=False,
@@ -250,29 +393,29 @@ def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
         if semaphore is None:
             semaphore = asyncio.Semaphore(MAX_CONCURRENT_READS)
             request.app.state.overview_read_slots = semaphore
-        deadline = asyncio.get_running_loop().time() + READ_DEADLINE_SECONDS
+        # A long bootstrap can hold every slot until its deadline. Admit
+        # bulk reads through a smaller gate *before* the shared semaphore
+        # so the shell can start immediately, or use all four slots if idle.
+        bulk = getattr(request.app.state, "overview_bulk_slots", None)
+        if bulk is None:
+            bulk = asyncio.Semaphore(MAX_CONCURRENT_READS - 1)
+            request.app.state.overview_bulk_slots = bulk
+        # Keep room for one shell's workers in the pending queue as well.
+        limit = MAX_PENDING_READS if shell else MAX_PENDING_READS - MAX_CONCURRENT_READS
         async with httpx.AsyncClient(
             transport=transport, base_url=str(request.base_url), headers=headers
         ) as client:
 
-            def unavailable(path: str) -> dict[str, object]:
-                return {
-                    "url": path,
-                    "status": 503,
-                    "body": '{"detail":"Overview input unavailable"}',
-                    "headers": {"content-type": "application/json"},
-                }
-
             async def read(path: str) -> dict[str, object]:
                 pending = getattr(request.app.state, "overview_pending_reads", 0)
-                if pending >= MAX_PENDING_READS:
+                if pending >= limit:
                     return unavailable(path)
                 request.app.state.overview_pending_reads = pending + 1
                 try:
                     # Queue time counts too: a saturated worker must not keep
                     # browser loads and authentication sessions alive forever.
                     async with asyncio.timeout_at(deadline):
-                        async with semaphore:
+                        async with nullcontext() if shell else bulk, semaphore:
                             response = await client.get(path)
                     return {
                         "url": path,
@@ -283,6 +426,7 @@ def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
                             for name in (
                                 "content-type",
                                 "retry-after",
+                                "preloop-refusal",
                                 "www-authenticate",
                             )
                             if name in response.headers

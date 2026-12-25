@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { html, nothing, TemplateResult } from 'lit';
 
 import { approvalStatusVariant } from './approvals';
@@ -339,16 +340,27 @@ export function renderExecutionModel(
     title=${[options.harness, executionModelTitle(execution)].filter(Boolean).join(' · ')}
     >${harness}<span class="execution-model-alias">${alias}</span>${
       primary.provider_name && !options.aliasOnly
-        ? html`<span class="execution-model-provider"
-            >${primary.provider_name}</span
-          >`
+        ? html`${modelSeparator(', ')}<span class="execution-model-provider"
+              >${primary.provider_name}</span
+            >`
         : ''
     }${
       rest.length
-        ? html`<span class="execution-model-more">+${rest.length}</span>`
+        ? html`${modelSeparator(' ')}<span class="execution-model-more"
+              >+${rest.length}</span
+            >`
         : ''
     }</span
   >`;
+}
+
+/**
+ * A separator for reading and copying only. The flex gap spaces the parts
+ * on screen; without this, read aloud or copied they run together, as in
+ * "gpt-5-solopenai-codex+1" (#3357).
+ */
+function modelSeparator(text: string): TemplateResult {
+  return html`<span class="execution-model-sep">${text}</span>`;
 }
 
 /** Where a run executed, as both execution endpoints project it. */
@@ -431,7 +443,7 @@ export function renderExecutionRunner(
     resolved.kind === 'private'
       ? html`<a
           class="execution-runner-name strip-link"
-          href="/console/settings/runners"
+          href=${consoleHref('/console/settings/runners')}
           >${resolved.name}</a
         >`
       : html`<span class="execution-runner-name">${resolved.name}</span>`;
@@ -452,6 +464,14 @@ export const executionModelCss = `
     gap: 6px;
     max-width: 100%;
     min-width: 0;
+  }
+  .execution-model-sep {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .execution-model-alias {
     overflow: hidden;

@@ -1,0 +1,246 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { invalidateUserProfileCache } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
+import '../views/authed/tools-view';
+import type { EffectiveAccessPreview } from './effective-access-preview';
+
+const original = location.href;
+const server = {
+  id: 'shop',
+  name: 'Shop',
+  shared: false,
+  status: 'active',
+  auth_type: 'none',
+  connection_mode: 'shared',
+  tools: 2,
+  no_rule: 1,
+  last_scan_at: '2026-01-01T00:00:00Z',
+};
+const tool = {
+  id: 't1',
+  name: 'shop_find_order',
+  upstream_name: 'find_order',
+  description: 'Find an order.',
+  source_id: 'shop',
+  source_name: 'Shop',
+  shared: false,
+  shadowed: false,
+  is_enabled: true,
+  status: 'active',
+  kind: 'read',
+  outcome: 'allowed',
+  outcome_reason: 'No rule stops it.',
+  control: 'choose',
+  rule_id: null,
+};
+const refund = {
+  ...tool,
+  id: 't2',
+  name: 'shop_refund',
+  upstream_name: 'refund',
+  description: 'Refund an order.',
+  kind: 'change',
+  outcome: 'depends',
+  outcome_reason: 'Needs approval when amount > 100. Otherwise allowed.',
+  control: 'rule',
+  rule_id: 'r1',
+};
+
+describe('Tool outcomes on a server page', () => {
+  let view: HTMLElement;
+  let reads: URLSearchParams[];
+  let access: string | null;
+  let manage: boolean;
+  let empty: boolean;
+  const host = (): ShadowRoot =>
+    view.shadowRoot!.querySelector('server-inventory')!.shadowRoot!;
+  /** Text of an element with every shadow root inside it. */
+  const deep = (node: Node): string =>
+    node instanceof Text
+      ? node.data
+      : [
+          ...((node as Element).shadowRoot?.childNodes ?? []),
+          ...node.childNodes,
+        ]
+          .filter((child) => child.nodeName !== 'STYLE')
+          .map(deep)
+          .join(' ')
+          .replace(/\s+/g, ' ');
+  const find = (selector: string, root: ParentNode = host()): HTMLElement[] => [
+    ...root.querySelectorAll<HTMLElement>(selector),
+    ...[...root.querySelectorAll('*')].flatMap((e) =>
+      e.shadowRoot ? find(selector, e.shadowRoot) : []
+    ),
+  ];
+  const open = async (path: string): Promise<void> => {
+    history.replaceState(null, '', path);
+    view = await fixture(html`<tools-view></tools-view>`);
+    await waitUntil(() => deep(host()).includes('shop_refund'));
+  };
+
+  for (const [name, permissions, primary, buttons] of [
+    [
+      'offers to connect a server or try the sample one',
+      ['view_tools', 'view_mcp_servers', 'create_mcp_servers'],
+      'Connect a server',
+      ['Try the sample server'],
+    ],
+    [
+      'offers to ask when connecting is not allowed',
+      ['view_tools', 'view_mcp_servers'],
+      'Ask for a server',
+      [],
+    ],
+  ] as const)
+    it(`${name} where there is no server yet`, async () => {
+      empty = true;
+      setConsoleSession({
+        enabled: true,
+        permissions: [...permissions],
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      });
+      history.replaceState(null, '', '/console/tools');
+      view = await fixture(html`<tools-view></tools-view>`);
+      await waitUntil(() => find('.empty p').length);
+      const found = find('.empty sl-button');
+      expect(found.map((b) => b.textContent!.trim())).to.deep.equal(buttons);
+      // The header keeps the page's one button for it.
+      const same = find('sl-button').filter(
+        (b) => b.textContent!.trim() === primary
+      );
+      expect(same).to.have.length(1);
+      (found[0] ?? same[0]).click();
+      await waitUntil(
+        () => find('connect-server').length || find('ask-for-server').length
+      );
+      const connect = find('connect-server')[0] as
+        (HTMLElement & { sample: boolean }) | undefined;
+      expect(connect?.sample).to.equal(buttons.length ? true : undefined);
+    });
+
+  beforeEach(() => {
+    access = 'write';
+    manage = true;
+    empty = false;
+    reads = [];
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_tools', 'view_mcp_servers', 'view_policies'],
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    });
+    setNewConsoleForTest(true);
+    localStorage.setItem('accessToken', 'test');
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(
+        input instanceof Request ? input.url : String(input),
+        location.origin
+      );
+      const path = url.pathname.replace(/^\/api\/v1/, '');
+      const p = url.searchParams;
+      if (path === '/mcp-servers/inventory') {
+        if (p.has('tools')) reads.push(p);
+        const items = empty ? [] : p.has('tools') ? [tool, refund] : [server];
+        return Response.json(
+          p.has('count')
+            ? {
+                matched: items.length,
+                total: items.length,
+                can_manage: manage,
+                rules_available: true,
+                rule_access: access,
+                groups: { read: { allowed: 1 }, change: { depends: 1 } },
+              }
+            : { items, nextCursor: null }
+        );
+      }
+      if (path === '/effective-access/choices')
+        return Response.json({
+          subjects: [{ kind: 'member', id: 'u', name: 'Mia', detail: '' }],
+          tools: [
+            { kind: 'mcp', id: 'shop/refund', name: 'refund', detail: 'Shop' },
+          ],
+        });
+      return Response.json([]);
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    resetConsolePreferencesForTest();
+    setConsoleSession(null);
+    invalidateUserProfileCache();
+    localStorage.removeItem('accessToken');
+    history.replaceState(null, '', original);
+  });
+
+  it('says what a call does, by group, and opens a conditional rule', async () => {
+    await open('/console/tools?server=shop');
+    await waitUntil(() => find('.group[data-kind]').length);
+    const page = deep(host());
+    expect(page).to.include('Read · Find an order.');
+    expect(page).to.include('No rule stops it.');
+    expect(page).to.include('Needs approval when amount > 100.');
+    expect(find('.group[data-kind=read]')[0].textContent).to.match(
+      /Reads\s*1\s+1 allowed/
+    );
+    const link = find('a').find((a) => a.textContent!.trim() === 'Open rule')!;
+    expect(link.getAttribute('href')).to.equal('/console/rules?rule=r1');
+    // The conditional tool has no control that could replace its rule.
+    expect(find('input[name="outcome-t1"]')).to.have.length(3);
+    expect(find('input[name="outcome-t2"]')).to.have.length(0);
+    expect(reads.some((p) => p.get('mcp_sort') === 'coverage')).to.equal(false);
+  });
+
+  it('filters by the outcome in the address', async () => {
+    await open('/console/tools?server=shop&mcp_outcome=depends');
+    expect(reads.some((p) => p.get('outcome') === 'depends')).to.equal(true);
+    await waitUntil(() => deep(host()).includes('Clear the filters'));
+    expect(find('input[name="group-read"], input[name="group-change"]')).to.be
+      .empty;
+  });
+
+  it('shows no control and no test to a reader', async () => {
+    access = null;
+    manage = false;
+    await open('/console/tools?server=shop');
+    await waitUntil(() => find('.group[data-kind]').length);
+    expect(find('input[type=radio]')).to.be.empty;
+    expect(deep(host())).not.to.include('Test a call');
+  });
+
+  it('tests a call with the tool filled in', async () => {
+    await open('/console/tools?server=shop');
+    await waitUntil(() => find('button[aria-label^="Test a call"]').length);
+    find(
+      'button[aria-label="Test a call to shop_refund. Nothing runs"]'
+    )[0].click();
+    await waitUntil(
+      () => find('sl-dialog[label="Test a call · shop_refund"]').length
+    );
+    const preview = (): EffectiveAccessPreview =>
+      find('effective-access-preview')[0] as EffectiveAccessPreview;
+    await waitUntil(() =>
+      [...(preview()?.shadowRoot?.querySelectorAll('select') ?? [])].some(
+        (s) => s.value === 'shop/refund'
+      )
+    );
+    expect(deep(host())).to.include('Nothing runs.');
+  });
+});

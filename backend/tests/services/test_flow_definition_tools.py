@@ -1452,3 +1452,154 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
     # (every flow's full prompt and 25-run pages for all of them).
     assert transcript < 100_000, transcript
     assert tokens < 1_000_000, tokens
+
+
+async def test_scoped_proposal_pages_and_receipts(
+    scope: Scenario,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counts, summaries, direct detail and writes share the same boundaries."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from preloop.api.endpoints import flow_reviews
+    from preloop.models.db.session import get_db_session
+    from preloop.plugins import account_hooks
+    from preloop.services import member_scope
+
+    app = FastAPI()
+    app.include_router(flow_reviews.router)
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    app.dependency_overrides[flow_reviews.human_session] = lambda: test_user
+    root = "/flow-change-proposals"
+    a = await scope.call("propose_flow_change", scope.proposal)
+    b = await scope.call(
+        "propose_flow_change",
+        {
+            **scope.proposal,
+            "reason": "Reduce runtime",
+            "changes": {"timeout_seconds": 600},
+        },
+    )
+    path = root + "/" + b["digest"]
+    with TestClient(app) as client:
+        assert client.get(root + "/count").json()["pending"] == 2
+        assert client.get(root + "/count?q=runtime").json()["matched"] == 1
+        assert client.get(root + "/count?q=%25").json()["matched"] == 0
+        assert (
+            client.get(root + "/count?since=2099-01-01T00:00:00Z").json()["matched"]
+            == 0
+        )
+        for order in ["newest", "oldest", "flow", "pending"]:
+            start = client.get(
+                root + "/summaries", params={"order": order, "limit": 1}
+            ).json()
+            finish = client.get(
+                root + "/summaries",
+                params={"order": order, "after": start["next_after"]},
+            ).json()
+            assert len(finish["items"]) == 1
+            assert start["items"][0]["digest"] != finish["items"][0]["digest"]
+            assert finish["next_after"] is None
+        assert (
+            client.get(root + "/count?flow_id=" + str(scope.foreign.id)).json()[
+                "matched"
+            ]
+            == 0
+        )
+        assert client.get(root + "/targets").json()["items"][0]["pending"] == 2
+        one = client.get(root + "/summaries?limit=1").json()
+        two = client.get(root + "/summaries?after=" + one["next_after"]).json()
+        assert {item["digest"] for item in one["items"] + two["items"]} == {
+            a["digest"],
+            b["digest"],
+        }
+        assert client.get(path).json()["current_revision"] == 1
+        vote = {"decision": "accept", "note": "Use ten minutes."}
+        assert (
+            client.post(path + "/decision", json={**vote, "note": "  "}).status_code
+            == 422
+        )
+        with monkeypatch.context() as m:
+            m.setattr(member_scope, "own_work_user_id", lambda *_: uuid4())
+            assert client.get(root + "/count").json()["total"] == 0
+            assert client.get(path).status_code == 404
+            assert client.post(path + "/decision", json=vote).status_code == 404
+        with monkeypatch.context() as m:
+            m.setattr(account_hooks, "get_authorizer", lambda: object())
+            m.setattr(
+                account_hooks,
+                "filter_viewable",
+                lambda *args: [row for row in args[-1] if row.id == scope.flow.id],
+            )
+            assert client.get(root + "/count").json()["total"] == 0
+            assert client.get(root).json()["proposals"] == []
+            assert client.get(path).status_code == 404
+        assert (
+            client.post(path + "/decision", json=vote).json()["applied_revision"] == 2
+        )
+        assert client.get(root + "/count?status=pending").json()["matched"] == 1
+        assert client.get(root + "/count?status=accepted").json()["matched"] == 1
+        assert client.get(root + "/" + a["digest"]).json()["can_apply"] is False
+
+
+async def test_proposal_stale_evidence_and_grant(
+    scope: Scenario, db_session: Session, test_user: models.User
+) -> None:
+    """Recheck the proposing scope and original observations before applying."""
+    from fastapi import HTTPException
+    from preloop.api.endpoints.flow_reviews import (
+        Decision,
+        decide_proposal,
+        get_proposal,
+    )
+
+    observed = (
+        db_session.query(models.FlowExecution).filter_by(flow_id=scope.flow.id).one()
+    )
+    request = {
+        **scope.proposal,
+        "evidence": {"metric": "cost_usd", "execution_ids": [str(observed.id)]},
+    }
+    digest = (await scope.call("propose_flow_change", request))["digest"]
+    assert get_proposal(digest, db_session, test_user)["can_apply"]
+    caller = db_session.get(models.Flow, scope.actor.flow_id)
+    grants = caller.allowed_mcp_tools
+    caller.allowed_mcp_tools = []
+    db_session.flush()
+    assert not get_proposal(digest, db_session, test_user)["can_apply"]
+    vote = Decision(decision="accept", note="Trial.")
+    with pytest.raises(HTTPException, match="authorized change"):
+        decide_proposal(digest, vote, db_session, test_user)
+    caller.allowed_mcp_tools = grants
+    db_session.delete(observed)
+    db_session.flush()
+    assert not get_proposal(digest, db_session, test_user)["can_apply"]
+    with pytest.raises(HTTPException, match="stale"):
+        decide_proposal(digest, vote, db_session, test_user)
+    assert get_proposal(digest, db_session, test_user)["status"] == "stale"
+    assert scope.flow.config_revision == 1
+
+
+async def test_review_tool_removal_as_draft_flow(
+    scope: Scenario, db_session: Session, test_user: models.User
+) -> None:
+    """Exercise the gateway evaluator on a retained tool and an exclusion."""
+    from preloop.api.endpoints.flow_reviews import get_proposal
+
+    account = db_session.get(models.Account, test_user.account_id)
+    account.primary_user_id = test_user.id
+    db_session.flush()
+    request = {
+        **scope.proposal,
+        "changes": {"allowed_mcp_tools": [{"name": "inspect_flows"}]},
+    }
+    digest = (await scope.call("propose_flow_change", request))["digest"]
+    detail = get_proposal(digest, db_session, test_user)
+    assert detail["can_apply"]
+    assert 1 <= len(detail["samples"]) <= 5
+    assert any(
+        item["preview"]["outcome"] == "blocked" and item["tool_name"] != "inspect_flows"
+        for item in detail["samples"]
+    )

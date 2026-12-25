@@ -55,6 +55,10 @@ data:
         sub_filter_types text/html;
 {{- end }}
 
+        location ~* ^/(?:\.env(?:\.[a-z0-9_-]+)*|\.git(?:/.*)?|\.aws/credentials|\.ssh/id_rsa|\.htpasswd|wp-(?:admin(?:/.*)?|login\.php|config\.php)|actuator/env|phpmyadmin(?:/.*)?|etc/passwd)/?$ {
+            return 404;
+        }
+
         # Blocking native-tool approval checks wait for a human decision.
         # Exact match must precede the generic /api/ block so the long timeout
         # applies only here (maximum workflow wait is 24h + 60s headroom).
@@ -62,6 +66,9 @@ data:
             set $api_backend "http://{{ include "preloop.fullname" . }}-api:80";
 
             proxy_pass $api_backend;
+            proxy_buffer_size 32k;
+            proxy_buffers 4 32k;
+            proxy_busy_buffers_size 64k;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -77,6 +84,9 @@ data:
         location = /api/v1/agent-deployments {
             set $api_backend "http://{{ include "preloop.fullname" . }}-api:80";
             proxy_pass $api_backend;
+            proxy_buffer_size 32k;
+            proxy_buffers 4 32k;
+            proxy_busy_buffers_size 64k;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -92,12 +102,16 @@ data:
             return 404;
         }
 
-        # API proxy configuration
+        # The entire OAuth redirect (Location and binding cookie) must fit
+        # in proxy_buffer_size even when response buffering is off.
         location /api/ {
             # Proxy to Preloop backend service
             set $api_backend "http://{{ include "preloop.fullname" . }}-api:80";
 
             proxy_pass $api_backend;
+            proxy_buffer_size 32k;
+            proxy_buffers 4 32k;
+            proxy_busy_buffers_size 64k;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection 'upgrade';

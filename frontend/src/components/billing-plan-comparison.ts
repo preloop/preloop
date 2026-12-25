@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { REST_API_PREFIX } from '../api-path';
 import { formatCurrencyCents, formatCurrencyCentsExact } from '../utils/money';
 import { parseUTCDate } from '../utils/date';
@@ -20,7 +21,7 @@ const CAPABILITIES: Record<string, string> = {
   ai_optimization: 'Built-in model optimization',
   value_reviews: 'Value reviews',
   rbac: 'Role-based access control',
-  team_approvals: 'Team approval workflows',
+  team_approvals: 'Team approval routes',
   price_overrides: 'Model price overrides',
   reconciliation: 'Provider billing reconciliation',
 };
@@ -906,7 +907,7 @@ export class BillingPlanComparison extends LitElement {
       >
         ${this.showUsage ? 'Hide recorded usage' : 'Show recorded usage'}
       </button>
-      ${this.showUsage ? this.renderHistory() : nothing}`;
+      ${disclose(this.showUsage, () => this.renderHistory())}`;
   }
 
   private renderHistory() {
@@ -1093,8 +1094,8 @@ export class BillingPlanComparison extends LitElement {
       ${target?.seat_addon ? html`<p>Extra users: ${html`<span title=${formatCurrencyCentsExact(target.seat_addon.price_per_user_monthly * 100, 'USD')}>${formatCurrencyCents(target.seat_addon.price_per_user_monthly * 100, 'USD')}</span>`} per user monthly, or ${html`<span title=${formatCurrencyCentsExact(target.seat_addon.price_per_user_annually * 100, 'USD')}>${formatCurrencyCents(target.seat_addon.price_per_user_annually * 100, 'USD')}</span>`} annually, up to ${target.seat_addon.max_users} users. The quote includes any required extra users.</p>` : nothing}
       <p>
         Exhausting a BYOK analysis quota reduces analytics detail. The gateway,
-        firewall, approvals and budgets continue enforcing your policies.
-        Built-in model spend limits are separate.
+        firewall, approvals and budgets continue enforcing your rules. Built-in
+        model spend limits are separate.
       </p>
       <p>
         Analytics history controls access and storage for usage and
@@ -1419,7 +1420,7 @@ export class BillingPlanComparison extends LitElement {
               >
                 ${this.showComparison ? 'Hide detailed comparison' : 'Show detailed comparison'}
               </button>
-              ${this.showComparison ? this.renderLimits() : nothing}
+              ${disclose(this.showComparison, () => this.renderLimits())}
               ${this.renderConsequences()}${this.renderPreview()}
             `
           : html`<p>

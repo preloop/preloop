@@ -122,7 +122,7 @@ Each rule has its own channels:
   notification preferences.
 - **Webhook**: each open, resolve and recovery transition goes to every account
   endpoint subscribed to `fleet.finding`, and to the default approval
-  workflow's webhook; see [outbound webhooks](webhooks.md).
+  route's webhook; see [outbound webhooks](webhooks.md).
 
 ## What this page can and cannot prove
 

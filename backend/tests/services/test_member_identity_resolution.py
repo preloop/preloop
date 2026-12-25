@@ -355,7 +355,349 @@ def test_removed_member_wins_over_pending_consent(
     f.db.flush()
     pending = refusal(f, who)
     assert pending.reason == "consent_required"
-    assert "This caller" in str(pending)
+    assert (
+        str(pending)
+        == f"Waiting for the member to allow this caller on {f.server.name}."
+    )
     f.b.is_active = False
     f.db.flush()
     assert refusal(f, who).details["code"] == "upstream_member_unavailable"
+
+
+def test_owner_consent_legacy_transfer_and_held_call(fixture: SimpleNamespace) -> None:
+    """New owner requests require consent, legacy grants follow no transfer."""
+    f = fixture
+    worker = caller(f.b, api_key_id=f.scoped.id)
+
+    def assign_owner() -> models.UpstreamAssignment:
+        """Simulate an older console asking for the key owner."""
+        connections.assign(
+            f.db,
+            f.server,
+            agent_id=None,
+            key_id=f.scoped.id,
+            mode="owner",
+            user_id=f.a.id,
+            token=None,
+        )
+        f.db.flush()
+        db: Session = f.db
+        return (
+            db.query(models.UpstreamAssignment).filter_by(api_key_id=f.scoped.id).one()
+        )
+
+    assignment = assign_owner()
+    assert assignment.mode == "member"
+    assert refusal(f, worker).reason == "consent_required"
+    connections.consent(f.db, f.server, assignment.id, f.b.id)
+    _, identity, version = select_connection(f.db, f.server, worker)
+    assert identity["source"] == "assigned_member"
+    assert identity["owner_id"] == str(f.b.id)
+    assert identity["assignment_id"] == str(assignment.id)
+    held = SimpleNamespace(
+        account_id=f.server.account_id,
+        client_config={"server_id": str(f.server.id)},
+        grant_revision=str(f.server.grant_revision),
+        identity=identity,
+        connection_version=version,
+    )
+    assert check_dispatch(f.db, held, worker)
+    replacement = assign_owner()
+    connections.consent(f.db, f.server, replacement.id, f.b.id)
+    assert not check_dispatch(f.db, held, worker)
+    replacement.mode = "owner"
+    replacement.consented_at = None
+    f.db.flush()
+    assert token(f, worker) == TOKENS["b"]
+    f.scoped.user_id = f.a.id
+    f.db.flush()
+    assert refusal(f, worker).reason == "assignment_required"
+
+
+@pytest.mark.parametrize(
+    "operation", ["unassign", "revoke", "delegate", "bulk", "deactivate"]
+)
+def test_clear_machine_authority(fixture: SimpleNamespace, operation: str) -> None:
+    """Discard only the dedicated grant when a key stops using it."""
+    f = fixture
+
+    def assign(mode: str) -> None:
+        """Choose a connection for the scoped key."""
+        connections.assign(
+            f.db,
+            f.server,
+            agent_id=None,
+            key_id=f.scoped.id,
+            mode=mode,
+            user_id=f.b.id,
+            token="restricted" if mode == "service" else None,
+        )
+        f.db.flush()
+
+    assign("service")
+    worker = caller(f.b, api_key_id=f.scoped.id)
+    assert token(f, worker) == "restricted"
+    grant = connections.owned(f.db, f.server, {"api_key_id": f.scoped.id})
+    assert grant
+    grant.state = "reconnect_required"
+    f.db.flush()
+    error = refusal(f, worker)
+    assert error.reason == "reconnect_required"
+    assert "connect_url" not in error.details
+    if operation == "bulk":
+        assert (
+            crud.crud_api_key.deactivate_ids(
+                f.db, account_id=uuid4(), key_ids=[f.scoped.id]
+            )
+            == 0
+        )
+        assert connections.owned(f.db, f.server, {"api_key_id": f.scoped.id})
+        assert (
+            crud.crud_api_key.deactivate_ids(
+                f.db, account_id=f.server.account_id, key_ids=[f.scoped.id]
+            )
+            == 1
+        )
+    elif operation == "deactivate":
+        crud.crud_api_key.update(f.db, db_obj=f.scoped, obj_in={"is_active": False})
+    elif operation == "revoke":
+        crud.crud_api_key.deactivate(f.db, key_id=f.scoped.id)
+    else:
+        assign("member" if operation == "delegate" else "unassigned")
+    assert connections.owned(f.db, f.server, {"api_key_id": f.scoped.id}) is None
+    assert refusal(f, worker).reason in {"consent_required", "assignment_required"}
+    assert token(f, caller(f.b)) == TOKENS["b"]
+
+
+@pytest.mark.parametrize("operation", ["delete", "decommission"])
+def test_agent_grant_lifecycle(fixture: SimpleNamespace, operation: str) -> None:
+    """A lifecycle change cannot silently restore a dedicated account."""
+    f = fixture
+    ref = str(uuid4())
+    agent = models.ManagedAgent(
+        account_id=f.server.account_id,
+        agent_kind="custom",
+        session_source_type="custom",
+        session_source_id=ref,
+        session_reference=ref,
+        enrolled_via="runtime_session_token",
+        last_seen_at=datetime.now(timezone.utc),
+        lifecycle_updated_at=datetime.now(timezone.utc),
+        owner_user_id=f.a.id,
+        display_name="Example",
+    )
+    f.db.add(agent)
+    f.db.flush()
+    uid = agent.id
+    worker = caller(f.a, managed_agent_id=uid, api_key_id=f.scoped.id)
+    connections.assign(
+        f.db,
+        f.server,
+        agent_id=uid,
+        key_id=None,
+        mode="service",
+        user_id=None,
+        token="restricted",
+    )
+    f.db.flush()
+    assert token(f, worker) == "restricted"
+    conflict = caller(
+        f.a,
+        managed_agent_id=uid,
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=uuid4(),
+    )
+    assert refusal(f, conflict).reason == "assignment_required"
+    if operation == "delete":
+        crud.crud_managed_agent.remove_registry_entry(f.db, agent=agent)
+    else:
+        crud.crud_managed_agent.update_operator_state(
+            f.db,
+            account_id=str(f.server.account_id),
+            agent_id=str(uid),
+            lifecycle_state="decommissioned",
+        )
+    assert not connections.owned(f.db, f.server, {"agent_id": uid})
+    assert not connections.assignments(f.db, f.server, agent_id=uid)
+    assert refusal(f, worker).reason == "assignment_required"
+    assert token(f, caller(f.a)) == TOKENS["a"]
+
+
+@pytest.mark.parametrize(
+    ("selection", "affected"),
+    [("server", True), ("named", True), ("disabled", False), ("unrelated", False)],
+)
+def test_mode_preview_before_discovery(
+    fixture: SimpleNamespace, selection: str, affected: bool
+) -> None:
+    """An empty catalog must not hide a caller bound to this server."""
+    from preloop.models.crud import tool_sets
+
+    f = fixture
+    binding = tool_sets.save(
+        f.db,
+        f.server.account_id,
+        f.a.id,
+        None,
+        name="Example set",
+        slug="example-set",
+        description="",
+        enabled=selection != "disabled",
+        include_builtins=selection == "unrelated",
+        members=set()
+        if selection == "unrelated"
+        else {(f.server.id, "lookup" if selection == "named" else None)},
+        read_only=True,
+        validate_inventory=False,
+        commit=False,
+    )
+    f.scoped.tool_set_id = binding.id
+    for mode in ("per_member", "shared"):
+        f.server.connection_mode = mode
+        f.db.flush()
+        result = connections.mode_change(f.db, f.server.id, f.a)
+        ids = {caller["principal_id"] for caller in result["callers"]}
+        assert (f.scoped.id in ids) is affected
+
+
+def test_rebound_key_is_not_an_independent_assignment(fixture: SimpleNamespace) -> None:
+    """A managed runtime cannot retain the previous key's setup or dedicated use."""
+    f = fixture
+    uid = f.scoped.id
+    connections.assign(
+        f.db,
+        f.server,
+        agent_id=None,
+        key_id=uid,
+        mode="service",
+        user_id=None,
+        token="restricted",
+    )
+    f.db.flush()
+    grant = connections.owned(f.db, f.server, {"api_key_id": uid})
+    assert grant and connections.service_assignment_id(f.db, f.server, grant)
+    crud.crud_api_key.update(
+        f.db,
+        db_obj=f.scoped,
+        obj_in={
+            "context_data": {
+                "runtime_principal": {"type": "managed_agent", "id": str(uuid4())}
+            }
+        },
+    )
+    assert connections.service_assignment_id(f.db, f.server, grant) is None
+    assert not connections.machine_roster(
+        f.db, f.server, f.a, kind="key", principal_id=uid
+    )
+    assert refusal(f, caller(f.b, api_key_id=uid)).reason == "assignment_required"
+
+
+@pytest.mark.parametrize(
+    ("scopes", "context", "allowed"),
+    [
+        (["mcp:read"], {}, False),
+        (["mcp:write"], {"read_only_review": True}, False),
+        (["view_mcp_servers"], {}, False),
+        (["mcp:write"], {}, True),
+        ([], {}, True),
+    ],
+)
+def test_machine_eligibility_stays_consistent(
+    fixture: SimpleNamespace, scopes: list[str], context: dict[str, bool], allowed: bool
+) -> None:
+    """A read-only key cannot keep, display or acquire dedicated authority."""
+    f = fixture
+    uid = f.scoped.id
+    selector = {"api_key_id": uid}
+    worker = caller(f.b, **selector)
+
+    def assign() -> None:
+        connections.assign(
+            f.db,
+            f.server,
+            agent_id=None,
+            key_id=uid,
+            mode="service",
+            user_id=None,
+            token="restricted",
+        )
+
+    assign()
+    grant = connections.owned(f.db, f.server, selector)
+    assert grant
+    f.scoped.scopes = scopes
+    f.scoped.context_data = context
+    f.db.flush()
+    roster = connections.machine_roster(
+        f.db, f.server, f.a, kind="key", principal_id=uid
+    )
+    assert bool(roster) is allowed
+    assert bool(connections.service_assignment_id(f.db, f.server, grant)) is allowed
+    if allowed:
+        assert token(f, worker) == "restricted"
+        assign()
+    else:
+        assert refusal(f, worker).reason == "assignment_required"
+        with pytest.raises(connections.ConnectionUnavailableError):
+            assign()
+
+
+def test_service_key_held_dispatch_and_stale_rejection(
+    fixture: SimpleNamespace,
+) -> None:
+    """A header change invalidates a held call and a late 401 cannot reject its replacement."""
+    f = fixture
+    f.server.auth_type = "oauth"
+    f.server.auth_config = {}
+    f.db.flush()
+    uid = f.scoped.id
+    worker = caller(f.b, api_key_id=uid)
+
+    def assign(value: str) -> None:
+        connections.assign(
+            f.db,
+            f.server,
+            agent_id=None,
+            key_id=uid,
+            mode="service",
+            user_id=None,
+            token=value,
+        )
+
+    assign("first")
+    auth, identity, version = select_connection(f.db, f.server, worker)
+    assert auth == {"token": "first"}
+    assert identity["credential_kind"] == "key"
+    held = SimpleNamespace(
+        account_id=f.server.account_id,
+        client_config={"server_id": str(f.server.id)},
+        grant_revision=str(f.server.grant_revision),
+        identity=identity,
+        connection_version=version,
+    )
+    assert check_dispatch(f.db, held, worker)
+    crud.crud_mcp_server.update(
+        f.db, db_obj=f.server, obj_in={"agent_key_header": "X-Example"}
+    )
+    assert not check_dispatch(f.db, held, worker)
+    connections.mark_rejected(
+        f.db,
+        f.server.id,
+        UUID(identity["connection_id"]),
+        version,
+        UUID(held.grant_revision),
+    )
+    auth, current, _ = select_connection(f.db, f.server, worker)
+    assert current == identity
+    assert auth == {"api_key": "first", "key_name": "X-Example"}
+    held.grant_revision = str(f.server.grant_revision)
+    assert check_dispatch(f.db, held, worker)
+    assign("second")
+    connections.mark_rejected(
+        f.db, f.server.id, UUID(identity["connection_id"]), version
+    )
+    assert not check_dispatch(f.db, held, worker)
+    assert select_connection(f.db, f.server, worker)[0] == {
+        "api_key": "second",
+        "key_name": "X-Example",
+    }

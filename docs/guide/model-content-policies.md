@@ -22,7 +22,7 @@ rule overrides it.
 
 ## Review a rule before saving
 
-In **Policies**, choose **Add rule** and select a model request or response.
+In **Rules**, choose **Add rule** and select a model request or response.
 Select **Only matching calls** and enter a condition to limit the rule.
 Choose **Every call** only when the rule should apply without a condition.
 
@@ -70,7 +70,7 @@ The guided Add rule form includes:
 - target (`model.request` or `model.response`)
 - action (`allow`, `deny`, `require_approval`, `notify`; tool rules do not
   offer `notify`)
-- the existing approval-workflow picker (not needed for `notify`)
+- the existing approval route picker (not needed for `notify`)
 - a condition field
 - detector toggles for PII, injection, and moderation
 
@@ -216,7 +216,7 @@ sensitive_data:
       on: [tool.result]
       scope: {tools: [get_patient_record], servers: [ehr]}
       action: require_approval
-      approval_workflow: humans
+      approval_route: humans
 ```
 
 - `scope.agents` holds managed agent ids, `scope.tools` client-visible tool
@@ -354,7 +354,7 @@ OpenAI-compatible clients can surface that message.
 
 ## Approvals
 
-`require_approval` uses the existing tool-approval workflow
+`require_approval` uses the existing tool-approval route
 (`require_approval` / `approval_service`). The hold appears in the
 existing approvals inbox. The ticket includes rule id, detector
 summary, and a SHA-256 of the scanned text. It does not store the full
@@ -407,7 +407,7 @@ Policy owners are told about a notify hit through:
 
 - email, for owners whose notification preferences leave email on
 - mobile push, for owners with `enable_mobile_push` on
-- the rule's approval workflow (or the account default) when that
+- the rule's approval route (or the account default) when that
   workflow is of type Slack, Mattermost or webhook
 
 Owners are active users who are the account's primary user, a
@@ -469,7 +469,7 @@ model_io:
 version: "1.0"
 metadata:
   name: Content policies
-approval_workflows:
+approval_routes:
   - name: high-risk
     timeout_seconds: 300
 model_io:
@@ -483,7 +483,7 @@ model_io:
         action: deny
   - id: approve-flagged-output
     target: model.response
-    approval_workflow: high-risk
+    approval_route: high-risk
     detectors:
       moderation: true
     conditions:
@@ -504,7 +504,7 @@ or set to `null`. Explicit values replace the corresponding section; use `[]`
 for list sections or `{}` for configuration maps to reset them. The preview
 uses these same import rules.
 
-The `mcp_servers`, `approval_workflows`, and `tools` sections instead add or
+The `mcp_servers`, `approval_routes`, and `tools` sections instead add or
 update named entries. Omitted/null sections, empty lists, and entries absent
 from a supplied list preserve the existing entries. Importing `[]` does not
 clear these sections, and the preview does not report those entries as removed.

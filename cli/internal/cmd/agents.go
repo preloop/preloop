@@ -394,7 +394,7 @@ With subscription OAuth, Claude Code follows its own stock family defaults.
 When the gateway enables family autoregistration, it can register a newly
 released model on first use. Pass --pin-model-families to use account models
 when autoregistration is disabled. API-key accounts use catalog-backed family
-pins by default. Run preloop models sync to discover new releases. The pinning
+pins by default. Allowed Claude aliases follow newer releases. The pinning
 choice is saved for preloop agents refresh.
 
 A missing agent binary does not fail onboarding: the MCP and model routing
@@ -999,6 +999,8 @@ func init() {
 	agentsCmd.AddCommand(agentsValidateCmd)
 	agentsCmd.AddCommand(agentsInstallPluginCmd, agentsControlCmd)
 	agentsControlCmd.AddCommand(agentsControlEnableCmd)
+	agentsCmd.AddCommand(agentsApprovalsCmd)
+	agentsApprovalsCmd.AddCommand(agentsApprovalsEnableCmd)
 	agentsCmd.AddCommand(agentsRestoreCmd)
 	agentsCmd.AddCommand(agentsOffboardCmd)
 	agentsCmd.AddCommand(agentsRemoveCmd)
@@ -1092,6 +1094,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("agent-control", false, "enable prompts from the console (on by default except at --level native; needs Node.js 20+ and npm for the plugin; --no-agent-control opts out)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
 	flags.Bool("no-approvals", false, "skip or remove built-in approval hooks while keeping the selected setup level")
+	flags.Bool("no-claude-prompts", false, "with approval hooks, Claude Code only: keep the prompts Claude Code raises itself (for example dangerous removals in bypass mode) in the terminal instead of also asking in Preloop; remembered until set to false")
 	flags.Bool("human-items", false, "with approval hooks, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
@@ -1479,6 +1482,10 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	tagsInput, _ := cmd.Flags().GetStringSlice("tags")
 	approvals, _ := cmd.Flags().GetBool("approvals")
 	humanItems, _ := cmd.Flags().GetBool("human-items")
+	if cmd.Flags().Changed("no-claude-prompts") {
+		value, _ := cmd.Flags().GetBool("no-claude-prompts")
+		noClaudePromptsChoice = &value
+	}
 	noUsageHooks, _ := cmd.Flags().GetBool("no-usage-hooks")
 	noSidecar, _ := cmd.Flags().GetBool("no-sidecar")
 	storeTranscript, _ := cmd.Flags().GetBool("store-transcript")
@@ -1918,6 +1925,11 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 	if line := approvalsPauseStatusLine(permissionSourceForAgent(agent)); line != "" {
 		fmt.Println(line)
 	}
+	managedAgentID := ""
+	if detail != nil {
+		managedAgentID = detail.Agent.ID
+	}
+	printClaudePromptStatus(os.Stdout, agent, client, managedAgentID)
 	if localState != nil {
 		fmt.Printf("Local backup: %s\n", localState.BackupPath)
 		fmt.Printf("Managed MCP URL: %s\n", localState.ManagedServerURL)
@@ -3981,7 +3993,7 @@ func runAgentsStarterPolicy(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("  Policy: %s\n", applyResult.PolicyName)
 	fmt.Printf("  MCP servers: %d created, %d updated\n", applyResult.MCPServersCreated, applyResult.MCPServersUpdated)
-	fmt.Printf("  Approval workflows: %d created, %d updated\n", applyResult.PoliciesCreated, applyResult.PoliciesUpdated)
+	fmt.Printf("  Approval routes: %d created, %d updated\n", applyResult.PoliciesCreated, applyResult.PoliciesUpdated)
 	fmt.Printf("  Tools: %d created, %d updated", applyResult.ToolsCreated, applyResult.ToolsUpdated)
 	if applyResult.ToolsSkipped > 0 {
 		fmt.Printf(", %d skipped", applyResult.ToolsSkipped)
@@ -4057,12 +4069,12 @@ func buildStarterPolicyPrompt(serverName string, tools []starterPolicyTool) stri
 	b.WriteString("Requirements:\n")
 	b.WriteString("- Preserve the current account configuration.\n")
 	b.WriteString("- Scope changes to this MCP server and its tools.\n")
-	b.WriteString("- Do not modify unrelated MCP servers, tool rules, approval workflows, or defaults unless needed for safe onboarding.\n")
-	b.WriteString("- Reuse existing approval workflows from the current configuration when they already fit.\n")
+	b.WriteString("- Do not modify unrelated MCP servers, tool rules, approval routes, or defaults unless needed for safe onboarding.\n")
+	b.WriteString("- Reuse existing approval routes from the current configuration when they already fit.\n")
 	b.WriteString("- Prefer allow rules for clearly read-only/query/list/get/search tools.\n")
 	b.WriteString("- Prefer require_approval for mutating, write-capable, privileged, destructive, or otherwise high-impact tools.\n")
 	b.WriteString("- If a tool is ambiguous, prefer require_approval.\n")
-	b.WriteString("- If a new approval workflow is required, keep it minimal and reusable.\n")
+	b.WriteString("- If a new approval route is required, keep it minimal and reusable.\n")
 	b.WriteString("- Preserve any existing tool rules for this server unless they conflict with the safe starter posture.\n\n")
 	b.WriteString("Discovered tools for this server:\n")
 
@@ -4437,6 +4449,8 @@ func onboardingStateFromValidation(validation map[string]interface{}) string {
 
 func onboardingStateLabel(state string) string {
 	switch strings.TrimSpace(state) {
+	case "organization_managed":
+		return "Organization managed"
 	case "fully_onboarded":
 		return "MCP bridge and model gateway configured"
 	case "mcp_proxy_only":
@@ -4450,6 +4464,8 @@ func onboardingStateLabel(state string) string {
 
 func onboardingStateNote(state string) string {
 	switch strings.TrimSpace(state) {
+	case "organization_managed":
+		return "Inventory reported through Claude organization settings. MCP and model routing depend on organization settings and sign-in; application behavior unverified."
 	case "fully_onboarded":
 		return "Managed MCP entry and model gateway are configured; only calls routed through the managed MCP entry reach Preloop; application behavior unverified."
 	case "mcp_proxy_only":
@@ -5275,7 +5291,7 @@ func applyClaudeUnpinnedManagedModelEnv(
 		}
 		plan.Notes = append(
 			plan.Notes,
-			"Preloop will let Claude Code pick its own stock family defaults (opus/sonnet/haiku). Automatic registration of new Anthropic ids requires subscription OAuth and enabled family autoregistration. API-key accounts should use --pin-model-families or run preloop models sync before selecting new ids.",
+			"Preloop will let Claude Code pick its own stock family defaults (opus/sonnet/haiku). With gateway autoregistration enabled, newer releases of allowed Claude families work on first use.",
 		)
 		if fableBuiltin && claudeFamilyModelEnv(coverage)["ANTHROPIC_DEFAULT_FABLE_MODEL"] != "" {
 			plan.Notes = append(plan.Notes, claudeFableBuiltinDefaultNote)

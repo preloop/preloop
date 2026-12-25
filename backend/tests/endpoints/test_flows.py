@@ -105,6 +105,7 @@ async def test_read_flows(mock_account: Account, mocker: MockerFixture):
         limit=100,
         include_shared=True,
         lightweight=False,
+        include_retired=False,
     )
 
 
@@ -3905,6 +3906,34 @@ def test_clone_does_not_bind_unpriced_builtin(mocker: MockerFixture) -> None:
     with pytest.raises(HTTPException) as exc:
         flows._resolve_clone_model_binding(MagicMock(), preset, uuid.uuid4())
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_repair_uses_controller_and_surfaces_conflicts(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
+
+    original = MagicMock(id=uuid.uuid4(), status="FAILED", flow_id=uuid.uuid4())
+    original.trigger_event_details = {
+        "type": "implementation_feedback",
+        "_resume": {"thread_id": str(uuid.uuid4()), "resume_root": str(uuid.uuid4())},
+    }
+    mocker.patch.object(flows.crud_flow_execution, "get", return_value=original)
+    mocker.patch.object(flows.crud_flow, "get", return_value=MagicMock())
+    trigger = mocker.patch(
+        "preloop.services.flow_trigger_service.FlowTriggerService.trigger_flow",
+        side_effect=RepairRetryConflictError("Head changed"),
+    )
+    with pytest.raises(HTTPException) as error:
+        await maybe_await(
+            flows.retry_flow_execution(
+                db=MagicMock(), execution_id=original.id, current_user=mock_account
+            )
+        )
+    assert error.value.status_code == 409 and error.value.detail == "Head changed"
+    assert trigger.call_args.kwargs["manual_repair"] is True
+    assert trigger.call_args.kwargs["retry_of_execution_id"] == original.id
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,8 @@ import {
 export interface AttentionSummary {
   /** How many items the strip would show. */
   total: number;
+  /** Subset of approvals that the live tool-call feed cannot replace. */
+  policyReviews?: number;
   /** Per kind, in the console's kind order; kinds with no item are absent. */
   counts: Array<{ kind: AttentionKind; count: number }>;
   /**
@@ -52,21 +54,46 @@ export function summariseAttentionItems(
       count: shown.filter((item) => item.kind === kind).length,
     })
   ).filter((entry) => entry.count > 0);
-  return { total: shown.length, counts, lowOnly };
+  const policyReviews = shown.filter((item) => item.policyProposal).length;
+  return {
+    total: shown.length,
+    counts,
+    lowOnly,
+    ...(policyReviews && { policyReviews }),
+  };
 }
 
-export function publishAttentionSummary(items: AttentionItem[]): void {
-  const summary = summariseAttentionItems(items);
+/** A revoked scope has no summary. An answered empty list has a count of zero. */
+export function publishAttentionSummary(items: AttentionItem[] | null): void {
+  publishSummary(items === null ? null : summariseAttentionItems(items));
+}
+
+function publishSummary(summary: AttentionSummary | null): void {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
+    if (summary === null) sessionStorage.removeItem(STORAGE_KEY);
+    else sessionStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
   } catch {
     // A full or blocked sessionStorage costs the header its memory across
     // route changes, nothing else.
   }
   window.dispatchEvent(
-    new CustomEvent<AttentionSummary>(ATTENTION_SUMMARY_EVENT, {
+    new CustomEvent<AttentionSummary | null>(ATTENTION_SUMMARY_EVENT, {
       detail: summary,
     })
+  );
+}
+
+/** A standalone review can finish after the Classic strip has unmounted. */
+export function updatePolicyReviewCount(count: number): void {
+  const summary = readAttentionSummary();
+  if (!summary) return;
+  const approvals = summary.counts.find((entry) => entry.kind === 'approval');
+  const tools = Math.max(
+    0,
+    (approvals?.count ?? 0) - (summary.policyReviews ?? 0)
+  );
+  publishSummary(
+    withLiveApprovalCount({ ...summary, policyReviews: count }, tools)
   );
 }
 
@@ -113,13 +140,13 @@ export function formatAttentionSummary(
 }
 
 /**
- * The published summary with its approval count replaced by the live one.
+ * Replace the tool-call portion of the approval count with the live one.
  *
  * The summary is a snapshot taken when the Overview or the Attention page
  * last derived the items; approvals arrive and resolve between snapshots.
  * The header keeps the live list of approvals awaiting the caller (the same
  * list behind the sidebar's Approvals badge), so the bell counts approvals
- * from that list and only the other kinds from the snapshot. Otherwise the
+ * from that list and keeps policy reviews from the snapshot. Otherwise the
  * bell and the badge disagree about the same approval (#2822).
  *
  * @param summary The last published summary, or null when none was.
@@ -132,13 +159,14 @@ export function withLiveApprovalCount(
 ): AttentionSummary | null {
   if (!summary) return null;
   const others = summary.counts.filter((entry) => entry.kind !== 'approval');
+  const count = liveApprovals + (summary.policyReviews ?? 0);
   const approvals: AttentionSummary['counts'] =
-    liveApprovals > 0 ? [{ kind: 'approval', count: liveApprovals }] : [];
+    count > 0 ? [{ kind: 'approval', count }] : [];
   // Approvals are never low severity: one waiting approval makes the slice
   // the loud items, so low-only counts drop out of it.
   if (summary.lowOnly) {
-    if (liveApprovals === 0) return summary;
-    return { total: liveApprovals, counts: approvals, lowOnly: false };
+    if (count === 0) return summary;
+    return { ...summary, total: count, counts: approvals, lowOnly: false };
   }
   const counts = ATTENTION_KIND_ORDER.flatMap((kind) =>
     kind === 'approval'
@@ -146,5 +174,5 @@ export function withLiveApprovalCount(
       : others.filter((entry) => entry.kind === kind)
   );
   const total = counts.reduce((sum, entry) => sum + entry.count, 0);
-  return { total, counts, lowOnly: false };
+  return { ...summary, total, counts, lowOnly: false };
 }

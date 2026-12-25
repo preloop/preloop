@@ -9,7 +9,12 @@ import {
   type AvailableModelsResult,
   type AwsDiscoveryAuth,
 } from '../api';
+import { modelAccess } from './model-access';
 import type { AIModel } from '../types';
+import {
+  defaultGatewayAlias,
+  gatewayAliasForModel,
+} from '../utils/model-allowlist';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 
@@ -27,6 +32,12 @@ import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
 type ServiceKind = 'llm' | 'stt' | 'tts';
+
+interface ModelSelection {
+  primary: string;
+  selection: readonly string[];
+  extras: readonly string[];
+}
 
 interface ProviderOption {
   value: string;
@@ -203,7 +214,8 @@ const FALLBACK_REASON_LABELS: Record<string, string> = {
  *   <add-ai-model-modal
  *     ?open=${this.isOpen}
  *     .model=${modelToEdit}        <!-- null/undefined for "Add" mode -->
- *     @model-created=${handler}     <!-- detail: { model } -->
+ *     @model-created=${handler}
+ *       <!-- detail: { model, additionalModels, additionalModelsWarning? } -->
  *     @model-updated=${handler}     <!-- detail: { model } -->
  *     @close-modal=${handler}
  *   ></add-ai-model-modal>
@@ -240,11 +252,20 @@ export class AddAIModelModal extends LitElement {
         grid-template-columns: 1fr 1fr;
         gap: 1rem;
       }
+      @media (max-width: 767px) {
+        sl-dialog[data-console-form] .form-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       .full-width {
         grid-column: 1 / -1;
       }
     `,
   ];
+
+  @property({ type: Boolean, attribute: 'model-only' }) modelOnly = false;
+  protected connectionId?: string;
+  protected guided = false;
 
   /** Whether the dialog is open. */
   @property({ type: Boolean })
@@ -257,14 +278,20 @@ export class AddAIModelModal extends LitElement {
   @property({ type: Object })
   model: AIModel | null = null;
 
+  /** Enabled routes in this account, when opened from the Models page. */
+  @property({ attribute: false })
+  takenGatewayAliases: ReadonlySet<string> = new Set();
+
   // ── internal state ───────────────────────────────────
 
-  @state() private _currentModel: Partial<AIModel> = {};
-  @state() private _formError: string | null = null;
-  @state() private _isSubmitting = false;
+  @state() protected _currentModel: Partial<AIModel> = {};
+  @state() protected _formError: string | null = null;
+  @state() protected _isSubmitting = false;
+  private _saveRevision = 0;
   @state() private _modelSuggestions: string[] = [];
   @state() private _isOtherModel = false;
-  @state() private _isFetchingModels = false;
+  @state() private _manualFallbackTouched = false;
+  @state() protected _isFetchingModels = false;
   @state() private _modelsFetchError: string | null = null;
   /** Where the current suggestions came from: null until a fetch completes. */
   @state() private _modelsSource: 'live' | 'fallback' | null = null;
@@ -277,9 +304,13 @@ export class AddAIModelModal extends LitElement {
    * Extra models to create alongside the primary one, all sharing the single
    * provider key entered on this form. Create-mode only.
    */
-  @state() private _additionalModelIds: string[] = [];
+  @state() protected _additionalModelIds: string[] = [];
+  @state() private _removedExtras = '';
+  protected _reviewedModels?: ModelSelection;
   /** When true, register this model for Preloop gateway routing (requires upstream API key). */
-  @state() private _preloopGatewayEnabled = true;
+  @state() protected _preloopGatewayEnabled = true;
+  /** Null follows the selected model until the user edits the suggestion. */
+  @state() private _gatewayAlias: string | null = null;
 
   /**
    * The gateway needs upstream credentials, but saying so on a form nobody has
@@ -310,7 +341,7 @@ export class AddAIModelModal extends LitElement {
     return !!this.model;
   }
 
-  private get _isBedrock(): boolean {
+  protected get _isBedrock(): boolean {
     return this._currentModel.provider_name === 'bedrock';
   }
 
@@ -319,7 +350,7 @@ export class AddAIModelModal extends LitElement {
   }
 
   /** True once enough AWS material is present to attempt a live listing. */
-  private get _bedrockCredsComplete(): boolean {
+  protected get _bedrockCredsComplete(): boolean {
     return Boolean(
       (this._bedrockAuth === 'api_key'
         ? this._bedrockApiKey.trim()
@@ -341,12 +372,15 @@ export class AddAIModelModal extends LitElement {
   }
 
   /** Azure with Entra ID: the server's identity replaces the key. */
-  private get _isAzureEntra(): boolean {
+  protected get _isAzureEntra(): boolean {
     return this._isAzure && this._azureAuth === 'entra';
   }
 
-  private get _canEnablePreloopGateway(): boolean {
-    if (this._currentModel.model_kind === 'llm' && this._isAzureEntra) {
+  protected get _canEnablePreloopGateway(): boolean {
+    if (
+      this._currentModel.model_kind === 'llm' &&
+      (this._isAzureEntra || this.connectionId)
+    ) {
       return true;
     }
     const apiKey = (this._currentModel.api_key || '').trim();
@@ -402,7 +436,7 @@ export class AddAIModelModal extends LitElement {
   }
 
   /** Revoke ownership before aborting: even transports ignoring abort are safe. */
-  private _invalidateModelDiscovery() {
+  protected _invalidateModelDiscovery() {
     const controller = this._discoveryController;
     this._discoveryController = undefined;
     controller?.abort();
@@ -411,7 +445,8 @@ export class AddAIModelModal extends LitElement {
 
   // ── form helpers ─────────────────────────────────────
 
-  private _populateForm() {
+  protected _populateForm() {
+    this._gatewayAlias = this.model ? gatewayAliasForModel(this.model) : null;
     if (this.model) {
       this._currentModel = {
         ...this.model,
@@ -431,7 +466,10 @@ export class AddAIModelModal extends LitElement {
     }
     this._modelSuggestions = [];
     this._isOtherModel = false;
+    this._manualFallbackTouched = false;
     this._additionalModelIds = [];
+    this._removedExtras = '';
+    this._reviewedModels = undefined;
     this._formError = null;
     this._isSubmitting = false;
     this._apiKeyTouched = false;
@@ -483,7 +521,7 @@ export class AddAIModelModal extends LitElement {
   }
 
   /** Clear the AWS credential inputs; editing falls back to "keep stored key". */
-  private _resetBedrockFields() {
+  protected _resetBedrockFields() {
     this._bedrockAuth = 'iam';
     this._bedrockApiKey = '';
     this._bedrockAccessKeyId = '';
@@ -500,8 +538,7 @@ export class AddAIModelModal extends LitElement {
   private _clearModelDiscovery() {
     this._invalidateModelDiscovery();
     this._bedrockDiscoveryRevision += 1;
-    this._modelSuggestions = [];
-    this._additionalModelIds = [];
+    this._setModelSuggestions([]);
     this._modelsWarnings = [];
     this._modelsSource = null;
     this._modelsFallbackReason = null;
@@ -527,13 +564,66 @@ export class AddAIModelModal extends LitElement {
       }) || undefined;
   }
 
+  private _suggestGatewayAlias(
+    modelId: string,
+    taken = this.takenGatewayAliases
+  ): string {
+    const base = defaultGatewayAlias({
+      provider_name: this._currentModel.provider_name,
+      model_identifier: modelId,
+    });
+    if (!taken.has(base)) return base;
+    let candidate = `${base}-api`;
+    for (let n = 2; taken.has(candidate); n++) candidate = `${base}-api-${n}`;
+    return candidate;
+  }
+
+  protected get _effectiveGatewayAlias(): string {
+    return (
+      this._gatewayAlias?.trim() ||
+      this._suggestGatewayAlias(this._currentModel.model_identifier || '')
+    );
+  }
+
+  private _renderGatewayAlias() {
+    const { provider_name, model_identifier } = this._currentModel;
+    if (
+      this._selectedServiceKind !== 'llm' ||
+      !this._preloopGatewayEnabled ||
+      !provider_name ||
+      !model_identifier
+    )
+      return null;
+
+    const suggested = this._suggestGatewayAlias(model_identifier);
+    return html`
+      <sl-input
+        class="full-width"
+        label="Gateway alias"
+        data-field="model_alias"
+        .value=${this._gatewayAlias ?? suggested}
+        placeholder=${suggested}
+        ?disabled=${this._isSubmitting}
+        @sl-input=${(event: Event) => {
+          this._gatewayAlias = (event.target as SlInput).value;
+        }}
+        help-text=${
+          this.takenGatewayAliases.has(defaultGatewayAlias(this._currentModel))
+            ? 'Another model uses the default alias. Use this alias for API calls or choose a unique name.'
+            : 'Use this unique name in gateway requests. The provider model ID stays the same.'
+        }
+      ></sl-input>
+    `;
+  }
+
   /**
    * @param modelIdOverride Build the gateway alias for this model id instead of
    *   the primary one. Used when creating extra models that share one key —
    *   each needs its own alias or they would all resolve to the same entry.
    */
-  private _buildMetaDataForSubmit(
-    modelIdOverride?: string
+  protected _buildMetaDataForSubmit(
+    modelIdOverride?: string,
+    taken = this.takenGatewayAliases
   ): Record<string, unknown> {
     const existing =
       this._isEditing &&
@@ -632,7 +722,9 @@ export class AddAIModelModal extends LitElement {
         ...previousGateway,
         enabled: gatewayEnabled,
         provider_adapter: 'preloop',
-        model_alias: `${String(provider).toLowerCase()}/${modelId}`,
+        model_alias: modelIdOverride
+          ? this._suggestGatewayAlias(modelId, taken)
+          : this._effectiveGatewayAlias,
       },
     };
   }
@@ -644,24 +736,47 @@ export class AddAIModelModal extends LitElement {
    * visible label text: renaming or translating a label must not silently
    * stop a field from syncing into the submitted model.
    */
-  private _syncFormFromDom() {
+  protected _syncFormFromDom() {
+    // A DOM read can catch a missed input event. Only an actual change
+    // invalidates the listing and the extra models selected from it.
+    let bedrockChanged = false;
+    let listingChanged = false;
+    let extras: string[] | undefined;
+    let manual = false;
     const inputs = this.shadowRoot?.querySelectorAll('[data-field]') ?? [];
     for (const input of inputs) {
       const field = input.getAttribute('data-field');
-      const val = (input as any).value as string;
+      const val = (input as SlInput | SlSelect).value;
+      if (field === 'additional_models') {
+        extras = Array.isArray(val) ? val : [];
+        continue;
+      }
+      if (typeof val !== 'string') continue;
       if (field === 'name') this._currentModel.name = val || undefined;
-      else if (field === 'api_endpoint' && val)
-        this._currentModel.api_endpoint = val;
-      else if (field === 'api_key' && val) this._currentModel.api_key = val;
-      else if (field === 'bedrock_api_key') {
+      else if (field === 'model_alias') {
+        // Review also syncs the form. Keep an untouched suggestion linked to
+        // the model ID if the person goes Back and chooses another model.
+        if (val !== (this._gatewayAlias ?? (input as SlInput).placeholder))
+          this._gatewayAlias = val;
+      } else if (field === 'provider_name') {
+        listingChanged ||= this._currentModel.provider_name !== val;
+      } else if (field === 'api_endpoint' || field === 'api_key') {
+        listingChanged ||= (this._currentModel[field] || '') !== val;
+        if (val) this._currentModel[field] = val;
+      } else if (field === 'bedrock_api_key') {
+        bedrockChanged ||= this._bedrockApiKey !== val;
         this._bedrockApiKey = val || '';
       } else if (field === 'bedrock_access_key_id') {
+        bedrockChanged ||= this._bedrockAccessKeyId !== val;
         this._bedrockAccessKeyId = val || '';
       } else if (field === 'bedrock_secret_access_key') {
+        bedrockChanged ||= this._bedrockSecretAccessKey !== val;
         this._bedrockSecretAccessKey = val || '';
       } else if (field === 'bedrock_session_token') {
+        bedrockChanged ||= this._bedrockSessionToken !== val;
         this._bedrockSessionToken = val || '';
       } else if (field === 'bedrock_region') {
+        bedrockChanged ||= this._bedrockRegion !== val;
         this._bedrockRegion = val || BEDROCK_DEFAULT_REGION;
       } else if (field === 'azure_api_version') {
         this._azureApiVersion = val || '';
@@ -669,25 +784,39 @@ export class AddAIModelModal extends LitElement {
         this._azureBaseModel = val || '';
       } else if (field === 'azure_client_id') {
         this._azureClientId = val || '';
-      } else if (field === 'model_identifier')
+      } else if (field === 'model_selection') {
+        if (val !== 'other' || !this._isOtherModel) {
+          this._isOtherModel = val === 'other';
+          this._currentModel.model_identifier = this._isOtherModel ? '' : val;
+        }
+      } else if (field === 'model_identifier') {
         this._currentModel.model_identifier = val || undefined;
+        manual = true;
+      }
     }
-    if (this._isBedrock) this._syncBedrockApiKey();
+    if (this._isBedrock && bedrockChanged) this._syncBedrockApiKey();
     const serviceKindSelect = this.shadowRoot?.querySelector(
       'sl-select[data-field="model_kind"]'
     ) as SlSelect | null;
     if (serviceKindSelect?.value) {
+      listingChanged ||= this._selectedServiceKind !== serviceKindSelect.value;
       this._currentModel.model_kind = serviceKindSelect.value as
         'llm' | 'stt' | 'tts';
     }
+    if (listingChanged) this._clearModelDiscovery();
+    this._reconcileAdditionalModels(manual ? [] : extras);
   }
 
-  private _handleClose() {
+  protected _handleClose() {
     this._invalidateModelDiscovery();
     this.dispatchEvent(new CustomEvent('close-modal'));
   }
 
   private _handleRequestClose(event: CustomEvent) {
+    if (this.modelOnly) {
+      this._handleClose();
+      return;
+    }
     const source = (event.detail as any).source;
     if (source === 'close-button' || !this._currentModel.provider_name) {
       this._handleClose();
@@ -699,12 +828,15 @@ export class AddAIModelModal extends LitElement {
   // ── provider / model fetching ────────────────────────
 
   private async _handleProviderChange(e: Event) {
+    if (this._isSubmitting) return;
     this._invalidateModelDiscovery();
     const provider = (e.target as SlSelect).value as string;
+    if (!this._isEditing) this._gatewayAlias = null;
 
     this._currentModel = {
       ...this._currentModel,
       provider_name: provider,
+      ...(this.guided ? { api_key: undefined } : {}),
       api_endpoint: PROVIDER_DEFAULT_ENDPOINTS[provider] || '',
       model_identifier: '',
     };
@@ -719,13 +851,15 @@ export class AddAIModelModal extends LitElement {
 
     this._modelSuggestions = [];
     this._isOtherModel = false;
+    this._manualFallbackTouched = false;
     this._additionalModelIds = [];
+    this._removedExtras = '';
     this._modelsFetchError = null;
     this._modelsSource = null;
     this._modelsFallbackReason = null;
     this._modelsWarnings = [];
     this.requestUpdate();
-    if (this._selectedServiceKind !== 'llm') {
+    if (!this.guided && this._selectedServiceKind !== 'llm') {
       void this._fetchModelsForCurrentProvider();
     }
   }
@@ -772,8 +906,10 @@ export class AddAIModelModal extends LitElement {
   }
 
   private _handleServiceKindChange(e: Event) {
+    if (this._isSubmitting) return;
     this._invalidateModelDiscovery();
     const modelKind = (e.target as SlSelect).value as ServiceKind;
+    if (!this._isEditing) this._gatewayAlias = null;
     const provider = this._currentModel.provider_name;
     const providerSupported = PROVIDER_OPTIONS.some(
       (option) =>
@@ -791,13 +927,15 @@ export class AddAIModelModal extends LitElement {
     }
     this._modelSuggestions = [];
     this._isOtherModel = false;
+    this._manualFallbackTouched = false;
     this._additionalModelIds = [];
+    this._removedExtras = '';
     this._modelsFetchError = null;
     this._modelsSource = null;
     this._modelsFallbackReason = null;
     this._modelsWarnings = [];
     this.requestUpdate();
-    if (providerSupported && modelKind !== 'llm') {
+    if (!this.guided && providerSupported && modelKind !== 'llm') {
       void this._fetchModelsForCurrentProvider();
     }
   }
@@ -822,15 +960,19 @@ export class AddAIModelModal extends LitElement {
   }
 
   private async _fetchModelsForCurrentProvider() {
+    if (this._isSubmitting) return;
     this._invalidateModelDiscovery();
     if (!this._currentModel.provider_name) {
+      this._setModelSuggestions([]);
       this._modelsFetchError = 'Select a provider first';
       return;
     }
 
     const provider = this._currentModel.provider_name;
     const storedModelId =
-      this._isEditing && this.model?.id ? String(this.model.id) : undefined;
+      this._isEditing && this.model?.id
+        ? String(this.model.id)
+        : this.connectionId;
     const hasStoredKey = this._isBedrock
       ? this._hasStoredBedrockCredentials
       : Boolean(this._isEditing && this.model?.has_api_key);
@@ -851,6 +993,7 @@ export class AddAIModelModal extends LitElement {
       } else if (hasStoredKey) {
         awsAuth = { region: this._bedrockRegion.trim() };
       } else {
+        this._setModelSuggestions([]);
         this._modelsFetchError =
           'Enter the AWS Bedrock API key or IAM keys and region first, then fetch models';
         return;
@@ -858,13 +1001,19 @@ export class AddAIModelModal extends LitElement {
     }
     // A provider with a known base URL can be listed even if the field was
     // cleared: the default stands in, matching the server-side default.
-    const apiEndpoint =
-      this._currentModel.api_endpoint?.trim() ||
-      PROVIDER_DEFAULT_ENDPOINTS[provider] ||
-      '';
+    const apiEndpoint = this.connectionId
+      ? ''
+      : this._currentModel.api_endpoint?.trim() ||
+        PROVIDER_DEFAULT_ENDPOINTS[provider] ||
+        '';
     // These providers have no fixed catalog: the list comes from the
     // endpoint's own /models, so without an endpoint there is nothing to ask.
-    if (ENDPOINT_LISTED_PROVIDERS.includes(provider) && !apiEndpoint) {
+    if (
+      !this.connectionId &&
+      ENDPOINT_LISTED_PROVIDERS.includes(provider) &&
+      !apiEndpoint
+    ) {
+      this._setModelSuggestions([]);
       this._modelsFetchError =
         'Enter the API endpoint first, then fetch models';
       return;
@@ -898,13 +1047,9 @@ export class AddAIModelModal extends LitElement {
           bedrockDiscoveryRevision !== this._bedrockDiscoveryRevision)
       )
         return;
-      this._modelSuggestions = result.models;
+      this._setModelSuggestions(result.models);
+      if (this._modelSuggestions.length) this._manualFallbackTouched = false;
       this._modelsWarnings = result.warnings || [];
-      if (this._isBedrock && this._currentModel.model_identifier) {
-        this._isOtherModel = !result.models.includes(
-          this._currentModel.model_identifier
-        );
-      }
       this._modelsSource = result.source;
       this._modelsFallbackReason =
         result.source === 'fallback' ? result.error || null : null;
@@ -925,19 +1070,33 @@ export class AddAIModelModal extends LitElement {
           bedrockDiscoveryRevision !== this._bedrockDiscoveryRevision)
       )
         return;
-      console.error('Failed to fetch models:', error);
-      this._modelSuggestions = [];
+      if (!this.guided) console.error('Failed to fetch models:', error);
+      this._setModelSuggestions([]);
       this._modelsSource = null;
       this._modelsFallbackReason = null;
       this._modelsWarnings = [];
-      this._modelsFetchError =
-        error instanceof Error ? error.message : 'Failed to fetch models';
+      this._modelsFetchError = this.guided
+        ? 'Check the provider and sign-in or enter the model ID.'
+        : error instanceof Error
+          ? error.message
+          : 'Failed to fetch models';
     } finally {
       if (this._discoveryController === controller) {
         this._discoveryController = undefined;
         this._isFetchingModels = false;
       }
     }
+  }
+
+  private _setModelSuggestions(models: string[]): void {
+    this._modelSuggestions = [
+      ...new Set(models.map((id) => id.trim()).filter(Boolean)),
+    ];
+    const primary = this._currentModel.model_identifier?.trim();
+    if (primary && !this._isAzure) {
+      this._isOtherModel = !this._modelSuggestions.includes(primary);
+    }
+    this._reconcileAdditionalModels();
   }
 
   private _handleModelNameChange(e: Event) {
@@ -949,20 +1108,27 @@ export class AddAIModelModal extends LitElement {
       this._isOtherModel = false;
       this._currentModel.model_identifier = selectedValue;
     }
-    // The primary model must never also appear in the extras list, or we would
-    // try to create it twice.
-    this._additionalModelIds = this._additionalModelIds.filter(
-      (id) => id !== this._currentModel.model_identifier
-    );
+    this._reconcileAdditionalModels();
+    this.requestUpdate();
   }
 
   private _handleCustomModelInput(e: Event) {
-    this._currentModel.model_identifier = (e.target as SlInput).value;
+    // Refresh clears the error that revealed this input. Keep it editable
+    // without selecting Other if the next listing includes the typed ID.
+    if (this._modelsFetchError && !this._modelSuggestions.length) {
+      this._manualFallbackTouched = true;
+    }
+    this._currentModel = {
+      ...this._currentModel,
+      model_identifier: (e.target as SlInput).value,
+    };
+    this._reconcileAdditionalModels([]);
   }
 
   private _handleAdditionalModelsChange(e: Event) {
     const value = (e.target as SlSelect).value;
-    this._additionalModelIds = Array.isArray(value) ? [...value] : [];
+    this._removedExtras = '';
+    this._reconcileAdditionalModels(Array.isArray(value) ? value : []);
   }
 
   /**
@@ -970,8 +1136,77 @@ export class AddAIModelModal extends LitElement {
    * the one already chosen as primary.
    */
   private get _additionalModelChoices(): string[] {
-    const primary = this._currentModel.model_identifier;
+    const primary = this._currentModel.model_identifier?.trim();
+    if (
+      this._isEditing ||
+      this._isOtherModel ||
+      !primary ||
+      !this._modelSuggestions.includes(primary)
+    )
+      return [];
     return this._modelSuggestions.filter((id) => id !== primary);
+  }
+
+  private _reconcileAdditionalModels(ids = this._additionalModelIds): void {
+    if (!ids.length && !this._additionalModelIds.length) return;
+    const choices = new Set(this._additionalModelChoices);
+    const selected = [...new Set(ids.map((id) => id.trim()))].filter((id) =>
+      choices.has(id)
+    );
+    const previous = this._additionalModelIds;
+    if (
+      previous.length === selected.length &&
+      previous.every((id, i) => id === selected[i])
+    )
+      return;
+    const removed = previous.filter((id) => !choices.has(id));
+    if (removed.length) this._removedExtras = removed.join(', ');
+    this._additionalModelIds = selected;
+  }
+
+  /** Capture the visible choices before Classic saves or the guide leaves Model. */
+  protected _reviewModels(): ModelSelection {
+    const picker = this.shadowRoot?.querySelector<SlSelect>(
+      '[data-field="additional_models"]'
+    );
+    const visible = new Set(
+      picker && !picker.hidden && Array.isArray(picker.value)
+        ? picker.value
+        : []
+    );
+    this._reconcileAdditionalModels(
+      this._additionalModelIds.filter((id) => visible.has(id))
+    );
+    const selection = this._additionalModelIds;
+    return {
+      primary: this._currentModel.model_identifier?.trim() || '',
+      selection,
+      extras: [...selection],
+    };
+  }
+
+  /** A reopened dialog owns a new selection, even for the same IDs. */
+  private _ownsSelection(plan: ModelSelection): boolean {
+    return (
+      plan.selection === this._additionalModelIds &&
+      plan.primary === this._currentModel.model_identifier?.trim() &&
+      plan.extras.length === plan.selection.length &&
+      plan.extras.every((id, i) => id === plan.selection[i])
+    );
+  }
+
+  private _additionalModelsWarning(
+    added: string[],
+    incomplete: readonly string[],
+    reason: 'skipped' | 'unconfirmed'
+  ): string {
+    const ids = incomplete.join(', ');
+    const detail =
+      reason === 'skipped'
+        ? `Did not attempt ${ids} because the sign-in could not be reused.`
+        : `Could not confirm ${ids}. Check Models before adding again.`;
+    this._formError = `Added ${added.join(', ')}. ${detail}`;
+    return this._formError;
   }
 
   /**
@@ -982,39 +1217,67 @@ export class AddAIModelModal extends LitElement {
    * already created successfully, so we surface a partial-success message
    * rather than throwing.
    */
-  private async _createAdditionalModels(primary: AIModel): Promise<AIModel[]> {
+  private async _createAdditionalModels(
+    primary: AIModel,
+    plan: ModelSelection
+  ): Promise<{
+    additionalModels: AIModel[];
+    additionalModelsWarning?: string;
+  }> {
     const secretId = primary.credentials_secret_id;
-    if (!this._additionalModelIds.length || !secretId) return [];
+    if (!plan.extras.length || !this._ownsSelection(plan))
+      return { additionalModels: [] };
+    if (!secretId) {
+      return {
+        additionalModels: [],
+        additionalModelsWarning: this._additionalModelsWarning(
+          [primary.model_identifier],
+          plan.extras,
+          'skipped'
+        ),
+      };
+    }
 
     const created: AIModel[] = [];
     const failed: string[] = [];
+    const taken = new Set(this.takenGatewayAliases);
+    taken.add(gatewayAliasForModel(primary));
 
-    for (const modelId of this._additionalModelIds) {
+    for (const modelId of plan.extras) {
+      if (!this._ownsSelection(plan)) break;
       try {
-        created.push(
-          await createAIModel({
-            name: modelId,
-            description: this._currentModel.description,
-            provider_name: this._currentModel.provider_name,
-            model_identifier: modelId,
-            model_kind: this._currentModel.model_kind,
-            api_endpoint: this._currentModel.api_endpoint,
-            credentials_secret_id: secretId,
-            is_default: false,
-            meta_data: this._buildMetaDataForSubmit(modelId),
-            model_parameters: this._buildModelParametersForSubmit(),
-          })
-        );
+        const extra = await createAIModel({
+          name: modelId,
+          description: this._currentModel.description,
+          provider_name: this._currentModel.provider_name,
+          model_identifier: modelId,
+          model_kind: this._currentModel.model_kind,
+          api_endpoint: this._currentModel.api_endpoint,
+          credentials_secret_id: secretId,
+          is_default: false,
+          meta_data: this._buildMetaDataForSubmit(modelId, taken),
+          model_parameters: this._buildModelParametersForSubmit(),
+        });
+        created.push(extra);
+        taken.add(gatewayAliasForModel(extra));
       } catch (error) {
         console.error(`Failed to create additional model ${modelId}:`, error);
         failed.push(modelId);
       }
     }
 
-    if (failed.length) {
-      this._formError = `Added ${primary.model_identifier}, but these could not be added: ${failed.join(', ')}. You can add them separately.`;
+    if (failed.length && this._ownsSelection(plan)) {
+      const added = [primary, ...created].map(
+        (model) => model.model_identifier
+      );
+      const warning = this._additionalModelsWarning(
+        added,
+        failed,
+        'unconfirmed'
+      );
+      return { additionalModels: created, additionalModelsWarning: warning };
     }
-    return created;
+    return { additionalModels: created };
   }
 
   private get _isOpenRouter(): boolean {
@@ -1121,8 +1384,20 @@ export class AddAIModelModal extends LitElement {
 
   // ── submit ───────────────────────────────────────────
 
-  private async _handleFormSubmit(e: Event) {
+  /** Keep the visible listing stable through the primary and all extras. */
+  private _beginSave(): () => void {
+    const revision = ++this._saveRevision;
+    this._isSubmitting = true;
+    this._invalidateModelDiscovery();
+    return () => {
+      // An earlier dialog can finish after a reopened one starts saving.
+      if (revision === this._saveRevision) this._isSubmitting = false;
+    };
+  }
+
+  protected async _handleFormSubmit(e: Event) {
     e.preventDefault();
+    if (this._isSubmitting) return;
     this._formError = null;
     this._saveAttempted = true;
 
@@ -1147,7 +1422,7 @@ export class AddAIModelModal extends LitElement {
           'Please fill in the AWS Bedrock API key or IAM keys and region';
         return;
       }
-    } else if (!this._currentModel.api_endpoint) {
+    } else if (!this._currentModel.api_endpoint && !this.connectionId) {
       this._formError = 'Please fill in all required fields';
       return;
     }
@@ -1162,7 +1437,7 @@ export class AddAIModelModal extends LitElement {
       return;
     }
 
-    this._isSubmitting = true;
+    const finishSave = this._beginSave();
 
     try {
       // Build the payload from form-managed fields only. Spreading the whole
@@ -1188,7 +1463,11 @@ export class AddAIModelModal extends LitElement {
         ...(typedApiKey ? { api_key: typedApiKey } : {}),
       };
       if (this._isEditing) {
-        const updated = await updateAIModel(this._currentModel.id!, payload);
+        const updated = await updateAIModel(
+          this._currentModel.id!,
+          payload,
+          this.modelOnly
+        );
         this.dispatchEvent(
           new CustomEvent('model-updated', {
             detail: { model: updated },
@@ -1197,25 +1476,42 @@ export class AddAIModelModal extends LitElement {
           })
         );
       } else {
-        const created = await createAIModel(payload);
-        const extraModels = await this._createAdditionalModels(created);
+        const selection = this.guided
+          ? this._reviewedModels
+          : this._reviewModels();
+        if (!selection || !this._ownsSelection(selection)) {
+          this._formError =
+            'The model selection changed. Go back and review it again.';
+          return;
+        }
+        const created = await createAIModel(payload, this.connectionId);
+        const extras = await this._createAdditionalModels(created, selection);
         this.dispatchEvent(
           new CustomEvent('model-created', {
-            detail: { model: created, additionalModels: extraModels },
+            detail: { model: created, ...extras },
             bubbles: true,
             composed: true,
           })
         );
       }
-      this._handleClose();
+      if (!this.guided) this._handleClose();
     } catch (error) {
+      if (this.guided || this.modelOnly) {
+        this._formError =
+          error instanceof Error && /alias.*already/i.test(error.message)
+            ? this.guided
+              ? 'This gateway alias is already in use. Go back and choose a different alias.'
+              : 'This gateway alias is already in use. Choose a different alias.'
+            : 'Could not save this model. Check the provider and sign-in.';
+        return;
+      }
       this._formError =
         error instanceof Error
           ? error.message
           : 'Failed to save model. Please try again.';
       console.error('Failed to save model:', error);
     } finally {
-      this._isSubmitting = false;
+      finishSave();
     }
   }
 
@@ -1323,10 +1619,7 @@ export class AddAIModelModal extends LitElement {
         data-field="model_identifier"
         placeholder="The deployment name, not the model name"
         .value=${this._currentModel.model_identifier || ''}
-        @sl-input=${(e: Event) => {
-          this._handleCustomModelInput(e);
-          this.requestUpdate();
-        }}
+        @sl-input=${this._handleCustomModelInput}
         ?disabled=${this._isSubmitting}
       >
         <div slot="help-text">
@@ -1428,6 +1721,459 @@ export class AddAIModelModal extends LitElement {
     `;
   }
 
+  protected nameField(): ReturnType<typeof html> {
+    return html`
+      <sl-input
+        class="full-width"
+        label="Name"
+        data-field="name"
+        .value=${this._currentModel.name || ''}
+        @sl-input=${(e: Event) => {
+          this._currentModel.name = (e.target as HTMLInputElement).value;
+          this.requestUpdate();
+        }}
+        ?disabled=${this._isSubmitting}
+      ></sl-input>
+    `;
+  }
+  protected providerFields(): ReturnType<typeof html> {
+    return html`
+      <sl-select
+        label="Type"
+        data-field="model_kind"
+        .value=${this._currentModel.model_kind || 'llm'}
+        @sl-change=${this._handleServiceKindChange}
+        ?disabled=${this._isSubmitting}
+      >
+        <sl-option value="llm">Inference / chat</sl-option>
+        <sl-option value="stt">Speech to text</sl-option>
+        <sl-option value="tts">Text to speech</sl-option>
+      </sl-select>
+
+      <sl-select
+        label="Provider"
+        data-field="provider_name"
+        .value=${this._currentModel.provider_name || ''}
+        @sl-change=${this._handleProviderChange}
+        ?disabled=${this._isSubmitting}
+      >
+        ${this._availableProviders.map(
+          (provider) => html`
+            <sl-option value=${provider.value}>${provider.label}</sl-option>
+          `
+        )}
+      </sl-select>
+    `;
+  }
+  protected authFields(): ReturnType<typeof html> {
+    return html`
+      ${
+        this._isBedrock
+          ? html`
+              <sl-select
+                label="Authentication"
+                .value=${this._bedrockAuth}
+                ?disabled=${this._isSubmitting}
+                @sl-change=${(e: Event) => {
+                  this._bedrockAuth = (e.target as HTMLSelectElement).value as
+                    'iam' | 'api_key';
+                  this._bedrockApiKey = '';
+                  this._bedrockAccessKeyId = '';
+                  this._bedrockSecretAccessKey = '';
+                  this._bedrockSessionToken = '';
+                  this._syncBedrockApiKey();
+                }}
+              >
+                <sl-option value="api_key">Bedrock API key</sl-option>
+                <sl-option value="iam">IAM access keys</sl-option>
+              </sl-select>
+              ${
+                this._bedrockAuth === 'api_key'
+                  ? html`
+                      <sl-input
+                        type="password"
+                        ?password-toggle=${!this.guided}
+                        label="Bedrock API Key"
+                        data-field="bedrock_api_key"
+                        .value=${this._bedrockApiKey}
+                        ?disabled=${this._isSubmitting}
+                        placeholder=${this._isEditing ? 'Leave blank to keep existing key' : ''}
+                        @sl-input=${(e: Event) => {
+                          this._bedrockApiKey = (
+                            e.target as HTMLInputElement
+                          ).value;
+                          this._syncBedrockApiKey();
+                        }}
+                      >
+                        <div slot="help-text">
+                          Generate a key in the AWS Bedrock console Quickstart.
+                          Use the same AWS region. Short-term keys expire.
+                        </div>
+                      </sl-input>
+                    `
+                  : html`
+                      <sl-input
+                        label="AWS Access Key ID"
+                        data-field="bedrock_access_key_id"
+                        .value=${this._bedrockAccessKeyId}
+                        @sl-input=${(e: Event) => {
+                          this._bedrockAccessKeyId = (
+                            e.target as HTMLInputElement
+                          ).value;
+                          this._syncBedrockApiKey();
+                          this.requestUpdate();
+                        }}
+                        placeholder=${
+                          this._isEditing
+                            ? 'Leave blank to keep existing key'
+                            : ''
+                        }
+                        ?disabled=${this._isSubmitting}
+                      >
+                        <div slot="help-text">
+                          IAM credentials with Bedrock access. Find them in the
+                          AWS console under IAM &gt; Access keys.
+                        </div>
+                      </sl-input>
+                      <sl-input
+                        type="password"
+                        ?password-toggle=${!this.guided}
+                        label="AWS Secret Access Key"
+                        data-field="bedrock_secret_access_key"
+                        .value=${this._bedrockSecretAccessKey}
+                        @sl-input=${(e: Event) => {
+                          this._bedrockSecretAccessKey = (
+                            e.target as HTMLInputElement
+                          ).value;
+                          this._syncBedrockApiKey();
+                          this.requestUpdate();
+                        }}
+                        placeholder=${
+                          this._isEditing
+                            ? 'Leave blank to keep existing key'
+                            : ''
+                        }
+                        ?disabled=${this._isSubmitting}
+                      ></sl-input>
+                      <sl-input
+                        type="password"
+                        ?password-toggle=${!this.guided}
+                        label="AWS Session Token"
+                        data-field="bedrock_session_token"
+                        .value=${this._bedrockSessionToken}
+                        @sl-input=${(e: Event) => {
+                          this._bedrockSessionToken = (
+                            e.target as HTMLInputElement
+                          ).value;
+                          this._syncBedrockApiKey();
+                          this.requestUpdate();
+                        }}
+                        placeholder="Optional, for temporary credentials"
+                        ?disabled=${this._isSubmitting}
+                      ></sl-input>
+                    `
+              }
+              <sl-input
+                label="AWS region"
+                data-field="bedrock_region"
+                .value=${this._bedrockRegion}
+                @sl-input=${(e: Event) => {
+                  this._bedrockRegion = (e.target as HTMLInputElement).value;
+                  this._clearModelDiscovery();
+                  this.requestUpdate();
+                }}
+                placeholder=${BEDROCK_DEFAULT_REGION}
+                ?disabled=${this._isSubmitting}
+              >
+                <div slot="help-text">
+                  Use the same region where your Bedrock API key was generated
+                  and where the model or inference profile is available. Refresh
+                  models after changing the region.
+                </div>
+              </sl-input>
+            `
+          : html`
+              <sl-input
+                class="full-width"
+                label="API URL"
+                data-field="api_endpoint"
+                .value=${this._currentModel.api_endpoint || ''}
+                @sl-input=${(e: Event) => {
+                  this._clearModelDiscovery();
+                  this._currentModel.api_endpoint = (
+                    e.target as HTMLInputElement
+                  ).value;
+                  this.requestUpdate();
+                }}
+                ?disabled=${this._isSubmitting}
+              >
+                ${
+                  this._currentModel.provider_name === 'qwen'
+                    ? html`
+                        <div slot="help-text">
+                          Default is China (Beijing):
+                          https://dashscope.aliyuncs.com/compatible-mode/v1.
+                          International (Singapore):
+                          https://dashscope-intl.aliyuncs.com/compatible-mode/v1.
+                          US:
+                          https://dashscope-us.aliyuncs.com/compatible-mode/v1.
+                          Workspace URLs ending in
+                          .maas.aliyuncs.com/compatible-mode/v1 are also
+                          supported. Keys are not interchangeable across
+                          regions.
+                        </div>
+                      `
+                    : this._isAzure
+                      ? html`
+                          <div slot="help-text">
+                            The resource endpoint from the Azure portal (Keys
+                            and Endpoint), e.g.
+                            https://my-resource.openai.azure.com. A pasted
+                            deployment URL is reduced to this root.
+                          </div>
+                        `
+                      : ''
+                }
+              </sl-input>
+              ${this._isAzure ? this._renderAzureAuthChoice() : ''}
+              <sl-input
+                class="full-width"
+                type="password"
+                ?password-toggle=${!this.guided}
+                label="API key"
+                ?hidden=${this._isAzureEntra}
+                data-field="api_key"
+                .value=${this._currentModel.api_key || ''}
+                @sl-input=${(e: Event) => {
+                  this._clearModelDiscovery();
+                  this._currentModel.api_key = (
+                    e.target as HTMLInputElement
+                  ).value;
+                  this.requestUpdate();
+                }}
+                @sl-blur=${() => {
+                  this._apiKeyTouched = true;
+                }}
+                placeholder=${
+                  this._isEditing ? 'Leave blank to keep existing key' : ''
+                }
+                ?disabled=${this._isSubmitting}
+              >
+                ${
+                  !this._isEditing &&
+                  this._getProviderKeyUrl(this._currentModel.provider_name)
+                    ? html`
+                        <div slot="help-text">
+                          Enter your API key to fetch available models.
+                          <a
+                            href=${this._getProviderKeyUrl(
+                              this._currentModel.provider_name
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            >Get your API key here.</a
+                          >
+                        </div>
+                      `
+                    : html`
+                        <div slot="help-text">
+                          ${
+                            this._isEditing
+                              ? ''
+                              : 'Enter your API key to fetch available models'
+                          }
+                        </div>
+                      `
+                }
+              </sl-input>
+              ${this._isAzure ? this._renderAzureFields() : ''}
+            `
+      }
+    `;
+  }
+  protected modelFields(): ReturnType<typeof html> {
+    return html` <div class="full-width">
+        <sl-checkbox
+          .checked=${this._preloopGatewayEnabled}
+          @sl-change=${(e: Event) => {
+            const el = e.target as unknown as { checked: boolean };
+            this._preloopGatewayEnabled = Boolean(el.checked);
+            this.requestUpdate();
+          }}
+          ?disabled=${
+            this._isSubmitting || this._currentModel.model_kind !== 'llm'
+          }
+        >
+          Route inference through the Preloop gateway (OpenAI-compatible
+          /openai/v1)
+        </sl-checkbox>
+        <div
+          style="font-size: 0.875rem; color: var(--sl-color-neutral-600); margin-top: 0.35rem;"
+        >
+          ${
+            this._currentModel.model_kind !== 'llm'
+              ? html`STT/TTS models are used directly for server audio fallback.`
+              : ''
+          }
+          ${
+            this._currentModel.model_kind === 'llm' &&
+            !this._canEnablePreloopGateway &&
+            this._preloopGatewayEnabled &&
+            (this._apiKeyTouched || this._saveAttempted)
+              ? html`
+                  <sl-alert variant="warning" open style="margin-top: 0.5rem;">
+                    Add an API key (or keep an existing one when editing) to
+                    enable gateway routing.
+                  </sl-alert>
+                `
+              : ''
+          }
+        </div>
+      </div>
+
+      ${
+        this._isBedrock
+          ? html`<div class="full-width" style="font-size: 0.875rem;">
+              Some Bedrock models require an inference profile: an AWS ID that
+              routes requests to the model in its supported regions. Fetch
+              models to select a model ID or profile. To find a profile
+              yourself, open AWS Bedrock &gt; Cross-region inference in the same
+              region, select the model, and copy its profile ID or ARN. Check
+              the profile's destination regions before choosing it. Listing a
+              model does not verify your permission to invoke it.
+            </div>`
+          : ''
+      }
+      ${this._isAzure ? this._renderAzureDeploymentInput() : ''}
+      <div class="full-width" ?hidden=${this._isAzure}>
+        <!-- A secondary action at natural width: full width made it read
+                 as the primary action of the form. -->
+        <sl-button
+          @click=${this._fetchModelsForCurrentProvider}
+          ?loading=${this._isFetchingModels}
+          ?disabled=${this._isSubmitting || this._isFetchingModels}
+        >
+          ${
+            this._modelSuggestions.length > 0
+              ? 'Refresh models'
+              : 'Fetch models from provider'
+          }
+        </sl-button>
+        <div role="alert" aria-atomic="true">
+          ${
+            this._modelsFetchError
+              ? html`
+                  <div
+                    style="color: var(--sl-color-danger-600); font-size: 0.875rem; margin-top: 0.5rem;"
+                  >
+                    ${this._modelsFetchError}
+                  </div>
+                `
+              : ''
+          }
+        </div>
+        <div role="status" aria-atomic="true">
+          ${this._renderModelsProvenanceNotice()}
+        </div>
+        ${this._renderBedrockDiscoveryWarnings()}
+      </div>
+
+      ${
+        this._modelSuggestions.length > 0
+          ? html`
+              <sl-select
+                class="full-width"
+                data-field="model_selection"
+                label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
+                .value=${
+                  this._isOtherModel
+                    ? 'other'
+                    : this._currentModel.model_identifier || ''
+                }
+                @sl-change=${this._handleModelNameChange}
+                ?disabled=${this._isSubmitting}
+              >
+                ${repeat(
+                  this._modelSuggestions,
+                  (s) => s,
+                  (s) => html`<sl-option value="${s}">${s}</sl-option>`
+                )}
+                <sl-option value="other">Other...</sl-option>
+              </sl-select>
+
+              ${when(
+                this._isOtherModel,
+                () => html`
+                  <sl-input
+                    class="full-width"
+                    label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Custom Model Name / ID'}
+                    data-field="model_identifier"
+                    placeholder="Enter custom model name"
+                    .value=${this._currentModel.model_identifier || ''}
+                    @sl-input=${this._handleCustomModelInput}
+                    ?disabled=${this._isSubmitting}
+                  ></sl-input>
+                `
+              )}
+              ${when(
+                this._additionalModelChoices.length > 0,
+                () => html`
+                  <sl-select
+                    class="full-width"
+                    label="Also add (optional)"
+                    data-field="additional_models"
+                    max-options-visible="0"
+                    multiple
+                    clearable
+                    .value=${this._additionalModelIds}
+                    @sl-change=${this._handleAdditionalModelsChange}
+                    ?disabled=${this._isSubmitting}
+                    help-text="Add more models from this provider. They all reuse the same API key you entered above. Each is created as a separate model entry, managed on its own."
+                  >
+                    ${repeat(
+                      this._additionalModelChoices,
+                      (s) => s,
+                      (s) => html`<sl-option value="${s}">${s}</sl-option>`
+                    )}
+                  </sl-select>
+                `
+              )}
+            `
+          : (this.guided && !this._isAzure) ||
+              this._modelsFetchError ||
+              this._manualFallbackTouched ||
+              this._isBedrock ||
+              this._isOtherModel
+            ? html`
+                <sl-input
+                  class="full-width"
+                  label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
+                  data-field="model_identifier"
+                  placeholder="Enter model name manually"
+                  .value=${this._currentModel.model_identifier || ''}
+                  @sl-input=${this._handleCustomModelInput}
+                  ?disabled=${this._isSubmitting}
+                  help-text=${
+                    this._isBedrock
+                      ? 'Paste an inference profile ID or ARN if AWS requires one. A bare model ID works only when AWS supports on-demand invocation.'
+                      : this.guided
+                        ? 'Choose a catalog entry or enter the exact model ID.'
+                        : 'Could not fetch models. You can enter the model name manually.'
+                  }
+                ></sl-input>
+              `
+            : ''
+      }
+      ${when(
+        this._removedExtras,
+        () => html`
+          <div class="full-width" role="status" style="overflow-wrap: anywhere">
+            Removed from Also add · ${this._removedExtras}
+          </div>
+        `
+      )}
+      ${this._renderGatewayAlias()} ${this._renderProviderRouting()}`;
+  }
   render() {
     if (!this.open) return html``;
 
@@ -1447,453 +2193,16 @@ export class AddAIModelModal extends LitElement {
           `
         )}
         <div class="form-grid">
-          <sl-input
-            class="full-width"
-            label="Name"
-            data-field="name"
-            .value=${this._currentModel.name || ''}
-            @sl-input=${(e: Event) => {
-              this._currentModel.name = (e.target as HTMLInputElement).value;
-              this.requestUpdate();
-            }}
-            ?disabled=${this._isSubmitting}
-          ></sl-input>
-          <sl-select
-            label="Type"
-            data-field="model_kind"
-            .value=${this._currentModel.model_kind || 'llm'}
-            @sl-change=${this._handleServiceKindChange}
-            ?disabled=${this._isSubmitting}
-          >
-            <sl-option value="llm">Inference / chat</sl-option>
-            <sl-option value="stt">Speech to text</sl-option>
-            <sl-option value="tts">Text to speech</sl-option>
-          </sl-select>
-
-          <sl-select
-            label="Provider"
-            .value=${this._currentModel.provider_name || ''}
-            @sl-change=${this._handleProviderChange}
-            ?disabled=${this._isSubmitting}
-          >
-            ${this._availableProviders.map(
-              (provider) => html`
-                <sl-option value=${provider.value}>${provider.label}</sl-option>
-              `
-            )}
-          </sl-select>
-
-          ${
-            this._isBedrock
-              ? html`
-                  <sl-select
-                    label="Authentication"
-                    .value=${this._bedrockAuth}
-                    ?disabled=${this._isSubmitting}
-                    @sl-change=${(e: Event) => {
-                      this._bedrockAuth = (e.target as HTMLSelectElement)
-                        .value as 'iam' | 'api_key';
-                      this._bedrockApiKey = '';
-                      this._bedrockAccessKeyId = '';
-                      this._bedrockSecretAccessKey = '';
-                      this._bedrockSessionToken = '';
-                      this._syncBedrockApiKey();
-                    }}
-                  >
-                    <sl-option value="api_key">Bedrock API key</sl-option>
-                    <sl-option value="iam">IAM access keys</sl-option>
-                  </sl-select>
-                  ${
-                    this._bedrockAuth === 'api_key'
-                      ? html`
-                          <sl-input
-                            type="password"
-                            password-toggle
-                            label="Bedrock API Key"
-                            data-field="bedrock_api_key"
-                            .value=${this._bedrockApiKey}
-                            ?disabled=${this._isSubmitting}
-                            placeholder=${this._isEditing ? 'Leave blank to keep existing key' : ''}
-                            @sl-input=${(e: Event) => {
-                              this._bedrockApiKey = (
-                                e.target as HTMLInputElement
-                              ).value;
-                              this._syncBedrockApiKey();
-                            }}
-                          >
-                            <div slot="help-text">
-                              Generate a key in the AWS Bedrock console
-                              Quickstart. Use the same AWS region. Short-term
-                              keys expire.
-                            </div>
-                          </sl-input>
-                        `
-                      : html`
-                          <sl-input
-                            label="AWS Access Key ID"
-                            data-field="bedrock_access_key_id"
-                            .value=${this._bedrockAccessKeyId}
-                            @sl-input=${(e: Event) => {
-                              this._bedrockAccessKeyId = (
-                                e.target as HTMLInputElement
-                              ).value;
-                              this._syncBedrockApiKey();
-                              this.requestUpdate();
-                            }}
-                            placeholder=${
-                              this._isEditing
-                                ? 'Leave blank to keep existing key'
-                                : ''
-                            }
-                            ?disabled=${this._isSubmitting}
-                          >
-                            <div slot="help-text">
-                              IAM credentials with Bedrock access. Find them in
-                              the AWS console under IAM &gt; Access keys.
-                            </div>
-                          </sl-input>
-                          <sl-input
-                            type="password"
-                            password-toggle
-                            label="AWS Secret Access Key"
-                            data-field="bedrock_secret_access_key"
-                            .value=${this._bedrockSecretAccessKey}
-                            @sl-input=${(e: Event) => {
-                              this._bedrockSecretAccessKey = (
-                                e.target as HTMLInputElement
-                              ).value;
-                              this._syncBedrockApiKey();
-                              this.requestUpdate();
-                            }}
-                            placeholder=${
-                              this._isEditing
-                                ? 'Leave blank to keep existing key'
-                                : ''
-                            }
-                            ?disabled=${this._isSubmitting}
-                          ></sl-input>
-                          <sl-input
-                            type="password"
-                            password-toggle
-                            label="AWS Session Token"
-                            data-field="bedrock_session_token"
-                            .value=${this._bedrockSessionToken}
-                            @sl-input=${(e: Event) => {
-                              this._bedrockSessionToken = (
-                                e.target as HTMLInputElement
-                              ).value;
-                              this._syncBedrockApiKey();
-                              this.requestUpdate();
-                            }}
-                            placeholder="Optional, for temporary credentials"
-                            ?disabled=${this._isSubmitting}
-                          ></sl-input>
-                        `
-                  }
-                  <sl-input
-                    label="AWS region"
-                    data-field="bedrock_region"
-                    .value=${this._bedrockRegion}
-                    @sl-input=${(e: Event) => {
-                      this._bedrockRegion = (
-                        e.target as HTMLInputElement
-                      ).value;
-                      this._clearModelDiscovery();
-                      this.requestUpdate();
-                    }}
-                    placeholder=${BEDROCK_DEFAULT_REGION}
-                    ?disabled=${this._isSubmitting}
-                  >
-                    <div slot="help-text">
-                      Use the same region where your Bedrock API key was
-                      generated and where the model or inference profile is
-                      available. Refresh models after changing the region.
-                    </div>
-                  </sl-input>
-                `
-              : html`
-                  <sl-input
-                    class="full-width"
-                    label="API URL"
-                    data-field="api_endpoint"
-                    .value=${this._currentModel.api_endpoint || ''}
-                    @sl-input=${(e: Event) => {
-                      this._clearModelDiscovery();
-                      this._currentModel.api_endpoint = (
-                        e.target as HTMLInputElement
-                      ).value;
-                      this.requestUpdate();
-                    }}
-                    ?disabled=${this._isSubmitting}
-                  >
-                    ${
-                      this._currentModel.provider_name === 'qwen'
-                        ? html`
-                            <div slot="help-text">
-                              Default is China (Beijing):
-                              https://dashscope.aliyuncs.com/compatible-mode/v1.
-                              International (Singapore):
-                              https://dashscope-intl.aliyuncs.com/compatible-mode/v1.
-                              US:
-                              https://dashscope-us.aliyuncs.com/compatible-mode/v1.
-                              Workspace URLs ending in
-                              .maas.aliyuncs.com/compatible-mode/v1 are also
-                              supported. Keys are not interchangeable across
-                              regions.
-                            </div>
-                          `
-                        : this._isAzure
-                          ? html`
-                              <div slot="help-text">
-                                The resource endpoint from the Azure portal
-                                (Keys and Endpoint), e.g.
-                                https://my-resource.openai.azure.com. A pasted
-                                deployment URL is reduced to this root.
-                              </div>
-                            `
-                          : ''
-                    }
-                  </sl-input>
-                  ${this._isAzure ? this._renderAzureAuthChoice() : ''}
-                  <sl-input
-                    class="full-width"
-                    type="password"
-                    password-toggle
-                    label="API key"
-                    ?hidden=${this._isAzureEntra}
-                    data-field="api_key"
-                    .value=${this._currentModel.api_key || ''}
-                    @sl-input=${(e: Event) => {
-                      this._clearModelDiscovery();
-                      this._currentModel.api_key = (
-                        e.target as HTMLInputElement
-                      ).value;
-                      this.requestUpdate();
-                    }}
-                    @sl-blur=${() => {
-                      this._apiKeyTouched = true;
-                    }}
-                    placeholder=${
-                      this._isEditing ? 'Leave blank to keep existing key' : ''
-                    }
-                    ?disabled=${this._isSubmitting}
-                  >
-                    ${
-                      !this._isEditing &&
-                      this._getProviderKeyUrl(this._currentModel.provider_name)
-                        ? html`
-                            <div slot="help-text">
-                              Enter your API key to fetch available models.
-                              <a
-                                href=${this._getProviderKeyUrl(
-                                  this._currentModel.provider_name
-                                )}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                >Get your API key here.</a
-                              >
-                            </div>
-                          `
-                        : html`
-                            <div slot="help-text">
-                              ${
-                                this._isEditing
-                                  ? ''
-                                  : 'Enter your API key to fetch available models'
-                              }
-                            </div>
-                          `
-                    }
-                  </sl-input>
-                  ${this._isAzure ? this._renderAzureFields() : ''}
-                `
-          }
-
-          <div class="full-width">
-            <sl-checkbox
-              .checked=${this._preloopGatewayEnabled}
-              @sl-change=${(e: Event) => {
-                const el = e.target as unknown as { checked: boolean };
-                this._preloopGatewayEnabled = Boolean(el.checked);
-                this.requestUpdate();
-              }}
-              ?disabled=${
-                this._isSubmitting || this._currentModel.model_kind !== 'llm'
-              }
-            >
-              Route inference through the Preloop gateway (OpenAI-compatible
-              /openai/v1)
-            </sl-checkbox>
-            <div
-              style="font-size: 0.875rem; color: var(--sl-color-neutral-600); margin-top: 0.35rem;"
-            >
-              ${
-                this._currentModel.model_kind !== 'llm'
-                  ? html`STT/TTS models are used directly for server audio
-                    fallback.`
-                  : this._currentModel.provider_name &&
-                      this._currentModel.model_identifier
-                    ? html`Gateway alias
-                        <code
-                          >${String(
-                            this._currentModel.provider_name
-                          ).toLowerCase()}/${
-                            this._currentModel.model_identifier
-                          }</code
-                        >`
-                    : // Nothing to say yet on a fresh form: the alias appears
-                      // as soon as the provider and model id are chosen.
-                      ''
-              }
-              ${
-                this._currentModel.model_kind === 'llm' &&
-                !this._canEnablePreloopGateway &&
-                this._preloopGatewayEnabled &&
-                (this._apiKeyTouched || this._saveAttempted)
-                  ? html`
-                      <sl-alert
-                        variant="warning"
-                        open
-                        style="margin-top: 0.5rem;"
-                      >
-                        Add an API key (or keep an existing one when editing) to
-                        enable gateway routing.
-                      </sl-alert>
-                    `
-                  : ''
-              }
-            </div>
-          </div>
-
-          ${
-            this._isBedrock
-              ? html`<div class="full-width" style="font-size: 0.875rem;">
-                  Some Bedrock models require an inference profile: an AWS ID
-                  that routes requests to the model in its supported regions.
-                  Fetch models to select a model ID or profile. To find a
-                  profile yourself, open AWS Bedrock &gt; Cross-region inference
-                  in the same region, select the model, and copy its profile ID
-                  or ARN. Check the profile's destination regions before
-                  choosing it. Listing a model does not verify your permission
-                  to invoke it.
-                </div>`
-              : ''
-          }
-          ${this._isAzure ? this._renderAzureDeploymentInput() : ''}
-          <div class="full-width" ?hidden=${this._isAzure}>
-            <!-- A secondary action at natural width: full width made it read
-                 as the primary action of the form. -->
-            <sl-button
-              @click=${this._fetchModelsForCurrentProvider}
-              ?loading=${this._isFetchingModels}
-              ?disabled=${this._isSubmitting || this._isFetchingModels}
-            >
-              ${
-                this._modelSuggestions.length > 0
-                  ? 'Refresh models'
-                  : 'Fetch models from provider'
-              }
-            </sl-button>
-            <div role="alert" aria-atomic="true">
-              ${
-                this._modelsFetchError
-                  ? html`
-                      <div
-                        style="color: var(--sl-color-danger-600); font-size: 0.875rem; margin-top: 0.5rem;"
-                      >
-                        ${this._modelsFetchError}
-                      </div>
-                    `
-                  : ''
-              }
-            </div>
-            <div role="status" aria-atomic="true">
-              ${this._renderModelsProvenanceNotice()}
-            </div>
-            ${this._renderBedrockDiscoveryWarnings()}
-          </div>
-
-          ${
-            this._modelSuggestions.length > 0
-              ? html`
-                  <sl-select
-                    class="full-width"
-                    label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
-                    .value=${
-                      this._isOtherModel
-                        ? 'other'
-                        : this._currentModel.model_identifier || ''
-                    }
-                    @sl-change=${this._handleModelNameChange}
-                    ?disabled=${this._isSubmitting}
-                  >
-                    ${repeat(
-                      this._modelSuggestions,
-                      (s) => s,
-                      (s) => html`<sl-option value="${s}">${s}</sl-option>`
-                    )}
-                    <sl-option value="other">Other...</sl-option>
-                  </sl-select>
-
-                  ${when(
-                    this._isOtherModel,
-                    () => html`
-                      <sl-input
-                        class="full-width"
-                        label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Custom Model Name / ID'}
-                        data-field="model_identifier"
-                        placeholder="Enter custom model name"
-                        .value=${this._currentModel.model_identifier || ''}
-                        @sl-input=${this._handleCustomModelInput}
-                        ?disabled=${this._isSubmitting}
-                      ></sl-input>
-                    `
-                  )}
-                  ${when(
-                    !this._isEditing &&
-                      !this._isOtherModel &&
-                      this._additionalModelChoices.length > 0,
-                    () => html`
-                      <sl-select
-                        class="full-width"
-                        label="Also add (optional)"
-                        multiple
-                        clearable
-                        .value=${this._additionalModelIds}
-                        @sl-change=${this._handleAdditionalModelsChange}
-                        ?disabled=${this._isSubmitting}
-                        help-text="Add more models from this provider. They all reuse the same API key you entered above. Each is created as a separate model entry, managed on its own."
-                      >
-                        ${repeat(
-                          this._additionalModelChoices,
-                          (s) => s,
-                          (s) => html`<sl-option value="${s}">${s}</sl-option>`
-                        )}
-                      </sl-select>
-                    `
-                  )}
-                `
-              : this._modelsFetchError || this._isBedrock || this._isOtherModel
-                ? html`
-                    <sl-input
-                      class="full-width"
-                      label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
-                      data-field="model_identifier"
-                      placeholder="Enter model name manually"
-                      .value=${this._currentModel.model_identifier || ''}
-                      @sl-input=${this._handleCustomModelInput}
-                      ?disabled=${this._isSubmitting}
-                      help-text=${
-                        this._isBedrock
-                          ? 'Paste an inference profile ID or ARN if AWS requires one. A bare model ID works only when AWS supports on-demand invocation.'
-                          : 'Could not fetch models. You can enter the model name manually.'
-                      }
-                    ></sl-input>
-                  `
-                : ''
-          }
-          ${this._renderProviderRouting()}
+          ${this.nameField()}${this.providerFields()}${this.authFields()}${this.modelFields()}
         </div>
+        ${
+          this.modelOnly && this._currentModel.model_kind === 'llm'
+            ? modelAccess(
+                this._effectiveGatewayAlias,
+                this._preloopGatewayEnabled
+              )
+            : ''
+        }
         <sl-button
           slot="footer"
           @click=${this._handleClose}

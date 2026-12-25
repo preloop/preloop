@@ -468,15 +468,12 @@ def test_mcp_oauth_continuation_preserves_state_and_pkce(
 
     outbound = AsyncMock()
     outbound.deadline = time.monotonic() + 45
+    metadata_url = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+    outbound.challenge.return_value = f'Bearer resource_metadata="{metadata_url}"'
     outbound.get.side_effect = [
         httpx.Response(
-            401,
-            headers={
-                "WWW-Authenticate": 'Bearer resource_metadata="https://mcp.example.com/metadata"'
-            },
-        ),
-        httpx.Response(
             200,
+            request=httpx.Request("GET", metadata_url),
             json={
                 "resource": server.url,
                 "authorization_servers": ["https://mcp.example.com"],

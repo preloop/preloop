@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
@@ -40,6 +41,7 @@ from preloop.models.crud import (
     crud_managed_agent_credential,
     crud_managed_agent_enrollment,
     crud_runtime_session,
+    crud_tool_configuration,
 )
 from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
 from preloop.models.crud.billing import billing
@@ -386,7 +388,11 @@ def _remove_created_model(
         db, account_id=account_id, ai_model_id=model_id, agent_id=agent_id
     ):
         return False
-    if crud_flow.list_configured_for_model(
+    from preloop.services.agent_offboard_flows import blocks_model_removal
+
+    if blocks_model_removal(
+        db, account_id=account_id, model=model
+    ) or crud_flow.list_configured_for_model(
         db, account_id=account_id, model_id=model_id, limit=1
     ):
         return False
@@ -431,6 +437,7 @@ def _settle_agent(
     agent: models.ManagedAgent,
     resources: CreatedResources,
     revoked_credentials: int,
+    automatic: bool,
     reason: str,
 ) -> str:
     """Delete, decommission or keep the agent after its resources are gone.
@@ -438,7 +445,7 @@ def _settle_agent(
     Rules, in order:
 
     1. An agent this onboarding created, with no validated or restored
-       enrollment and no recorded usage, is deleted.
+       enrollment, recorded usage or attached rules, is deleted.
     2. An agent this onboarding revived is decommissioned again, whatever
        older enrollments it carries: those belong to a finished onboarding.
     3. An agent this onboarding touched (created it or issued one of the
@@ -461,6 +468,16 @@ def _settle_agent(
         and not onboarded
         and not crud_managed_agent.has_recorded_usage(db, agent=agent)
     ):
+        # A caller-supplied creation flag cannot authorize deleting live rules.
+        # An expiry sweep must still be able to close an abandoned enrollment.
+        if crud_tool_configuration.has_dependent_rules(
+            db, account_id=agent.account_id, agent_id=agent.id
+        ):
+            if automatic:
+                return AGENT_KEPT
+            raise HTTPException(
+                409, "Remove the attached rules before rolling back this agent"
+            )
         remove_agent_registry_entry(db, account_id=agent.account_id, agent=agent)
         return AGENT_DELETED
 
@@ -587,12 +604,18 @@ def cleanup_onboarding_resources(
             db, account_id=agent.account_id, agent_id=agent.id
         )
     ]
-    if not result.retained_subscription_models:
+    if (
+        not result.retained_subscription_models
+        and not crud_flow.has_unsupported_dependency(
+            db, account_id=account_key, agent_id=agent.id
+        )
+    ):
         result.agent = _settle_agent(
             db,
             agent=agent,
             resources=resources,
             revoked_credentials=result.credentials,
+            automatic=actor_user_id is None,
             reason=reason,
         )
     crud_audit_log.log_action(
@@ -677,22 +700,24 @@ def emit_agent_decommissioned(db: Session, *, account_id: Any, agent_id: str) ->
     """
     try:
         # Imported here: the endpoint module imports this one.
-        from preloop.api.endpoints.account import (
-            _build_managed_agent_detail_response,
-        )
+        from preloop.api.endpoints.account import _enrich_managed_agent_summary
+        from preloop.schemas.gateway_usage import ManagedAgentSummary
 
-        detail = _build_managed_agent_detail_response(
-            db, account_id=str(account_id), agent_id=agent_id
+        row = crud_managed_agent.get_summary_for_account(
+            db, account_id=str(account_id), agent_id=agent_id, include_usage=False
         )
-        if detail is None:
+        if row is None:
             return
+        summary = ManagedAgentSummary(
+            **_enrich_managed_agent_summary(db, account_id=str(account_id), summary=row)
+        )
         emit_account_event(
             build_account_event(
                 account_id=str(account_id),
                 topic=ACCOUNT_TOPIC_MANAGED_AGENTS,
                 event_type="managed_agent_decommissioned",
-                payload=detail.agent.model_dump(mode="json"),
-                runtime_session_id=detail.agent.runtime_session_id,
+                payload=summary.model_dump(mode="json"),
+                runtime_session_id=summary.runtime_session_id,
             )
         )
     except Exception as error:

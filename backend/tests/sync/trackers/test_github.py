@@ -1202,6 +1202,27 @@ class TestGitHubTrackerReactions(IsolatedAsyncioTestCase):
     """Tests for reaction add/remove functionality."""
 
     @patch("preloop.sync.trackers.github.httpx.AsyncClient")
+    async def test_created_reaction_deleted_without_user_lookup(
+        self, factory: MagicMock
+    ) -> None:
+        client = factory.return_value.__aenter__.return_value
+        client.post.return_value = MagicMock(status_code=201)
+        client.post.return_value.json.return_value = {"id": 123, "content": "eyes"}
+        client.delete.return_value = MagicMock(status_code=204)
+        tracker = GitHubTracker(
+            str(uuid4()), "test-token", {"owner": "org", "repo": "repo"}
+        )
+        reaction = await tracker.add_issue_reaction("7", "eyes")
+        assert reaction["created"] is True
+        await tracker.delete_issue_reaction_by_id("7", reaction["id"])
+        client.get.assert_not_called()
+        assert client.delete.call_args.args[0].endswith(
+            "/repos/org/repo/issues/7/reactions/123"
+        )
+        client.post.return_value.status_code = 200
+        assert not (await tracker.add_issue_reaction("7", "eyes"))["created"]
+
+    @patch("preloop.sync.trackers.github.httpx.AsyncClient")
     async def test_remove_issue_reaction_with_user_auth(self, mock_client_class):
         """Test removing a reaction with user token auth."""
         from unittest.mock import AsyncMock
@@ -1363,6 +1384,30 @@ class TestGitHubTrackerReactions(IsolatedAsyncioTestCase):
 @pytest.mark.asyncio
 class TestGitHubTrackerPullRequestUpdates(IsolatedAsyncioTestCase):
     """Tests for PR update functionality including assignees/reviewers."""
+
+    async def test_update_pull_request_only_writes_changed_fields(self) -> None:
+        tracker = GitHubTracker(str(uuid4()), "test-token", {"owner": "o", "repo": "r"})
+        current = {
+            "id": 123,
+            "number": 42,
+            "title": "Title",
+            "body": "Summary",
+            "state": "open",
+            "html_url": "https://github.com/o/r/pull/42",
+        }
+        with patch.object(tracker, "_request", return_value=current) as request:
+            unchanged = await tracker.update_pull_request(
+                "42", title="Title", state="open", description="Summary"
+            )
+            request.assert_awaited_once_with("GET", "/repos/o/r/pulls/42")
+            assert unchanged["metadata_unchanged"]
+            changed = await tracker.update_pull_request(
+                "42", title="Title", description="New"
+            )
+            assert not changed["metadata_unchanged"]
+            request.assert_awaited_with(
+                "PATCH", "/repos/o/r/pulls/42", data={"body": "New"}
+            )
 
     @patch("preloop.sync.trackers.github.httpx.AsyncClient")
     async def test_update_pull_request_empty_assignees_clears_all(

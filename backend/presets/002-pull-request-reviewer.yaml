@@ -43,12 +43,20 @@ prompt_template: |
 
   **Step 0.1: Add Eyes Reaction**
 
-  Immediately add an 👀 reaction so the author sees the review has started.
-  Use `update_pull_request` with:
+  On GitHub with Preloop-managed reactions, skip directly to Phase 1.
+  The following reaction steps apply only when the agent manages reactions.
+
+  Try `update_pull_request` at most once with exactly these two arguments:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `add_reaction`: "eyes"
 
-  This ONLY adds the reaction — no review_action, no body changes yet.
+  Never post a progress review or a "Starting review" comment. If you cannot
+  send just the reaction, skip it. Continue to Phase 1 even if the call fails.
+  Do not send `review_action` until Step 4.4.
+
+  For every phase, omit unchanged fields, including title and state. Skip
+  writes when the requested content already exists. Never repeat an identical
+  write, even if the result is unclear. Record any uncertainty in the result.
 
   ═══════════════════════════════════════════════════════════
   PHASE 1: GATHER CONTEXT & PREVIOUS REVIEW STATE
@@ -770,6 +778,21 @@ prompt_template: |
 
   **Step 4.4: Submit the Review**
 
+  A summary comment is never proof of a submitted review, even on the same SHA.
+  On GitHub, only if Step 4.1 and the review instructions permit approval
+  and an Approved summary already covers this head, check the formal reviews
+  in get_pull_request.head_reviews. If empty and the head is unchanged,
+  submit the omitted approval once. If this reviewer already approved and
+  that approval still stands, skip the duplicate and record review_posted
+  false and review_action null in Step 8.2. If the list is null, identity
+  is unclear or an approval was dismissed, never assume a missing approval.
+  Report a blocker if delivery cannot be verified.
+  This step also runs in FAST_PATH with zero findings. Wait for confirmation
+  before publishing an Approved summary. If you skipped the call, check that
+  the reviewed head is current and the review is absent, then submit it once
+  before retrying the summary. Never repeat an accepted or ambiguous submission.
+  If you cannot confirm delivery, report a blocker instead of claiming approval.
+
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `review_action`: "approve" | "request_changes" | "comment"
@@ -1143,7 +1166,8 @@ prompt_template: |
 
   **Step 8.1: Remove Eyes Reaction**
 
-  The review is complete — remove the 👀 reaction added in Phase 0.
+  If Preloop manages reactions, skip directly to Step 8.2.
+  Otherwise remove the 👀 reaction added in Phase 0.
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `remove_reaction`: "eyes"

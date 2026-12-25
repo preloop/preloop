@@ -52,7 +52,7 @@ from the arguments. An agent chooses what to search, never whose sessions.
 
 The tool is off by default: a flow selects it in its tool allow-list, or an
 account enables it on the Tools page. It is a normal built-in from there on,
-so an approval workflow or an access rule that denies `search_sessions` stops
+so an approval route or an access rule that denies `search_sessions` stops
 the call like any other tool.
 
 ```json

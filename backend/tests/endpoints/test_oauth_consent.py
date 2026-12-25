@@ -1,32 +1,49 @@
 """Tests for OAuth consent page endpoints (GET + POST /mcp/authorize/consent)."""
 
-import pytest
-from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
 from preloop.api.endpoints.oauth_consent import (
     _CLI_MANUAL_REDIRECT_URI,
+    OAuthConsentRequest,
     _render_template,
+    _reviewed_destination,
     _validate_client_and_redirect,
     router,
 )
-
 
 # ---------------------------------------------------------------------------
 # App setup
 # ---------------------------------------------------------------------------
 
 
+@contextmanager
+def _mock_user_lookups() -> Iterator[MagicMock]:
+    """Keep the shared CRUD instance intact for services imported during login."""
+    from preloop.models.crud import crud_user
+
+    lookups = MagicMock(spec=crud_user)
+    with patch.multiple(
+        crud_user,
+        get_by_username=lookups.get_by_username,
+        list_by_email=lookups.list_by_email,
+        get_by_email=lookups.get_by_email,
+    ):
+        yield lookups
+
+
 @pytest.fixture(autouse=True)
 def canonical_identity_boundary(monkeypatch):
     """Protocol fixtures represent a verified, active canonical identity."""
     monkeypatch.setattr("preloop.models.crud.mfa.factor", lambda db, user_id: None)
-    from preloop.models.crud import crud_person, crud_account
+    from preloop.models.crud import crud_account, crud_person
 
     person = SimpleNamespace(
         id=uuid4(),
@@ -208,7 +225,7 @@ class TestConsentPageGet:
 class TestConsentPagePost:
     """Tests for the POST consent submission endpoint."""
 
-    def test_successful_login_redirects(self, client):
+    def test_successful_login_redirects(self, client, auth_observations):
         user = MagicMock()
         user.id = uuid4()
         user.account_id = uuid4()
@@ -225,7 +242,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -255,6 +272,19 @@ class TestConsentPagePost:
         assert response.status_code == 302
         assert "code=auth_code_xyz" in response.headers["location"]
 
+        # A first login may import MFA while the lookup mocks are active.
+        from preloop.models.crud import crud_user
+        from preloop.services import mfa
+
+        assert mfa.crud_user is crud_user
+        (observation,) = auth_observations
+        assert observation.user_id == user.id and not observation.registration
+        issued = mock_provider.create_authorization_code_for_user.call_args.kwargs
+        assert (
+            str(observation.login_session_id)
+            == issued["auth_context"]["login_session_id"]
+        )
+
     def test_passkey_only_user_gets_no_code_from_the_password_form(self, client):
         """protects=the MCP consent password form is not a way around
         passkey-only sign-in; fails_when=a correct password for a passkey-only
@@ -275,7 +305,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -315,7 +345,7 @@ class TestConsentPagePost:
 
         with (
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -353,7 +383,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch(
                 "preloop.api.endpoints.oauth_consent._render_template",
                 return_value="<html>error</html>",
@@ -388,7 +418,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=False),
             patch(
                 "preloop.api.endpoints.oauth_consent._render_template",
@@ -430,7 +460,7 @@ class TestValidateClientAndRedirect:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._render_template",
@@ -465,7 +495,7 @@ class TestValidateClientAndRedirect:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -515,7 +545,7 @@ class TestSignInByASharedEmail:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch(
                 "preloop.api.auth.jwt.verify_password",
                 side_effect=lambda _plain, hashed: hashed in password_ok,
@@ -641,3 +671,66 @@ def test_spa_consent_preserves_only_verified_assurance(client, app, monkeypatch)
         provider.create_authorization_code_for_user.call_args.kwargs["auth_context"]
         == context
     )
+
+
+@pytest.mark.parametrize(
+    ("uri", "allowed"),
+    [
+        ("com.example.app2:/oauth/Return_1-test", True),
+        ("a.b:/x", True),
+        ("abc:/x", False),
+        ("com..app:/x", False),
+        ("com.2app:/x", False),
+        ("com.App:/x", False),
+        ("com.example://host/callback", False),
+        ("com.example:///callback", False),
+        ("com.example:/", False),
+        ("com.example:/callback?query", False),
+        ("com.example:/callback#fragment", False),
+        ("com.example:/callback%2Fmore", False),
+        ("com.example:/café", False),
+        ("a.b:/" + "x" * 2043, True),
+        ("a.b:/" + "x" * 2044, False),
+        ("a." * 1022 + "a:/x", True),
+        ("a." * 1022 + "a:/!", False),
+    ],
+)
+def test_native_callback_grammar(uri: str, allowed: bool) -> None:
+    """Check private-use paths and the authorization code storage limit."""
+    payload = OAuthConsentRequest(
+        client_id="app", redirect_uri=uri, code_challenge="a" * 43, state="state"
+    )
+    assert _reviewed_destination(payload) is allowed
+
+
+def test_reject_oversized_callback_before_parsing() -> None:
+    """Do not parse or look up a destination too long for the stored code."""
+    uri = "a" * 2049 + ".app:/callback"
+    payload = OAuthConsentRequest(client_id="app", redirect_uri=uri)
+    with patch("preloop.api.endpoints.oauth_consent.urlparse") as parse:
+        assert _validate_client_and_redirect("app", uri)["error"]
+        assert not _reviewed_destination(payload)
+        parse.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("client", "challenge", "state"),
+    [
+        ("cli", "a" * 43, "state"),
+        ("app", "a" * 43, ""),
+        ("app", "a" * 42, "state"),
+        ("app", "a" * 44, "state"),
+        ("app", "a" * 42 + "!", "state"),
+    ],
+)
+def test_native_callback_requires_pkce_and_state(
+    client: str, challenge: str, state: str
+) -> None:
+    """An allowed private path still requires the exact native flow inputs."""
+    payload = OAuthConsentRequest(
+        client_id=client,
+        redirect_uri="com.example:/callback",
+        code_challenge=challenge,
+        state=state,
+    )
+    assert not _reviewed_destination(payload)

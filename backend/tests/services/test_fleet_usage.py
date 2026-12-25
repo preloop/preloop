@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints.fleet_map import router
 from preloop.models import models
-from preloop.models.crud import crud_ai_model
+from preloop.models.crud import crud_ai_model, fleet_activity
 from preloop.models.db.session import get_db_session
 from preloop.services import fleet_usage
 from preloop.services.fleet_map import build_fleet_map
@@ -188,6 +188,73 @@ def test_unknown_values_and_mixed_currencies_are_honest(
     assert not result.providers["provider:openrouter"].partial
 
 
+def test_principal_totals_preserve_currency_without_distinct_sort(
+    db_session: Session, fleet: dict[str, Any]
+) -> None:
+    """Default USD, mixed currency and unpriced rows keep their prior meaning."""
+    account_id = fleet["user"].account_id
+    for principal, currency, source in (
+        ("same", None, None),
+        ("same", "USD", None),
+        ("mixed", "EUR", None),
+        ("mixed", "USD", None),
+        ("unknown", "EUR", "unpriced"),
+    ):
+        _usage(
+            db_session,
+            account_id,
+            fleet["a"],
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=principal,
+            currency=currency,
+            cost_source=source,
+        )
+
+    for principal, source, available in (
+        ("legacy", None, False),
+        ("priced", "override", False),
+        ("free", None, True),
+    ):
+        _usage(
+            db_session,
+            account_id,
+            fleet["a"],
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=principal,
+            estimated_cost=0,
+            cost_source=source,
+            meta_data={"budget": {"pricing_available": available}},
+        )
+    _usage(
+        db_session,
+        account_id,
+        fleet["a"],
+        runtime_principal_id="excluded",
+        meta_data={"purpose": "replay_validation"},
+    )
+
+    rows = fleet_activity.usage_totals(
+        db_session,
+        account_id=account_id,
+        grouping="principal",
+        since=NOW - timedelta(hours=1),
+        until=NOW,
+        limit=10,
+    )
+    results = {
+        row["key_b"]: (row["currency"], row["estimated_cost"], row["partial"])
+        for row in rows
+    }
+    assert results == {
+        "same": ("USD", 0.02, False),
+        "mixed": (None, None, True),
+        "unknown": ("EUR", None, True),
+        "legacy": ("USD", None, True),
+        "priced": ("USD", 0.0, False),
+        "free": ("USD", 0.0, False),
+    }
+
+
 def test_cap_marks_every_total_partial(
     db_session: Session, fleet: dict[str, Any]
 ) -> None:
@@ -213,7 +280,7 @@ def test_model_visibility_applies_before_aggregation(
     assert set(result.providers) == {"provider:openai"}
 
 
-def test_one_sql_aggregate_per_grouping(
+def test_one_sql_read_for_model_and_provider_totals(
     db_session: Session, fleet: dict[str, Any]
 ) -> None:
     _usage(db_session, fleet["user"].account_id, fleet["a"])
@@ -231,8 +298,8 @@ def test_one_sql_aggregate_per_grouping(
         _read(db_session, fleet["user"])
     finally:
         event.remove(connection, "before_cursor_execute", record)
-    assert len(statements) == 2
-    assert all("GROUP BY" in sql for sql in statements)
+    assert len(statements) == 1
+    assert "GROUP BY GROUPING SETS" in statements[0]
     assert all(
         "'model_gateway'" in sql and "'replay_validation'" in sql for sql in statements
     )
@@ -357,10 +424,10 @@ def test_provider_account_sharing_does_not_duplicate_ledger_rows(
     assert result.providers["provider:openai"].request_count == 2
 
 
-def test_gateway_indexes_support_both_aggregate_queries(
+def test_gateway_index_supports_combined_aggregates(
     db_session: Session, fleet: dict[str, Any]
 ) -> None:
-    """Both aggregates can bound a scan of the partial gateway totals index."""
+    """The combined query can bound a scan of the partial gateway totals index."""
     from sqlalchemy import text
 
     _usage(db_session, fleet["user"].account_id, fleet["a"])
@@ -379,7 +446,7 @@ def test_gateway_indexes_support_both_aggregate_queries(
         _read(db_session, fleet["user"])
     finally:
         event.remove(connection, "before_cursor_execute", record)
-    assert len(queries) == 2, "expected the model and provider aggregates"
+    assert len(queries) == 1, "expected combined model and provider aggregates"
 
     # Probe index eligibility on this fixed window. On a tiny ledger, a
     # single-column index can cost less even with sequential scans discouraged.

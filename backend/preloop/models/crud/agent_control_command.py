@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Union
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import ColumnElement, String, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_execution, ordinary_session_id
 
 from .base import CRUDBase
 
@@ -71,6 +72,29 @@ class SessionNoteSummary:
 NOTE_STATUSES_THAT_STEER = ("pending", "claimed", "delivered", "acked")
 
 
+def _ordinary_target(account_id: Any, agent_id: Any = None) -> ColumnElement[bool]:
+    """Apply the resource boundary even when addressed by receipt or agent."""
+    target = models.AgentControlCommand
+    return and_(
+        or_(
+            target.runtime_session_id.is_(None),
+            ordinary_session_id(
+                target.runtime_session_id, account_id, agent_id=agent_id
+            ),
+        ),
+        or_(
+            target.flow_execution_id.is_(None),
+            select(models.FlowExecution.id)
+            .where(
+                models.FlowExecution.id == target.flow_execution_id,
+                ordinary_execution(),
+            )
+            .correlate(target)
+            .exists(),
+        ),
+    )
+
+
 class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     """CRUD operations for persisted Agent Control command envelopes.
 
@@ -128,18 +152,21 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         account_id: Union[uuid.UUID, str],
         command_id: str,
         managed_agent_id: Union[uuid.UUID, str],
+        for_update: bool = False,
     ) -> Optional[AgentControlCommand]:
         """Read the consumer's in-flight receipt, including after share revocation."""
-        return db.scalar(
-            select(self.model).where(
-                or_(
-                    self.model.account_id == account_id,
-                    self.model.consuming_account_id == account_id,
-                ),
-                self.model.command_id == command_id,
-                self.model.managed_agent_id == managed_agent_id,
-            )
+        query = select(self.model).where(
+            _ordinary_target(account_id, managed_agent_id),
+            or_(
+                self.model.account_id == account_id,
+                self.model.consuming_account_id == account_id,
+            ),
+            self.model.command_id == command_id,
+            self.model.managed_agent_id == managed_agent_id,
         )
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return db.scalar(query)
 
     def bind_session(
         self, db: Session, *, command: AgentControlCommand, runtime_session_id: Any
@@ -154,6 +181,148 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         }
         db.add(command)
         db.flush()
+
+    def try_admission_lock(self, db: Session, *, key: str) -> bool:
+        """Serialize admission through the first durable write, across replicas.
+
+        Never wait behind a request that may need the same event loop to commit.
+        A busy key is an uncertain outcome. Callers must check the receipt.
+        """
+        return bool(
+            db.scalar(
+                select(
+                    func.pg_try_advisory_xact_lock(
+                        func.hashtextextended("agent-control:" + key, 0)
+                    )
+                )
+            )
+        )
+
+    def get_by_client_request_id(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        created_by_user_id: uuid.UUID,
+        client_request_id: str,
+    ) -> Optional[AgentControlCommand]:
+        """Resolve a sender's id across agents for as long as the row exists.
+
+        An owner cannot read the consumer's receipts. Check the target after
+        lookup so changing agents cannot turn a retry into a fresh dispatch.
+        The metadata branch recognizes commands written before private bindings.
+        """
+        command = self.model
+        envelope = command.envelope
+        return db.scalar(
+            select(command)
+            .where(
+                func.coalesce(command.consuming_account_id, command.account_id)
+                == account_id,
+                command.created_by_user_id == created_by_user_id,
+                or_(
+                    envelope["_client_request"]["id"].astext == client_request_id,
+                    (command.kind == "command")
+                    & (envelope["name"].astext == "send_message")
+                    & (
+                        envelope["payload"]["metadata"]["client_request_id"].astext
+                        == client_request_id
+                    ),
+                ),
+            )
+            .order_by(command.created_at, command.id)
+            .execution_options(populate_existing=True)
+            .limit(1)
+        )
+
+    def reserve_socket_write(
+        self, db: Session, *, record: AgentControlCommand, authorized: bool
+    ) -> bool:
+        """Take one keyed command out of the cancelable queue before socket I/O.
+
+        A crash after this commit is uncertain. Only a runtime receipt may
+        confirm delivery. Neither reconnect nor broker fan-out can type it again.
+        """
+        locked = (
+            self.get_for_consumer(
+                db,
+                account_id=record.account_id,
+                managed_agent_id=record.managed_agent_id,
+                command_id=record.command_id,
+                for_update=True,
+            )
+            if record.managed_agent_id
+            else None
+        )
+        if (
+            locked is None
+            or locked.status != "pending"
+            or locked.envelope.get("_write_started")
+            or (locked.expires_at and locked.expires_at <= datetime.now(timezone.utc))
+        ):
+            return False
+        if authorized:
+            locked.envelope = {**locked.envelope, "_write_started": True}
+        else:
+            locked.status = "failed"
+            locked.last_error = "Control is no longer available."
+        db.commit()
+        return authorized
+
+    def latest_session_action(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        agent_id: uuid.UUID,
+        session_id: uuid.UUID,
+    ) -> Optional[AgentControlCommand]:
+        """Find the effective claim or release, including a change in flight."""
+        command = self.model
+        return db.scalar(
+            select(command)
+            .where(
+                command.account_id == account_id,
+                command.managed_agent_id == agent_id,
+                command.kind == "command",
+                command.envelope["name"].astext.in_(("request_takeover", "release")),
+                func.coalesce(
+                    command.envelope["payload"]["target_session_id"].astext,
+                    func.cast(command.runtime_session_id, String),
+                )
+                == str(session_id),
+                or_(
+                    command.status == "acked",
+                    command.status.in_(("pending", "delivered"))
+                    & (command.expires_at > datetime.now(timezone.utc)),
+                ),
+            )
+            .order_by(command.created_at.desc(), command.id.desc())
+            .execution_options(populate_existing=True)
+            .limit(1)
+        )
+
+    def commit_hook_prompt(
+        self,
+        db: Session,
+        *,
+        note: AgentControlCommand,
+        text: str,
+        binding: dict[str, str] | None,
+    ) -> None:
+        """Expose a queued hook prompt and its retry identity atomically."""
+        note.envelope = {
+            **note.envelope,
+            HOOK_PROMPT_KEY: True,
+            "payload": {
+                **(note.envelope.get("payload") or {}),
+                "text": text,
+                "target_session_id": str(note.runtime_session_id),
+                "session_mode": "existing",
+            },
+            **({"_client_request": binding} if binding else {}),
+        }
+        db.commit()
 
     def get_by_command_id(
         self,
@@ -170,6 +339,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         ack or mark delivery for another agent's commands.
         """
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
         )
@@ -191,6 +361,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     ) -> Optional[AgentControlCommand]:
         """Transition a pending command to delivered (idempotent)."""
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.status == "pending",
@@ -230,6 +401,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         log and continue — acks are tolerant, never errors.
         """
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.status.in_(["pending", "delivered"]),
@@ -270,6 +442,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     ) -> Optional[AgentControlCommand]:
         """Mark a command as failed when no delivery channel was available."""
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.kind == "command",
@@ -331,6 +504,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             The command row, or None when it does not exist.
         """
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.kind == "command",
@@ -385,13 +559,16 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         ``limit`` caps how many envelopes are loaded per reconnect so a
         long offline period cannot flood the WebSocket or RAM.
         """
-        query = db.query(AgentControlCommand)
+        query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id)
+        )
         if account_id is not None:
             query = query.filter(AgentControlCommand.account_id == account_id)
         return (
             query.filter(
                 AgentControlCommand.managed_agent_id == managed_agent_id,
                 AgentControlCommand.kind == "command",
+                AgentControlCommand.envelope["_write_started"].is_(None),
                 func.coalesce(
                     AgentControlCommand.envelope["payload"]["delivery_route"].astext, ""
                 )
@@ -414,6 +591,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         runtime_session_id: Optional[Union[uuid.UUID, str]] = None,
         now: Optional[datetime] = None,
         limit: int = 100,
+        sender_id: uuid.UUID | None = None,
     ) -> List[AgentControlCommand]:
         """List prompts still waiting to be sent, oldest first.
 
@@ -430,6 +608,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         """
         now = now or datetime.now(timezone.utc)
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             or_(
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.consuming_account_id == account_id,
@@ -442,7 +621,8 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 & (AgentControlCommand.envelope[HOOK_PROMPT_KEY].astext == "true"),
             ),
             or_(
-                AgentControlCommand.status == "pending",
+                (AgentControlCommand.status == "pending")
+                & AgentControlCommand.envelope["_write_started"].is_(None),
                 # Forwarded mid-turn: the agent holds it until the turn ends.
                 (AgentControlCommand.status.in_(("delivered", "acked")))
                 & (AgentControlCommand.envelope[HELD_BY_AGENT_KEY].astext == "true"),
@@ -450,6 +630,13 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             (AgentControlCommand.expires_at.is_(None))
             | (AgentControlCommand.expires_at > now),
         )
+        if sender_id is not None:
+            query = query.filter(
+                or_(
+                    AgentControlCommand.envelope["_client_request"].is_(None),
+                    AgentControlCommand.created_by_user_id == sender_id,
+                )
+            )
         if runtime_session_id is not None:
             query = query.filter(
                 AgentControlCommand.runtime_session_id == runtime_session_id
@@ -488,6 +675,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         record = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id, managed_agent_id),
                 or_(
                     AgentControlCommand.account_id == account_id,
                     AgentControlCommand.consuming_account_id == account_id,
@@ -496,6 +684,8 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 AgentControlCommand.command_id == command_id,
                 AgentControlCommand.kind == "command",
             )
+            .with_for_update()
+            .populate_existing()
             .first()
         )
         if record is None or not isinstance(record.envelope, dict):
@@ -607,6 +797,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         updated = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id, managed_agent_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.managed_agent_id == managed_agent_id,
                 AgentControlCommand.command_id.in_(command_ids),
@@ -635,7 +826,9 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         commit: bool = True,
     ) -> int:
         """Mark pending commands past their expires_at as expired."""
-        query = db.query(AgentControlCommand)
+        query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id)
+        )
         if account_id is not None:
             query = query.filter(AgentControlCommand.account_id == account_id)
         if managed_agent_id is not None:
@@ -667,6 +860,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id, managed_agent_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.managed_agent_id == managed_agent_id,
                 AgentControlCommand.kind == "command",
@@ -746,9 +940,12 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.command_id == note_id,
                 AgentControlCommand.kind == "note",
+                # Keyed hook prompts have their own sender-scoped queue and receipt.
+                AgentControlCommand.envelope["_client_request"].is_(None),
             )
             .first()
         )
@@ -763,8 +960,11 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         state: Optional[str] = None,
     ) -> Any:
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.kind == "note",
+            # Keyed hook prompts have their own sender-scoped queue and receipt.
+            AgentControlCommand.envelope["_client_request"].is_(None),
         )
         if managed_agent_id is not None:
             query = query.filter(
@@ -872,6 +1072,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 & (AgentControlCommand.runtime_session_id.is_(None))
             )
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.kind == "note",
             AgentControlCommand.status == "pending",
@@ -907,6 +1108,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     def _native_ci_notes(self, db: Session) -> Any:
         note = AgentControlCommand
         return db.query(note).filter(
+            _ordinary_target(None),
             note.kind == "note",
             note.source == "flow_event",
             note.flow_execution_id.is_not(None),
@@ -985,12 +1187,37 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return (
             self._native_ci_notes(db)
             .filter(
-                note.account_id == account_id, note.flow_execution_id == execution_id
+                note.account_id == account_id,
+                note.flow_execution_id == execution_id,
             )
             .order_by(note.created_at.desc(), note.id.desc())
             .limit(50)
             .all()
         )
+
+    def reject_hook_prompt(
+        self, db: Session, *, note: AgentControlCommand, now: datetime
+    ) -> bool:
+        """Retire a pending hook prompt whose sender has lost access."""
+        changed = (
+            db.query(self.model)
+            .filter(
+                self.model.id == note.id,
+                self.model.account_id == note.account_id,
+                self.model.kind == "note",
+                self.model.status == "pending",
+                self.model.envelope[HOOK_PROMPT_KEY].astext == "true",
+            )
+            .update(
+                {
+                    "status": "undeliverable",
+                    "undeliverable_at": now,
+                    "undeliverable_reason": "control_unavailable",
+                },
+                synchronize_session="fetch",
+            )
+        )
+        return changed == 1
 
     def claim_note(
         self,
@@ -1074,6 +1301,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         statement = (
             update(AgentControlCommand)
             .where(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.kind == "note",
                 AgentControlCommand.runtime_session_id == runtime_session_id,
@@ -1096,6 +1324,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return int(
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.kind == "note",
                 AgentControlCommand.status.in_(["pending", "claimed"]),
@@ -1131,6 +1360,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         changed = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 or_(
                     AgentControlCommand.managed_agent_id == managed_agent_id,
@@ -1163,6 +1393,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         rows = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.runtime_session_id == runtime_session_id,
                 AgentControlCommand.kind == "note",

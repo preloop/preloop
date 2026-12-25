@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy.orm import Session
 
+from preloop.models import schemas
+from preloop.models.crud import crud_account, crud_flow
 from preloop.services.flow_presets_service import (
     PresetSyncResult,
     apply_preset_update_to_flow,
@@ -150,6 +152,52 @@ class TestGetPresetByName:
 class TestEnsureGlobalPresetsExist:
     """Tests for ensure_global_presets_exist function."""
 
+    def test_populated_catalog_uses_one_lookup(
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A routine signup checks all installed presets without loading each flow."""
+        presets = [
+            {
+                "name": f"Test preset {uuid.uuid4()}",
+                "prompt_template": "Test",
+                "agent_config": {},
+            }
+            for _ in range(3)
+        ]
+        monkeypatch.setattr(
+            "preloop.services.flow_presets_service.FLOW_PRESETS", presets
+        )
+        assert len(ensure_global_presets_exist(db_session)) == len(presets)
+
+        with (
+            patch.object(db_session, "scalars", wraps=db_session.scalars) as lookup,
+            patch.object(crud_flow, "get_global_preset_by_name") as individual,
+        ):
+            assert ensure_global_presets_exist(db_session) == []
+            individual.assert_not_called()
+            lookup.assert_called_once()
+
+    def test_account_preset_does_not_hide_a_missing_global_preset(
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only global presets count when seeding the shared catalog."""
+        account = crud_account.create(
+            db_session, obj_in={"organization_name": f"Org {uuid.uuid4()}"}
+        )
+        name = f"Tenant preset {uuid.uuid4()}"
+        preset = {"name": name, "prompt_template": "Test", "agent_config": {}}
+        crud_flow.create(
+            db_session,
+            flow_in=schemas.FlowCreate(**preset, is_preset=True),
+            account_id=account.id,
+        )
+        monkeypatch.setattr(
+            "preloop.services.flow_presets_service.FLOW_PRESETS", [preset]
+        )
+        created = ensure_global_presets_exist(db_session)
+        assert [flow.name for flow in created] == [name]
+        assert created[0].account_id is None
+
     @patch("preloop.services.flow_presets_service.schemas.FlowCreate")
     @patch("preloop.services.flow_presets_service.crud_flow")
     @patch("preloop.services.flow_presets_service.FLOW_PRESETS")
@@ -169,6 +217,7 @@ class TestEnsureGlobalPresetsExist:
         )
 
         # Preset doesn't exist yet
+        mock_crud.existing_global_preset_names.return_value = set()
         mock_crud.get_global_preset_by_name.return_value = None
 
         # Mock flow creation
@@ -192,7 +241,8 @@ class TestEnsureGlobalPresetsExist:
             ]
         )
 
-        # Preset already exists
+        # A concurrent setup installed the preset after our batch read.
+        mock_crud.existing_global_preset_names.return_value = set()
         existing_flow = MagicMock()
         existing_flow.name = "Existing Preset"
         mock_crud.get_global_preset_by_name.return_value = existing_flow
@@ -217,6 +267,7 @@ class TestEnsureGlobalPresetsExist:
             ]
         )
 
+        mock_crud.existing_global_preset_names.return_value = set()
         mock_crud.get_global_preset_by_name.return_value = None
 
         # First creation fails, second succeeds
@@ -243,6 +294,7 @@ class TestEnsureGlobalPresetsExist:
             ]
         )
 
+        mock_crud.existing_global_preset_names.return_value = set()
         mock_crud.get_global_preset_by_name.return_value = None
         mock_flow = MagicMock()
         mock_crud.create.return_value = mock_flow
@@ -1064,6 +1116,7 @@ class TestEnsureGlobalPresetsExistEdgeCases:
             ]
         )
 
+        mock_crud.existing_global_preset_names.return_value = set()
         mock_crud.get_global_preset_by_name.return_value = None
         mock_flow = MagicMock()
         mock_crud.create.return_value = mock_flow

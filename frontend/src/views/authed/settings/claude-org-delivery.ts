@@ -1,3 +1,7 @@
+import { guard } from 'lit/directives/guard.js';
+import { join } from 'lit/directives/join.js';
+import { readArgument } from '../../../utils/argument-tokens';
+import { consoleHref } from '../../../console-route-aliases';
 import { html, nothing } from 'lit';
 import { live } from 'lit/directives/live.js';
 import type {
@@ -171,6 +175,40 @@ export function deliveryOptions(
   </fieldset>`;
 }
 
+export function pasteGuide(block: string) {
+  return html`<p class="paste-guide">
+    Copy ${block}. As an organization owner, open
+    <a
+      href="https://claude.ai/admin-settings/claude-code"
+      target="_blank"
+      rel="noopener"
+      >Claude Code settings</a
+    >
+    and click <strong>Manage</strong> under Managed settings. Paste the JSON
+    into the dialog. This replaces the whole configuration, so merge any
+    existing settings before saving.
+  </p>`;
+}
+
+export function settingsPreview(block: string, label: string, text: string) {
+  const tokens = guard([text], () =>
+    join(
+      readArgument(text, 'json', true).lines.map((line) =>
+        line.map(({ text, tone }) =>
+          tone ? html`<span class=${tone}>${text}</span>` : text
+        )
+      ),
+      '\n'
+    )
+  );
+  return html`<pre
+    data-block=${block}
+    tabindex="0"
+    role="region"
+    aria-label=${label}
+  ><code>${tokens}</code></pre>`;
+}
+
 export function deliveryPreview(
   settings: ClaudeOrgManagedSettings,
   showKey: boolean,
@@ -231,6 +269,7 @@ export function deliveryPreview(
           </p>`
         : nothing
     }
+    ${pasteGuide('the JSON below')}
     <div class="code-head">
       <h4>Managed settings JSON</h4>
       <div class="actions">
@@ -245,7 +284,7 @@ export function deliveryPreview(
         >
       </div>
     </div>
-    <pre data-block="composed"><code>${text}</code></pre>
+    ${settingsPreview('composed', 'Managed settings JSON', text)}
     ${
       review.size
         ? html`<h4>What claude.ai will ask you to review</h4>
@@ -397,7 +436,7 @@ export function deviceTable(
                 >
               </td>
               <td>
-                ${d.member_user_id ? html`<a href=${`/console/settings/users/${encodeURIComponent(d.member_user_id)}`}>Member</a>` : 'Not a member'}
+                ${d.member_user_id ? html`<a href=${consoleHref(`/console/settings/users/${encodeURIComponent(d.member_user_id)}`)}>Member</a>` : 'Not a member'}
               </td>
               <td>
                 ${d.workstation_fingerprint ? html`<a href=${deviceHref(d.workstation_fingerprint)}>${label}</a>` : label}${d.device_label ? html`<div class="meta">${[d.os, d.arch].filter(Boolean).join(' / ')}</div>` : nothing}

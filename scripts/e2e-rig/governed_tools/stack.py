@@ -171,6 +171,7 @@ class Stack:
         *,
         workflow: Json | None = None,
         code: bool = False,
+        expression: str | None = None,
     ) -> str:
         """Attach an approval rule to the server's stable tool identity."""
         flow = await self.api(
@@ -199,7 +200,7 @@ class Stack:
             {
                 "action": "require_approval",
                 "approval_workflow_id": flow["id"],
-                "condition_expression": "code.writes" if code else None,
+                "condition_expression": "code.writes" if code else expression,
             },
         )
         return path

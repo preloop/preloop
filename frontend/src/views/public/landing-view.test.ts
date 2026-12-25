@@ -1,4 +1,5 @@
 import { html, fixture, expect } from '@open-wc/testing';
+import { cliInstallCommand } from '../../utils/cli-install';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 import './landing-view';
@@ -6,6 +7,7 @@ import {
   LandingView,
   parseHeroVideoUrl,
   buildHeroVideoEmbedUrl,
+  groupFaqs,
 } from './landing-view';
 
 const BRAND_CONFIG: any = {
@@ -139,6 +141,180 @@ describe('LandingView', () => {
     await el.updateComplete;
     expect((el as any)._featureSlides.length).to.equal(0);
     expect((el as any)._faqs.length).to.equal(0);
+  });
+});
+
+describe('LandingView FAQ topics', () => {
+  let fetchStub: sinon.SinonStub | undefined;
+  const FAQS = [
+    { q: 'What is it?', a: 'A <b>control plane</b>.', group: 'Basics' },
+    { q: 'What does it cost?', a: 'Nothing.', group: 'Spend' },
+    { q: 'Is it open source?', a: 'Yes.', group: 'Basics' },
+  ];
+
+  beforeEach(() => {
+    (window as any).BRAND_CONFIG = BRAND_CONFIG;
+  });
+
+  afterEach(() => {
+    fetchStub?.restore();
+    fetchStub = undefined;
+    delete (window as any).BRAND_CONFIG;
+  });
+
+  async function mount(content: unknown): Promise<ShadowRoot> {
+    fetchStub = stubFetch(content);
+    const el = await fixture<LandingView>(html`<landing-view></landing-view>`);
+    await tick();
+    await el.updateComplete;
+    return el.shadowRoot!;
+  }
+
+  const visibleQuestions = (root: ShadowRoot) =>
+    [...root.querySelectorAll<HTMLElement>('.faq-question')]
+      .filter((question) => question.offsetHeight > 0)
+      .map((question) => question.textContent!.trim());
+
+  it('groups by topic in order of first use, and needs two topics', () => {
+    expect(
+      groupFaqs(FAQS).map((group) => [group.title, group.faqs.length])
+    ).to.deep.equal([
+      ['Basics', 2],
+      ['Spend', 1],
+    ]);
+    expect(groupFaqs([{ q: 'Q', a: 'A' }])).to.deep.equal([]);
+    expect(
+      groupFaqs([...FAQS, { q: 'Q', a: 'A' }]).map((group) => group.title)
+    ).to.deep.equal(['Basics', 'Spend', 'More']);
+  });
+
+  it('keeps one flat list when no question names a topic', async () => {
+    const root = await mount(JSON_CONTENT);
+    expect(root.querySelector('.faq-tabs')).to.not.exist;
+    expect(visibleQuestions(root)).to.deep.equal(['Question?']);
+  });
+
+  it('shows one topic at a time and switches by click and by keyboard', async () => {
+    const root = await mount({ ...JSON_CONTENT, faqs: FAQS });
+    const tabs = [...root.querySelectorAll<HTMLElement>('.faq-tab')];
+    expect(visibleQuestions(root)).to.deep.equal([
+      'What is it?',
+      'Is it open source?',
+    ]);
+
+    tabs[1].click();
+    await tick(20);
+    expect(visibleQuestions(root)).to.deep.equal(['What does it cost?']);
+    expect(tabs[1].getAttribute('aria-selected')).to.equal('true');
+    expect(tabs[0].tabIndex).to.equal(-1);
+
+    tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    await tick(20);
+    expect(root.activeElement).to.equal(tabs[0]);
+    expect(visibleQuestions(root)).to.have.length(2);
+
+    let current = 0;
+    for (const [key, expected] of [
+      ['ArrowUp', 1],
+      ['ArrowRight', 0],
+      ['ArrowLeft', 1],
+      ['Home', 0],
+      ['End', 1],
+    ] as const) {
+      tabs[current].dispatchEvent(new KeyboardEvent('keydown', { key }));
+      await tick(20);
+      expect(root.activeElement, key).to.equal(tabs[expected]);
+      current = expected;
+    }
+  });
+
+  it('reopens an answer clicked again while it is closing', async () => {
+    const root = await mount({ ...JSON_CONTENT, faqs: FAQS });
+    const item = root.querySelector<HTMLDetailsElement>('.faq-item')!;
+    const question = item.querySelector<HTMLElement>('.faq-question')!;
+    const answer = item.querySelector<HTMLElement>('.faq-answer')!;
+    const settle = async () => {
+      await tick(50);
+      answer.dispatchEvent(new Event('transitionend'));
+    };
+
+    question.click();
+    await settle();
+    expect(item.open).to.equal(true);
+
+    question.click();
+    question.click();
+    await settle();
+    expect(item.open).to.equal(true);
+    expect(answer.style.height).to.equal('auto');
+
+    question.click();
+    await settle();
+    expect(item.open).to.equal(false);
+  });
+
+  it('lists every configured setup step with its own copy button', async () => {
+    const root = await mount({
+      ...JSON_CONTENT,
+      get_started: {
+        mcp_setup_title: 'Install, log in, discover',
+        cli_setup: [
+          {
+            step: '1. Install',
+            command: 'curl -fsSL https://preloop.ai/install/cli | sh',
+          },
+          { step: '2. Log in', command: 'preloop login' },
+          {
+            step: 'Windows',
+            command: 'irm https://preloop.ai/install/cli.ps1 | iex',
+          },
+        ],
+      },
+    });
+    const card = root.querySelector('ide-setup-tabs')!;
+    await (card as any).updateComplete;
+    const setup = card.shadowRoot!;
+    expect(setup.querySelector('h4')!.textContent!.trim()).to.equal(
+      'Install, log in, discover'
+    );
+    const commands = [...setup.querySelectorAll('code')].map(
+      (code) => code.textContent
+    );
+    // Off preloop.ai the installer carries this instance's URL (D23).
+    expect(commands).to.deep.equal([
+      cliInstallCommand(),
+      'preloop login',
+      'irm https://preloop.ai/install/cli.ps1 | iex',
+    ]);
+    expect(commands[0]).to.contain('PRELOOP_URL=');
+    expect(setup.querySelectorAll('.copy-btn')).to.have.length(3);
+    // One config needs no tabs.
+    expect(setup.querySelector('[role="tablist"]')).to.not.exist;
+  });
+
+  it('reads topics from the prerendered slots', async () => {
+    fetchStub = stubFetch();
+    const el = await fixture<LandingView>(html`
+      <landing-view>
+        <h1 slot="hero-title">Hero</h1>
+        <div slot="faq-0" data-q="One?" data-a="1" data-group="First"></div>
+        <div slot="faq-1" data-q="Two?" data-a="2" data-group="Second"></div>
+      </landing-view>
+    `);
+    await tick();
+    await el.updateComplete;
+    expect(
+      [...el.shadowRoot!.querySelectorAll('.faq-tab')].map((tab) =>
+        tab.textContent!.trim()
+      )
+    ).to.deep.equal(['First', 'Second']);
+  });
+
+  it('keeps the marquee label outside the scrolling tracks', async () => {
+    const root = await mount(JSON_CONTENT);
+    const labels = root.querySelectorAll('.agent-marquee-label');
+    expect(labels).to.have.length(1);
+    expect(labels[0].closest('.agent-marquee-content')).to.equal(null);
   });
 });
 
@@ -602,7 +778,12 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
         ].map((selector) =>
           root.querySelector(selector)!.getBoundingClientRect()
         );
-        expect(boxes[1].top).to.be.greaterThan(boxes[0].bottom);
+        if (width > 768) {
+          expect(boxes[1].top).to.be.greaterThan(boxes[0].bottom);
+        } else {
+          // Phones: the actions come first, the screenshot closes the hero.
+          expect(boxes[0].top).to.be.greaterThan(boxes[3].bottom);
+        }
         expect(boxes[2].top).to.be.greaterThan(boxes[1].bottom);
         expect(boxes[3].top - boxes[2].bottom).to.be.closeTo(24, 1);
       });
@@ -671,6 +852,17 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
           expect(box.right).to.be.at.most(outer.right + 0.5);
           expect(box.left).to.be.at.least(outer.left - 0.5);
         }
+        // One line of tabs, and arrow keys move between them.
+        expect(
+          new Set(buttons.map((button) => button.offsetTop)).size
+        ).to.equal(1);
+        buttons[0].dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft' })
+        );
+        await tick(20);
+        expect(el.shadowRoot!.activeElement).to.equal(buttons[2]);
+        expect(buttons[2].getAttribute('aria-selected')).to.equal('true');
+
         for (const [index, tab] of tabs.entries()) {
           buttons[index].click();
           await el.updateComplete;
@@ -1002,7 +1194,7 @@ describe('LandingView copy knobs', () => {
     const labels = Array.from(
       root.querySelectorAll('.agent-marquee-label')
     ).map((n) => n.textContent?.trim());
-    expect(labels).to.deep.equal(['secure any agent', 'secure any agent']);
+    expect(labels).to.deep.equal(['secure any agent']);
     expect(root.querySelector('.proof-strip')).to.not.exist;
     expect(root.querySelector('.feature-bullets')).to.not.exist;
     expect(root.querySelector('.feature-link')).to.not.exist;
@@ -1015,6 +1207,25 @@ describe('LandingView copy knobs', () => {
       (b) => b.textContent?.trim()
     );
     expect(buttons).to.deep.equal(['Get Started for Free', 'Request a Demo']);
+  });
+
+  it('clears copy feedback when the active install tab is selected again', async () => {
+    const el = await render(KNOBS);
+    const root = el.shadowRoot!;
+    const copy = root.querySelector<HTMLButtonElement>('.hero-install-copy')!;
+    const write = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    try {
+      copy.click();
+      await tick(0);
+      expect(copy.textContent?.trim()).to.equal('Copied');
+      root
+        .querySelector<HTMLButtonElement>('.hero-install-tab.active')!
+        .click();
+      await el.updateComplete;
+      expect(copy.textContent?.trim()).to.equal('Copy');
+    } finally {
+      write.restore();
+    }
   });
 
   it('renders every knob when it is set', async () => {
@@ -1061,7 +1272,7 @@ describe('LandingView copy knobs', () => {
     const labels = Array.from(
       root.querySelectorAll('.agent-marquee-label')
     ).map((n) => n.textContent?.trim());
-    expect(labels).to.deep.equal(['works with', 'works with']);
+    expect(labels).to.deep.equal(['works with']);
 
     const proof = root.querySelector('.proof-strip') as HTMLElement;
     expect(proof.textContent).to.contain('We run Preloop on Preloop.');

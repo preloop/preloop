@@ -1,3 +1,5 @@
+import { disclose } from '../../../console-motion';
+import { consoleHref } from '../../../console-route-aliases';
 import { randomUuid } from '../../../utils/random-uuid';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -393,22 +395,22 @@ export class ResourcePolicyEditor extends LitElement {
             </div>`
         )}
         ${this.canManage && !this.edit ? html`<button data-testid="add-local-permit" ?disabled=${this.busy || this.disabled} @click=${() => (this.edit = { ...emptyRule(), name: 'Resource permit', actions: [this.summary.supported_actions[0]] })}>Add people or team permit</button>` : nothing}
-        ${
-          this.edit
-            ? html`<access-rule-form
-                .rule=${this.edit}
-                .subjects=${this.subjects}
-                .actions=${this.summary.supported_actions}
-                .fixedResource=${{ type: doc.resource_type, id: doc.resource_id }}
-                .busy=${this.busy || this.disabled}
-                @rule-submit=${this.useRule}
-                @rule-cancel=${(event: Event) => {
-                  event.stopPropagation();
-                  this.edit = null;
-                }}
-              ></access-rule-form>`
-            : nothing
-        }
+        ${disclose(
+          this.edit,
+          () =>
+            html`<access-rule-form
+              .rule=${this.edit}
+              .subjects=${this.subjects}
+              .actions=${this.summary.supported_actions}
+              .fixedResource=${{ type: doc.resource_type, id: doc.resource_id }}
+              .busy=${this.busy || this.disabled}
+              @rule-submit=${this.useRule}
+              @rule-cancel=${(event: Event) => {
+                event.stopPropagation();
+                this.edit = null;
+              }}
+            ></access-rule-form>`
+        )}
         ${
           this.preview
             ? html`<div
@@ -498,8 +500,8 @@ export class ResourcePolicyEditor extends LitElement {
         <p>
           <a
             data-testid="add-resource-rule"
-            href=${`/console/policies?tab=access-rules&resource_type=${encodeURIComponent(doc.resource_type)}&resource_id=${encodeURIComponent(doc.resource_id)}`}
-            >${this.canManage ? 'Add rule in Policies → Access rules' : 'View Policies → Access rules'}</a
+            href=${consoleHref(`/console/policies?tab=access-rules&resource_type=${encodeURIComponent(doc.resource_type)}&resource_id=${encodeURIComponent(doc.resource_id)}`)}
+            >${this.canManage ? 'Add rule in Rules → Access rules' : 'View Rules → Access rules'}</a
           >
         </p>
       </section>

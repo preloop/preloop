@@ -115,11 +115,22 @@ def get_features(db: Session = Depends(get_db_session)) -> Dict[str, Any]:
     result["features"].setdefault("policies_console", policies_console_enabled())
 
     from preloop.utils.bitbucket_dc import bitbucket_dc_enabled
+    from preloop.utils.email import email_is_configured
 
     from preloop.config import settings
 
+    from preloop.services.builtin_conversation import instance_enabled
+
+    result["features"]["preloop_agent"] = instance_enabled()
+    result["features"]["registration_altcha"] = (
+        settings.registration_altcha_enabled
+        and state.registration_open
+        and not state.bootstrap_pending
+    )
     result["features"]["ticket_readiness"] = settings.ticket_readiness_enabled
     result["features"]["bitbucket_dc"] = bitbucket_dc_enabled()
+    # Whether invitations can be emailed. Only the fact, never the host.
+    result["features"]["email_delivery"] = email_is_configured()
     # Live desktop views (DESKTOP_VIEWS_ENABLED). The console asks for online
     # desktops on session and agent pages only when this is on; asking a
     # server with it off answered 404 on every visit.

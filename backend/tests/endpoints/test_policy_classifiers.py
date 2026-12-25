@@ -471,3 +471,25 @@ def test_status_reports_the_last_keep_warm_ping(
     assert after["keep_warm_last_success_at"] is not None
     assert after["keep_warm_last_failure_at"] is not None
     assert after["keep_warm_last_failure_reason"] == "timeout"
+
+
+def test_attention_scans_only_the_hour_used_for_unavailable_counts(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Attention sees the same blocks while Policies retains day-old latency."""
+    _store_classifier(client, db_session, test_user)
+    base = {"classifier.name": "program_secrets"}
+    unavailable = {**base, "classifier.unavailable": "timeout"}
+    _decision_row(db_session, test_user, unavailable, minutes_ago=55)
+    _decision_row(db_session, test_user, unavailable, minutes_ago=65)
+    _decision_row(
+        db_session, test_user, {**base, "classifier.latency_ms": 42}, minutes_ago=1380
+    )
+    url = "/api/v1/policies/classifiers/status"
+    [home] = client.get(url, params={"attention": "true"}).json()["classifiers"]
+    [policy] = client.get(url).json()["classifiers"]
+    assert policy["last_latency_ms"] == 42
+    assert home["last_latency_ms"] is None and home["last_seen_at"] is None
+    assert home["blocked_unavailable_last_hour"] == 1
+    for field in ("name", "model", "problem", "blocked_unavailable_last_hour"):
+        assert home[field] == policy[field]

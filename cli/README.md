@@ -332,11 +332,18 @@ as skipped. Without `--agent-id`, the account's onboarded agent matching
 ### Approvals
 
 ```bash
-preloop approvals list                 # List all approvals
+preloop approval-routes list           # List approval routes
+preloop approval-routes list -f json   # Includes both field spellings
 preloop approvals pending              # List pending approvals
 preloop approvals approve <id>         # Approve a request
 preloop approvals deny <id>            # Deny a request
 ```
+
+Use `preloop approval-routes list` for routing configuration. The deprecated
+`preloop approval-workflows list` and `preloop approvals list` still work and
+print a warning on stderr. JSON and YAML include both field names during
+the transition and return an empty array when there are no routes. Use
+`preloop approvals` for pending requests and decisions.
 
 ### Needs you (human items)
 
@@ -663,10 +670,17 @@ accept `--json`. Cleanup always prints JSON.
 
 ```bash
 preloop flow show <flow-id-or-name>                          # configuration summary
+preloop flow verification show <flow-id-or-name> [--json]
+preloop flow verification apply <flow-id-or-name> --file <file|-> [--dry-run]
 preloop flow executions list [flow-id-or-name] --limit 25 --status failed
 preloop flow executions show <execution-id>                  # status, timing, tokens, cost
 preloop flow executions cleanup <execution-id> [--confirm <token>]
 ```
+
+Use `flow verification show --json` to export the [publication checks](../docs/guide/flows/automated-issue-implementation.md#edit-verification-commands)
+of a saved profile. Edit the command lists and path rules, then use `apply`
+with `--dry-run` to check the file and revision before saving. Applying changes
+requires permission to edit flows.
 
 Sign in as the primary account owner and run `flow executions cleanup`
 without flags to preview a finished execution. Check what will remain.
@@ -895,9 +909,16 @@ A shorter budget can deny before a longer workflow completes. Host-enforced
 limits and proxy timeouts can still cut a request short. OpenCode plugin
 onboarding retains its separate account-workflow timeout configuration.
 
-**Repository context.** When the hook event's cwd is inside a git work tree, the hook resolves the toplevel, the `origin` remote, and the path of cwd relative to the toplevel, within 500 ms, and sends that as `repository`. A timeout or any git error omits the field. No `origin` remote is recorded as `no_remote`. A directory outside a work tree records nothing. The value is an observation of the hook cwd, not of tool arguments, and it does not change policy evaluation. Linked worktrees report the worktree toplevel. Only `origin` is read. Strings are bounded to 512 bytes, and the remote is normalized to `host/owner/repo` with credentials removed. See [Tool configuration and approval workflow](../docs/architecture/approvals.md).
+**Repository context.** When the hook event's cwd is inside a git work tree, the hook resolves the toplevel, the `origin` remote, and the path of cwd relative to the toplevel, within 500 ms, and sends that as `repository`. A timeout or any git error omits the field. No `origin` remote is recorded as `no_remote`. A directory outside a work tree records nothing. The value is an observation of the hook cwd, not of tool arguments, and it does not change policy evaluation. Linked worktrees report the worktree toplevel. Only `origin` is read. Strings are bounded to 512 bytes, and the remote is normalized to `host/owner/repo` with credentials removed. See [Tool configuration and approval route](../docs/architecture/approvals.md).
 
-Coverage follows the host's actual hook events: Claude Code uses `PreToolUse`;
+Coverage follows the host's actual hook events: Claude Code uses `PreToolUse`,
+and `PermissionRequest` for the prompts it raises itself in any permission mode.
+That second hook waits as long as the approval route allows, never takes an
+allow rule as an answer, and returns no decision when nobody answers.
+`--no-claude-prompts` leaves it out; `agents status` shows whether it works.
+`preloop agents approvals enable "Claude Code"` adds only the missing hook to a
+connected agent and keeps its key and model. See
+[Claude Code](../docs/guide/clients/claude-code.md#prompts-claude-code-raises-itself-permissionrequest-hook).
 Cursor uses `beforeShellExecution`, `beforeMCPExecution`, and `preToolUse`, with
 deduplication only while the corresponding dedicated hook is installed. Cursor
 invocations of Claude's third-party hook remain separate: onboard Cursor itself

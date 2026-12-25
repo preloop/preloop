@@ -349,3 +349,314 @@ async def test_modern_response_header_prevents_method_not_found_downgrade(
     with pytest.raises(MCPError):
         await client.connect()
     assert peer.methods == ["server/discover"]
+
+
+@pytest.mark.asyncio
+async def test_completed_legacy_call_does_not_depend_on_another_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider can close the session as soon as the result is delivered."""
+
+    class ClosingPeer(Peer):
+        def respond(self, request: httpx.Request) -> httpx.Response:
+            if "tools/call" in self.methods and request.method == "POST":
+                return httpx.Response(503)
+            return super().respond(request)
+
+    peer = ClosingPeer(version=LEGACY[-1])
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    result = await client.call_tool("echo", {})
+    assert result[0].text == "done"
+    assert result.structured_content == {"done": True}
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [MODERN, LEGACY[-1]])
+async def test_member_read_reopens_session_after_rotation_and_lost_response(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """Each attempt uses a new session and revalidates the member grant."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from preloop.services.upstream_mcp_oauth import UpstreamMCPOAuthService
+
+    class RotatingPeer(Peer):
+        def respond(self, request: httpx.Request) -> httpx.Response:
+            response = super().respond(request)
+            if request.method == "POST":
+                method = json.loads(request.content)["method"]
+                if method == "initialize":
+                    response.headers["mcp-session-id"] = str(self.methods.count(method))
+                if method == "tools/list":
+                    body = response.json()
+                    body["result"]["tools"][0]["annotations"] = {"readOnlyHint": True}
+                    return httpx.Response(200, json=body)
+                if method == "tools/call" and self.methods.count(method) == 1:
+                    raise httpx.ReadError("lost response", request=request)
+            return response
+
+    peer = RotatingPeer(version=version)
+    client = install_peer(monkeypatch, peer)
+    client.auth_type = "oauth"
+    client.oauth_server_id = uuid4()
+    client.connection_id = uuid4()
+    credentials = AsyncMock(
+        side_effect=[
+            SimpleNamespace(
+                url=client.url,
+                transport=client.transport,
+                config={"access_token": f"example-{i}"},
+                version=i,
+            )
+            for i in range(3)
+        ]
+    )
+    monkeypatch.setattr(UpstreamMCPOAuthService, "credentials", credentials)
+    verify = AsyncMock(return_value=True)
+    await client.connect()
+    result = await client.call_tool(
+        "echo", {}, before_dispatch=verify, correlation_id="example"
+    )
+    assert result[0].text == "done"
+    assert verify.await_count == 2
+    calls = [headers for method, _, headers in peer.calls if method == "tools/call"]
+    assert [headers["authorization"] for headers in calls] == [
+        "Bearer example-1",
+        "Bearer example-2",
+    ]
+    assert [headers["x-preloop-correlation-id"] for headers in calls] == ["example"] * 2
+    if version != MODERN:
+        assert [headers["mcp-session-id"] for headers in calls] == ["2", "3"]
+
+
+@pytest.mark.asyncio
+async def test_read_only_rule_exhausts_one_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inspected read can retry without a tool-wide read hint."""
+    peer = Peer(call_status=502)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(ConnectionError) as error:
+        await client.call_tool("echo", {}, read_only=True)
+    assert (
+        str(error.value)
+        == "The call to echo failed; it was read-only, nothing changed."
+    )
+    assert peer.methods.count("tools/call") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_read_rejection_is_not_replayed(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """An explicit authorization refusal is final."""
+    peer = Peer(call_status=status)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(MCPAuthenticationError) as rejected:
+        await client.call_tool("echo", {}, read_only=True)
+    assert rejected.value.dispatched is True
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+async def test_member_session_expiry_rechecks_access_before_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member who lost access after a stale session cannot retry."""
+    from unittest.mock import AsyncMock
+
+    peer = Peer(version=LEGACY[-1], call_status=404)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    verify = AsyncMock(side_effect=[True, False])
+    with pytest.raises(mcp_client_pool.MCPConnectionChangedError):
+        await client.call_tool("echo", {}, read_only=True, before_dispatch=verify)
+    assert verify.await_count == 2
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+async def test_member_tool_missing_at_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale catalogue cannot dispatch a tool the member no longer has."""
+    peer = Peer()
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(mcp_client_pool.MCPToolNotAdvertisedError):
+        await client.call_tool("removed", {})
+    assert "tools/call" not in peer.methods
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 429, None])
+async def test_cleanup_cannot_replace_a_completed_write(
+    monkeypatch: pytest.MonkeyPatch, status: int | None
+) -> None:
+    """Surface cancellation but never lose a result to failed session cleanup."""
+    import asyncio
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    peer = Peer(version=LEGACY[-1])
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    original = client._raw_session_context
+    rejected = AsyncMock()
+    monkeypatch.setattr(client, "_mark_rejected", rejected)
+
+    @asynccontextmanager
+    async def failing_close(**kwargs: Any) -> AsyncIterator[tuple[Any, Any]]:
+        """Simulate a transport that propagates the final DELETE failure."""
+        async with original(**kwargs) as session:
+            yield session
+        if status is None:
+            raise asyncio.CancelledError
+        request = httpx.Request("DELETE", client.url)
+        httpx.Response(status, request=request).raise_for_status()
+
+    monkeypatch.setattr(client, "_raw_session_context", failing_close)
+    if status is None:
+        with pytest.raises(asyncio.CancelledError):
+            await client.call_tool("echo", {})
+    else:
+        result = await client.call_tool("echo", {})
+        assert result[0].text == "done"
+        assert result.structured_content == {"done": True}
+    assert peer.methods.count("tools/call") == 1
+    rejected.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_invalid_read_result_is_not_an_outage(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, read_only: bool
+) -> None:
+    """Invalid content must stay private and cannot justify replaying a write."""
+
+    class InvalidPeer(Peer):
+        def respond(self, request: httpx.Request) -> httpx.Response:
+            response = super().respond(request)
+            if self.methods[-1] == "tools/call":
+                body = response.json()
+                body["result"]["content"][0]["text"] = {"private-field": "private-data"}
+                return httpx.Response(200, json=body)
+            return response
+
+    peer = InvalidPeer()
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    expected = (
+        mcp_client_pool.MCPReadValidationError
+        if read_only
+        else MCPToolOutcomeUnknownError
+    )
+    with pytest.raises(expected) as caught:
+        await client.call_tool("echo", {}, read_only=read_only)
+    assert peer.methods.count("tools/call") == 1
+    for secret in ("private-field", "private-data"):
+        assert secret not in caplog.text + str(caught.value)
+    if read_only:
+        assert not mcp_client_pool.is_mcp_unavailable_error(caught.value)
+        assert "field=content.text kind=string_type" in caplog.text
+        assert "could not validate" in str(caught.value)
+    else:
+        assert isinstance(caught.value, MCPToolOutcomeUnknownError)
+
+
+@dataclass
+class UntaggedPeer(Peer):
+    """Advertise modern MCP but return a legacy-shaped tool result."""
+
+    extra: dict[str, Any] = field(default_factory=dict)
+    require_number: bool = False
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        response = super().respond(request)
+        if self.methods[-1] == "tools/list" and self.require_number:
+            body = response.json()
+            body["result"]["tools"][0]["outputSchema"] = {
+                "type": "object",
+                "properties": {"done": {"type": "number"}},
+            }
+            return httpx.Response(200, json=body)
+        if self.methods[-1] == "tools/call":
+            body = response.json()
+            body["result"].pop("resultType")
+            body["result"].update(self.extra)
+            return httpx.Response(200, json=body)
+        return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_untagged_modern_read_preserves_result(
+    monkeypatch: pytest.MonkeyPatch, is_error: bool
+) -> None:
+    """A missing discriminator alone should not erase a finished read."""
+    peer = UntaggedPeer(extra={"isError": is_error})
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    result = await client.call_tool("echo", {}, read_only=True)
+    assert result[0].text == "done"
+    assert result.is_error is is_error
+    assert result.structured_content == {"done": True}
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"requestState": "pending"},
+        {"inputRequests": {}},
+        {"resultType": None},
+        {"content": [{"type": "text", "text": {}}]},
+    ],
+)
+async def test_untagged_read_rejects_ambiguous_or_malformed_results(
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An incomplete input request or invalid response cannot become a success."""
+    peer = UntaggedPeer(extra=extra)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(mcp_client_pool.MCPReadValidationError):
+        await client.call_tool("echo", {}, read_only=True)
+    assert peer.methods.count("tools/call") == 1
+    if "resultType" in extra:
+        assert "field=resultType" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_untagged_read_checks_output_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The normal output schema still applies after restoring the discriminator."""
+    peer = UntaggedPeer(require_number=True)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(mcp_client_pool.MCPReadOnlyCallError):
+        await client.call_tool("echo", {}, read_only=True)
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+async def test_untagged_write_keeps_unknown_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write never enters the read compatibility path."""
+    peer = UntaggedPeer()
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(MCPToolOutcomeUnknownError):
+        await client.call_tool("echo", {})
+    assert peer.methods.count("tools/call") == 1

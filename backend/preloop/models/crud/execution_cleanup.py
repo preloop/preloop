@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud import crud_audit_log, crud_flow_execution
 from preloop.models.crud.history_policy import lock_account_for_retention
 
@@ -47,7 +48,7 @@ def cleanup(
             e.status, e.end_time, e.legal_hold, e.evidence_receipt, e.ci_review_binding
         )
         .join(models.Flow, models.Flow.id == e.flow_id)
-        .where(e.id == execution_id, models.Flow.account_id == aid)
+        .where(e.id == execution_id, ordinary_flow(), models.Flow.account_id == aid)
         .with_for_update(of=e)
     ).one_or_none()
     if run is None:

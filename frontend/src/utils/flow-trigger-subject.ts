@@ -30,7 +30,8 @@
  * The trigger kinds the flow form can configure. `flow` starts the flow on
  * another flow's execution result (#1417); it never carries an issue.
  */
-export type FlowTriggerType = 'webhook' | 'tracker' | 'schedule' | 'flow';
+export type FlowTriggerType =
+  'manual' | 'chat' | 'webhook' | 'tracker' | 'schedule' | 'flow';
 
 const ISSUE_SUBJECT_PREFIXES = ['issue', 'comment'] as const;
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import Any
 
@@ -132,17 +133,25 @@ def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
             "Server",
             "Rule",
             "Requests",
+            "Statements",
             "Explanation",
+            "Agent reason",
         }:
             label = f"Argument {label}"
         rows.append((label, _display(display, 160) or '""'))
     return rows
 
 
+def chat_requester(name: str | None) -> str:
+    """Keep the complete signed-in label within chat limits, including Unicode."""
+    return _display(name, 512) if name else ""
+
+
 def approval_context(
     *,
     tool_name: str | None,
     summary: str | None = None,
+    agent_reasoning: str | None = None,
     rule_context: dict[str, Any] | None = None,
     tool_args: dict[str, Any] | None = None,
     server_name: str | None = None,
@@ -153,6 +162,7 @@ def approval_context(
 
     Args:
         tool_name: Name of the gated action.
+        agent_reasoning: Untrusted reason supplied by the caller.
         summary: Server-generated ask for runner consent.
         rule_context: Stored rule and optional runner snapshot.
         tool_args: Stored arguments after account-level redaction.
@@ -166,9 +176,10 @@ def approval_context(
     context = rule_context or {}
     runner_flow = _mapping(context.get(RUNNER_FLOW_CONTEXT_KEY))
     if runner_flow:
-        return _display(summary or runner_flow_summary(runner_flow), 360), _runner_rows(
-            runner_flow
-        )
+        rows = _runner_rows(runner_flow)
+        if agent_name:
+            rows.insert(0, ("Asked by", chat_requester(agent_name)))
+        return _display(summary or runner_flow_summary(runner_flow), 360), rows
 
     tool = _display(tool_name or "Unknown tool")
     headline = f"Allow {tool}?" if tool_name else "Preloop approval needs your review."
@@ -177,7 +188,7 @@ def approval_context(
     caller = (
         ("API key", _display(api_key_name))
         if api_key_name and not agent_name
-        else ("Agent", _display(agent_name or "Unidentified agent"))
+        else ("Agent", chat_requester(agent_name) or "Unidentified agent")
     )
     args = omit_preloop_markers(tool_args or {})
     arguments = (
@@ -189,6 +200,7 @@ def approval_context(
     if rule_name and rule_name == str(context.get("expression") or "").strip():
         rule_name = "Access rule"
     rows = [
+        ("Agent reason", _display(agent_reasoning or "", 500)),
         caller,
         ("Tool", tool),
         ("Server", _display(server_name or "")),
@@ -197,7 +209,7 @@ def approval_context(
     ]
     requester = f"API key {caller[1]}" if caller[0] == "API key" else caller[1]
     headline = f"{requester} wants to run {tool}"
-    inspection = context.get("code_inspection")
+    inspection = context.get("sql_inspection") or context.get("code_inspection")
     if (
         inspection
         and tool_args
@@ -207,36 +219,57 @@ def approval_context(
             or context.get("tool_args_redacted")
         )
     ):
-        lines = [_display(f"{r['method']} {r['path']}") for r in inspection["requests"]]
-        requests = shorten("\n".join(lines), 2900)
-        if not inspection["complete"]:
-            requests += "\nThe code could not be fully read."
-        rows.append(("Requests", requests))
-        rows.append(("Code", "hidden, open in Preloop"))
+        if "statements" in inspection:
+            lines = [
+                _display(f"{s['kind']} {', '.join(s['relations'])}".strip())
+                for s in inspection["statements"]
+            ]
+            if not inspection["complete"]:
+                lines.append("The SQL could not be fully read.")
+            rows.append(("Statements", shorten("\n".join(lines), 2900)))
+            rows.extend(arguments)
+        else:
+            lines = [
+                _display(f"{r['method']} {r['path']}") for r in inspection["requests"]
+            ]
+            requests = shorten("\n".join(lines), 2900)
+            if not inspection["complete"]:
+                requests += "\nThe code could not be fully read."
+            rows.append(("Requests", requests))
+            rows.append(("Code", "hidden, open in Preloop"))
     else:
         rows.extend(arguments)
     return headline, [(label, value) for label, value in rows if value]
 
 
 def approval_context_for_request(
-    request: models.ApprovalRequest, *, api_key_name: str | None = None
+    request: models.ApprovalRequest,
+    *,
+    api_key_name: str | None = None,
+    requester: str | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     """Adapt a stored approval to the same builder used for API responses."""
+    from preloop.services.approval_attribution import notification_caller
     from preloop.services.approval_review import policy_review
 
-    review = policy_review(request)
+    caller = notification_caller(
+        getattr(request, "managed_agent_name", None), requester
+    )
+    review = policy_review(request, caller=caller)
     if review:
+        # A held-content question already starts with the recorded requester.
         return shorten(review.question, 500), [
             ("Rule", shorten(review.rule, 200)),
             ("Reason", shorten(review.reason, 300)),
         ]
     return approval_context(
         tool_name=request.tool_name,
+        agent_reasoning=getattr(request, "agent_reasoning", None),
         summary=getattr(request, "summary", None),
         rule_context=getattr(request, "rule_context", None),
         tool_args=request.tool_args,
         server_name=getattr(request, "server_name", None),
-        agent_name=getattr(request, "managed_agent_name", None),
+        agent_name=caller,
         api_key_name=api_key_name,
     )
 
@@ -244,3 +277,79 @@ def approval_context_for_request(
 def escape_chat_markdown(value: str) -> str:
     """Escape markup that could add links, blocks or mentions to a prompt."""
     return re.sub(r"([\\`<>\[\]*~])", lambda match: "\\" + match[0], value)
+
+
+@dataclass(frozen=True)
+class ApprovalArgument:
+    """A redacted argument in decision order, before surface-specific layout."""
+
+    name: str
+    value: str
+    compared: bool
+    withheld: bool
+
+    @property
+    def shortened(self) -> bool:
+        """Whether a short preview would omit part of the argument."""
+        return len(self.value) > 300 or len(self.name) > 300
+
+
+def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument]:
+    """Return literal, content-safe values with stored rule references first."""
+    context = request.rule_context or {}
+    if (
+        is_reference_record(request.tool_args)
+        or context.get("reference_only")
+        or context.get("tool_args_redacted")
+    ):
+        return [ApprovalArgument("Arguments (reference only)", "", False, True)]
+    args = omit_preloop_markers(request.tool_args or {})
+    safe = _hide_content(redact_dict(redact_agent_config(args)))
+    refs = context.get("referenced_args") or []
+    amounts = dict(amount_phrases(request.tool_name, safe))
+    targets = {
+        "amount",
+        "currency",
+        "method",
+        "path",
+        "target",
+        "resource",
+        "id",
+        "destination",
+    }
+
+    def order(name: str) -> int:
+        return (
+            refs.index(name)
+            if name in refs
+            else len(refs) + int(name.lower() not in targets and name not in amounts)
+        )
+
+    result = []
+    for key in sorted(safe, key=order):
+        value = safe[key]
+        text = (
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        )
+        hidden = _is_content_field(key) or "hidden, open in Preloop" in text
+        if _is_content_field(key):
+            text = ""
+        else:
+            for path, phrase in amounts.items():
+                if path.split(".")[0] == key:
+                    text += f" ({phrase})"
+        result.append(ApprovalArgument(key, text, key in refs, hidden))
+    return result
+
+
+def values_withheld(request: models.ApprovalRequest) -> bool:
+    """Whether a push leaves out arguments an approver should read first."""
+    from preloop.models.schemas.approval_request import approval_question_context
+
+    question = approval_question_context(request.tool_name, request.tool_args or {})
+    if question["is_question"] or (request.rule_context or {}).get("runner_flow"):
+        # Their notification carries the question or the runner's own facts.
+        return False
+    return any(argument.withheld for argument in approval_arguments(request))

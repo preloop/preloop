@@ -1,6 +1,8 @@
 """Tests for email utility."""
 
 import logging
+import re
+
 import pytest
 from unittest.mock import MagicMock, patch
 from preloop.utils.email import (
@@ -12,6 +14,7 @@ from preloop.utils.email import (
     send_tracker_registered_email,
     send_product_notification_email,
     send_approval_request_email,
+    send_escalation_email,
 )
 
 
@@ -790,8 +793,10 @@ class TestSendApprovalRequestEmail:
 
     @pytest.mark.asyncio
     @patch("preloop.utils.email.send_email")
-    async def test_a_summary_still_owns_the_subject(self, mock_send_email):
-        """The plain-language ask is the subject; the agent is in the body."""
+    async def test_summary_keeps_the_caller_in_the_subject(
+        self, mock_send_email: MagicMock
+    ) -> None:
+        """Show the caller and the plain-language ask in the inbox."""
         await send_approval_request_email(
             user_email="approver@example.com",
             tool_name="shell_command",
@@ -802,7 +807,7 @@ class TestSendApprovalRequestEmail:
         )
 
         _to, subject, body_text, _body_html = mock_send_email.call_args[0]
-        assert subject == "Deploy to production"
+        assert subject == "Release Bot · Deploy to production"
         assert "Agent: Release Bot" in body_text
 
 
@@ -854,3 +859,112 @@ def test_send_email_timeout_is_delivery_failure(monkeypatch):
     monkeypatch.setattr(email.smtplib, "SMTP", smtp)
     with pytest.raises(email.EmailError, match="SMTP timed out"):
         email.send_email("owner@example.com", "allowance", "notice", timeout=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sender", "outcome"),
+    [
+        ({"return_value": True}, "sent"),
+        ({"return_value": False}, "not_configured"),
+        ({"side_effect": EmailError("refused")}, "failed"),
+    ],
+)
+async def test_approval_email_reports_what_the_sender_returned(
+    sender: dict, outcome: str
+) -> None:
+    """The caller records this, so a swallowed failure must not read as sent."""
+    with patch("preloop.utils.email.send_email", **sender):
+        assert (
+            await send_approval_request_email(
+                user_email="approver@example.com",
+                tool_name="refund",
+                tool_args={},
+                approval_url="https://preloop.example.com/console/approval/example",
+            )
+            == outcome
+        )
+
+
+def _assert_button_sets_inline_text_color(body_html: str, label: str) -> None:
+    """Check that a button link carries its own text color.
+
+    Email clients can override a color set only in a ``<style>`` block with
+    their default link color, which left blue text on a blue button (#3438).
+
+    Args:
+        body_html: The HTML body of the email.
+        label: The button's visible text.
+    """
+    match = re.search(rf"<a\b([^>]*)>{re.escape(label)}</a>", body_html)
+    assert match is not None, f"No {label!r} link in the email"
+    attributes = match.group(1)
+    assert 'class="button"' in attributes
+    style = re.search(r'style="([^"]*)"', attributes)
+    assert style is not None, f"{label!r} has no inline style"
+    assert "color: #ffffff" in style.group(1)
+    assert "text-decoration: none" in style.group(1)
+
+
+class TestButtonTextColor:
+    """Button labels stay readable when a client restyles links."""
+
+    @patch("preloop.utils.email.send_email")
+    def test_invitation_button(self, mock_send_email: MagicMock) -> None:
+        """The invitation button sets its text color inline."""
+        send_invitation_email(
+            user_email="invitee@example.com",
+            token="token",
+            organization_name="Test Org",
+            invited_by="admin@example.com",
+        )
+
+        body_html = mock_send_email.call_args[0][3]
+        _assert_button_sets_inline_text_color(body_html, "Accept Invitation")
+
+    @pytest.mark.asyncio
+    @patch("preloop.utils.email.send_email")
+    async def test_approval_button(self, mock_send_email: MagicMock) -> None:
+        """The approval request button sets its text color inline."""
+        await send_approval_request_email(
+            user_email="approver@example.com",
+            tool_name="shell_command",
+            tool_args={"command": "ls -la"},
+            approval_url="https://preloop.example.com/console/approval/example",
+        )
+
+        body_html = mock_send_email.call_args[0][3]
+        _assert_button_sets_inline_text_color(body_html, "Review Request")
+
+    @patch("preloop.utils.email.send_email")
+    def test_escalation_button(self, mock_send_email: MagicMock) -> None:
+        """The escalation button sets its text color inline."""
+        send_escalation_email(
+            user_email="approver@example.com",
+            tool_name="shell_command",
+            request_id="example",
+            approval_token="token",
+            base_url="https://preloop.example.com",
+        )
+
+        body_html = mock_send_email.call_args[0][3]
+        _assert_button_sets_inline_text_color(body_html, "Review & Respond")
+
+
+@pytest.mark.parametrize("member", ["Member A", "Member B"])
+@patch("preloop.utils.email.send_email")
+def test_escalation_names_the_signed_in_member(
+    mock_send_email: MagicMock, member: str
+) -> None:
+    """Keep the recorded caller in both escalation bodies and the subject."""
+    caller = f"Example client, signed in as {member}"
+    send_escalation_email(
+        user_email="approver@example.com",
+        tool_name="update_record",
+        request_id="example",
+        approval_token="fixture",
+        base_url="https://example.com",
+        agent_name=caller,
+    )
+    _, subject, text, html = mock_send_email.call_args.args
+    assert all(caller in part for part in (subject, text, html))

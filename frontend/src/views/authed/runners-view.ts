@@ -1,5 +1,7 @@
+import { consoleHref } from '../../console-route-aliases';
 import '../../components/runner-compliance';
 import { hasPermission, type UserPermissions } from '../../permissions';
+import { onLiveReturn } from '../../utils/live-return';
 import { resolveAccountPoolLabel } from '../../utils/runner-pool';
 import {
   hostExecRunnerChoices,
@@ -63,6 +65,7 @@ import type { RunnerSessionStarted } from '../../api';
 import { Router } from '../../router';
 import { fleetAccess, fleetHref } from '../../device-fleet-api';
 import consoleStyles from '../../styles/console-styles.css?inline';
+import { resolvedFlowListSession, type FlowListSession } from './flows-route';
 
 /** Who owns a runner, for the at-a-glance line: name, else email. */
 export function runnerOwnerLabel(row: {
@@ -85,51 +88,53 @@ export function runnerHostLabel(row: {
 
 @customElement('runners-view')
 export class RunnersView extends LitElement {
-  private readonly accessibilityStatus = new ConsoleStatus(this);
+  protected readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
-  private runners: RunnerRecord[] = [];
-  @state() private fleetEnabled = false;
+  protected runners: RunnerRecord[] = [];
+  @state() protected fleetEnabled = false;
 
   @state()
-  private loading = true;
+  protected loading = true;
 
   /** The signed-in user: only a runner's owner may change its flow consent. */
-  @state() private currentUserId: string | null = null;
-  @state() private permissions: UserPermissions = undefined;
+  @state() protected currentUserId: string | null = null;
+  @state() protected permissions: UserPermissions = undefined;
 
   /** Flows the signed-in owner always allows, across their runners. */
-  @state() private flowGrants: RunnerFlowGrant[] = [];
-  @state() private consentError: { runnerId: string; message: string } | null =
-    null;
+  @state() protected flowGrants: RunnerFlowGrant[] = [];
+  @state() protected consentError: {
+    runnerId: string;
+    message: string;
+  } | null = null;
 
   /** Runner whose "New session" dialog is open, if any. */
   @state()
-  private sessionRunnerId = '';
+  protected sessionRunnerId = '';
 
   @state()
-  private error: string | null = null;
+  protected error: string | null = null;
 
   @state()
-  private defaultRunnerPool: string | null = null;
+  protected defaultRunnerPool: string | null = null;
 
   @state()
-  private hostedMinutesLeft: number | null = null;
+  protected hostedMinutesLeft: number | null = null;
 
   @state()
-  private savingDefault = false;
+  protected savingDefault = false;
 
   @state()
-  private defaultError: string | null = null;
+  protected defaultError: string | null = null;
 
   /** Runner whose slot count is being edited, if any. */
   @state()
-  private editingConcurrencyFor: string | null = null;
+  protected editingConcurrencyFor: string | null = null;
 
   @state()
-  private savingConcurrency = false;
+  protected savingConcurrency = false;
 
   @state()
-  private concurrencyError: string | null = null;
+  protected concurrencyError: string | null = null;
 
   /**
    * Runners with a delete or rotate under way: from the click that opens
@@ -138,20 +143,20 @@ export class RunnersView extends LitElement {
    * cancel the first) or send the request twice.
    */
   @state()
-  private busyRunners: ReadonlySet<string> = new Set();
+  protected busyRunners: ReadonlySet<string> = new Set();
 
-  private isBusy(runnerId: string): boolean {
+  protected isBusy(runnerId: string): boolean {
     return this.busyRunners.has(runnerId);
   }
 
   /** Mark the row busy. False when it already was: the click is a repeat. */
-  private claimRow(runnerId: string): boolean {
+  protected claimRow(runnerId: string): boolean {
     if (this.isBusy(runnerId)) return false;
     this.busyRunners = new Set([...this.busyRunners, runnerId]);
     return true;
   }
 
-  private releaseRow(runnerId: string): void {
+  protected releaseRow(runnerId: string): void {
     const next = new Set(this.busyRunners);
     next.delete(runnerId);
     this.busyRunners = next;
@@ -163,16 +168,16 @@ export class RunnersView extends LitElement {
    * holds executions, which is when "Force delete" is offered.
    */
   @state()
-  private actionNotice: {
+  protected actionNotice: {
     runnerId: string;
     text: string;
     conflict?: boolean;
   } | null = null;
 
-  private unsubscribe?: () => void;
+  protected unsubscribe?: () => void;
 
   /** Matches MAX_RUNNER_CONCURRENCY on the control plane. */
-  private static readonly maxConcurrency = 32;
+  protected static readonly maxConcurrency = 32;
 
   static styles = [
     tableScrollStyles,
@@ -368,6 +373,11 @@ export class RunnersView extends LitElement {
         .table-scroll table {
           min-width: 720px;
         }
+        .grouped-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-small);
+        }
         .load-error-actions {
           margin-top: var(--sl-spacing-small);
         }
@@ -375,9 +385,41 @@ export class RunnersView extends LitElement {
     ],
   ];
 
+  /** Set before connection by the frame; the new console mounts grouped Runners. */
+  consoleSession?: FlowListSession;
+  @state() protected grouped?: FlowListSession;
+
   connectedCallback() {
     super.connectedCallback();
+    void this.begin();
+  }
+
+  /** Wait for the frame's choice on a cold load, as the Flows list does. */
+  protected async begin(): Promise<void> {
+    this.consoleSession ??= await resolvedFlowListSession();
+    if (!this.isConnected) return;
+    if (this.consoleSession?.enabled) {
+      // Loaded on demand: the grouped page extends this class.
+      await import('./grouped-runners');
+      if (!this.isConnected) return;
+      this.grouped = this.consoleSession;
+      void fleetAccess()
+        .then((access) => {
+          if (this.isConnected) this.fleetEnabled = access.view;
+        })
+        .catch(() => undefined);
+      return;
+    }
+    this.startLegacy();
+  }
+
+  protected startLegacy(): void {
     void this.load();
+    this.connectLive();
+  }
+
+  /** Device fleet access and live runner events. */
+  protected connectLive(): void {
     void fleetAccess()
       .then((access) => {
         if (this.isConnected) this.fleetEnabled = access.view;
@@ -385,11 +427,41 @@ export class RunnersView extends LitElement {
       .catch(() => {
         this.fleetEnabled = false;
       });
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'runners',
       (message: { type?: string; payload?: Partial<RunnerRecord> }) =>
         this.handleRunnerEvent(message)
     );
+    const unlisten = onLiveReturn(() => void this.catchUp());
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
+  }
+
+  /** A catch-up that arrived while the first read was still in flight. */
+  protected catchUpPending = false;
+
+  /** Runner states that changed while live updates were away. */
+  protected async catchUp(): Promise<void> {
+    if (this.loading) {
+      this.catchUpPending = true;
+      return;
+    }
+    this.catchUpPending = false;
+    try {
+      const runners = await getRunners();
+      if (this.isConnected && !this.loading) this.runners = runners;
+    } catch {
+      // The rows on screen stay; the next event or visit corrects them.
+    }
+  }
+
+  /** Run a catch-up that waited for the first read. */
+  protected flushCatchUp(): void {
+    if (!this.catchUpPending || !this.isConnected) return;
+    this.catchUpPending = false;
+    void this.catchUp();
   }
 
   disconnectedCallback() {
@@ -397,7 +469,7 @@ export class RunnersView extends LitElement {
     this.unsubscribe?.();
   }
 
-  private handleRunnerEvent(message: {
+  protected handleRunnerEvent(message: {
     type?: string;
     payload?: Partial<RunnerRecord>;
   }) {
@@ -444,7 +516,7 @@ export class RunnersView extends LitElement {
   }
 
   /** True when the API gave this viewer version or account host. */
-  private inventoryHasHostDetails(row: RunnerRecord): boolean {
+  protected inventoryHasHostDetails(row: RunnerRecord): boolean {
     return (row.harness_inventory?.entries || []).some(
       (entry) => !!entry.version || !!entry.account_host
     );
@@ -454,7 +526,7 @@ export class RunnersView extends LitElement {
    * A changed inventory arrives as the member view. Owners and admins
    * re-read the runner so version and account host are not lost.
    */
-  private async refreshInventory(runnerId: string, hash: string) {
+  protected async refreshInventory(runnerId: string, hash: string) {
     try {
       const fresh = await getRunner(runnerId);
       this.runners = this.runners.map((row) =>
@@ -471,14 +543,14 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private removeRunner(runnerId: string) {
+  protected removeRunner(runnerId: string) {
     this.runners = this.runners.filter((row) => row.id !== runnerId);
     if (this.editingConcurrencyFor === runnerId) {
       this.editingConcurrencyFor = null;
     }
   }
 
-  private async handleDelete(row: RunnerRecord, force = false) {
+  protected async handleDelete(row: RunnerRecord, force = false) {
     if (!this.claimRow(row.id)) return;
     const confirmed = await confirmDialog(
       force
@@ -518,7 +590,7 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private async handleRotate(row: RunnerRecord) {
+  protected async handleRotate(row: RunnerRecord) {
     if (!this.claimRow(row.id)) return;
     const confirmed = await confirmDialog({
       title: 'Rotate runner token',
@@ -552,33 +624,33 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private static readonly loginLabels: Record<string, string> = {
+  protected static readonly loginLabels: Record<string, string> = {
     signed_in: 'signed in',
     signed_out: 'signed out',
     unknown: 'login unknown',
     not_applicable: 'no login',
   };
 
-  private static readonly governanceLabels: Record<string, string> = {
+  protected static readonly governanceLabels: Record<string, string> = {
     governed: 'Governed (hooks and approvals)',
     partial: 'Partial (usage hooks or MCP only)',
     ungoverned: 'Ungoverned',
     unknown: 'Unknown',
   };
 
-  private static readonly billingLabels: Record<string, string> = {
+  protected static readonly billingLabels: Record<string, string> = {
     seat: 'Seat (not metered by gateway)',
     metered: 'Metered',
     unknown: 'Unknown',
   };
 
-  private static readonly supportLabels: Record<string, string> = {
+  protected static readonly supportLabels: Record<string, string> = {
     flows_and_sessions: 'Flows and sessions',
     flows_only: 'Flows',
     presence_only: 'Present only',
   };
 
-  private loginVariant(entry: HarnessInventoryEntry): string {
+  protected loginVariant(entry: HarnessInventoryEntry): string {
     if (!entry.enabled) return 'neutral';
     if (entry.login_state === 'signed_in') return 'success';
     if (entry.login_state === 'signed_out') return 'warning';
@@ -586,7 +658,7 @@ export class RunnersView extends LitElement {
   }
 
   /** Name, then owner and host on one muted line: who and where at a glance. */
-  private renderRunnerIdentity(row: RunnerRecord) {
+  protected renderRunnerIdentity(row: RunnerRecord) {
     return html`<div class="runner-identity">
       <strong>${row.name}</strong>
       <div class="muted runner-where">
@@ -607,7 +679,7 @@ export class RunnersView extends LitElement {
    * can use it, it is listed first so the page shows every place a flow can
    * run.
    */
-  private renderHostedRow() {
+  protected renderHostedRow() {
     if (this.hostedMinutesLeft === null) return nothing;
     const columns = this.fleetEnabled ? 10 : 9;
     return html`<tr class="hosted-row" data-runner-id="hosted">
@@ -644,7 +716,7 @@ export class RunnersView extends LitElement {
     </tr>`;
   }
 
-  private renderHarnesses(row: RunnerRecord) {
+  protected renderHarnesses(row: RunnerRecord) {
     const inventory = row.harness_inventory;
     if (!inventory) {
       return html`<span
@@ -758,7 +830,7 @@ export class RunnersView extends LitElement {
    * Point a runner's signed-in Cursor at the flow form, which preselects
    * "Cursor on my runner" and this runner.
    */
-  private renderUseInFlow(row: RunnerRecord, entry: HarnessInventoryEntry) {
+  protected renderUseInFlow(row: RunnerRecord, entry: HarnessInventoryEntry) {
     if (entry.harness !== 'cursor_cli') return nothing;
     const choice = hostExecRunnerChoices([row], 'cursor_cli')[0];
     if (!choice) return nothing;
@@ -773,7 +845,7 @@ export class RunnersView extends LitElement {
       </dd>`;
   }
 
-  private async setScheduling(
+  protected async setScheduling(
     row: RunnerRecord,
     settings: { paused?: boolean; accept_untagged?: boolean }
   ): Promise<void> {
@@ -790,7 +862,7 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private async setConsent(
+  protected async setConsent(
     row: RunnerRecord,
     value: FlowExecutionConsent
   ): Promise<void> {
@@ -811,7 +883,7 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private renderConsent(row: RunnerRecord) {
+  protected renderConsent(row: RunnerRecord) {
     const owner =
       this.currentUserId != null &&
       row.registered_by_user_id === this.currentUserId;
@@ -831,7 +903,7 @@ export class RunnersView extends LitElement {
       >${owner ? this.renderFlowGrants(row) : nothing}`;
   }
 
-  private async revokeFlowGrant(grant: RunnerFlowGrant): Promise<void> {
+  protected async revokeFlowGrant(grant: RunnerFlowGrant): Promise<void> {
     this.consentError = null;
     try {
       await revokeRunnerFlowGrant(grant.id);
@@ -845,7 +917,7 @@ export class RunnersView extends LitElement {
   }
 
   /** "Always allowed" flows on this runner, each revocable by its owner. */
-  private renderFlowGrants(row: RunnerRecord) {
+  protected renderFlowGrants(row: RunnerRecord) {
     const grants = this.flowGrants.filter(
       (grant) => grant.runner_id === row.id
     );
@@ -867,7 +939,7 @@ export class RunnersView extends LitElement {
     </ul>`;
   }
 
-  private renderActions(row: RunnerRecord) {
+  protected renderActions(row: RunnerRecord) {
     const busy = this.isBusy(row.id);
     return html`
       <div class="actions">
@@ -921,7 +993,7 @@ export class RunnersView extends LitElement {
     `;
   }
 
-  private renderActionNotice(row: RunnerRecord) {
+  protected renderActionNotice(row: RunnerRecord) {
     const notice = this.actionNotice;
     if (!notice || notice.runnerId !== row.id) {
       return nothing;
@@ -947,7 +1019,7 @@ export class RunnersView extends LitElement {
     `;
   }
 
-  private async load() {
+  protected async load() {
     this.loading = true;
     this.error = null;
     try {
@@ -968,10 +1040,11 @@ export class RunnersView extends LitElement {
         err instanceof Error ? err.message : 'Failed to load runners';
     } finally {
       this.loading = false;
+      this.flushCatchUp();
     }
   }
 
-  private async handleDefaultPoolChange(
+  protected async handleDefaultPoolChange(
     event: CustomEvent<{ value: string | null }>
   ) {
     const raw = (event.detail?.value || '').trim();
@@ -994,7 +1067,7 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private renderDefaultPoolControl() {
+  protected renderDefaultPoolControl() {
     if (!hasPermission(this.permissions, 'manage_account')) {
       return html`
         <div
@@ -1044,7 +1117,7 @@ export class RunnersView extends LitElement {
    * Discovery freshness: the last successful scan, the next attempt and what
    * the scan covered. Distinct from flow placement ("Next run").
    */
-  private renderDiscoveryStatus(row: RunnerRecord) {
+  protected renderDiscoveryStatus(row: RunnerRecord) {
     const status = row.capabilities?.discovery_status;
     if (!status) return nothing;
     // Short lines keep the table's columns where they were; the full
@@ -1071,19 +1144,19 @@ export class RunnersView extends LitElement {
   }
 
   /** "online" is a wire value; "Online" is what a person reads. */
-  private statusLabel(status: string): string {
+  protected statusLabel(status: string): string {
     const raw = (status || '').trim();
     if (!raw) return 'Unknown';
     return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
   }
 
   /** Online or busy: a runner that is actually connected right now. */
-  private isPresent(status: string): boolean {
+  protected isPresent(status: string): boolean {
     const value = (status || '').toLowerCase();
     return value === 'online' || value === 'busy';
   }
 
-  private statusVariant(status: string): string {
+  protected statusVariant(status: string): string {
     switch ((status || '').toLowerCase()) {
       case 'online':
         return 'success';
@@ -1097,12 +1170,12 @@ export class RunnersView extends LitElement {
   }
 
   /** Slots dispatch may use: the process can lower the owner's ceiling. */
-  private capacityOf(row: RunnerRecord): number {
+  protected capacityOf(row: RunnerRecord): number {
     const capacity = row.capacity ?? row.concurrency ?? 1;
     return Math.max(1, Number(capacity) || 1);
   }
 
-  private runningIdsOf(row: RunnerRecord): string[] {
+  protected runningIdsOf(row: RunnerRecord): string[] {
     const ids = row.running_execution_ids;
     if (ids && ids.length > 0) {
       return ids;
@@ -1110,7 +1183,7 @@ export class RunnersView extends LitElement {
     return row.current_execution_id ? [row.current_execution_id] : [];
   }
 
-  private async saveConcurrency(row: RunnerRecord, raw: string) {
+  protected async saveConcurrency(row: RunnerRecord, raw: string) {
     const requested = Number.parseInt(raw, 10);
     if (
       !Number.isFinite(requested) ||
@@ -1141,7 +1214,7 @@ export class RunnersView extends LitElement {
     }
   }
 
-  private renderSlots(row: RunnerRecord) {
+  protected renderSlots(row: RunnerRecord) {
     const running = Math.max(0, Number(row.running_count ?? 0) || 0);
     const capacity = this.capacityOf(row);
     if (this.editingConcurrencyFor === row.id) {
@@ -1220,8 +1293,8 @@ export class RunnersView extends LitElement {
    * the view before it writes the destination URL and reuses it between
    * queries, so the id comes from the route, not from construction time.
    */
-  @state() private linkedRunnerId = '';
-  private linkedRunnerShown = false;
+  @state() protected linkedRunnerId = '';
+  protected linkedRunnerShown = false;
 
   onBeforeEnter(context: { search: string }): void {
     this.linkedRunnerId =
@@ -1239,7 +1312,7 @@ export class RunnersView extends LitElement {
     row.scrollIntoView?.({ block: 'center' });
   }
 
-  private jumpTo(section: 'inventory' | 'pool'): void {
+  protected jumpTo(section: 'inventory' | 'pool'): void {
     const target = this.renderRoot.querySelector<HTMLElement>(
       section === 'pool' ? '.default-pool' : '.table-scroll, .empty-state'
     );
@@ -1248,6 +1321,51 @@ export class RunnersView extends LitElement {
   }
 
   render() {
+    if (this.grouped) return this.renderGroupedFrame(this.grouped);
+    return this.renderLegacy();
+  }
+
+  /**
+   * The new console's header sits on the routed element itself: only there
+   * does the frame give it the Flows, Proposals, Trackers and Runners tabs.
+   */
+  protected renderGroupedFrame(session: FlowListSession) {
+    const manage = hasPermission(session.permissions, 'execute_flows');
+    return html`<view-header
+        headerText="Runners"
+        description="See who can accept new work."
+        width="extra-wide"
+      >
+        <div slot="main-column" class="grouped-actions">
+          ${
+            this.fleetEnabled
+              ? html`<sl-button href=${fleetHref()}>Device fleet</sl-button>`
+              : nothing
+          }
+          ${
+            manage && hasPermission(session.permissions, 'view_flows')
+              ? html`<sl-button
+                  variant="primary"
+                  class="add-runner"
+                  @click=${(event: Event) =>
+                    this.renderRoot
+                      .querySelector<
+                        HTMLElement & { openAdd(t?: HTMLElement): void }
+                      >('console-runners-page')
+                      ?.openAdd(event.currentTarget as HTMLElement)}
+                  >Add runner</sl-button
+                >`
+              : nothing
+          }
+        </div>
+      </view-header>
+      <console-runners-page
+        .session=${session}
+        .linkedRunner=${this.linkedRunnerId}
+      ></console-runners-page>`;
+  }
+
+  protected renderLegacy() {
     return html`
       <view-header
         headerText="Runners"
@@ -1425,7 +1543,7 @@ export class RunnersView extends LitElement {
                                         ${this.runningIdsOf(row).map(
                                           (executionId) =>
                                             html`<a
-                                              href="/console/flows/executions/${executionId}"
+                                              href=${consoleHref(`/console/flows/executions/${executionId}`)}
                                               >${executionId.slice(0, 8)}…</a
                                             >`
                                         )}
@@ -1448,9 +1566,11 @@ export class RunnersView extends LitElement {
         @runner-session-dialog-hide=${() => (this.sessionRunnerId = '')}
         @runner-session-started=${(e: CustomEvent<RunnerSessionStarted>) =>
           Router.go(
-            `/console/runtime-sessions?sessionId=${encodeURIComponent(
-              e.detail.session_id
-            )}`
+            consoleHref(
+              `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                e.detail.session_id
+              )}`
+            )
           )}
       ></new-runner-session-dialog>
       <capability-extension
@@ -1474,7 +1594,7 @@ export class RunnersView extends LitElement {
   }
 
   /** Pool names are runner labels; the same label on two runners is one pool. */
-  private poolNames(): string[] {
+  protected poolNames(): string[] {
     const names = new Set<string>();
     for (const row of this.runners) {
       for (const label of row.labels || []) names.add(label);

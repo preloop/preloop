@@ -1,3 +1,8 @@
+import {
+  currentUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../api';
 import { Router } from '../router';
 import { takeSessionSearch } from '../utils/session-search-context';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
@@ -345,6 +350,7 @@ describe('PreloopSessionObserver', () => {
 
   beforeEach(async () => {
     await setViewport({ width: 1440, height: 1000 });
+    invalidateUserProfileCache();
     PENDING_APPROVALS.length = 0;
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -355,6 +361,11 @@ describe('PreloopSessionObserver', () => {
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me')) {
+        return new Response(
+          JSON.stringify({ id: 'member', permissions: null })
+        );
+      }
       if (url.includes('/gateway-events/') && url.includes('/summary')) {
         return new Response(
           JSON.stringify({
@@ -656,6 +667,259 @@ describe('PreloopSessionObserver', () => {
       () => !!panel.shadowRoot!.textContent?.includes('No sessions matched')
     );
     expect(find.callCount).to.equal(2);
+  });
+
+  it('rechecks a masked case pin after the case authorizes spend', async () => {
+    const path = '/api/v1/runtime-sessions/' + session.id;
+    fetchStub.withArgs(path).callsFake(async () => Response.json({ session }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        caseMode="replay"
+        .hideCost=${true}
+        .sessions=${[]}
+        .selectedSessionId=${session.id}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!el['activeSession']);
+    expect(el['activeSession']!.raw.cost_withheld).to.equal(true);
+    el.hideCost = false;
+    await waitUntil(() => el['activeSession']?.raw.estimated_cost === 0.42);
+    expect(fetchStub.withArgs(path).callCount).to.equal(2);
+  });
+
+  it('rechecks a masked case pin while its first read is still settling', async () => {
+    const path = '/api/v1/runtime-sessions/' + session.id;
+    fetchStub.withArgs(path).callsFake(async () => Response.json({ session }));
+    const el = document.createElement(
+      'preloop-session-observer'
+    ) as PreloopSessionObserver;
+    el.caseMode = 'replay';
+    el.hideCost = true;
+    el.sessions = [];
+    el.selectedSessionId = session.id;
+    const select = el['selectSession'].bind(el);
+    const settling = Promise.withResolvers<void>();
+    const selectStub = sinon.stub(
+      el,
+      'selectSession' as never
+    ) as sinon.SinonStub;
+    selectStub.callsFake(async (id: string) => {
+      await select(id);
+      await settling.promise;
+    });
+    await fixture(html`<div>${el}</div>`);
+    await waitUntil(() => !!el['activeSession']);
+    expect(el['pinnedSessionPending']).to.equal(session.id);
+
+    el.hideCost = false;
+    await waitUntil(() => el['activeSession']?.raw.estimated_cost === 0.42);
+    expect(fetchStub.withArgs(path).callCount).to.equal(2);
+    settling.resolve();
+  });
+
+  it('masks a retained pin, cached activity and later live charges on refusal', async () => {
+    const older = { ...session, id: 'older-session', agent_id: 'agent-1' };
+    fetchStub
+      .withArgs('/api/v1/runtime-sessions/older-session')
+      .resolves(new Response(JSON.stringify({ session: older })));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        .scopeId=${'agent-1'}
+        .sessions=${[session]}
+        .selectedSessionId=${older.id}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () =>
+        !!root.querySelector('.session-facts')?.textContent?.includes('$0.42')
+    );
+    const replay = root.querySelector('session-replay-panel')!;
+    await waitUntil(() => !!replay.shadowRoot?.textContent?.includes('$0.42'));
+    el.sessions = [
+      {
+        ...session,
+        estimated_cost: null,
+        cost_withheld: true,
+        cost_is_known: false,
+      },
+    ];
+    await el.updateComplete;
+    const gateway = subscribeStub
+      .getCalls()
+      .find((call) => call.args[0] === 'gateway_activity')!;
+    gateway.args[1]({
+      id: 'late',
+      type: 'model_gateway_call',
+      payload: {
+        runtime_session_id: older.id,
+        managed_agent_id: 'agent-1',
+        estimated_cost: 9.87,
+        model_alias: 'Small model',
+        total_tokens: 321,
+        outcome: 'success',
+        conversation_preview: {
+          messages: [{ role: 'user', text: 'Keep this text' }],
+        },
+      },
+    });
+    await el.updateComplete;
+    expect(root.querySelector('.session-facts')!.textContent).to.contain(
+      'Withheld'
+    );
+    expect(root.querySelector('.session-facts')!.textContent).to.contain(
+      '1.3K'
+    );
+    expect(replay.shadowRoot!.textContent).not.to.match(/\$[0-9]/);
+    expect(replay.shadowRoot!.textContent).to.contain('Keep this text');
+    expect(
+      root.querySelector('session-list-panel')!.shadowRoot!.textContent
+    ).not.to.contain('$0.42');
+  });
+
+  it('honors an agent header refusal without replacing the session page', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    const facts = (): string =>
+      el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+    await waitUntil(() => facts().includes('$0.42'));
+    el.talkAgent = { id: 'agent-1', cost_withheld: true } as NonNullable<
+      typeof el.talkAgent
+    >;
+    await el.updateComplete;
+    expect(facts()).to.include('Withheld');
+    expect(facts()).to.include('1.3K');
+    expect(facts()).not.to.include('$');
+    el.talkAgent = null;
+    el.hideCost = true;
+    await el.updateComplete;
+    expect(facts()).not.to.include('$');
+  });
+
+  it('rechecks expired access on activity and recovers without polling', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    const team = {
+      id: 'member',
+      account_id: 'account',
+      permissions: ['view_cost', 'view_runtime_sessions'],
+    };
+    const profile = fetchStub.withArgs('/api/v1/auth/users/me');
+    profile.callsFake(async () => Response.json(team));
+    try {
+      const el = await fixture<PreloopSessionObserver>(
+        html`<preloop-session-observer
+          .sessions=${[session]}
+        ></preloop-session-observer>`
+      );
+      const facts = (): string =>
+        el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+      await waitUntil(() => facts().includes('$0.42'));
+      let finish!: (response: Response) => void;
+      profile
+        .onSecondCall()
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      clock.tick(46000);
+      expect(profile.callCount).to.equal(1);
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(facts()).to.include('Withheld');
+      el.sessions = [{ ...session, estimated_cost: 12.34 }];
+      await el.updateComplete;
+      expect(facts()).not.to.include('$');
+      expect(profile.callCount).to.equal(2);
+      finish(Response.json(team));
+      await waitUntil(() => facts().includes('$12.34'));
+      clock.tick(46000);
+      profile.onThirdCall().resolves(new Response(null, { status: 503 }));
+      el.requestUpdate();
+      await el.updateComplete;
+      await waitUntil(() => profile.callCount === 3);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(facts()).not.to.include('$');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(profile.callCount).to.equal(3);
+      clock.tick(46000);
+      expect(profile.callCount).to.equal(3);
+      el.sessions = [{ ...session, estimated_cost: 0 }];
+      await waitUntil(() => facts().includes('$0.00'));
+      expect(profile.callCount).to.equal(4);
+      el.sessions = [{ ...session, cost_withheld: true }];
+      await el.updateComplete;
+      expect(facts()).to.include('Withheld');
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('does not trust an unavailable profile even with a priced row', async () => {
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .resolves(new Response('{}', { status: 403 }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.session-facts'));
+    const facts = el.shadowRoot!.querySelector('.session-facts')!.textContent;
+    expect(facts).to.include('Withheld');
+    expect(facts).not.to.include('$');
+  });
+
+  it('uses the verified profile without a choice and never transfers money across identities', async () => {
+    const member = { id: 'member', account_id: 'account' };
+    const granted = {
+      ...member,
+      permissions: ['view_runtime_sessions', 'view_cost'],
+    };
+    let profile: Record<string, unknown> = {
+      ...member,
+      permissions: ['view_runtime_sessions'],
+    };
+    const reads = fetchStub.withArgs('/api/v1/auth/users/me');
+    reads.callsFake(async () => Response.json(profile));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    const facts = (): string =>
+      el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+    // The header can already say Withheld while verification is pending.
+    const expectWithheld = async (): Promise<void> => {
+      await waitUntil(() => !!currentUserProfile());
+      await el.updateComplete;
+      expect(currentUserProfile()).to.deep.equal(profile);
+      expect(facts()).to.include('Withheld');
+      expect(facts()).not.to.contain('$');
+    };
+    await expectWithheld();
+    profile = member;
+    invalidateApiCaches('refresh');
+    await expectWithheld();
+    profile = granted;
+    invalidateApiCaches('refresh');
+    await waitUntil(() => facts().includes('$0.42'));
+    for (profile of [
+      { ...granted, account_id: 'other-account' },
+      { ...granted, id: 'other' },
+      { ...member, id: 'other', permissions: null },
+    ]) {
+      invalidateApiCaches();
+      await expectWithheld();
+    }
+    expect(reads.callCount).to.equal(6);
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/console/me'))
+    ).to.be.false;
   });
 
   it('resolves a pinned session beyond the first page without selecting the newest', async () => {
@@ -1030,12 +1294,11 @@ describe('PreloopSessionObserver', () => {
     )) as PreloopSessionObserver;
     await el.updateComplete;
     const panel = el.shadowRoot!.querySelector('.observer') as HTMLElement;
-    expect(panel.getAttribute('style')).to.contain(
-      'height: max(560px, calc(100dvh - 120px))'
-    );
-    expect(panel.getBoundingClientRect().height).to.be.at.most(
-      Math.max(560, window.innerHeight - 120) + 1
-    );
+    const height = () => panel.getBoundingClientRect().height;
+    expect(height()).to.be.closeTo(Math.max(560, window.innerHeight - 120), 1);
+    // A page with a message box under the panel leaves it less room.
+    el.style.setProperty('--session-room', '300px');
+    expect(height()).to.be.closeTo(300, 1);
 
     const embedded = (await fixture(
       html`<preloop-session-observer
@@ -1449,6 +1712,50 @@ describe('PreloopSessionObserver', () => {
 
     const timeline = el.shadowRoot?.querySelector('session-request-timeline');
     expect(timeline).to.exist;
+  });
+
+  it('keeps follow and the Requests return control out of Replay', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+        .features=${{ liveFollow: false }}
+        .caseMode=${'replay'}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!el.shadowRoot?.querySelector('.toolbar'));
+    const toolbar = el.shadowRoot!.querySelector('.toolbar')!;
+    expect(toolbar.textContent).not.to.contain('Following live');
+    expect(toolbar.textContent).not.to.contain('Pause follow');
+    const visible = [...toolbar.querySelectorAll('sl-button')].filter(
+      (button) => button.getClientRects().length
+    );
+    expect(
+      visible.some((button) => button.textContent?.includes('Back to Live'))
+    ).to.be.false;
+  });
+
+  it('opens the request timeline on the first Live case gesture', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+        .caseMode=${'live'}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(
+      () => !!el.shadowRoot?.querySelector('session-request-timeline')
+    );
+    expect(
+      fetchStub.calledWithMatch(
+        '/api/v1/runtime-sessions/runtime-session-1/requests'
+      )
+    ).to.equal(true);
+    const back = Array.from(el.shadowRoot!.querySelectorAll('sl-button')).find(
+      (el) => el.textContent?.includes('Back to Live')
+    )!;
+    const returned = sinon.spy();
+    el.addEventListener('case-live', returned);
+    back.click();
+    expect(returned.calledOnce).to.equal(true);
   });
 
   it('opens the budget creation dialog from a set_budget action', async () => {

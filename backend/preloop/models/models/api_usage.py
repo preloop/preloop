@@ -14,6 +14,7 @@ from sqlalchemy.types import Boolean, DateTime, Float, Integer, String
 from preloop.models.gateway_usage import (
     AGENT_GATEWAY_INDEX_PREDICATE,
     CUSTOMER_GATEWAY_PREDICATE,
+    MODEL_ALIAS_MAX_LENGTH,
 )
 
 from .base import Base
@@ -144,7 +145,9 @@ class ApiUsage(Base):
         nullable=True,
         index=True,
     )
-    model_alias: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    model_alias: Mapped[Optional[str]] = mapped_column(
+        String(MODEL_ALIAS_MAX_LENGTH), nullable=True
+    )
     provider_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     upstream_request_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
@@ -233,6 +236,22 @@ class ApiUsage(Base):
 
     __table_args__ = (
         Index(
+            "ix_console_positive_cost",
+            "account_id",
+            postgresql_where=text("estimated_cost > 0"),
+        ),
+        Index(
+            "ix_console_model_traffic",
+            "account_id",
+            postgresql_where=text(
+                "action_type = 'model_gateway' AND "
+                "(total_tokens IS NOT NULL OR prompt_tokens IS NOT NULL OR "
+                "completion_tokens IS NOT NULL OR cache_read_tokens IS NOT NULL OR "
+                "cache_creation_tokens IS NOT NULL OR reasoning_tokens IS NOT NULL OR "
+                "estimated_cost IS NOT NULL)"
+            ),
+        ),
+        Index(
             "ix_api_usage_admin_platform",
             "timestamp",
             "account_id",
@@ -265,6 +284,20 @@ class ApiUsage(Base):
             "runtime_session_id",
             "timestamp",
             postgresql_where=text(AGENT_GATEWAY_INDEX_PREDICATE),
+        ),
+        # Visibility checks all receipt ages and sources, even outside the
+        # report. Key columns allow B-tree deduplication of repeated links.
+        # Avoid a principal-type predicate so generic plans can use it too.
+        Index(
+            "ix_api_usage_session_visibility",
+            "account_id",
+            "runtime_session_id",
+            "api_key_id",
+            "flow_id",
+            "flow_execution_id",
+            "runtime_principal_type",
+            "runtime_principal_id",
+            postgresql_where=text("runtime_session_id IS NOT NULL"),
         ),
         CheckConstraint(
             "cost_source IS NULL OR cost_source IN "
@@ -313,6 +346,64 @@ class ApiUsage(Base):
             "runtime_principal_id",
             "timestamp",
             postgresql_ops={"timestamp": "DESC"},
+        ),
+        # Fleet groups direct principals across the whole time window. The
+        # principal-leading index instead serves a single agent's history.
+        # Only legacy zero-price receipts need an extra lookup by id.
+        Index(
+            "ix_api_usage_fleet_principal",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "runtime_principal_type",
+                "runtime_principal_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "estimated_cost",
+                "currency",
+                "cost_source",
+                "id",
+            ],
+            postgresql_where=text(
+                "action_type = 'model_gateway' AND "
+                "((meta_data ->> 'purpose') IS NULL OR "
+                "(meta_data ->> 'purpose') <> 'replay_validation') AND "
+                "runtime_principal_id IS NOT NULL AND flow_id IS NULL "
+                "AND flow_execution_id IS NULL"
+            ),
+        ),
+        # Fleet needs identity and visibility columns on flow-linked receipts.
+        # Its replay-only exclusion differs from the customer spend reports.
+        Index(
+            "ix_api_usage_fleet_linked",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "runtime_principal_type",
+                "runtime_principal_id",
+                "flow_id",
+                "flow_execution_id",
+                "runtime_session_id",
+                "api_key_id",
+                "ai_model_id",
+                "user_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "estimated_cost",
+                "currency",
+                "cost_source",
+                "id",
+            ],
+            postgresql_where=text(
+                "(flow_id IS NOT NULL OR flow_execution_id IS NOT NULL) AND "
+                "action_type = 'model_gateway' AND "
+                "((meta_data ->> 'purpose') IS NULL OR "
+                "(meta_data ->> 'purpose') <> 'replay_validation')"
+            ),
         ),
         # Agents list per-principal totals and latest request (#1694): both
         # LATERAL reads are index-only, so a cold cache does not fetch every
@@ -412,6 +503,24 @@ class ApiUsage(Base):
             postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
         ),
         Index(
+            "ix_api_usage_briefing_traffic",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "status_code",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "estimated_cost",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "cost_source",
+                "currency",
+                "reasoning_tokens",
+            ],
+            postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
+        ),
+        Index(
             "ix_api_usage_customer_model_totals",
             "account_id",
             "ai_model_id",
@@ -420,6 +529,52 @@ class ApiUsage(Base):
                 column
                 for column in GATEWAY_TOTALS_INCLUDE
                 if column not in ("ai_model_id", "flow_id")
+            ],
+            postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
+        ),
+        # Per-flow totals check every populated resource link before grouping.
+        # Keep the link columns off the shared model and headline indexes.
+        Index(
+            "ix_api_usage_customer_flow_totals",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "id",
+                "flow_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "estimated_cost",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "flow_execution_id",
+                "runtime_session_id",
+                "runtime_principal_type",
+                "runtime_principal_id",
+            ],
+            postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
+        ),
+        # Spend groups by person, agent, flow and model, their counts and the
+        # visibility pass, from the index alone. A large account's month of
+        # gateway rows is spread over as many heap pages as it has rows.
+        Index(
+            "ix_api_usage_spend_groups",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "id",
+                "user_id",
+                "api_key_id",
+                "flow_id",
+                "flow_execution_id",
+                "runtime_session_id",
+                "runtime_principal_type",
+                "runtime_principal_id",
+                "runtime_principal_name",
+                "model_alias",
+                "estimated_cost",
+                "cost_source",
+                "total_tokens",
             ],
             postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
         ),
@@ -437,16 +592,46 @@ class ApiUsage(Base):
                 "(runtime_session_id IS NOT NULL OR flow_execution_id IS NOT NULL)"
             ),
         ),
+        Index(
+            "ix_api_usage_model_failures",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "id",
+                "ai_model_id",
+                "model_alias",
+                "provider_name",
+                "status_code",
+                "error_class",
+            ],
+            postgresql_where=text("status_code >= 400"),
+        ),
+        Index(
+            "ix_api_usage_customer_price_gap",
+            "account_id",
+            "timestamp",
+            postgresql_include=["id", "ai_model_id", "model_alias", "provider_name"],
+            postgresql_where=text(
+                "estimated_cost IS NULL AND total_tokens > 0 AND "
+                "cost_source IS DISTINCT FROM 'subscription' AND "
+                f"{CUSTOMER_GATEWAY_PREDICATE}"
+            ),
+        ),
         # Requests priced at exactly $0 outside a subscription, per model
         # identity: the "priced at zero" count of the per-model breakdown
         # (Attention, Overview, Models). Covering and partial on exactly those
         # rows, so the count never walks the subscription zeros, which
-        # outnumber them by orders of magnitude (20270217_zero_priced_idx).
+        # outnumber them by orders of magnitude (20270223_zero_status).
         Index(
-            "ix_api_usage_customer_zero_priced",
+            "ix_api_usage_customer_zero_status",
             "account_id",
             "timestamp",
-            postgresql_include=["ai_model_id", "model_alias", "provider_name"],
+            postgresql_include=[
+                "ai_model_id",
+                "model_alias",
+                "provider_name",
+                "status_code",
+            ],
             postgresql_where=text(
                 f"{CUSTOMER_GATEWAY_PREDICATE} AND "
                 "estimated_cost = 0 AND total_tokens > 0 AND "

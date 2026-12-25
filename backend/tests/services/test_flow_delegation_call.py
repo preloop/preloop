@@ -6,6 +6,7 @@ refusal reason and that no execution row was created.
 """
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -704,6 +705,9 @@ async def test_a_requested_timeout_is_clamped_to_the_parents_remaining_window(
     assert clamp_timeout(0, parent_execution=parent_execution) is None
     clamped = clamp_timeout(9999, parent_execution=parent_execution)
     assert clamped is not None and clamped <= 120
+
+    parent_execution.start_time = datetime.now(UTC) + timedelta(hours=1)
+    assert clamp_timeout(9999, parent_execution=parent_execution) == 120
     assert clamp_timeout(30, parent_execution=parent_execution) == 30
 
 
@@ -752,3 +756,97 @@ async def test_a_refusal_is_kept_on_the_callers_timeline(
         "flow_not_found"
     )
     validate_delegation_task(rows[0].metadata_["task"])
+
+
+async def test_only_direct_child_can_read_selected_parent_evidence(
+    db_session, test_user, parent_flow, child_flow, parent_execution
+):
+    """An explicit handoff never exposes a sibling's evidence or an older run."""
+
+    from preloop.models import models
+    from preloop.models.crud import runtime_session_artifact as artifacts
+    from preloop.services import agent_artifact_read as reader
+
+    account = test_user.account_id
+
+    def evidence(execution, image=False):
+        session = models.RuntimeSession(
+            account_id=account,
+            session_source_type="custom",
+            session_source_id=str(uuid.uuid4()),
+            runtime_principal_type="flow_execution",
+            runtime_principal_id=str(execution.id),
+            started_at=datetime.now(UTC),
+        )
+        db_session.add(session)
+        db_session.flush()
+        return artifacts.store(
+            db_session,
+            account_id=account,
+            runtime_session_id=session.id,
+            kind="screenshot" if image else "document",
+            source="synthetic",
+            source_ref=None,
+            content_type="image/png" if image else "text/plain",
+            plaintext=b"\x89PNG\r\n\x1a\n...." if image else b"example",
+            manifest={},
+        )
+
+    selected = evidence(parent_execution, image=True)
+    hidden = evidence(parent_execution)
+    older = evidence(_execution(db_session, parent_flow))
+    parked = _execution(db_session, parent_flow, status="RESUMING")
+    middle = _execution(db_session, parent_flow, status="RESUMING")
+    parked.resume_execution_id = middle.id
+    middle.resume_execution_id = parent_execution.id
+    before_park = evidence(parked)
+    hidden_before_park = evidence(parked)
+    ids = [str(selected.id), str(older.id), str(before_park.id)]
+    nats, dispatch = _patch_dispatch()
+    with nats, dispatch:
+        record = await delegate_flow(
+            db_session,
+            account_id=str(account),
+            parent_execution_id=parent_execution.id,
+            reference="Child Flow",
+            shared_artifact_ids=ids,
+        )
+    child_id = record["metadata"]["preloop.ai/executionId"]
+
+    def read(execution_id, artifact):
+        caller = reader.Caller(
+            account_id=account,
+            runtime_principal_id=str(execution_id),
+            api_key_id=None,
+            managed_agent_id=None,
+            flow_execution_id=str(execution_id),
+        )
+        return reader.get(
+            db_session, caller=caller, arguments={"artifact_id": str(artifact.id)}
+        )
+
+    assert read(child_id, selected).blocks[0]["type"] == "image"
+    assert not read(child_id, before_park).is_error
+    assert read(child_id, hidden_before_park).is_error
+    assert read(child_id, hidden).is_error
+    assert read(child_id, older).is_error
+    sibling = _execution(db_session, child_flow, parent=parent_execution, depth=1)
+    sibling.trigger_event_details = {"payload": {"shared_artifact_ids": ids}}
+    db_session.flush()
+    assert read(sibling.id, selected).is_error
+
+
+@pytest.mark.parametrize("ids", [["invalid"], [str(uuid.uuid4())] * 17])
+async def test_bad_evidence_ids_do_not_dispatch(
+    db_session, test_user, parent_execution, ids
+):
+    before = _count_executions(db_session)
+    with pytest.raises(DelegationUnavailableError, match="artifact"):
+        await delegate_flow(
+            db_session,
+            account_id=str(test_user.account_id),
+            parent_execution_id=parent_execution.id,
+            reference="Child Flow",
+            shared_artifact_ids=ids,
+        )
+    assert _count_executions(db_session) == before

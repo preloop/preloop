@@ -288,7 +288,7 @@ class TestTheNote:
 
     def test_the_note_answers_all_three_questions(self):
         text = NOTE_PATH.read_text(encoding="utf-8")
-        assert "approval workflow and requesting subject" in text
+        assert "approval route and requesting subject" in text
         assert "parent and root execution ids" in text
         assert "parent's remaining child wait" in text
         assert "TASK_STATE_INPUT_REQUIRED" in text

@@ -15,23 +15,25 @@ from preloop.services.mcp_client_pool import (
     get_mcp_client_pool,
     describe_mcp_connection_error,
 )
-from preloop.models.models.mcp_server import MCPServer
 from preloop.models.models.mcp_tool import MCPTool
-from preloop.models.crud import crud_mcp_server, crud_mcp_tool, crud_tool_configuration
-from preloop.services.mcp_tool_collisions import (
-    first_wins,
-    is_valid_mcp_tool_name,
-    recompute_and_audit,
+from preloop.models.crud import crud_mcp_server, crud_mcp_tool
+from preloop.services.mcp_catalogue import (
+    CatalogueServer,
+    CatalogueTool,
+    catalogue_store,
 )
+from preloop.services.mcp_tool_collisions import recompute_and_audit
 
 logger = logging.getLogger(__name__)
 
 
-def takes_free_form_code(name: str, schema: Any) -> bool:
+def takes_free_form_code(name: str, schema: Any, sql_setting: Any = None) -> bool:
     """Identify MCP executors with a single free-form program argument."""
     from preloop.services.code_call_profiles import code_argument
 
-    if code_argument(name, schema):
+    from preloop.services.sql_inspection import sql_profile
+
+    if code_argument(name, schema) or sql_profile(name, schema, sql_setting):
         return True
     if name not in {"exec", "execute"} or not isinstance(schema, dict):
         return False
@@ -206,62 +208,19 @@ async def get_cached_tools_for_server(
 
 def _get_proxied_tools_sync(
     account_id: str, db: Session
-) -> List[tuple[MCPServer, MCPTool]]:
-    """Synchronous implementation of proxied tool discovery.
+) -> List[tuple[CatalogueServer, CatalogueTool]]:
+    """List the account's enabled external tools, in ownership order.
 
-    Used by run_in_executor() to avoid blocking the event loop.
+    Used by run_in_executor() to avoid blocking the event loop. The entries are
+    shared between requests and carry no credentials: they describe tools and
+    do not authorize a caller.
     """
-
-    # Get all active MCP servers for this account using CRUD layer
-    # Own servers plus any another account shares here (account hook H3).
-    mcp_servers = crud_mcp_server.get_active_visible_by_account(
-        db, account_id=account_id
-    )
-
-    # Get all tool configurations for this account (for filtering) using CRUD layer
-    tool_configs = crud_tool_configuration.get_by_source(
-        db, account_id=account_id, tool_source="mcp"
-    )
-
-    # Key enablement by the same upstream identity used at dispatch.
-    config_map = {
-        (tc.upstream_name, str(tc.mcp_server_id)): tc.is_enabled for tc in tool_configs
-    }
-
-    # First-wins per exposed name (#1135): servers come own-first, each by
-    # created_at then id, so the oldest active server owns a name and newer
-    # servers' same-named tools are shadowed (not listed, not callable).
-    pairs = []
-    for server in mcp_servers:
-        tools = sorted(
-            crud_mcp_tool.get_by_server(db, server_id=server.id),
-            key=lambda tool: tool.name,
-        )
-        pairs.extend((server, tool) for tool in tools)
-
-    proxied_tools = []
-    for server, tool, exposed_name in first_wins(pairs):
-        if not is_valid_mcp_tool_name(exposed_name):
-            logger.warning(
-                "Skipping MCP tool %r from server %s: not a valid MCP tool name",
-                exposed_name,
-                server.name,
-            )
-            continue
-        is_enabled = config_map.get((tool.name, str(server.id)), True)
-        if is_enabled:
-            proxied_tools.append((server, tool))
-        else:
-            logger.debug(
-                f"Skipping disabled tool {exposed_name} from server {server.name}"
-            )
-
-    return proxied_tools
+    return list(catalogue_store.get(db, account_id).enabled)
 
 
 async def get_all_enabled_proxied_tools(
     account_id: str, db: Session
-) -> List[tuple[MCPServer, MCPTool]]:
+) -> List[tuple[CatalogueServer, CatalogueTool]]:
     """Get all enabled proxied tools for an account.
 
     This checks tool_configuration to see if tools have been explicitly disabled.
@@ -272,6 +231,6 @@ async def get_all_enabled_proxied_tools(
         db: Database session
 
     Returns:
-        List of (MCPServer, MCPTool) tuples for enabled tools
+        List of (server, tool) description pairs for enabled tools
     """
     return _get_proxied_tools_sync(account_id, db)

@@ -384,3 +384,135 @@ def test_trusted_setter_refreshes_concurrent_human_metadata(
         "labels": ["human-added"],
         "preloop_triage": {"expected_revisions": ["pending"]},
     }
+
+
+CLOSED = datetime(2026, 1, 5, 12, 0)
+OBSERVED = datetime(2026, 1, 6, 9, 0)
+EDITED = datetime(2026, 1, 9, 9, 0)
+
+
+def _issue(**fields: Any) -> SimpleNamespace:
+    base = {
+        "id": "issue",
+        "meta_data": {},
+        "status": "open",
+        "closed_at": None,
+        "closed_observed_at": None,
+        "last_updated_external": None,
+        "updated_at": None,
+    }
+    base.update(fields)
+    return SimpleNamespace(**base)
+
+
+def test_partial_update_without_status_leaves_closure_dates(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue(status="closed", closed_at=CLOSED, closed_observed_at=OBSERVED)
+    crud_capture.crud.update(crud_capture.db, db_obj=issue, obj_in={"title": "Renamed"})
+    assert "closed_at" not in crud_capture.updates[-1]
+    assert "closed_observed_at" not in crud_capture.updates[-1]
+    assert (issue.closed_at, issue.closed_observed_at) == (CLOSED, OBSERVED)
+
+
+def test_partial_update_on_open_row_invents_no_close_date(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue(last_updated_external=EDITED)
+    crud_capture.crud.update(crud_capture.db, db_obj=issue, obj_in={"title": "x"})
+    assert issue.closed_at is None and issue.closed_observed_at is None
+
+
+def test_stale_webhook_row_without_status_field_keeps_receipt(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = SimpleNamespace(id="issue", meta_data={})
+
+    def refresh(db_obj: Any, **kwargs: Any) -> None:
+        db_obj.meta_data = {"preloop_triage": {"provider_revision": "r1"}}
+
+    crud_capture.db.refresh.side_effect = refresh
+    result = crud_capture.crud.update(
+        crud_capture.db,
+        db_obj=issue,
+        obj_in={"meta_data": {"labels": ["x"]}, "status": None},
+    )
+    assert result.meta_data["preloop_triage"] == {"provider_revision": "r1"}
+    assert not hasattr(result, "closed_at")
+
+
+def test_real_close_keeps_provider_date(crud_capture: SimpleNamespace) -> None:
+    issue = _issue()
+    crud_capture.crud.update(
+        crud_capture.db,
+        db_obj=issue,
+        obj_in={"status": "closed", "closed_at": CLOSED},
+    )
+    assert issue.closed_at == CLOSED
+    assert issue.closed_observed_at is None
+
+
+def test_observed_close_uses_provider_update_time(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue()
+    crud_capture.crud.update(
+        crud_capture.db,
+        db_obj=issue,
+        obj_in={"status": "Done", "last_updated_external": OBSERVED},
+    )
+    assert issue.closed_at is None
+    assert issue.closed_observed_at == OBSERVED
+
+
+def test_later_edit_of_closed_issue_keeps_dates(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue(status="closed", closed_at=CLOSED, closed_observed_at=OBSERVED)
+    crud_capture.crud.update(
+        crud_capture.db,
+        db_obj=issue,
+        obj_in={"status": "closed", "closed_at": None, "last_updated_external": EDITED},
+    )
+    assert (issue.closed_at, issue.closed_observed_at) == (CLOSED, OBSERVED)
+
+
+def test_authoritative_close_date_on_closed_issue_is_accepted(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue(status="closed", closed_observed_at=OBSERVED)
+    crud_capture.crud.update(
+        crud_capture.db,
+        db_obj=issue,
+        obj_in={"status": "closed", "closed_at": CLOSED},
+    )
+    assert issue.closed_at == CLOSED
+
+
+def test_closed_legacy_row_backfills_observed_date(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue(status="closed", last_updated_external=OBSERVED)
+    crud_capture.crud.update(
+        crud_capture.db,
+        db_obj=issue,
+        obj_in={"status": "closed", "last_updated_external": EDITED},
+    )
+    assert issue.closed_observed_at == OBSERVED
+
+
+def test_reopen_clears_closure_dates(crud_capture: SimpleNamespace) -> None:
+    issue = _issue(status="closed", closed_at=CLOSED, closed_observed_at=OBSERVED)
+    crud_capture.crud.update(crud_capture.db, db_obj=issue, obj_in={"status": "opened"})
+    assert issue.closed_at is None and issue.closed_observed_at is None
+
+
+def test_partial_update_backfills_legacy_closed_row_from_stored_date(
+    crud_capture: SimpleNamespace,
+) -> None:
+    issue = _issue(status="closed", last_updated_external=OBSERVED)
+    crud_capture.crud.update(
+        crud_capture.db, db_obj=issue, obj_in={"last_updated_external": EDITED}
+    )
+    assert issue.closed_at is None
+    assert issue.closed_observed_at == OBSERVED

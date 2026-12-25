@@ -77,6 +77,8 @@ const APPROVER_VIEWS: Record<ApproverView, string> = {
 @customElement('sensitive-data-panel')
 export class SensitiveDataPanel extends LitElement {
   /** The active policy as exported YAML. */
+  @property({ type: Boolean, reflect: true }) compact = false;
+  @property({ type: Boolean }) testOnly = false;
   @property({ type: String }) policyYaml = '';
   @property({ type: Array }) agents: AgentOption[] = [];
   @property({ type: Array }) tools: string[] = [];
@@ -329,6 +331,27 @@ export class SensitiveDataPanel extends LitElement {
       margin: 0.5rem 0 0;
       font-size: 0.875rem;
     }
+    :host([compact]) {
+      overflow-wrap: anywhere;
+      min-width: 0;
+    }
+    :host([compact]) :is(input, textarea, select, button) {
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      min-height: var(--target);
+    }
+    :host([compact]) summary {
+      min-height: var(--target);
+      align-content: center;
+      cursor: pointer;
+    }
+    @media (max-width: 767px) {
+      :host([compact])
+        :is(.type-row, .sub-entry, .sub-entry.example-row, dl.verdict) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
     dl.verdict dt {
       color: var(--sl-color-neutral-600);
     }
@@ -382,7 +405,7 @@ export class SensitiveDataPanel extends LitElement {
       this._form = blockToForm(this._original);
       this._parseError = '';
     } catch (err: any) {
-      this._parseError = err?.message || 'The active policy YAML is invalid.';
+      this._parseError = err?.message || 'The active policy file is invalid.';
       this._original = undefined;
       this._form = emptyForm();
     }
@@ -462,7 +485,7 @@ export class SensitiveDataPanel extends LitElement {
     try {
       yaml = this._proposedYaml();
     } catch (err: any) {
-      this._parseError = err?.message || 'Could not build the policy YAML.';
+      this._parseError = err?.message || 'Could not build the policy file.';
       return;
     }
     this.dispatchEvent(
@@ -492,7 +515,9 @@ export class SensitiveDataPanel extends LitElement {
         this._classifierResult = await testClassifier(this._testWith, text);
       } catch (err: any) {
         this._classifierResult = null;
-        this._testError = err?.message || 'The test failed.';
+        this._testError = this.compact
+          ? 'Cannot tell yet. The detector could not complete this check.'
+          : err?.message || 'The test failed.';
       } finally {
         this._testing = false;
       }
@@ -510,13 +535,16 @@ export class SensitiveDataPanel extends LitElement {
       this._testedText = text;
     } catch (err: any) {
       this._testResult = null;
-      this._testError = err?.message || 'The test failed.';
+      this._testError = this.compact
+        ? 'Cannot tell yet. The detector could not complete this check.'
+        : err?.message || 'The test failed.';
     } finally {
       this._testing = false;
     }
   };
 
   render() {
+    if (this.testOnly) return this._renderTest();
     const errors = this._showErrors ? this._errors : {};
     return html`
       ${
@@ -537,10 +565,42 @@ export class SensitiveDataPanel extends LitElement {
             </p>`
           : nothing
       }
-      ${this._renderTypes()} ${this._renderCustom(errors)}
-      ${this._renderWhere(errors)} ${this._renderReferences(errors)}
-      ${this._renderClassifiers(errors)} ${this._renderTest()}
-      ${this._renderSummary()} ${this._renderYaml()}
+      ${
+        this.compact
+          ? html` ${this._renderSummary()}
+              <details>
+                <summary>Data types and locales</summary>
+                ${this._renderTypes()}
+              </details>
+              <details>
+                <summary>Patterns and keywords</summary>
+                ${this._renderCustom(errors)}
+              </details>
+              <details>
+                <summary>Scope and direction</summary>
+                ${this._renderWhere(errors)}
+              </details>
+              <details>
+                <summary>Reference-only records</summary>
+                ${this._renderReferences(errors)}
+              </details>
+              <details>
+                <summary>Classifiers</summary>
+                ${this._renderClassifiers(errors)}
+              </details>
+              <details>
+                <summary>Test detector</summary>
+                ${this._renderTest()}
+              </details>
+              <details>
+                <summary>Review file</summary>
+                ${this._renderYaml()}
+              </details>`
+          : html`${this._renderTypes()} ${this._renderCustom(errors)}
+            ${this._renderWhere(errors)} ${this._renderReferences(errors)}
+            ${this._renderClassifiers(errors)} ${this._renderTest()}
+            ${this._renderSummary()} ${this._renderYaml()}`
+      }
       <div class="actions">
         <button
           type="button"
@@ -678,7 +738,7 @@ export class SensitiveDataPanel extends LitElement {
                 }
                 by the rule
                 <code>${handWritten.ruleId || 'without an id'}</code> in the
-                policy YAML. Edit that rule there.</span
+                policy file. Edit that rule there.</span
               >`
             : html`<span></span>`
       }
@@ -1161,14 +1221,14 @@ export class SensitiveDataPanel extends LitElement {
     return html`<section aria-labelledby="sd-test">
       <h3 id="sd-test">Test it</h3>
       <label class="stack" for="sd-test-text"
-        >Sample text (synthetic data only; it is not stored)</label
+        >${this.compact ? 'Synthetic sample only. The test does not save it.' : 'Sample text (synthetic data only; it is not stored)'}</label
       >
       <textarea
         aria-label="Sensitive data test text"
         id="sd-test-text"
         maxlength=${TEST_TEXT_LIMIT}
         .value=${this._testText}
-        placeholder="mail a@example.com"
+        placeholder=${this.compact ? '' : 'mail a@example.com'}
         @input=${(e: Event) => {
           this._testText = (e.target as HTMLTextAreaElement).value;
         }}
@@ -1236,7 +1296,8 @@ export class SensitiveDataPanel extends LitElement {
   private _renderClassifierResult(result: ClassifierTestResponse) {
     if (result.unavailable) {
       return html`<p class="error" data-testid="classifier-test-unavailable">
-        Classifier ${result.classifier} is unavailable
+        ${this.compact ? 'Cannot tell yet. ' : ''}Classifier
+        ${result.classifier} is unavailable
         (${result.unavailable.replace(/_/g, ' ')}). Rules that use it fail
         closed.
       </p>`;
@@ -1475,7 +1536,7 @@ export class SensitiveDataPanel extends LitElement {
         </label>
       </div>
       <label class="classifier-field"
-        >Policy: what counts as sensitive, in your words
+        >Rule: what counts as sensitive, in your words
         <textarea
           data-testid="classifier-policy"
           .value=${item.policy}
@@ -1722,14 +1783,14 @@ export class SensitiveDataPanel extends LitElement {
       <h3 id="sd-yaml">Generated YAML</h3>
       <p class="hint">
         Only the <code>sensitive_data</code> block changes. Save shows the full
-        policy diff before anything is applied.
+        policy file diff before anything is applied.
       </p>
       <pre data-testid="sensitive-yaml" aria-label="Generated YAML">
 ${preview || '# No sensitive_data block'}</pre>
       ${
         diff
           ? html`<details>
-              <summary>Changes against the active policy</summary>
+              <summary>Changes against the active policy file</summary>
               <pre data-testid="sensitive-diff">${diff}</pre>
             </details>`
           : nothing

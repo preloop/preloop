@@ -3,6 +3,10 @@ import sinon from 'sinon';
 import './agent-credentials-card';
 import type { AgentCredentialsCard } from './agent-credentials-card';
 import { invalidateApiCaches } from '../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 
 const credential = {
   id: 'credential-1',
@@ -473,5 +477,59 @@ describe('Agent credentials card', () => {
     expect(
       fetchStub.getCalls().filter((call) => call.args[1]?.method === 'DELETE')
     ).to.have.length(1);
+  });
+
+  it('keeps revoked keys behind Show revoked in the new console', async () => {
+    setNewConsoleForTest(true);
+    try {
+      fetchStub.callsFake(async (input) =>
+        String(input).endsWith('/auth/users/me')
+          ? json({ permissions })
+          : json([
+              ...Array.from({ length: 12 }, (_, index) => ({
+                ...credential,
+                id: 'revoked-' + index,
+                name: 'Old key ' + index,
+                status: 'revoked',
+              })),
+              credential,
+            ])
+      );
+      const el = await mount();
+      const rows = () =>
+        Array.from(el.shadowRoot!.querySelectorAll('tbody tr')).map(
+          (row) => row.textContent ?? ''
+        );
+      expect(rows().length).to.equal(1);
+      expect(rows()[0]).to.contain('Gateway key');
+      const counts = el.shadowRoot!.querySelector(
+        '[data-testid="credential-counts"]'
+      )!;
+      expect(counts.textContent!.replace(/\s+/g, ' ')).to.contain(
+        '1 active · 12 revoked'
+      );
+      el.shadowRoot!.querySelector<HTMLElement>('[data-show-revoked]')!.click();
+      await el.updateComplete;
+      expect(rows().length).to.equal(13);
+      expect(rows()[0]).to.contain('Gateway key');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('lists every key in the classic console', async () => {
+    fetchStub.callsFake(async (input) =>
+      String(input).endsWith('/auth/users/me')
+        ? json({ permissions })
+        : json([
+            { ...credential, id: 'r', name: 'Old key', status: 'revoked' },
+            credential,
+          ])
+    );
+    const el = await mount();
+    expect(el.shadowRoot!.querySelectorAll('tbody tr').length).to.equal(2);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="credential-counts"]')
+    ).to.equal(null);
   });
 });

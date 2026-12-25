@@ -1,3 +1,5 @@
+import { EditorSession } from '../utils/editor-session';
+import { memberToken, renewMember } from '../test-helpers/member-token';
 import { html, fixture, expect, waitUntil, oneEvent } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -118,6 +120,93 @@ describe('ServerRuleSuggestions', () => {
 
   const text = (el: Element) => (el.textContent || '').replace(/\s+/g, ' ');
 
+  it('keeps conditional suggestions on the named server as selections change', async () => {
+    answers = [
+      {
+        ...SUGGESTIONS,
+        server_label: 'Catalog',
+        rules: [
+          { ...REFUND, ticked: true },
+          {
+            ...REFUND,
+            id: 'fallback',
+            action: 'deny',
+            expression: 'true',
+            sentence: 'Block other refunds.',
+            ticked: true,
+          },
+        ],
+      },
+    ];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const preview = () => text(root.querySelector('.tool-matches')!);
+    expect(preview()).to.include('billing /');
+    expect(preview()).to.include('Require approval / Block (conditional)');
+    const box = root.querySelector<HTMLInputElement>('[data-rule-id=refund]')!;
+    box.checked = false;
+    box.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(preview()).to.include('Block').and.not.include('conditional');
+    expect(text(root.querySelector('pre')!)).not.to.include('args.amount');
+  });
+
+  it('updates the allow warning with the selected tools', async () => {
+    answers = [
+      {
+        ...SUGGESTIONS,
+        rules: [
+          {
+            ...REFUND,
+            action: 'allow',
+            ticked: true,
+            write_warning: 'Write verb “refund”',
+          },
+        ],
+      },
+    ];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[role=alert]')!.textContent).to.contain(
+      'refund'
+    );
+    const box = root.querySelector('[data-rule-id]') as HTMLInputElement;
+    box.checked = false;
+    box.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=tool-matches]')).not.to.exist;
+  });
+
+  it('offers SQL presets in multiple-tool authoring without model suggestions', async () => {
+    const name = 'Read-only queries run, anything else needs approval';
+    answers = [
+      {
+        ...SUGGESTIONS,
+        rules: [],
+        checks: [],
+        code_presets: [
+          {
+            tool: 'execute_sql',
+            name,
+            rules: [
+              { ...REFUND, tool: 'execute_sql', expression: 'sql.writes' },
+            ],
+            checks: [],
+          },
+        ],
+      },
+    ];
+    const el = await fixture<ServerRuleSuggestions>(html`
+      <server-rule-suggestions
+        server-id="srv-1"
+        authoring
+      ></server-rule-suggestions>
+    `);
+    await waitUntil(() => !!el.shadowRoot!.querySelector('code-rule-presets'));
+    const presets = el.shadowRoot!.querySelector('code-rule-presets')!;
+    expect(presets.shadowRoot!.textContent).to.contain(name);
+  });
+
   it('says each rule in plain words, what is not covered, and where it comes from', async () => {
     const el = await mount();
     const root = el.shadowRoot!;
@@ -193,6 +282,7 @@ describe('ServerRuleSuggestions', () => {
     );
     expect(revision.draft[0].expression).to.equal('args.amount > 5000');
     expect(text(root)).to.contain('Revised by Example Model');
+    expect(text(root)).to.contain('using Default Approval Route.');
     expect(text(root)).to.contain('a 20.00 refund');
     expect(text(root)).not.to.contain('over 5000');
   });
@@ -268,6 +358,53 @@ describe('ServerRuleSuggestions', () => {
     ).to.equal('update_record');
   });
 
+  it('discards a late revision before paging or replacing another server’s draft', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const second = {
+      ...SUGGESTIONS,
+      server_id: 'srv-2',
+      rules: [{ ...REFUND, id: 'current' }],
+    };
+    const calls: string[] = [];
+    fetchStub.callsFake(async (url: string) => {
+      if (!url.endsWith('/rule-suggestions')) return new Response(null);
+      calls.push(url);
+      if (url.includes('/srv-2/')) return Response.json(second);
+      await pending;
+      return Response.json({ ...REVISED, next_tool: 'next' });
+    });
+    const area = root.querySelector('sl-textarea')!;
+    area.value = 'Review large refunds';
+    area.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    const revision = (el as any)._revise();
+    await waitUntil(() => calls.length === 1);
+    el.serverId = second.server_id;
+    await waitUntil(() => root.querySelector('[data-rule-id=current]'));
+    release();
+    await revision;
+    await el.updateComplete;
+    expect(calls).to.have.length(2);
+    expect(root.querySelector('[data-rule-id=current]')).to.exist;
+    expect(root.querySelector('sl-button[loading]')).not.to.exist;
+  });
+
+  it('does not save a reviewed selection under another account', async () => {
+    answers = [REVISED];
+    const el = await mount();
+    localStorage.setItem('accessToken', 'other-session');
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggestions-save]'
+    )!.click();
+    await el.updateComplete;
+    expect(requests.some((r) => r.url.endsWith('/save'))).to.be.false;
+  });
+
   it('keeps the draft and says so when a revision fails', async () => {
     answers = [
       SUGGESTIONS,
@@ -304,6 +441,47 @@ describe('ServerRuleSuggestions', () => {
     const el = await mount();
     expect(text(el.shadowRoot!)).to.contain(message);
   });
+
+  for (const current of [false, true]) {
+    it(`waits for the renewed server review before saving suggestions · current ${current}`, async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      localStorage.setItem('refreshToken', 'initial');
+      const el = await mount();
+      let release!: (ok: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => (release = resolve));
+      const session = new EditorSession(
+        () => pending,
+        () => el.remove()
+      );
+      el.editorSession = session;
+      try {
+        const root = el.shadowRoot!;
+        const box = root.querySelector('sl-checkbox')!;
+        box.checked = true;
+        box.dispatchEvent(new Event('sl-change'));
+        const save = fetchStub.withArgs(
+          '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+        );
+        save.callsFake(async () => Response.json({}, { status: 401 }));
+        renewMember(memberToken(2));
+        root
+          .querySelector<HTMLElement>('[data-testid=suggestions-save]')!
+          .click();
+        await el.updateComplete;
+        expect(save.called).to.be.false;
+        release(current);
+        await waitUntil(
+          () => !el.isConnected || !!root.querySelector('.error')
+        );
+        expect(save.callCount).to.equal(current ? 1 : 0);
+        expect(fetchStub.withArgs('/api/v1/auth/refresh').called).to.equal(
+          false
+        );
+      } finally {
+        session.dispose();
+      }
+    });
+  }
 
   it('saves only the ticked rules with one action', async () => {
     answers = [SUGGESTIONS, REVISED];

@@ -1,5 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { Router } from '../router';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
 import { ToolSetsPanel } from './tool-sets-panel';
 import './tool-sets-panel';
 import { ToolSetBinding } from './tool-set-binding';
@@ -10,6 +15,158 @@ describe('Tool set membership', () => {
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
+  it('opens Assign with only the selected set in the new console', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const set = {
+      id: 's',
+      name: 'Lookup',
+      slug: 'lookup',
+      enabled: true,
+      members: [],
+      rules: [],
+      bound_callers: [],
+    };
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify([set])));
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolSetsPanel>(
+        html`<tool-sets-panel></tool-sets-panel>`
+      );
+      const root = el.shadowRoot!;
+      root.querySelector('summary')!.click();
+      const row = () =>
+        root
+          .querySelector('console-windowed-list')
+          ?.shadowRoot?.querySelector('tr.data');
+      await waitUntil(() => row()?.querySelector('sl-button[href]'));
+      expect(row()?.textContent).to.contain('Lookup');
+      expect(
+        row()?.querySelector('sl-button[href]')?.getAttribute('href')
+      ).to.equal('/console/people/access?give=&set=s');
+      row()?.querySelector('sl-button')?.click();
+      await el.updateComplete;
+      expect(
+        root.querySelector('.actions sl-button[href]')?.getAttribute('href')
+      ).to.equal('/console/people/access?give=&set=s');
+      setNewConsoleForTest(false);
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(root.querySelector('.actions sl-button[href]')).not.to.exist;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('routes removing an existing member limit to review without clearing it', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const go = sinon.stub(Router, 'go');
+    const reads = sinon.stub(window, 'fetch').callsFake(
+      async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).endsWith('/callers')
+              ? [{ kind: 'users', id: 'u', name: 'Member', tool_set_id: 's' }]
+              : [
+                  {
+                    id: 's',
+                    name: 'Tools',
+                    slug: 'tools',
+                    enabled: true,
+                    members: [],
+                    rules: [],
+                    bound_callers: [],
+                  },
+                ]
+          )
+        )
+    );
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolSetsPanel>(
+        html`<tool-sets-panel></tool-sets-panel>`
+      );
+      const root = el.shadowRoot!;
+      root.querySelector('summary')!.click();
+      const pick = () =>
+        root
+          .querySelector('console-windowed-list')
+          ?.shadowRoot?.querySelector<HTMLElement>('tr.data sl-button');
+      await waitUntil(() => pick());
+      pick()!.click();
+      await waitUntil(() =>
+        root.querySelector<HTMLElement>('.actions sl-button:not([href])')
+      );
+      root
+        .querySelector<HTMLElement>('.actions sl-button:not([href])')!
+        .click();
+      await waitUntil(() =>
+        root.querySelector<HTMLElement>('sl-dialog tbody sl-button')
+      );
+      root.querySelector<HTMLElement>('sl-dialog tbody sl-button')!.click();
+      expect(
+        go.calledWith('/console/people/access?give=u&kind=users&set=clear')
+      ).to.be.true;
+      expect(reads.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
+        .false;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('copies discovery URLs for saved sets without modifying the draft', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json(
+        ['support', 'reports', 'disabled'].map((slug) => ({
+          id: slug,
+          name: slug,
+          slug,
+          enabled: slug !== 'disabled',
+          members: [],
+        }))
+      )
+    );
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel></tool-sets-panel>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('option[value="reports"]'));
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Tool set"]'
+    )!;
+    for (const slug of ['support', 'reports']) {
+      select.value = slug;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+      expect(toggle).to.exist;
+      expect(toggle.checked).to.equal(false);
+      const copy = root.querySelector<HTMLInputElement>('sl-copy-button')!;
+      const url = location.origin + '/mcp/v1/sets/' + slug;
+      expect(copy.value).to.equal(url);
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      expect(copy.value).to.equal(url + '/discovery');
+      expect(
+        root.querySelector<HTMLButtonElement>('sl-button[type=submit]')!
+          .disabled
+      ).to.be.true;
+    }
+    select.value = 'disabled';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(root.querySelector('.endpoint, sl-copy-button, sl-switch')).to.be
+      .null;
+    expect(root.textContent).to.include('Enable this tool set');
+    const requests = fetch
+      .getCalls()
+      .filter((c) => String(c.args[0]).endsWith('/tool-sets'));
+    expect(requests.map((c) => c.args[1]?.method)).to.eql(['GET']);
+  });
+
   it('searches and saves the upstream identity of the last of 450 tools', async () => {
     localStorage.setItem('accessToken', 'test');
     let body: Record<string, unknown> | undefined;
@@ -54,10 +211,7 @@ describe('Tool set membership', () => {
     };
     input('Name', 'Support');
     await el.updateComplete;
-    root
-      .querySelector('form')!
-      .dispatchEvent(new Event('submit', { cancelable: true }));
-    await waitUntil(() => root.querySelector('section.catalogue') !== null);
+    expect(root.textContent).to.include('Reads run, changes need approval');
     expect(root.querySelectorAll('.choices input')).to.have.length(40);
     input('Search servers and tools', 'lookup_449');
     await el.updateComplete;
@@ -73,6 +227,8 @@ describe('Tool set membership', () => {
     readonly.checked = true;
     readonly.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
+    expect(root.textContent).to.include('0 tools remain');
+    expect(root.textContent).to.include('No read-only hint');
     root
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { cancelable: true }));
@@ -148,6 +304,38 @@ describe('Tool set membership', () => {
     await el.updateComplete;
     expect(include.checked).to.equal(false);
     expect(row.querySelector('select')!.value).to.equal('deny');
+  });
+  it('offers the account code presets and persists the change ceiling', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon.stub(window, 'fetch').callsFake(async () => Response.json([]));
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel
+        .tools=${[{ source: 'mcp', source_id: 'desk', upstream_name: 'execute', name: 'execute', is_enabled: true, code_inspection: true }]}
+      ></tool-sets-panel>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !root.querySelector('select')?.disabled);
+    const select = root.querySelector('select')!;
+    select.value = '+';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    root.querySelector<HTMLInputElement>('.choices input')!.click();
+    await el.updateComplete;
+    const preset = root.querySelector<HTMLSelectElement>('.choice select')!;
+    expect(preset.textContent).to.contain('Deny deletes, approve other writes');
+    preset.value = 'code_no_delete';
+    preset.dispatchEvent(new Event('change'));
+    const mode = Array.from(root.querySelectorAll('sl-checkbox')).find((c) =>
+      c.textContent?.includes('Reads run')
+    )!;
+    Object.assign(mode, { checked: true });
+    mode.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect((el as any).draft.approve_changes).to.equal(true);
+    expect((el as any).draft.rules[0]).to.deep.include({
+      decision: 'require_approval',
+      preset: 'code_no_delete',
+    });
   });
   it('keeps the existing binding visible when an update fails', async () => {
     localStorage.setItem('accessToken', 'test');

@@ -6,13 +6,227 @@ import {
   waitUntil,
 } from '@open-wc/testing';
 import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 
+import {
+  startTestSession,
+  endTestSession,
+} from '../test-helpers/console-session';
 import './preloop-deploy-wizard';
-import { invalidateUserProfileCache } from '../api';
+import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
+const memberProfile = {
+  id: 'member-a',
+  account_id: 'workspace',
+  permissions: null,
+};
+
+function enter(root: ShadowRoot, selector: string, value: string): void {
+  const field = root.querySelector<HTMLInputElement>(selector)!;
+  expect(field, selector).to.exist;
+  field.value = value;
+  field.dispatchEvent(
+    new Event(field.localName === 'sl-select' ? 'sl-change' : 'sl-input')
+  );
+}
+
+function primary(el: PreloopDeployWizard): SlButton {
+  return el.shadowRoot!.querySelector<SlButton>(
+    '.wizard-actions sl-button[variant="primary"]'
+  )!;
+}
+
+async function continueToModels(el: PreloopDeployWizard): Promise<void> {
+  // The name form renders before the profile and assignment checks settle.
+  await waitUntil(() => primary(el)?.disabled === false, 'Continue enabled');
+  expect(primary(el).textContent?.trim()).to.equal('Continue');
+  primary(el).click();
+  await el.updateComplete;
+  expect(primary(el).textContent?.trim()).to.equal(
+    'Register agent & mint credential'
+  );
+}
+
+function expectNoWrites(fetchStub: sinon.SinonStub): void {
+  const methods = fetchStub
+    .getCalls()
+    .map((call) => call.args[1]?.method ?? 'GET');
+  expect(methods.filter((method) => method !== 'GET')).to.be.empty;
+}
+
+describe('Custom setup dialog focus', () => {
+  let wizard: PreloopDeployWizard;
+  let root: ShadowRoot;
+  let opener: SlButton;
+  let reads: sinon.SinonStub;
+
+  beforeEach(async () => {
+    localStorage.setItem('accessToken', 'test');
+    invalidateUserProfileCache();
+    reads = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if ((init?.method ?? 'GET') !== 'GET')
+        throw new Error('Unexpected write');
+      const path = String(url);
+      if (path.endsWith('/users/me'))
+        return Response.json({ ...memberProfile, is_account_owner: true });
+      if (path.endsWith('/tool-sets'))
+        return Response.json([
+          {
+            id: 'selection',
+            slug: 'docs',
+            name: 'Documents',
+            enabled: true,
+            include_builtins: true,
+            members: [],
+          },
+        ]);
+      if (path.endsWith('/tools/summary'))
+        return Response.json([
+          { source: 'builtin', name: 'list_items', read_only_hint: true },
+        ]);
+      return Response.json([]);
+    });
+    const dialog = await fixture(
+      html`<sl-dialog open label="Connect an agent">
+        <preloop-deploy-wizard
+          initial-path="custom"
+          .modelsFromHost=${true}
+          .initialSetSlug=${'docs'}
+        ></preloop-deploy-wizard>
+      </sl-dialog>`
+    );
+    wizard = dialog.querySelector<PreloopDeployWizard>(
+      'preloop-deploy-wizard'
+    )!;
+    root = wizard.shadowRoot!;
+    await waitUntil(() => root.querySelector('[name="display_name"]'));
+    enter(root, '[name="display_name"]', 'Example reviewer');
+    await waitUntil(() => primary(wizard)?.disabled === false);
+    await primary(wizard).updateComplete;
+    opener = root.querySelector<SlButton>('[data-create-set]')!;
+  });
+
+  afterEach(() => {
+    fixtureCleanup();
+    sinon.restore();
+    invalidateUserProfileCache();
+    localStorage.removeItem('accessToken');
+    expectNoWrites(reads);
+  });
+
+  async function advance(): Promise<void> {
+    const button = primary(wizard);
+    expect(button.textContent?.trim()).to.equal('Continue');
+    button.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => root.querySelector('.wizard-summary'));
+  }
+
+  async function openEditor(): Promise<ShadowRoot> {
+    opener.focus();
+    await sendKeys({ press: 'Enter' });
+    const editor = () => root.querySelector('tool-sets-panel')?.shadowRoot;
+    await waitUntil(() => editor()?.querySelector('form'));
+    return editor()!;
+  }
+
+  it('focuses the Models heading and tabs into the review', async () => {
+    await advance();
+    expect(root.activeElement).to.equal(root.querySelector('.wizard-title'));
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(root.querySelector('sl-switch'));
+  });
+
+  it('returns to the populated agent name on Back', async () => {
+    await advance();
+    root.querySelector<SlButton>('.wizard-back')!.focus();
+    await sendKeys({ press: 'Enter' });
+    const name = root.querySelector('[name="display_name"]');
+    expect(name).to.have.property('value', 'Example reviewer');
+    expect(root.activeElement).to.equal(name);
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(root.querySelector('[name="usage"]'));
+  });
+
+  it('focuses the name in the inline tool set dialog', async () => {
+    const editor = await openEditor();
+    expect(editor.activeElement).to.equal(
+      editor.querySelector('sl-input[label="Name"]')
+    );
+  });
+
+  async function cancelEditor(editor: ShadowRoot): Promise<void> {
+    editor.querySelector<SlButton>('footer sl-button:last-child')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+  }
+
+  it('returns to the same opener after cancelling the editor', async () => {
+    await cancelEditor(await openEditor());
+    expect(root.activeElement).to.equal(opener);
+    expect(root.querySelector('[label="Tool set"]')).to.have.property(
+      'value',
+      'selection'
+    );
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(root.querySelector('sl-switch'));
+  });
+
+  it('respects a focus change during editor dismissal', async () => {
+    const editor = await openEditor();
+    const name = root.querySelector<HTMLElement>('[name="display_name"]')!;
+    let moved = false;
+    editor.querySelector('sl-dialog')!.addEventListener('sl-hide', () => {
+      queueMicrotask(() => {
+        name.focus();
+        moved = root.activeElement === name;
+        name.blur();
+      });
+    });
+    await cancelEditor(editor);
+    expect(moved).to.be.true;
+    expect(root.activeElement).not.to.equal(opener);
+  });
+
+  it('leaves a different field alone while the catalogue loads', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    reads.withArgs(sinon.match(/\/mcp-servers$/)).returns(pending);
+    opener.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => opener.disabled);
+    const name = root.querySelector<HTMLElement>('[name="display_name"]')!;
+    name.focus();
+    expect(root.activeElement).to.equal(name);
+    release(Response.json([]));
+    await waitUntil(() => !opener.loading);
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    expect(root.activeElement).to.equal(name);
+  });
+});
+
 describe('PreloopDeployWizard custom agent path', () => {
+  function stubProfile(admin = false): void {
+    fetchStub
+      .withArgs(sinon.match(/\/auth\/users\/me$/))
+      .callsFake(async () =>
+        Response.json({ ...memberProfile, is_account_owner: admin })
+      );
+  }
+
+  function stubChoices(): sinon.SinonStub {
+    stubProfile(true);
+    return fetchStub.withArgs(
+      sinon.match(/\/(tool-sets(\/callers)?|tools\/summary|mcp-servers)$/)
+    );
+  }
+
   let fetchStub: sinon.SinonStub;
   let confirmStub: sinon.SinonStub;
 
@@ -28,6 +242,8 @@ describe('PreloopDeployWizard custom agent path', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
+    invalidateUserProfileCache();
+    stubProfile();
     confirmStub = sinon.stub(window, 'confirm');
   });
 
@@ -43,33 +259,57 @@ describe('PreloopDeployWizard custom agent path', () => {
     localStorage.clear();
   });
 
-  // Tracks how many times GET /agents/{id} has been polled, so a stub can
-  // return total_requests=0 for the first N polls then flip to a positive count.
-  let pollCount = 0;
+  const issued = {
+    id: 'cred-1',
+    api_key_id: 'key-1',
+    created_by_user_id: 'member-1',
+    last_issued_at: '2026-01-01T00:00:00',
+    status: 'active',
+  };
+  const pending = {
+    agent_id: 'agent-123',
+    owner_user_id: 'member-1',
+    credential_id: issued.id,
+    api_key_id: issued.api_key_id,
+    last_issued_at: issued.last_issued_at,
+    model_succeeded: false,
+    mcp_succeeded: false,
+  };
 
-  // Configures register (POST /agents), model-bindings (PUT
-  // /agents/{id}/model-bindings), credential mint (POST
-  // /agents/{id}/credentials), and the GET /agents/{id} first-data poll.
   function stubApi(opts?: {
     agentId?: string;
     token?: string;
     failRegister?: boolean;
     failMint?: boolean;
+    legacyMint?: boolean;
     onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
-    // Number of GET /agents/{id} polls that return total_requests=0 before the
-    // agent "connects". Default: never connects (stays at 0).
-    pollsUntilActive?: number;
-    activeRequestCount?: number;
+    selection?: { id: string };
+    // Active members returned by the owner recheck before registration.
+    owners?: string[];
+    check?: () => Promise<Response>;
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
-    pollCount = 0;
+    invalidateUserProfileCache();
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
+
+        if (
+          opts?.selection &&
+          url.endsWith('/tool-sets/selection/' + opts.selection.id)
+        )
+          return Response.json(opts.selection);
+
+        if (url.endsWith('/tool-sets/callers'))
+          return Response.json(
+            (opts?.owners ?? []).map((id) => ({ kind: 'users', id, name: id }))
+          );
+        if (url.endsWith('/credentials/cred-1/first-use'))
+          return opts?.check?.() ?? Response.json(pending);
 
         // Model bindings replace.
         if (
@@ -107,6 +347,12 @@ describe('PreloopDeployWizard custom agent path', () => {
           );
         }
 
+        if (url.endsWith('/credentials') && method === 'GET') {
+          return Response.json([
+            { ...issued, last_used_at: '2026-01-01T00:00:00Z' },
+          ]);
+        }
+
         // Credential mint must be checked before the bare /agents POST.
         if (
           /\/api\/v1\/agents\/[^/]+\/credentials$/.test(url) &&
@@ -122,7 +368,7 @@ describe('PreloopDeployWizard custom agent path', () => {
           return new Response(
             JSON.stringify({
               credential: {
-                id: 'cred-1',
+                ...(opts?.legacyMint ? { id: issued.id } : issued),
                 name: 'c',
                 scopes: ['mcp:read', 'mcp:write'],
               },
@@ -132,43 +378,13 @@ describe('PreloopDeployWizard custom agent path', () => {
           );
         }
 
-        if (url.includes('/runtime-sessions/s1/interactions')) {
-          return new Response(
-            JSON.stringify({
-              items: [
-                {
-                  api_usage_id: 'call1',
-                  runtime_session_id: 's1',
-                  timestamp: '2026-01-01T00:00:00Z',
-                  outcome: 'success',
-                },
-              ],
-            })
-          );
-        }
-        // First-data poll: GET /agents/{id}.
-        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET') {
-          pollCount += 1;
-          const threshold = opts?.pollsUntilActive ?? Infinity;
-          const active = pollCount >= threshold;
-          const totalRequests = active ? (opts?.activeRequestCount ?? 3) : 0;
-          return new Response(
-            JSON.stringify({
-              agent: {
-                id: agentId,
-                display_name: 'My Agent',
-                total_requests: totalRequests,
-                last_seen_at: '2026-01-01T00:00:00Z',
-              },
-              aggregate: { total_requests: totalRequests },
-              usage_by_model: [],
-              activity_by_server: [],
-              activity_by_tool: [],
-              sessions: active ? [{ id: 's1' }] : [],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
+        // A failed MCP call contributes to total_requests. It cannot
+        // establish first use, even if authentication updated last_used_at.
+        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET')
+          return Response.json({
+            agent: { id: agentId, total_requests: 1 },
+            aggregate: { total_requests: 1, failed_requests: 1 },
+          });
 
         if (/\/api\/v1\/agents$/.test(url) && method === 'POST') {
           if (opts?.failRegister) {
@@ -181,7 +397,8 @@ describe('PreloopDeployWizard custom agent path', () => {
             JSON.stringify({
               id: agentId,
               display_name: 'My Agent',
-              session_source_type: 'managed_agent',
+              session_source_type: 'custom',
+              owner_user_id: 'member-1',
               lifecycle_state: 'active',
             }),
             { status: 201, headers: { 'Content-Type': 'application/json' } }
@@ -215,10 +432,15 @@ describe('PreloopDeployWizard custom agent path', () => {
     };
   }
 
-  async function createWizard(): Promise<PreloopDeployWizard> {
+  async function createWizard(
+    modelsFromHost = false
+  ): Promise<PreloopDeployWizard> {
     const el = (await fixture(
-      html`<preloop-deploy-wizard></preloop-deploy-wizard>`
+      html`<preloop-deploy-wizard
+        .modelsFromHost=${modelsFromHost}
+      ></preloop-deploy-wizard>`
     )) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -259,6 +481,12 @@ describe('PreloopDeployWizard custom agent path', () => {
   ): Promise<HTMLElement | undefined> {
     await goToGovern(el);
     return findCardByText(el, 'In my own application');
+  }
+
+  async function enterCustom(el: PreloopDeployWizard): Promise<void> {
+    (await findCustomCard(el))!.click();
+    await el.updateComplete;
+    await waitUntil(() => !(el as any).customChoicesLoading);
   }
 
   it('choose screen shows two cards: govern existing and deploy new', async () => {
@@ -376,20 +604,9 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   async function governAs(permissions: string[]) {
     invalidateUserProfileCache();
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const body = String(input).includes('/auth/users/me')
-        ? {
-            id: 'user-1',
-            username: 'jane',
-            email: 'jane@example.com',
-            permissions,
-          }
-        : [];
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
+    fetchStub
+      .withArgs(sinon.match(/\/auth\/users\/me$/))
+      .callsFake(async () => Response.json({ ...memberProfile, permissions }));
     const el = (await fixture(
       html`<preloop-deploy-wizard
         initial-path="govern"
@@ -456,17 +673,45 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('happy path: registers, mints credential, and keeps the key separate from the example', async () => {
-    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN' });
+    const selection = {
+      id: 'set-1',
+      name: 'Support',
+      slug: 'support',
+      enabled: true,
+      include_builtins: true,
+      members: [],
+    };
+    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN', selection });
+    stubChoices().callsFake(async (url: string) => {
+      if (url.endsWith('/tool-sets/callers'))
+        return Response.json([
+          { kind: 'users', id: 'member-1', name: 'Review operator' },
+        ]);
+      if (url.endsWith('/tool-sets')) return Response.json([selection]);
+      return Response.json([{ name: 'list_projects', source: 'builtin' }]);
+    });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
-
-    (el as any).customOwner = 'member-1';
-    (el as any).customSets = [{ id: 'set-1', slug: 'support' }];
-    (el as any).customSet = 'set-1';
-    (el as any).customDisplayName = 'Support agent';
-    await (el as any).handleCustomRegister();
-    await el.updateComplete;
+    await enterCustom(el);
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[value="member-1"]'));
+    enter(root, '[label="Owner"]', 'member-1');
+    enter(root, '[label="Tool set"]', 'set-1');
+    enter(root, '[name="display_name"]', 'Support agent');
+    await continueToModels(el);
+    const review = root.querySelector('.wizard-summary')!.textContent!;
+    for (const label of [
+      'About to register',
+      'Support agent',
+      'Review operator',
+      'Support (support)',
+      'MCP tools and models',
+      'shown once',
+    ]) {
+      expect(review).to.include(label);
+    }
+    expectNoWrites(fetchStub);
+    primary(el).click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
 
     // Verify POST /agents body.
     const registerCall = fetchStub
@@ -506,39 +751,50 @@ describe('PreloopDeployWizard custom agent path', () => {
       el.shadowRoot?.textContent?.includes('Agent registered')
     );
 
-    // Token is rendered in a copy button.
-    const copyButtons = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-copy-button') || []
-    ) as Array<HTMLElement & { value: string }>;
+    const commands = Array.from(
+      root.querySelectorAll<HTMLInputElement>('sl-copy-button')
+    );
     expect(
-      copyButtons.some(
-        (b) => b.value === window.location.origin + '/mcp/v1/sets/support'
-      )
-    ).to.equal(true);
-    expect(
-      copyButtons.some(
-        (b) => b.value === 'Authorization: Bearer pl_gw_TESTTOKEN'
-      )
-    ).to.equal(true);
-    const tokenButton = copyButtons.find((b) => b.value === 'pl_gw_TESTTOKEN');
-    expect(tokenButton, 'token copy button').to.exist;
-    expect(el.shadowRoot?.textContent).not.to.contain('pl_gw_TESTTOKEN');
-    expect(
-      copyButtons.filter((b) => b.value.includes('pl_gw_TESTTOKEN'))
-    ).to.have.length(2);
-    expect(el.shadowRoot?.textContent).to.contain('PRELOOP_GATEWAY_KEY');
-    el.remove();
-    expect((el as any).customCredentialToken).to.equal(null);
-    expect(
-      copyButtons.every((button) => !button.value.includes('pl_gw_TESTTOKEN'))
-    ).to.equal(true);
+      commands.some((b) => b.value === location.origin + '/mcp/v1/sets/support')
+    ).to.be.true;
+    expect(commands.every((b) => !b.value.includes('pl_gw_TESTTOKEN'))).to.be
+      .true;
+    expect(root.innerHTML).not.to.contain('pl_gw_TESTTOKEN');
+    expect(root.textContent).to.contain('PRELOOP_GATEWAY_KEY');
+    const keys = root.querySelectorAll<HTMLElement>('[data-key]');
+    expect(keys).to.have.length(2);
+    const copyEvent = sinon.spy();
+    el.addEventListener('sl-copy', copyEvent);
+    const write = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    try {
+      write.onFirstCall().rejects();
+      keys[0].click();
+      await waitUntil(() => root.textContent!.includes('Could not copy'));
+      expect((el as any).customCredentialToken).to.be.a('string');
+      keys[0].click();
+      keys[1].click();
+      await waitUntil(() => root.textContent!.includes('Key copied'));
+      expect(write.secondCall.args[0]).to.equal(
+        'Authorization: Bearer pl_gw_TESTTOKEN'
+      );
+      expect(write.thirdCall.args[0]).to.equal('pl_gw_TESTTOKEN');
+      expect(copyEvent.called).to.be.false;
+      expect(
+        JSON.stringify([localStorage, sessionStorage, fetchStub.args])
+      ).not.to.contain('pl_gw_TESTTOKEN');
+      el.remove();
+      expect((el as any).customCredentialToken).to.equal(null);
+      keys[1].click();
+      expect(write.callCount).to.equal(3);
+    } finally {
+      write.restore();
+    }
   });
 
   it('revokes an unpresented key if the wizard closes mid-mint', async () => {
     const el = await createWizard();
     stubApi({ onMint: () => el.remove() });
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     (el as any).customDisplayName = 'Application';
     await (el as any).handleCustomRegister();
     expect((el as any).customCredentialToken).to.equal(null);
@@ -555,8 +811,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('base_url is built from window.location.origin and carried on a copy button', async () => {
     stubApi();
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -585,8 +840,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('register failure shows an inline error and allows retry', async () => {
     stubApi({ failRegister: true });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
 
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
@@ -607,8 +861,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('mint failure shows an inline error', async () => {
     stubApi({ failMint: true });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
 
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
@@ -622,8 +875,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     it(`${failure}: rolls back the just-registered agent so it is not orphaned`, async () => {
       stubApi({ agentId: 'agent-orphan', [failure]: true });
       const el = await createWizard();
-      (await findCustomCard(el))!.click();
-      await el.updateComplete;
+      await enterCustom(el);
       (el as any).customDisplayName = 'A';
       (el as any).aiModels = [gatewayModel('m-1', 'gpt-5', 'gpt-5')];
       (el as any).customSelectedModelIds = ['m-1'];
@@ -646,8 +898,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('blocks register when the display name is empty', async () => {
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
 
     (el as any).customDisplayName = '   ';
     await (el as any).handleCustomRegister();
@@ -663,8 +914,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('back from result confirms before discarding the token; cancel keeps it', async () => {
     stubApi({ token: 'pl_gw_KEEP' });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -688,8 +938,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('back from the name substep returns to the govern sub-choice', async () => {
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     expect((el as any).onboardingPath).to.equal('custom');
 
     (el as any).handleBack();
@@ -704,17 +953,275 @@ describe('PreloopDeployWizard custom agent path', () => {
   async function goToModelStep(
     models: Record<string, unknown>[]
   ): Promise<PreloopDeployWizard> {
-    const el = await createWizard();
+    const el = await createWizard(true);
+    await enterCustom(el);
     (el as any).aiModels = models;
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
-    (el as any).customDisplayName = 'Support agent';
-    (el as any).handleCustomContinueToModels();
-    await el.updateComplete;
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support agent');
+    await continueToModels(el);
     return el;
   }
 
-  it('allows an MCP-only client to register without selecting a gateway model', async () => {
+  it('skips model bindings even after going back from selected models to MCP only', async () => {
+    stubApi({
+      check: async () => Response.json({ ...pending, mcp_succeeded: true }),
+    });
+    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
+    const root = el.shadowRoot!;
+    enter(root, '[name="allowed_models"]', 'm1');
+    root.querySelector<HTMLElement>('.wizard-back')!.click();
+    await el.updateComplete;
+    enter(root, '[name="usage"]', 'mcp');
+    await el.updateComplete;
+    expect(root.textContent).to.include('Step 3 of 4');
+    root
+      .querySelector<HTMLElement>('.wizard-actions [variant="primary"]')!
+      .click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
+    expect(root.textContent).to.include('Step 4 of 4');
+    expect(root.textContent).to.include('MCP URL');
+    expect(root.textContent).to.include('Test a call');
+    expect(root.textContent).not.to.include('Configure a model');
+    const calls = fetchStub.getCalls();
+    expect(calls.some((c) => String(c.args[0]).endsWith('/model-bindings'))).to
+      .be.false;
+    const mint = calls.find((c) => String(c.args[0]).endsWith('/credentials'))!;
+    expect(JSON.parse(mint.args[1].body).scopes).to.eql([
+      'mcp:read',
+      'mcp:write',
+    ]);
+    await waitUntil(
+      () => !!root.querySelector('.conn-connected'),
+      'MCP connection',
+      { timeout: 6000 }
+    );
+    expect(root.querySelector('[data-key]')).to.be.null;
+  });
+
+  it('keeps the models step for models only', async () => {
+    stubApi();
+    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('.wizard-back')!.click();
+    await el.updateComplete;
+    enter(root, '[name="usage"]', 'models');
+    await el.updateComplete;
+    expect(root.querySelector('sl-select[label="Tool set"]')).to.be.null;
+    root
+      .querySelector<HTMLElement>('.wizard-actions [variant="primary"]')!
+      .click();
+    await el.updateComplete;
+    expect(root.querySelector('[name="allowed_models"]')).to.exist;
+  });
+
+  for (const unavailable of ['tools/summary', 'mcp-servers']) {
+    it(`keeps registration available without ${unavailable}`, async () => {
+      stubApi();
+      stubChoices().callsFake(async (url: string) => {
+        if (url.endsWith('/' + unavailable))
+          return new Response(null, { status: 403 });
+        if (url.endsWith('/tool-sets/callers'))
+          return Response.json([
+            { kind: 'users', id: 'member', name: 'Member' },
+          ]);
+        if (url.endsWith('/tool-sets'))
+          return Response.json([
+            {
+              id: 'set',
+              slug: 'projects',
+              name: 'Projects',
+              enabled: true,
+              members: [],
+            },
+          ]);
+        return Response.json([]);
+      });
+      const el = await fixture<PreloopDeployWizard>(
+        html`<preloop-deploy-wizard
+          initial-path="custom"
+          .isAdmin=${true}
+        ></preloop-deploy-wizard>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('sl-option[value="member"]'));
+      expect(root.querySelector('sl-option[value="set"]')).to.exist;
+      enter(root, '[name="display_name"]', 'Test client');
+      root.querySelector<HTMLElement>('[data-create-set]')!.click();
+      await waitUntil(() => !!root.querySelector('[role="alert"]'));
+      expect(root.querySelector('tool-sets-panel')).to.be.null;
+      const button = root.querySelector<HTMLButtonElement>(
+        '.wizard-actions [variant="primary"]'
+      )!;
+      expect(button.disabled).to.be.false;
+      enter(root, '[name="usage"]', 'mcp');
+      await el.updateComplete;
+      expect(button.disabled).to.be.false;
+      enter(root, '[label="Tool set"]', 'set');
+      await waitUntil(() => !!root.querySelector('[data-empty-set]'));
+      expect(button.disabled).to.be.true;
+      const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      expect(button.disabled).to.be.false;
+      stubApi({ selection: el['assignedSet'] });
+      button.click();
+      await waitUntil(() => !!root.querySelector('[data-key]'));
+      expect(root.textContent).to.include('/mcp/v1/sets/projects');
+    });
+  }
+
+  it('checks effective access on the set selected in Tools and resets acknowledgement on change', async () => {
+    const set = { enabled: true, members: [], include_builtins: true };
+    stubChoices().callsFake(async (url: string) => {
+      if (url.endsWith('/tool-sets'))
+        return Response.json([
+          { ...set, id: '1', name: 'Reads', slug: 'reads', read_only: true },
+          { ...set, id: '2', name: 'All', slug: 'all' },
+        ]);
+      if (url.endsWith('/tools/summary'))
+        return Response.json([
+          { source: 'builtin', name: 'create_issue', read_only_hint: false },
+          {
+            source: 'builtin',
+            name: 'get_approval_status',
+            read_only_hint: true,
+          },
+        ]);
+      return Response.json([]);
+    });
+    const el = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        initial-path="custom"
+        .isAdmin=${true}
+        .initialSetSlug=${'reads'}
+      ></preloop-deploy-wizard>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-empty-set]'));
+    const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new Event('sl-change'));
+    enter(root, '[label="Tool set"]', '2');
+    await el.updateComplete;
+    expect(root.querySelector('[data-empty-set]')).to.be.null;
+    enter(root, '[label="Tool set"]', '1');
+    await el.updateComplete;
+    expect(root.querySelector('[data-empty-set]')).to.have.property(
+      'checked',
+      false
+    );
+  });
+
+  it('keeps agent fields through set cancellation, a failed save and creation', async () => {
+    let attempts = 0;
+    let saved: unknown;
+    stubApi();
+    stubChoices().callsFake(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/tool-sets/callers'))
+        return Response.json([{ kind: 'users', id: 'member', name: 'Member' }]);
+      if (url.endsWith('/tools/summary'))
+        return Response.json([{ source: 'builtin', name: 'list_projects' }]);
+      if (url.endsWith('/tool-sets') && init?.method === 'POST') {
+        if (++attempts === 1)
+          return Response.json(
+            { detail: 'Slug already taken' },
+            { status: 409 }
+          );
+        saved = { ...JSON.parse(init.body as string), id: 'new-set' };
+        return Response.json(saved);
+      }
+      return Response.json(saved ? [saved] : []);
+    });
+    const el = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        initial-path="custom"
+        .isAdmin=${true}
+      ></preloop-deploy-wizard>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-option[value="member"]'));
+    enter(root, '[name="display_name"]', 'Test client');
+    enter(root, '[name="usage"]', 'mcp');
+    enter(root, '[label="Owner"]', 'member');
+    enter(root, '[label="Description"]', 'Read projects');
+    enter(root, '[name="tags"]', 'team=example');
+    const open = async (): Promise<ShadowRoot> => {
+      root.querySelector<HTMLElement>('[data-create-set]')!.click();
+      await waitUntil(
+        () =>
+          !!root
+            .querySelector('tool-sets-panel')
+            ?.shadowRoot?.querySelector('form')
+      );
+      return root.querySelector('tool-sets-panel')!.shadowRoot!;
+    };
+    const first = await open();
+    first.querySelector<HTMLElement>('footer sl-button:last-child')!.click();
+    await el.updateComplete;
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    const editor = await open();
+    const submit = (): boolean =>
+      editor
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { cancelable: true }));
+    enter(editor, '[label="Name"]', 'Projects');
+    submit();
+    await waitUntil(() => !!editor.querySelector('[role="alert"]'));
+    expect(editor.textContent).to.include('Slug already taken');
+    enter(editor, '[label="Name"]', 'New projects');
+    submit();
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+    const value = (selector: string): string =>
+      root.querySelector<HTMLInputElement>(selector)!.value;
+    expect(value('[label="Tool set"]')).to.equal('new-set');
+    expect(value('[name="display_name"]')).to.equal('Test client');
+    expect(value('[label="Owner"]')).to.equal('member');
+    expect(value('[label="Description"]')).to.equal('Read projects');
+    expect(value('[name="tags"]')).to.equal('team=example');
+    expect(value('[name="usage"]')).to.equal('mcp');
+    const register = root.querySelector<HTMLButtonElement>(
+      '.wizard-actions [variant="primary"]'
+    )!;
+    expect(register.disabled).to.be.true;
+    const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(register.disabled).to.be.false;
+    stubApi({ selection: el['assignedSet'], owners: ['member'] });
+    register.click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
+    expect(root.textContent).to.include('/mcp/v1/sets/new-projects');
+    const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+    expect(toggle).to.exist;
+    const calls = fetchStub.callCount;
+    for (const enabled of [true, false]) {
+      toggle.checked = enabled;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      const endpoint =
+        location.origin +
+        '/mcp/v1/sets/new-projects' +
+        (enabled ? '/discovery' : '');
+      expect(root.textContent).to.include(endpoint);
+      expect(
+        Array.from(
+          root.querySelectorAll<HTMLInputElement>('sl-copy-button')
+        ).some((b) => b.value === endpoint)
+      ).to.be.true;
+      expect(root.querySelector('[data-key]')).to.exist;
+    }
+    expect(fetchStub.callCount).to.equal(calls);
+    const post = fetchStub
+      .getCalls()
+      .find((c) => String(c.args[0]).endsWith('/agents'))!;
+    expect(JSON.parse(post.args[1].body)).to.include({
+      tool_set_id: 'new-set',
+      owner_user_id: 'member',
+    });
+  });
+
+  it('allows registering without bindings when models will be configured later', async () => {
     stubApi();
     const el = await goToModelStep([
       gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),
@@ -814,8 +1321,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('renders the optional tags input on the name substep', async () => {
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     expect((el as any).customSubStep).to.equal('name');
 
     const tagsInput = el.shadowRoot?.querySelector('sl-input[name="tags"]');
@@ -893,68 +1399,427 @@ describe('PreloopDeployWizard custom agent path', () => {
     (el as any).cancelFirstDataPolling();
   });
 
-  it('waits for first data, then shows the captured call until dismissed', async () => {
-    stubApi({
-      agentId: 'agent-xyz',
-      pollsUntilActive: 1,
-      activeRequestCount: 2,
+  it('keeps waiting after a tool call without model traffic or use of the issued credential', async () => {
+    const el = await registerForCheck('both', async () =>
+      Response.json(pending)
+    );
+    await checkWithClock(el, async () => {
+      expect((el as any).customConnState).to.equal('waiting');
+      expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+      expect(
+        fetchStub
+          .getCalls()
+          .some((c) => /aggregate|runtime-sessions/.test(String(c.args[0])))
+      ).to.be.false;
     });
-    const el = await goToModelStep([
-      gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),
-    ]);
-    (el as any).customSelectedModelIds = ['m1'];
+  });
 
-    let doneFired = false;
-    el.addEventListener('deploy-wizard-done', () => {
-      doneFired = true;
+  async function registerForCheck(
+    usage: 'models' | 'mcp' | 'both',
+    check: () => Promise<Response>
+  ) {
+    stubApi({ check });
+    const el = await goToModelStep([]);
+    const wizard = el as any;
+    wizard.customUsage = usage;
+    await wizard.handleCustomRegister();
+    await el.updateComplete;
+    expect(wizard.customConnState).to.equal('waiting');
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    return el;
+  }
+
+  // Start the real polling loop on a controlled clock after mounting Lit.
+  async function checkWithClock(
+    el: PreloopDeployWizard,
+    verify: (clock: sinon.SinonFakeTimers) => Promise<void>
+  ): Promise<void> {
+    const clock = sinon.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
     });
+    try {
+      (el as any).startFirstDataPolling('agent-123');
+      await clock.tickAsync(2500);
+      await new Promise(requestAnimationFrame);
+      await el.updateComplete;
+      await verify(clock);
+    } finally {
+      (el as any).cancelFirstDataPolling();
+      clock.restore();
+    }
+  }
 
+  for (const mode of ['models', 'both', 'mcp'] as const) {
+    it(`keeps the key after failed activity and authentication in ${mode}`, async () => {
+      const el = await registerForCheck(mode, async () =>
+        Response.json(pending)
+      );
+      const wizard = el as any;
+      await checkWithClock(el, async () => {
+        expect(wizard.lastChecked).not.to.equal('');
+        expect(wizard.customConnState).to.equal('waiting');
+        expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+        expect(wizard.customCredentialToken).to.be.a('string');
+        const reads = fetchStub
+          .getCalls()
+          .filter(
+            (c) =>
+              String(c.args[0]).includes('/agents/agent-123') &&
+              (!c.args[1]?.method || c.args[1].method === 'GET')
+          );
+        expect(reads.map((c) => c.args[0])).to.eql([
+          '/api/v1/agents/agent-123/credentials/cred-1/first-use',
+        ]);
+        expect(reads[0].args[1].cache).to.equal('no-store');
+      });
+    });
+  }
+
+  for (const [mode, model, tool, message] of [
+    ['mcp', true, false, ''],
+    ['models', false, true, ''],
+    ['models', true, false, 'Model request succeeded'],
+    ['both', false, true, 'MCP tool call succeeded'],
+    ['both', true, false, 'Model request succeeded'],
+    ['both', true, true, 'Model request and tool call succeeded'],
+  ] as const) {
+    it(`checks ${mode} with model=${model} and tool=${tool}`, async () => {
+      const el = await registerForCheck(mode, async () =>
+        Response.json({
+          ...pending,
+          model_succeeded: model,
+          mcp_succeeded: tool,
+        })
+      );
+      const root = el.shadowRoot!;
+      const done = sinon.spy();
+      el.addEventListener('deploy-wizard-done', done);
+      await checkWithClock(el, async () => {
+        expect(!!root.querySelector('[data-key]')).to.equal(!message);
+        if (!message) {
+          expect(root.querySelector('.conn-waiting sl-spinner')).to.exist;
+          if (mode === 'models')
+            expect(root.textContent).not.to.include('MCP URL');
+          return;
+        }
+        expect(root.querySelector('.conn-connected')?.textContent).to.include(
+          message
+        );
+        expect(root.textContent).to.include('First call seen');
+        expect((el as any).customCredentialToken).to.equal(null);
+        expect(root.querySelector('upstream-connections')).to.have.property(
+          'principalId',
+          'agent-123'
+        );
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => /aggregate|runtime-sessions/.test(String(c.args[0])))
+        ).to.be.false;
+        expect(done.called).to.be.false;
+        expect((el as any).customPolling).to.be.false;
+      });
+    });
+  }
+
+  it('offers manual completion when the issued key has no binding metadata', async () => {
+    stubApi({ legacyMint: true });
+    const el = await goToModelStep([]);
     await (el as any).handleCustomRegister();
     await el.updateComplete;
-    expect((el as any).customSubStep).to.equal('result');
-    expect((el as any).customConnState).to.equal('waiting');
+    expect(el.shadowRoot!.textContent).to.include('could not be verified');
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    expect(el.shadowRoot!.querySelector('[data-retry], .conn-connected')).to.be
+      .null;
+    expect((el as any).customPolling).to.be.false;
+  });
 
-    // Waiting status line renders a spinner.
-    expect(el.shadowRoot?.querySelector('.conn-waiting sl-spinner')).to.exist;
-    expect(
-      el.shadowRoot?.querySelector('upstream-connections')
-    ).to.have.property('principalId', 'agent-xyz');
-
-    // First poll (after the interval) detects total_requests > 0.
-    await waitUntil(
-      () => (el as any).customConnState === 'connected',
-      'agent should connect after first poll',
-      { timeout: 6000 }
+  it('keeps the one-time key for older or incomplete checks and retries without another mint', async () => {
+    const check = sinon.stub();
+    check.onFirstCall().resolves(new Response(null, { status: 404 }));
+    check.onSecondCall().resolves(
+      Response.json({
+        ...issued,
+        last_used_at: '2026-01-02',
+        total_requests: 1,
+      })
     );
+    check
+      .onThirdCall()
+      .resolves(Response.json({ ...pending, model_succeeded: 'false' }));
+    check
+      .onCall(3)
+      .resolves(
+        Response.json({ ...pending, model_succeeded: true }, { status: 202 })
+      );
+    check
+      .onCall(4)
+      .resolves(Response.json({ ...pending, model_succeeded: true }));
+    const el = await registerForCheck('both', check);
+    const root = el.shadowRoot!;
+    await checkWithClock(el, async (clock) => {
+      for (let i = 0; i < 4; i++) {
+        expect(root.querySelector('[data-key]')).to.exist;
+        expect(root.textContent).to.include('could not be verified');
+        root.querySelector<HTMLElement>('[data-retry]')!.click();
+        await clock.tickAsync(2500);
+        await new Promise(requestAnimationFrame);
+      }
+      expect(root.textContent).to.include('Model request succeeded');
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).endsWith('/credentials'))
+      ).to.have.length(1);
+    });
+  });
+
+  for (const field of [
+    'credential_id',
+    'agent_id',
+    'api_key_id',
+    'owner_user_id',
+    'last_issued_at',
+  ]) {
+    it(`withdraws the key on a changed ${field} without accepting a stale success`, async () => {
+      const el = await registerForCheck('both', async () =>
+        Response.json({ ...pending, [field]: 'changed', model_succeeded: true })
+      );
+      await checkWithClock(el, async () => {
+        expect(el.shadowRoot!.textContent).to.include('Setup unavailable');
+        expect((el as any).customCredentialToken).to.be.null;
+        expect(
+          el.shadowRoot!.querySelector(
+            '.conn-connected, [data-key], [data-retry], upstream-connections'
+          )
+        ).to.be.null;
+      });
+    });
+  }
+
+  it('withdraws the receipt on a denied check', async () => {
+    const el = await registerForCheck(
+      'both',
+      async () => new Response(null, { status: 403 })
+    );
+    await checkWithClock(el, async () => {
+      expect((el as any).customCredentialToken).to.be.null;
+      expect(
+        el.shadowRoot!.querySelector(
+          '.conn-connected, [data-key], [data-retry]'
+        )
+      ).to.be.null;
+    });
+  });
+
+  it('bounds a stalled request and ignores its late success after retry', async () => {
+    let release!: (response: Response) => void;
+    const check = sinon.stub().resolves(Response.json(pending));
+    check
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const el = await registerForCheck('both', check);
+    const root = el.shadowRoot!;
+    await checkWithClock(el, async (clock) => {
+      const read = fetchStub
+        .getCalls()
+        .find((c) => String(c.args[0]).endsWith('/first-use'))!;
+      await clock.tickAsync(180000);
+      expect(read.args[1].signal.aborted).to.be.true;
+      expect(root.querySelector('[data-key]')).to.exist;
+      root.querySelector<HTMLElement>('[data-retry]')!.click();
+      release(Response.json({ ...pending, model_succeeded: true }));
+      await clock.tickAsync(2500);
+      await new Promise(requestAnimationFrame);
+      expect(check.callCount).to.equal(2);
+      expect(root.querySelector('.conn-waiting sl-spinner')).to.exist;
+      expect(root.querySelector('[data-key]')).to.exist;
+    });
+  });
+
+  for (const leave of [
+    'sign-out',
+    'detach',
+    'pagehide',
+    'retarget',
+    'set object',
+    'Back',
+    'Done',
+  ]) {
+    it(`ignores late verification after ${leave}`, async () => {
+      let release!: (response: Response) => void;
+      const el = await registerForCheck(
+        'both',
+        () => new Promise((resolve) => (release = resolve))
+      );
+      await checkWithClock(el, async (clock) => {
+        confirmStub.returns(true);
+        if (leave === 'sign-out')
+          window.dispatchEvent(new Event('auth-change'));
+        if (leave === 'pagehide') window.dispatchEvent(new Event('pagehide'));
+        if (leave === 'retarget') el.initialSetSlug = 'replacement';
+        if (leave === 'set object')
+          el.initialSet = { id: 'replacement' } as NonNullable<
+            typeof el.initialSet
+          >;
+        if (leave === 'detach') el.remove();
+        if (leave === 'Back') (el as any).handleBack();
+        if (leave === 'Done')
+          el.shadowRoot!.querySelector<HTMLElement>(
+            '.wizard-actions [variant="primary"]'
+          )!.click();
+        await el.updateComplete;
+        release(Response.json({ ...pending, mcp_succeeded: true }));
+        await clock.tickAsync(5000);
+        expect((el as any).customCredentialToken).to.be.null;
+        expect((el as any).customPolling).to.be.false;
+        expect(el.shadowRoot!.querySelector('.conn-connected')).to.be.null;
+        expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'DELETE'))
+          .to.be.false;
+      });
+    });
+  }
+
+  for (const enabled of [false, true]) {
+    it(`discards a late first-use result on scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled, 'member-a', 'workspace');
+      try {
+        let finish!: (response: Response) => void;
+        const el = await registerForCheck(
+          'both',
+          () => new Promise((resolve) => (finish = resolve))
+        );
+        await checkWithClock(el, async (clock) => {
+          cache.dispose();
+          finish(Response.json({ ...pending, model_succeeded: true }));
+          await clock.tickAsync(0);
+          await el.updateComplete;
+          expect(el['customCredentialToken']).to.be.null;
+          expect(el['confirmedCall']).to.be.undefined;
+          expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+        });
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('does not copy a previous key before the storage event arrives', async () => {
+    const el = await registerForCheck('both', async () =>
+      Response.json(pending)
+    );
+    const write = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    try {
+      localStorage.setItem('accessToken', 'changed');
+      el.shadowRoot!.querySelector<HTMLElement>('[data-key]')!.click();
+      await el.updateComplete;
+      expect(write.called).to.be.false;
+      expect(el['customCredentialToken']).to.be.null;
+    } finally {
+      write.restore();
+    }
+  });
+
+  it('never presents a late mint or revokes it as another member', async () => {
+    const el = await createWizard();
+    stubApi({ onMint: () => localStorage.setItem('accessToken', 'changed') });
+    await enterCustom(el);
+    el['customDisplayName'] = 'Application';
+    await el['handleCustomRegister']();
+    expect(
+      fetchStub
+        .getCalls()
+        .filter(
+          (c) =>
+            c.args[1]?.method === 'POST' &&
+            String(c.args[0]).endsWith('/credentials')
+        )
+    ).to.have.length(1);
+    expect(el['customCredentialToken'] === null).to.be.true;
+    expect(el['customPolling']).to.be.false;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'DELETE')).to
+      .be.false;
+  });
+  for (const outcome of ['success', 'dismissal', 'failure']) {
+    it(`never presents or cleans up a late mint as another member after ${outcome}`, async () => {
+      const el = await createWizard();
+      stubApi({
+        failMint: outcome === 'failure',
+        onMint: () => {
+          localStorage.setItem('accessToken', 'changed');
+          if (outcome === 'dismissal') el.remove();
+        },
+      });
+      await enterCustom(el);
+      el['customDisplayName'] = 'Application';
+      await el['handleCustomRegister']();
+      const calls = fetchStub.getCalls();
+      expect(
+        calls.filter(
+          (c) =>
+            c.args[1]?.method === 'POST' &&
+            String(c.args[0]).endsWith('/credentials')
+        ).length
+      ).to.equal(1);
+      expect(el['customCredentialToken'] === null).to.be.true;
+      expect(el['customPolling']).to.be.false;
+      expect(calls.some((c) => c.args[1]?.method === 'DELETE')).to.be.false;
+    });
+  }
+
+  it('keeps the active key through renewal and withdraws it on a membership switch', async () => {
+    const el = await registerForCheck('both', async () =>
+      Response.json(pending)
+    );
+    const notify = (sub: string) => {
+      const claims = (id: string) =>
+        'stub.' + btoa(JSON.stringify({ sub: id })) + '.stub';
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'accessToken',
+          oldValue: claims('member-1'),
+          newValue: claims(sub),
+        })
+      );
+    };
+    notify('member-1');
     await el.updateComplete;
-    expect((el as any).customConnRequestCount).to.equal(2);
-    expect(el.shadowRoot?.textContent).to.contain('First call seen');
-    const reads = fetchStub
-      .getCalls()
-      .map((c) => String(c.args[0]))
-      .filter((url) => url.includes('/agents/agent-xyz?'));
-    expect(
-      new URL(reads[0], window.location.origin).searchParams.get('include')
-    ).to.equal('aggregate');
-    expect(el.shadowRoot?.querySelector('[data-key]')).to.equal(null);
-    expect(
-      el.shadowRoot?.querySelector('upstream-connections')
-    ).to.have.property('principalId', 'agent-xyz');
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    notify('member-2');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+    expect((el as any).customCredentialToken).to.be.null;
+  });
 
-    await waitUntil(
-      () => !!el.shadowRoot?.querySelector('a[href*="sessionId"]')
+  it('confirms dialog dismissal, then drops the key on hide before unmount', async () => {
+    stubApi();
+    const dialog = await fixture<HTMLElement>(
+      html`<sl-dialog open>
+        <preloop-deploy-wizard initial-path="custom"></preloop-deploy-wizard>
+      </sl-dialog>`
     );
-    const link = el.shadowRoot?.querySelector('a[href*="sessionId"]');
-    expect(link?.getAttribute('href')).to.equal(
-      '/console/runtime-sessions?sessionId=s1&turn=call1'
-    );
-    expect(link?.textContent).to.contain('Succeeded');
-    expect(doneFired).to.equal(false);
-    expect((el as any).customCredentialToken).to.equal(null);
+    const el = dialog.querySelector('preloop-deploy-wizard')!;
+    await el.updateComplete;
+    await waitUntil(() => (el as any).assignmentReady);
+    (el as any).customDisplayName = 'Application';
+    await (el as any).handleCustomRegister();
+    await el.updateComplete;
+    const close = () =>
+      dialog.dispatchEvent(
+        new CustomEvent('sl-request-close', { cancelable: true })
+      );
+    confirmStub.returns(false);
+    expect(close()).to.be.false;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    confirmStub.returns(true);
+    expect(close()).to.be.true;
+    dialog.dispatchEvent(new Event('sl-hide'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+    expect((el as any).customCredentialToken).to.be.null;
   });
 
   it('polling cap leaves a manual Done fallback that dispatches done', async () => {
-    // Never connects (pollsUntilActive default Infinity).
     stubApi({ agentId: 'agent-xyz' });
     const el = await goToModelStep([
       gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),
@@ -991,8 +1856,15 @@ describe('PreloopDeployWizard custom agent path', () => {
       el.shadowRoot?.querySelectorAll('sl-button') || []
     ).find((b) => b.textContent?.trim() === 'Done') as HTMLElement | undefined;
     expect(doneButton, 'manual Done button').to.exist;
+    confirmStub.returns(false);
     doneButton!.click();
     await el.updateComplete;
+    expect(doneFired).to.be.false;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    confirmStub.returns(true);
+    doneButton!.click();
+    await el.updateComplete;
+    expect((el as any).customCredentialToken).to.be.null;
     expect(doneFired).to.equal(true);
   });
 });
@@ -1194,8 +2066,12 @@ describe('PreloopDeployWizard CLI path polling', () => {
  */
 describe('PreloopDeployWizard step progress and phone layout', () => {
   let fetchStub: sinon.SinonStub;
+  let profileRead: sinon.SinonStub;
+  const member = { ...memberProfile, permissions: ['manage_own_agents'] };
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    invalidateUserProfileCache();
     localStorage.setItem('accessToken', 'test-access-token');
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(
@@ -1205,6 +2081,9 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
+    profileRead = fetchStub
+      .withArgs(sinon.match(/\/auth\/users\/me$/))
+      .callsFake(async () => Response.json(member));
   });
 
   afterEach(() => {
@@ -1220,7 +2099,8 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
 
   /** Mount the wizard in a phone-width column, the way a 390px viewport does. */
   async function mountNarrow(
-    initialPath?: string
+    initialPath?: string,
+    waitForProfile = true
   ): Promise<PreloopDeployWizard> {
     const host = (await fixture(html`
       <div style="width: ${PHONE_WIDTH}px;">
@@ -1232,6 +2112,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = host.querySelector(
       'preloop-deploy-wizard'
     ) as PreloopDeployWizard;
+    if (waitForProfile) await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -1320,9 +2201,8 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     expect(stepText(el)).to.contain('Step 2 of 4');
     expect(rail(el)!.querySelectorAll('.done').length).to.equal(2);
 
-    (el as any).customDisplayName = 'Support triage agent';
-    (el as any).handleCustomContinueToModels();
-    await el.updateComplete;
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support triage agent');
+    await continueToModels(el);
     expect(stepText(el)).to.contain('Step 3 of 4');
     expect(rail(el)!.querySelectorAll('.done').length).to.equal(3);
   });
@@ -1345,20 +2225,49 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
   });
 
   it('states what is about to be registered before minting a credential', async () => {
-    const el = await mountNarrow('govern');
+    let release!: (response: Response) => void;
+    profileRead.returns(
+      new Promise<Response>((resolve) => (release = resolve))
+    );
+    const el = await mountNarrow('govern', false);
     cardByText(el, 'In my own application')!.click();
     await el.updateComplete;
-    (el as any).customDisplayName = 'Support triage agent';
-    (el as any).customTagsInput = 'env=prod';
-    (el as any).handleCustomContinueToModels();
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support triage agent');
+    enter(el.shadowRoot!, '[name="tags"]', 'env=prod');
     await el.updateComplete;
+    expect(primary(el).disabled).to.be.true;
+    expect(el.shadowRoot!.querySelector('.wizard-summary')).to.be.null;
+    release(Response.json(member));
+    await continueToModels(el);
 
     const summary = el.shadowRoot?.querySelector('.wizard-summary');
     expect(summary, 'summary block').to.exist;
     const text = (summary?.textContent || '').replace(/\s+/g, ' ');
     expect(text).to.contain('Support triage agent');
     expect(text).to.contain('env=prod');
+    expect(text).to.contain('Current member');
+    expect(text).to.contain('No direct assignment');
+    expect(text).to.contain('MCP tools and models');
     expect(text).to.contain('shown once');
+    expectNoWrites(fetchStub);
+  });
+
+  it('keeps Continue disabled when the membership check fails', async () => {
+    let refuse!: (response: Response) => void;
+    profileRead.returns(new Promise<Response>((resolve) => (refuse = resolve)));
+    const el = await mountNarrow('custom', false);
+    const root = el.shadowRoot!;
+    enter(root, '[name="display_name"]', 'Support triage agent');
+    await el.updateComplete;
+    expect(primary(el).disabled).to.be.true;
+    refuse(new Response(null, { status: 403 }));
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(root.querySelector('[role="alert"]')!.textContent).to.include(
+      'cannot register'
+    );
+    expect(primary(el)).to.be.null;
+    expect(root.querySelector('.wizard-summary')).to.be.null;
+    expectNoWrites(fetchStub);
   });
 
   it('does not overflow horizontally at 390px on any step', async () => {
@@ -1375,9 +2284,9 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const custom = await mountNarrow('custom');
     expectNoHorizontalOverflow(custom, 'custom-name');
 
-    (custom as any).customDisplayName = 'Support triage agent';
-    (custom as any).handleCustomContinueToModels();
-    await custom.updateComplete;
+    enter(custom.shadowRoot!, '[name="display_name"]', 'Support triage agent');
+    await continueToModels(custom);
+    expect(custom.shadowRoot!.querySelector('.wizard-summary')).to.exist;
     expectNoHorizontalOverflow(custom, 'custom-models');
 
     // The result screen carries the longest strings in the wizard: a minted

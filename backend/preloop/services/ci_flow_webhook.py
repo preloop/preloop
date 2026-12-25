@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 from collections import Counter, OrderedDict
@@ -155,7 +156,7 @@ async def _github_failure(
     if not (workflow and head_repo and branch and number and commit):
         return None
 
-    failures = await _github_jobs(
+    failures, paged = await _github_jobs(
         client, repo, delivery.run_id, delivery.attempt, "failure"
     )
     if delivery.job_id and not any(job["id"] == delivery.job_id for job in failures):
@@ -182,11 +183,22 @@ async def _github_failure(
                 and item.get("event") == event
                 and item.get("conclusion") == "success"
             ):
-                passed = await _github_jobs(
+                passed, _ = await _github_jobs(
                     client, repo, candidate_id, attempt, "success"
                 )
                 if _covers_failures(failures, passed):
                     return None
+    if paged:
+        # A rerun may have started while reading the completed attempt.
+        latest = await client._request("GET", f"{repo}/runs/{delivery.run_id}")
+        if (
+            any(
+                latest.get(k) != run[k]
+                for k in ("id", "run_attempt", "head_sha", "status", "conclusion")
+            )
+            or _object(latest.get("repository")).get("id") != delivery.project_id
+        ):
+            return None
     return {
         "commit": commit,
         "branch": branch,
@@ -235,18 +247,50 @@ async def _github_items(
         page += 1
 
 
+_JOB_PAGE_SIZE = 20
+_JOB_BATCH = 8
+
+
 async def _github_jobs(
     client: Any, repo: str, run_id: int, attempt: int, conclusion: str
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read one completed attempt in small pages and flag multi-page reads."""
     path = f"{repo}/runs/{run_id}/attempts/{attempt}/jobs"
+
+    async def fetch(page: int) -> dict[str, Any]:
+        params = urlencode({"per_page": _JOB_PAGE_SIZE, "page": page})
+        return await client._request("GET", f"{path}?{params}")
+
+    # Full job records include every step. Large pages can exceed the
+    # tracker timeout. Use the first page's count to avoid empty probes.
+    first = await fetch(1)
+    jobs = list(first["jobs"])
+    total = first.get("total_count")
+    if type(total) is not int or total < 0:
+        raise RuntimeError("Missing GitHub attempt job count")
+    pages = (total + _JOB_PAGE_SIZE - 1) // _JOB_PAGE_SIZE
+    for start in range(2, pages + 1, _JOB_BATCH):
+        async with asyncio.TaskGroup() as group:
+            requests = [
+                group.create_task(fetch(page))
+                for page in range(start, min(start + _JOB_BATCH, pages + 1))
+            ]
+        for task in requests:
+            result = task.result()
+            if result["total_count"] != total:
+                raise RuntimeError("GitHub attempt changed during pagination")
+            jobs.extend(result["jobs"])
+
+    if len(jobs) != total or len({job.get("id") for job in jobs}) != total:
+        raise RuntimeError("Incomplete GitHub attempt job list")
     return [
         job
-        async for job in _github_items(client, path, "jobs")
+        for job in jobs
         if job.get("run_id") == run_id
         and job.get("run_attempt") == attempt
         and job.get("conclusion") == conclusion
         and _positive_id(job.get("id"))
-    ]
+    ], pages > 1
 
 
 async def _gitlab_items(

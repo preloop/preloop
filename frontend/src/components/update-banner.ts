@@ -1,7 +1,9 @@
+import { disclose } from '../console-motion';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { fetchWithAuth, getUserProfile } from '../api';
+import { whenQuiet } from '../utils/when-quiet';
 
 interface VersionStatus {
   version: string;
@@ -40,6 +42,7 @@ const DISMISS_KEY = 'updateBannerDismissed';
 export class UpdateBanner extends LitElement {
   @state() private _status: VersionStatus | null = null;
   @state() private _dismissed = false;
+  private _cancel?: () => void;
 
   static styles = css`
     :host {
@@ -73,12 +76,14 @@ export class UpdateBanner extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    this._check();
+    // News for an administrator. The page they opened comes first.
+    this._cancel = whenQuiet(() => void this._check());
     window.addEventListener('auth-change', this._onAuthChange);
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._cancel?.();
     window.removeEventListener('auth-change', this._onAuthChange);
   }
 
@@ -137,28 +142,29 @@ export class UpdateBanner extends LitElement {
 
   render() {
     const status = this._status;
-    if (!status || !status.update_available || this._dismissed) {
-      return html``;
-    }
-    const url =
-      status.update_url ||
-      status.changelog_url ||
-      'https://docs.preloop.ai/upgrade';
-    return html`
-      <div class="banner" role="status">
-        <span>
-          Preloop ${status.latest_version} is available. You are running
-          ${status.version}.
-        </span>
-        <a href=${url} target="_blank" rel="noopener">View upgrade guide</a>
-        <button
-          class="dismiss"
-          aria-label="Dismiss update notice"
-          @click=${this._dismiss}
-        >
-          ✕
-        </button>
-      </div>
-    `;
+    return disclose(
+      !this._dismissed && status?.update_available ? status : null,
+      (status) => html`
+        <div class="banner" role="status">
+          <span>
+            Preloop ${status.latest_version} is available. You are running
+            ${status.version}.
+          </span>
+          <a
+            href=${status.update_url || status.changelog_url || 'https://docs.preloop.ai/upgrade'}
+            target="_blank"
+            rel="noopener"
+            >View upgrade guide</a
+          >
+          <button
+            class="dismiss"
+            aria-label="Dismiss update notice"
+            @click=${this._dismiss}
+          >
+            ✕
+          </button>
+        </div>
+      `
+    );
   }
 }

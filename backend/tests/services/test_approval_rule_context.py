@@ -176,6 +176,11 @@ def test_no_also_matched_key_when_nothing_else_matched():
     "expression,expected",
     [
         ("args.amount >= 1000", ["amount"]),
+        ("!sql.strict_read_only", ["sql"]),
+        ("sql.writes", ["sql"]),
+        ("!code.writes", ["code"]),
+        ('!(sql["read_only"])', ["sql"]),
+        ("false || (code.read_only)", ["code"]),
         ("args.amount == 1000 && args.currency == 'EUR'", ["amount", "currency"]),
         ("args.amount > 1 || args.amount < 5", ["amount"]),  # deduped, ordered
         ("amount > 300", ["amount"]),  # bare shorthand form users write

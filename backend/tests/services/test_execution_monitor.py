@@ -1,17 +1,18 @@
 """Tests for execution monitor service."""
 
 import asyncio
-import pytest
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
-from preloop.services.execution_monitor import (
-    ExecutionMonitor,
-    get_execution_monitor,
-)
+import pytest
+from sqlalchemy.orm import Session
+
 from preloop.agents.base import AgentStatus
-from preloop.models.models import FlowExecution, Flow
+from preloop.models import models
+from preloop.models.crud import crud_flow_execution
+from preloop.services.execution_monitor import ExecutionMonitor, get_execution_monitor
 
 pytestmark = pytest.mark.asyncio
 
@@ -23,18 +24,17 @@ def execution_monitor():
 
 
 @pytest.fixture
-def mock_db_session():
+def mock_db_session() -> MagicMock:
     """Create a mock database session."""
     mock_db = MagicMock()
-    mock_db.query.return_value.filter.return_value.all.return_value = []
     mock_db.query.return_value.filter.return_value.first.return_value = None
     return mock_db
 
 
 @pytest.fixture
-def sample_execution():
+def sample_execution() -> MagicMock:
     """Create a sample flow execution."""
-    execution = MagicMock(spec=FlowExecution)
+    execution = MagicMock(spec=models.FlowExecution)
     execution.id = str(uuid4())
     execution.flow_id = str(uuid4())
     execution.status = "RUNNING"
@@ -46,9 +46,9 @@ def sample_execution():
 
 
 @pytest.fixture
-def sample_flow():
+def sample_flow() -> MagicMock:
     """Create a sample flow."""
-    flow = MagicMock(spec=Flow)
+    flow = MagicMock(spec=models.Flow)
     flow.id = str(uuid4())
     flow.agent_type = "openhands"
     flow.agent_config = {"max_iterations": 10}
@@ -112,83 +112,101 @@ class TestExecutionMonitorLifecycle:
         assert not execution_monitor._running
 
 
+StalePass = tuple[MagicMock, MagicMock, MagicMock]
+
+
 class TestCheckStaleExecutions:
-    """Test _check_stale_executions method."""
+    """Check the stale sweep at its status reader and completion hooks."""
 
-    async def test_check_stale_executions_no_active(self, execution_monitor):
-        """Test checking when no active executions exist."""
-        with patch("preloop.services.execution_monitor.get_db") as mock_get_db:
-            mock_db = MagicMock()
-            mock_db.query.return_value.filter.return_value.all.return_value = []
-            mock_get_db.return_value = iter([mock_db])
+    @pytest.fixture
+    def stale_pass(self) -> Iterator[StalePass]:
+        """Isolate the session, active run lookup and post-commit effects."""
+        db = MagicMock(spec=Session)
+        with (
+            patch("preloop.services.execution_monitor.get_db", return_value=iter([db])),
+            patch.object(crud_flow_execution, "get_by_statuses") as read,
+            patch(
+                "preloop.services.issue_cost_rollup.record_execution_finished_safely"
+            ) as record,
+            patch("preloop.services.outcome_matching.match_execution_finished_safely"),
+            patch("preloop.services.platform_review.close_out_of_scope_run"),
+        ):
+            yield db, read, record
+        read.assert_called_once_with(
+            db, statuses=["RUNNING", "PENDING", "INITIALIZING", "STARTING"]
+        )
+        db.close.assert_called_once()
 
-            # Should complete without error
+    async def test_check_stale_executions_no_active(
+        self, execution_monitor: ExecutionMonitor, stale_pass: StalePass
+    ) -> None:
+        """An empty pass closes without checking, committing or recording."""
+        db, read, record = stale_pass
+        read.return_value = []
+        with patch.object(execution_monitor, "_check_execution") as check:
             await execution_monitor._check_stale_executions()
 
-            mock_db.close.assert_called_once()
+        check.assert_not_called()
+        db.commit.assert_not_called()
+        db.rollback.assert_not_called()
+        record.assert_not_called()
 
     async def test_check_stale_executions_with_active(
-        self, execution_monitor, sample_execution
-    ):
-        """Test checking with active executions."""
-        with patch("preloop.services.execution_monitor.get_db") as mock_get_db:
-            mock_db = MagicMock()
-            mock_db.query.return_value.filter.return_value.all.return_value = [
-                sample_execution
-            ]
-            mock_get_db.return_value = iter([mock_db])
-
-            with patch.object(
-                execution_monitor, "_check_execution", new_callable=AsyncMock
-            ) as mock_check:
-                await execution_monitor._check_stale_executions()
-
-                mock_check.assert_called_once_with(mock_db, sample_execution)
-                mock_db.commit.assert_called_once()
-                mock_db.close.assert_called_once()
-
-    async def test_stale_pass_records_issue_costs_of_finished_runs(
-        self, execution_monitor, sample_execution
-    ):
-        """Runs the pass made terminal get their issue cost fact."""
-        still_running = MagicMock(spec=FlowExecution)
-        still_running.id = str(uuid4())
-        still_running.status = "RUNNING"
-
-        async def finish(db, execution):
-            if execution is sample_execution:
-                execution.status = "FAILED"
-
-        with patch("preloop.services.execution_monitor.get_db") as mock_get_db:
-            mock_db = MagicMock()
-            mock_db.query.return_value.filter.return_value.all.return_value = [
-                sample_execution,
-                still_running,
-            ]
-            mock_get_db.return_value = iter([mock_db])
-            with (
-                patch.object(execution_monitor, "_check_execution", side_effect=finish),
-                patch(
-                    "preloop.services.issue_cost_rollup."
-                    "record_execution_finished_safely"
-                ) as record,
-            ):
-                await execution_monitor._check_stale_executions()
-
-        record.assert_called_once_with(mock_db, sample_execution.id)
-
-    async def test_check_stale_executions_error_handling(self, execution_monitor):
-        """Test error handling in _check_stale_executions."""
-        with patch("preloop.services.execution_monitor.get_db") as mock_get_db:
-            mock_db = MagicMock()
-            mock_db.query.side_effect = Exception("Database error")
-            mock_get_db.return_value = iter([mock_db])
-
-            # Should handle error and not raise
+        self,
+        execution_monitor: ExecutionMonitor,
+        stale_pass: StalePass,
+        sample_execution: MagicMock,
+    ) -> None:
+        """An active run gets checked but does not yet have a terminal cost."""
+        db, read, record = stale_pass
+        read.return_value = [sample_execution]
+        with patch.object(execution_monitor, "_check_execution") as check:
             await execution_monitor._check_stale_executions()
 
-            mock_db.rollback.assert_called_once()
-            mock_db.close.assert_called_once()
+        check.assert_awaited_once_with(db, sample_execution)
+        db.commit.assert_called_once()
+        db.rollback.assert_not_called()
+        record.assert_not_called()
+
+    async def test_stale_pass_records_issue_costs_of_finished_runs(
+        self,
+        execution_monitor: ExecutionMonitor,
+        stale_pass: StalePass,
+        sample_execution: MagicMock,
+    ) -> None:
+        """Record only the run this pass finished, after its status commits."""
+        db, read, record = stale_pass
+        active = models.FlowExecution(id=uuid4(), status="STARTING")
+        read.return_value = [sample_execution, active]
+        db.attach_mock(record, "record")
+
+        async def finish(db: Session, execution: models.FlowExecution) -> None:
+            if execution is sample_execution:
+                sample_execution.status = "FAILED"
+
+        with patch.object(
+            execution_monitor, "_check_execution", side_effect=finish
+        ) as check:
+            await execution_monitor._check_stale_executions()
+
+        assert check.await_args_list == [call(db, sample_execution), call(db, active)]
+        record.assert_called_once_with(db, sample_execution.id)
+        db.assert_has_calls(
+            [call.commit(), call.record(db, sample_execution.id), call.close()]
+        )
+        db.rollback.assert_not_called()
+
+    async def test_check_stale_executions_error_handling(
+        self, execution_monitor: ExecutionMonitor, stale_pass: StalePass
+    ) -> None:
+        """A failed lookup rolls back without committing or recording."""
+        db, read, record = stale_pass
+        read.side_effect = RuntimeError("Database error")
+        await execution_monitor._check_stale_executions()
+
+        db.rollback.assert_called_once()
+        db.commit.assert_not_called()
+        record.assert_not_called()
 
 
 class TestCheckExecution:

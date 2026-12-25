@@ -1,13 +1,24 @@
+import consoleStyles from '../styles/console-styles.css?inline';
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { currentConsoleSession } from '../console-session';
+import {
+  presetEvidence,
+  previewPreset,
+  previewStyles,
+  type PresetPreview,
+} from './tracker-preview';
 import { Router } from '../router';
 
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import {
+  ApiError,
   runPresetOnTarget,
   RunPresetError,
   type RunPresetResponse,
@@ -20,6 +31,8 @@ export interface RunPresetDialogOptions {
   target?: RunPresetTarget;
   targets?: RunPresetTarget[];
   issueKey: string;
+  /** Present only for targets selected through the opt-in tracker pages. */
+  trackers?: string[];
   role?: 'implementer' | 'reviewer' | 'triage';
 }
 
@@ -43,10 +56,40 @@ export class RunPresetDialog extends LitElement {
   @state() private modelAlert = false;
   @state() private errorMessage = '';
 
+  @state() private preview?: PresetPreview;
+  private request?: AbortController;
+  private unsubscribe?: () => void;
   private options: RunPresetDialogOptions | null = null;
 
   static styles = [
     consoleDialogStyles,
+    previewStyles,
+    css`
+      sl-dialog[data-console-form] {
+        --width: 37rem;
+        --sl-input-height-medium: 32px;
+        --sl-input-font-size-medium: var(--console-text-body);
+      }
+      sl-dialog[data-console-form]::part(title) {
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      sl-dialog[data-console-form]::part(footer) {
+        border-top: 1px solid var(--console-hairline);
+        padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+      }
+      sl-dialog[data-console-form] .body {
+        margin-bottom: var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+        line-height: 1.5;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-dialog[data-console-form] {
+          --sl-input-height-medium: 44px;
+        }
+      }
+    `,
     css`
       :host {
         display: contents;
@@ -70,7 +113,9 @@ export class RunPresetDialog extends LitElement {
   ];
 
   async start(options: RunPresetDialogOptions): Promise<void> {
+    this.clearPreview();
     this.options = options;
+    this.submitting = false;
     this.issueKey = options.issueKey;
     this.presetRole = options.role || 'implementer';
     this.modelAlert = false;
@@ -80,6 +125,13 @@ export class RunPresetDialog extends LitElement {
     this.mode = 'run';
     this.isOpen = true;
     this.loading = true;
+    const session = currentConsoleSession();
+    if (options.trackers) {
+      if (!session?.enabled) return this.close();
+      this.unsubscribe = session.cache.onDispose(() => this.close());
+      await this.checkDraft(options);
+      return;
+    }
     try {
       const result = await runPresetOnTarget({
         preset_slug: options.presetSlug,
@@ -87,13 +139,66 @@ export class RunPresetDialog extends LitElement {
         targets: options.targets,
         confirm_create: false,
       });
+      if (this.options !== options) return;
       this.flowName = result.flow_name;
       this.flowId = result.flow_id;
       this.mode = 'run';
     } catch (error) {
-      this.applyError(error);
+      if (this.options === options) this.applyError(error);
     } finally {
-      this.loading = false;
+      if (this.options === options) this.loading = false;
+    }
+  }
+
+  private clearPreview(): void {
+    this.unsubscribe?.();
+    this.request?.abort();
+    this.preview = undefined;
+    this.errorMessage = '';
+  }
+
+  disconnectedCallback(): void {
+    this.clearPreview();
+    super.disconnectedCallback();
+  }
+
+  private async checkDraft(options: RunPresetDialogOptions): Promise<boolean> {
+    this.request?.abort();
+    const request = (this.request = new AbortController());
+    const before = this.preview;
+    this.preview = undefined;
+    this.errorMessage = '';
+    try {
+      const result = await previewPreset(
+        options.presetSlug,
+        options.targets ?? [options.target!],
+        options.trackers!,
+        request.signal
+      );
+      if (request.signal.aborted || this.options !== options) return false;
+      this.preview = result;
+      this.modelAlert = result.model_missing;
+      this.flowName = result.flow_name;
+      this.flowId = result.flow_id || '';
+      this.mode = result.mode;
+      if (before && before.revision !== result.revision) {
+        this.errorMessage =
+          'Access changed. Review the updated scope before running.';
+        return false;
+      }
+      return !!before && this.showConfirm();
+    } catch (error) {
+      if (!request.signal.aborted) {
+        this.mode = 'error';
+        this.flowName = this.flowId = '';
+        this.errorMessage =
+          error instanceof ApiError && error.status === 422
+            ? 'This preset cannot use this project.'
+            : 'Cannot tell yet. Check access to this tracker, target and preset, then try again.';
+      }
+      return false;
+    } finally {
+      if (!request.signal.aborted) this.loading = false;
     }
   }
 
@@ -155,6 +260,8 @@ export class RunPresetDialog extends LitElement {
 
   private bodyText(): string {
     if (this.mode === 'create') {
+      if (this.options?.trackers)
+        return `Preloop will create the flow and run it on ${this.issueKey}.`;
       return (
         `This account has no ${this.flowName || this.presetDisplayName()} ` +
         `flow yet. Preloop will create one from the preset with your default ` +
@@ -175,29 +282,58 @@ export class RunPresetDialog extends LitElement {
   }
 
   private showConfirm(): boolean {
+    if (!this.options || this.preview?.model_missing) return false;
+    if (this.options?.trackers && !this.preview && !this.submitting)
+      return false;
+    const state = this.preview?.authorization;
+    if (state && state !== 'connected') return false;
     return this.mode === 'create' || this.mode === 'run';
   }
 
   private close(): void {
+    this.clearPreview();
+    this.options = null;
+    this.flowName = this.flowId = this.issueKey = '';
     this.isOpen = false;
     this.submitting = false;
   }
 
   private async confirm(): Promise<void> {
-    if (!this.options || this.submitting) return;
+    if (!this.options || this.submitting || this.loading || !this.showConfirm())
+      return;
+    const options = this.options;
     this.submitting = true;
     this.modelAlert = false;
     try {
+      if (options.trackers && !(await this.checkDraft(options))) {
+        if (this.options === options) this.submitting = false;
+        return;
+      }
+      if (this.options !== options) return;
       const result = await runPresetOnTarget({
         preset_slug: this.options.presetSlug,
         target: this.options.target,
         targets: this.options.targets,
         confirm_create: true,
       });
+      if (this.options !== options) return;
+      if (options.trackers && !result.execution_id && !result.results?.length)
+        throw Error('Missing receipt');
       this.close();
       this.showRunResultToast(result);
     } catch (error) {
+      if (this.options !== options) return;
       this.submitting = false;
+      if (options.trackers) {
+        this.preview = undefined;
+        this.flowName = this.flowId = '';
+        this.mode = 'error';
+        this.errorMessage =
+          'No run receipt. Check status and access before trying again.';
+        this.modelAlert =
+          error instanceof RunPresetError && error.status === 422;
+        return;
+      }
       if (error instanceof RunPresetError && error.status === 422) {
         this.modelAlert = true;
         return;
@@ -291,22 +427,44 @@ export class RunPresetDialog extends LitElement {
 
   render() {
     return html`
+      ${
+        this.options?.trackers
+          ? html`<style>
+              ${consoleStyles}
+            </style>`
+          : nothing
+      }
       <sl-dialog
+        ?data-console-form=${!!this.options?.trackers}
         label=${this.titleText()}
+        @sl-request-close=${() => this.close()}
         ?open=${this.isOpen}
         @sl-after-hide=${(event: Event) => {
-          if (event.target !== event.currentTarget) return;
-          this.isOpen = false;
+          if (
+            event.target !== event.currentTarget ||
+            (event.target as HTMLElement & { open: boolean }).open
+          )
+            return;
+          this.close();
         }}
       >
         ${
           this.loading
-            ? html`<div class="loading-row">
-                <sl-spinner></sl-spinner>
-                Checking for an existing flow
-              </div>`
+            ? this.options?.trackers
+              ? html`<div class="scope-check" role="status">
+                  Checking access…<sl-skeleton></sl-skeleton
+                  ><sl-skeleton></sl-skeleton>
+                </div>`
+              : html`<div class="loading-row">
+                  <sl-spinner></sl-spinner>
+                  Checking for an existing flow
+                </div>`
             : html`
+                ${this.errorMessage && this.mode !== 'error' ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
                 ${this.bodyText() ? html`<div class="body">${this.bodyText()}</div>` : nothing}
+                ${this.preview && this.mode !== 'disabled' ? presetEvidence(this.preview, !!this.options?.targets) : nothing}
+                ${this.submitting && this.options?.trackers && !this.preview ? html`<p role="status">Checking access again…</p>` : nothing}
+                ${this.mode === 'error' && this.options?.trackers ? html`<sl-button @click=${() => this.start(this.options!)}>Check again</sl-button>` : nothing}
                 ${
                   this.mode === 'disabled' && this.flowId
                     ? html`<div class="disabled-link">
@@ -328,7 +486,7 @@ export class RunPresetDialog extends LitElement {
                         <sl-button
                           variant="text"
                           size="small"
-                          href="/console/ai-models"
+                          href=${consoleHref('/console/ai-models')}
                           @click=${() => this.close()}
                           >Models</sl-button
                         >

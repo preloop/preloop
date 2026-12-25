@@ -3,7 +3,11 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { switchAccount, type Membership } from '../../../hierarchy-api';
-import { groupMemberships } from './membership-order';
+import {
+  isOrphanMembership,
+  membershipPath,
+  membershipTree,
+} from './membership-order';
 
 /**
  * Shown after sign-in (capability `multi_account`) when the person belongs
@@ -26,7 +30,8 @@ export class AccountLoginChooser extends LitElement {
     sl-button {
       width: 100%;
     }
-    .nest {
+    .nest,
+    .orphan {
       color: var(--console-meta-color);
     }
     .error {
@@ -54,10 +59,16 @@ export class AccountLoginChooser extends LitElement {
     }
   }
 
-  private entry(m: Membership, depth: number, parentName = '') {
+  private entry(m: Membership, depth: number) {
+    const orphan = isOrphanMembership(m, this.memberships);
+    const parent = membershipPath(m, this.memberships)
+      .split(' › ')
+      .slice(0, -1)
+      .join(' › ');
     return html`<li class=${depth > 0 ? 'child' : 'root'}>
       <sl-button
         data-account=${m.account_id}
+        title=${membershipPath(m, this.memberships)}
         ?loading=${this.busyId === m.account_id}
         @click=${() => this.pick(m.account_id)}
         >${
@@ -67,10 +78,12 @@ export class AccountLoginChooser extends LitElement {
                 class="nest"
                 name="arrow-return-right"
                 style=${`margin-left: ${(depth - 1) * 0.75}rem`}
-                label=${parentName ? `Under ${parentName}` : 'Sub-account'}
+                label=${`Under ${parent}`}
               ></sl-icon>`
             : nothing
-        }${m.account_name}</sl-button
+        }${m.account_name}${
+          orphan ? html`<span class="orphan"> · Sub-account</span>` : nothing
+        }</sl-button
       >
     </li>`;
   }
@@ -78,15 +91,8 @@ export class AccountLoginChooser extends LitElement {
   render() {
     return html`<p>Choose the account to open.</p>
       <ul>
-        ${groupMemberships(this.memberships).map(
-          (group) =>
-            html`${this.entry(group.root, 0)}${group.children.map((m) =>
-              this.entry(
-                m,
-                group.depth.get(m.account_id) ?? 1,
-                group.root.account_name
-              )
-            )}`
+        ${membershipTree(this.memberships).map((row) =>
+          this.entry(row.membership, row.depth)
         )}
       </ul>
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}`;

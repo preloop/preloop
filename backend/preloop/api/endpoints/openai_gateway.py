@@ -17,6 +17,8 @@ from preloop.api.gateway_auth_dependency import get_model_gateway_auth_context
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.api.deps import get_budget_enforcer
 from preloop.services.gateway_streaming import GatewayStreamingResponse
+from preloop.services import private_review
+from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import (
     OpenAIGatewayService,
     runtime_session_response_headers,
@@ -57,6 +59,11 @@ def _codex_relay_headers(service: OpenAIGatewayService) -> Dict[str, str]:
     it from the response and replays it on every request in the same turn.
     The value was already bounded to printable ASCII by the service.
     """
+    if isinstance(getattr(service, "private_review_pin", None), str):
+        return {
+            "Cache-Control": "no-store",
+            "X-Preloop-Gateway-Request-Id": str(service._gateway_request_id),
+        }
     turn_state = getattr(service, "codex_turn_state", None)
     if isinstance(turn_state, str) and turn_state:
         return {"x-codex-turn-state": turn_state}
@@ -181,6 +188,39 @@ def create_chat_completion(
     return _with_gateway_warnings(service.create_chat_completion(payload), service)
 
 
+@router.get("/private-review")
+def private_review_preflight(
+    model: str,
+    db: Session = Depends(get_db_session),
+    auth_context: ModelGatewayAuthContext = Depends(get_model_gateway_auth_context),
+) -> JSONResponse:
+    """Preview a private review binding without submitting content."""
+    service = OpenAIGatewayService(db, auth_context, owns_db_session=True)
+    return JSONResponse(
+        service.private_review_preflight(model), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.post("/private-review/responses")
+def private_review_response(
+    request: Request,
+    payload: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db_session),
+    auth_context: ModelGatewayAuthContext = Depends(get_model_gateway_auth_context),
+    budget_enforcer: Any = Depends(get_budget_enforcer),
+) -> Any:
+    """Require the reviewed route on every call, including retries."""
+    return _serve_response(
+        request,
+        payload,
+        db,
+        auth_context,
+        budget_enforcer,
+        request.headers.get("X-Preloop-Session-Id"),
+        request.headers.getlist("X-Preloop-Review-Pin"),
+    )
+
+
 @router.post("/responses")
 def create_response(
     request: Request,
@@ -197,6 +237,23 @@ def create_response(
     body's ``prompt_cache_key``; both are read, so the fix survives either
     signal being dropped. See :func:`create_chat_completion` for precedence.
     """
+    if "X-Preloop-Review-Pin" in request.headers:
+        raise private_review.denied()
+    return _serve_response(
+        request, payload, db, auth_context, budget_enforcer, x_preloop_session_id, None
+    )
+
+
+def _serve_response(
+    request: Request,
+    payload: Dict[str, Any],
+    db: Session,
+    auth_context: ModelGatewayAuthContext,
+    budget_enforcer: Any,
+    x_preloop_session_id: Optional[str],
+    pins: list[str] | None,
+) -> Any:
+    """Apply identical identity, policy and budget handling on both routes."""
     service = OpenAIGatewayService(
         db,
         auth_context,
@@ -216,11 +273,22 @@ def create_response(
             )
         ),
     )
-    if payload.get("stream"):
-        return _streaming_with_gateway_warnings(
-            service.stream_response(payload), service
-        )
-    return _with_gateway_warnings(service.create_response(payload), service)
+    try:
+        if pins is not None:
+            service.private_review_pin = private_review.validate_request(pins, payload)
+        if payload.get("stream"):
+            return _streaming_with_gateway_warnings(
+                service.stream_response(payload), service
+            )
+        return _with_gateway_warnings(service.create_response(payload), service)
+    except ModelGatewayAPIError as exc:
+        if pins is not None and exc.code == "private_review_denied":
+            request_id = service.record_private_review_refusal()
+            exc.extra_response_headers = {  # type: ignore[attr-defined]
+                "Cache-Control": "no-store",
+                "X-Preloop-Gateway-Request-Id": request_id,
+            }
+        raise
 
 
 @router.post("/embeddings")

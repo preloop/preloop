@@ -114,6 +114,10 @@ export function buildModelRule(
   stored?: ModelIORule
 ): ModelIORule {
   if (d.target === 'tool') throw new Error('Choose a model target.');
+  // Only an explicit change away from the last Ask clears the saved route.
+  const removesApproval =
+    stored?.conditions[0]?.action === 'require_approval' &&
+    !stored.conditions.slice(1).some((c) => c.action === 'require_approval');
   return {
     ...stored,
     id: stored?.id || d.modelId.trim() || 'draft',
@@ -123,11 +127,9 @@ export function buildModelRule(
     approval_workflow:
       d.action === 'require_approval'
         ? workflow
-        : stored?.conditions
-              .slice(1)
-              .some((c) => c.action === 'require_approval')
-          ? stored.approval_workflow
-          : null,
+        : removesApproval
+          ? null
+          : (stored?.approval_workflow ?? null),
     detectors: d.detectors,
     on_detector_timeout: d.timeout,
     redact_upstream: d.target === 'model.request' && d.rewrite,

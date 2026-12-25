@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from preloop.api.app import create_app
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
+from preloop.api.auth.observation import AuthObservation
 from preloop.models.crud import crud_account, crud_user
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
@@ -272,6 +273,33 @@ def db_session(db_engine) -> Generator[Session, None, None]:
     connection.close()
 
 
+@pytest.fixture
+def realtime_reads(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run realtime lookups in separate sessions that can see the test rows."""
+    bind = db_session.get_bind()
+
+    def sessions() -> Generator[Session, None, None]:
+        yield Session(bind=bind, join_transaction_mode="create_savepoint")
+
+    monkeypatch.setattr("preloop.services.db_executor.get_db_session", sessions)
+
+
+@pytest.fixture
+def shared_runner_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a runner socket share ``db_session`` with the test and its requests.
+
+    A real socket owns its session and queries in worker threads. One session
+    cannot serve two threads, so these tests keep its queries on the loop.
+    ``test_loop_checkouts.py`` covers the workers.
+    """
+    from preloop.api.endpoints import runners
+
+    async def inline(operation: Any, **_: Any) -> Any:
+        return operation()
+
+    monkeypatch.setattr(runners, "run_db_off_loop", inline)
+
+
 @pytest.fixture(scope="function")
 def test_user(db_session: Session) -> User:
     """Create and persist a test user for authentication with owner role."""
@@ -476,3 +504,23 @@ def isolate_system_ai_models(db_session: Session) -> None:
         model.meta_data = {**(model.meta_data or {}), "retired": True}
         db_session.add(model)
     db_session.flush()
+
+
+@pytest.fixture
+def auth_observations(monkeypatch: pytest.MonkeyPatch) -> list[AuthObservation]:
+    """Collect actual server markers without exposing them in HTTP responses."""
+    from starlette.types import Receive, Scope, Send
+
+    observations: list[AuthObservation] = []
+    original = fastapi.FastAPI.__call__
+
+    async def observe(
+        app: fastapi.FastAPI, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        await original(app, scope, receive, send)
+        event = scope.get("state", {}).get("auth_observation")
+        if event is not None:
+            observations.append(event)
+
+    monkeypatch.setattr(fastapi.FastAPI, "__call__", observe)
+    return observations

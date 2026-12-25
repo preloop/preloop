@@ -1,7 +1,7 @@
 """Bounded gateway totals joined to the Fleet Map's visible node ids."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from sqlalchemy.orm import Session
 
@@ -115,32 +115,27 @@ def build_fleet_usage(
         for row in rows
         if row.account_id is None or row.id in visible_ids
     ]
-    targets: dict[Literal["model", "provider"], dict[str, FleetUsageTotals]] = {
-        "model": result.models,
-        "provider": result.providers,
-    }
-    for grouping, target in targets.items():
-        for aggregate in usage_by_node(
-            db,
-            account_id=user.account_id,
-            model_nodes=mapping,
-            grouping=grouping,
-            since=result.since,
-            until=result.until,
-            principals=scope_principals(scope) if scope is not None else None,
-            user_ids=[u.removeprefix("user:") for u in scope.users]
-            if scope is not None
-            else None,
-        ):
-            values = dict(aggregate)
-            node_id = values.pop("node_id")
-            values["partial"] |= result.truncated
-            if scope is not None and not scope.has(node_id):
-                # Keyed exactly as the scoped map: a model or provider only a
-                # person's direct requests reached is not in that graph.
-                continue
-            target[node_id] = FleetUsageTotals(**values)
-            result.partial |= target[node_id].partial
+    for aggregate in usage_by_node(
+        db,
+        account_id=user.account_id,
+        model_nodes=mapping,
+        since=result.since,
+        until=result.until,
+        principals=scope_principals(scope) if scope is not None else None,
+        user_ids=[u.removeprefix("user:") for u in scope.users]
+        if scope is not None
+        else None,
+    ):
+        values = dict(aggregate)
+        node_id = values.pop("node_id")
+        values["partial"] |= result.truncated
+        if scope is not None and not scope.has(node_id):
+            # Keyed exactly as the scoped map: a model or provider only a
+            # person's direct requests reached is not in that graph.
+            continue
+        target = result.models if node_id.startswith("model:") else result.providers
+        target[node_id] = FleetUsageTotals(**values)
+        result.partial |= target[node_id].partial
     return result
 
 

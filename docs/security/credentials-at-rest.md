@@ -139,6 +139,8 @@ tracked as follow-up work.
 | `account_verified_domain.challenge_token` | Not a secret: published in DNS for domain verification | `20261112_enterprise_sso` |
 | `activity_rollup.prompt_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
 | `activity_rollup.completion_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
+| `agent_access.credential_id` | UUID identifying the current managed credential for verification and revocation | `agent_access` |
+| `agent_access.previous_credential_id` | UUID identifying the replaced credential for duplicate replacement detection | `agent_access` |
 | `agent_control_command.repo_key` | Not a secret: identifier, dedupe or lookup key | `20270125_human_items` |
 | `agent_usage_total.prompt_tokens` | Not a secret: count, type or timestamp | - |
 | `agent_usage_total.completion_tokens` | Not a secret: count, type or timestamp | - |
@@ -167,6 +169,8 @@ tracked as follow-up work.
 | `approval_request.terminal_token_hash` | One-way hash (SHA-256) of the per-item terminal-answer token | `20270125_human_items` |
 | `audit_chain_checkpoint.signing_key_id` | Not a secret: identifier, dedupe or lookup key | `20260910_audit_chain_signing` |
 | `billing_operation.operation_key` | Not a secret: identifier, dedupe or lookup key | `20260912_billing_ops` |
+| `browser_observation.browser_key` | HMAC-SHA256 pseudonym of a random browser nonce. The cookie and signing secret remain outside the table. | `20270220_browser_observation` |
+| `browser_observation.session_key` | Domain-separated HMAC-SHA256 of the login session ID, empty for a signup without a session. No bearer token is stored. | `20270220_browser_observation` |
 | `callback_key_binding.signing_key_digest` | Not a secret: identifier, dedupe or lookup key | `20261010_callback_receipt` |
 | `claude_org_connection.enrollment_key_sealed` | Fernet | `20270128_claude_org_block` |
 | `claude_org_connection.telemetry_key_sealed` | Fernet | `20270129_extension_load_evidence` |
@@ -178,13 +182,16 @@ tracked as follow-up work.
 | `classifier_verdict.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
 | `claude_org_device.api_key_id` | Not a secret: foreign key | `20270126_claude_org_device` |
 | `cli_clients.token_fingerprint` | One-way hash (fingerprint) | `20260710_add_cli_clients` |
+| `console_plan_step.step_key` | Plaintext identifier from a fixed set of plan steps, unique within an account | `20270219_console_plan` |
 | `copilot_import_connection.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `copilot_import_connection.enterprise_secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `desktop_endpoint.created_by_api_key_id` | Not a secret: foreign key | `20261011_desktop_views` |
 | `desktop_view.view_token_hash` | One-way hash | `20261011_desktop_views` |
 | `desktop_view.token_expires_at` | Not a secret: count, type or timestamp | `20261011_desktop_views` |
+| `discovery_review.event_key` | Digest used to deduplicate discovery events within an account | `discovery_review` |
 | `exception_digest_state.exception_key` | Not a secret: identifier, dedupe or lookup key | `20261121_exception_digest` |
 | `exception_digest_week.synthesis_tokens` | Not a secret: count, type or timestamp | `20261121_exception_digest` |
+| `extension_decision_event.request_key` | Plaintext retry UUID scoped to the account and reviewer. The request digest must match before the original receipt can be returned. | `extension_decision_revision` |
 | `fleet_finding.subject_key` | Not a secret: identifier, dedupe or lookup key | `20261021_device_fleet` |
 | `fleet_finding.device_key` | Not a secret: identifier, dedupe or lookup key | `20261021_device_fleet` |
 | `flow.webhook_secret_rotated_at` | Not a secret: rotation timestamp | `20261210_flow_webhook_rotation` |
@@ -216,6 +223,7 @@ tracked as follow-up work.
 | `managed_agent_credential.credential_type` | Not a secret: metadata | `20260311_managed_agent_identity` |
 | `managed_agent_credential.key_prefix` | Not a secret: identifier, dedupe or lookup key | `20260311_managed_agent_identity` |
 | `managed_agent_enrollment.adapter_key` | Not a secret: identifier, dedupe or lookup key | `20260311_managed_agent_identity` |
+| `mcp_server.agent_key_header` | Public HTTP header name used for dedicated keys on OAuth servers | `20270222_agent_key_header` |
 | `model_price_overrides.prepaid_token_balance` | Not a secret: count, type or timestamp | `20260408_add_model_price_override_terms` |
 | `notification_preferences.mobile_device_tokens` | Not a secret: push routing tokens, useful only with the server push credentials | `20251105_initial_schema` |
 | `oauth_mcp_access_token.token_hash` | One-way hash | `20260213_add_oauth_mcp_tables` |
@@ -229,6 +237,8 @@ tracked as follow-up work.
 | `oauth_token.token_type` | Not a secret: count, type or timestamp | - |
 | `oauth_token.refresh_token_expires_at` | Not a secret: count, type or timestamp | `20261002_managed_oauth` |
 | `observation_verification.subject_key` | Not a secret: identifier, dedupe or lookup key | `20261028_observation_verification` |
+| `optimization_job.scope_key` | SHA-256 fingerprint of the account, session, frozen turn selection, evidence digest and model identity. Legacy jobs use an empty string. | `work_08` |
+| `optimization_job.viewer_key` | SHA-256 fingerprint of the account, member and permitted agent and flow scope. Access is checked again on read. Legacy jobs use an empty string. | `work_08` |
 | `organization.webhook_secret` | Sealed (`EncryptedText`) | `20261119_credentials_at_rest` |
 | `outcome_definition.dedupe_key` | Not a secret: names which call, run or reference field dedupes an outcome | `20270109_outcomes` |
 | `outcome_event.object_key` | Not a secret: dedupe key; argument and result values are stored only as a sha256 (`h:`), references after storage redaction | `20270109_outcomes` |
@@ -261,6 +271,7 @@ tracked as follow-up work.
 | `security_maintenance_item.release_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
 | `security_maintenance_release.product_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
 | `security_maintenance_release.release_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
+| `server_request.server_key` | Not a secret: identifier, dedupe or lookup key | `20270305_server_request` |
 | `service_cursor.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `session_search_document.api_key_id` | Not a secret: identifier, dedupe or lookup key | `20260915_session_search_document` |
 | `session_spawn.supervisor_key_id` | Foreign key to the enrolled supervisor's API key record. It contains no bearer value. | `20270129_session_supervision` |
@@ -279,6 +290,7 @@ tracked as follow-up work.
 | `tracker.webhook_secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260712_tracker_credentials_secret` |
 | `upstream_assignment.api_key_id` | Foreign key identifying the assigned machine key | `20270218_member_connections` |
 | `upstream_connection.api_key_id` | Foreign key identifying the owner of a dedicated service credential | `20270218_member_connections` |
+| `upstream_connection.is_service_key` | Boolean identifying a dedicated key on an OAuth server. The key is encrypted in `upstream_connection.encrypted_config`. | `20270222_agent_key_header` |
 | `upstream_mcp_oauth_connection.secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20261110_upstream_mcp_oauth` |
 | `user_mfa_factor.secret_encrypted` | Fernet, encrypted by the MFA service before persistence | `20261208_user_mfa` |
 | `user_mfa_recovery_code.code_hash` | bcrypt hash; plaintext is shown only when generated | `20261208_user_mfa` |
@@ -292,3 +304,4 @@ tracked as follow-up work.
 | `webhook_endpoint.secret_encrypted` | Fernet | `20260908_event_webhooks` |
 | `webhook_endpoint.dispatch_token_encrypted` | Fernet; never returned by any read, used only by the delivery worker | `20261205_ci_dispatch_sink` |
 | `webhook_endpoint.secret_hint` | Not a secret: last characters shown in the console | `20260908_event_webhooks` |
+| `work_selection.idempotency_key` | Plaintext retry identifier supplied on first apply. The account and previewing member determine access. Reusing the identifier resumes the selection or returns its stored receipts. | `work_36` |

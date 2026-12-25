@@ -27,7 +27,7 @@ the request.
    and turn on **Slack approvals** for the connection. It starts off.
 6. To post approvals in a channel, open the channel details in Slack, choose
    **Agents & apps → Add agents and apps**, and add **Preloop**. Then
-   [pick the channel in a workflow](#post-to-a-slack-channel).
+   [pick the channel in a route](#post-to-a-slack-channel).
 
 <figure>
   <video controls muted playsinline style="width: 100%; border-radius: 8px;">
@@ -42,7 +42,7 @@ When someone removes the Preloop app from the workspace in Slack, Preloop
 disables the connection within seconds and stops sending to it. To connect
 again, repeat **Add to Slack**. Preloop creates a new connection. Link your
 account again, turn on **Slack approvals** in **Settings → Notifications**,
-and add the app back to any channels your workflows use. The old connection
+and add the app back to any channels your routes use. The old connection
 stays on the page as **Disabled**.
 
 <a id="connect-a-self-hosted-instance"></a>
@@ -94,31 +94,49 @@ Each Preloop account can have one enabled Slack connection, including when both
 apps are in the same workspace. You can disable the old connection first with
 **Disable connection** on its card. Or set up the new app, then select **Replace the
 existing connection** after **Finish** identifies the active connection. Preloop
-disables the old connection, enables the new one, and moves saved Slack workflows
-to it. If you switch workspaces, select a new channel in each affected workflow.
-Invite the new app to any channels your workflows use and have members link their
+disables the old connection, enables the new one, and moves saved Slack routes
+to it. If you switch workspaces, select a new channel in each affected route.
+Invite the new app to any channels your routes use and have members link their
 accounts again.
 
 ## Link your account and send a test
 
-Open **Settings → Chat connections → Link my account**. Copy the command and
-send it in a **DM to the bot**. The code expires in ten minutes. Refresh the
-connection to check **Your account is linked**. You can also start linking
-by clicking an approval button and following the private link Slack shows.
-Confirm the Slack user and workspace in the console, then click the original
-button again. **Unlink my account** revokes the pairing.
+In **Settings → Notifications**, turn on **Slack**. If it says **Not connected**,
+ask an administrator to select **Connect Slack**. Choose **Open Slack** if
+available, or open the Preloop app in Slack. Use **Copy** and send the command
+in a direct message to the bot. Keep the code private. It expires in ten minutes.
+The switch stays off until the page confirms the link automatically.
+
+You can also press a button on a shared Slack request and follow the private
+link. Check the workspace and Slack member shown in **Link Slack account**.
+Anyone using that Slack account can decide requests as you. Cancel if you do
+not recognize it. Select the optional direct message checkbox if you want
+personal alerts, confirm the link, then press the original button again.
+Use **Unlink my account** in Chat to revoke access. Both actions are audited.
+
+For a short request, **Approve** allows one call. **Deny** opens an optional
+reason. **Review and approve** shows the full permitted values when the
+message shortens or omits arguments. Content such as prompts and file bodies
+stays hidden. Use **Open case** to inspect it or to decide when the full
+request cannot fit in Slack. The message updates when another approver acts.
+
+A route can still send direct messages when your personal switch is off.
+If both routes apply, you get one direct message. A separate channel copy
+is identified in your message when its name is known. With **Quiet duplicate
+alerts** on, queued private messages delay email for one minute even if push
+is unavailable. A decision during that minute skips the email.
 
 An administrator can choose **Send test message** for their linked DM, or enter
 a channel ID to test channel delivery. Copy the ID from the bottom of the
 channel’s **About** tab. **Test approval** posts a sample using the account’s
-default human approval workflow. Its voters, quorum, expiry and audit work
+default human approval route. Its voters, quorum, expiry and audit work
 normally. No agent or tool is waiting on the answer.
 
 ## Which to use
 
 Both routes deliver interactive approval requests. Private messages work with
-an existing standard workflow as soon as an eligible approver has linked their
-account and turned on the connection. A Slack workflow can post to a shared
+an existing standard route as soon as an eligible approver has linked their
+account and turned on the connection. A Slack route can post to a shared
 channel and send private messages to linked approvers.
 
 ### Post to a Slack channel
@@ -126,32 +144,34 @@ channel and send private messages to linked approvers.
 Use a channel when the team needs a shared record of requests and votes.
 Everyone who can read the channel can see the post. Only linked Preloop
 members eligible for that request, with permission to decide approvals, can
-vote. Preloop checks their account, workflow eligibility, and access at the
+vote. Preloop checks their account, route eligibility, and access at the
 time they act. Channel membership alone does not grant a vote.
 
 1. Connect Slack ([Cloud](#connect-on-preloop-cloud) or
    [manifest](#set-up-slack-with-an-app-manifest)) and invite the bot to the
    channel. In Slack, open the channel details and add the app from
    **Agents & apps → Add agents and apps**.
-2. On the **Tools** page, open the **Workflows** menu and edit a human workflow or choose **New workflow**. Select **Slack:
+2. Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**) and edit a human route or choose **Create route** (Classic: **New route**). Select **Slack:
    approve from the message**, choose the channel, keep **Send to approvers’ DMs**
-   enabled if you want both deliveries, and save the workflow. Assign the
-   workflow to the rule that needs review.
-3. Link your Slack identity. Click **Approve**, or click **Decline** and enter
+   enabled if you want both deliveries, and save the route. Assign the
+   route to the rule that needs review.
+3. Link your Slack identity. Click **Approve**, or click **Deny** and enter
    an optional reason. For a question, click **Answer** and enter the option
    number or your answer. Use **Open in Preloop** for forms, full details, or
    requests that require additional authentication.
 
-The post updates as votes arrive. A quorum workflow can show **1 of 2 approved**.
+The post updates as votes arrive. A quorum route can show **1 of 2 approved**.
 An unanswered request shows its deadline in the post. When the request closes,
 the post shows the outcome and removes the decision buttons.
 
-![A sample Slack channel selected in the workflow editor](../../assets/screenshots/approvals/slack-channel-setup.png)
+![A sample Slack channel selected in the route editor](../../assets/screenshots/approvals/slack-channel-setup.png)
 
-### Use a standard workflow and send private messages
+<a id="use-a-standard-workflow-and-send-private-messages"></a>
+
+### Use a standard route and send private messages
 
 Use personal chat when each named approver should receive their own prompt.
-A standard workflow routes to its named users and the members of its named
+A standard route notifies the selected users and members of the selected
 teams. Each eligible approver can choose one or more linked chat connections
 under **Settings → Notifications**. The private message is queued as soon as the
 request is ready for human review, alongside any email or mobile push delivery.
@@ -162,20 +182,19 @@ request is ready for human review, alongside any email or mobile push delivery.
    [Mattermost](../../chat-connections.md#mattermost-setup),
    [Discord](../../chat-connections.md#discord-setup), or
    [Microsoft Teams](../../chat-connections.md#teams-setup).
-2. Use the standard workflow already assigned to your rule. If you are setting
-   up a new rule, assign a standard workflow with the users or teams who should
+2. Use the standard route already assigned to your rule. If you are setting
+   up a new rule, assign a standard route with the users or teams who should
    decide.
 3. Each approver links their account. Then in **Settings → Notifications →
    Channels**, turn on the connection. Its toggle starts off even after linking.
-   Select **Check link status** if the bot confirmed the link and the page has
-   yet to update.
+   If you link from this switch, the page checks automatically.
 4. Select **Send a test approval to me**. The bot sends a private sample that
    needs no vote. The connection shows the last delivery time and the reason
    for the most recent failure or cancellation, when available.
 
 | Platform | What the bot sends and how to respond |
 | --- | --- |
-| Slack | A private message with **Approve**, **Decline**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
+| Slack | A private message with **Approve**, **Review and approve**, **Deny**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
 | Mattermost | A private approval post with **Approve**, **Decline**, and **Open in Preloop** links. Open **Decline** to focus the optional comment field in Preloop, then confirm the decision. For questions, reply `answer REQUEST_ID ANSWER` or use the displayed `/preloop /answer` command on a legacy slash-command connection. |
 | Discord | A private message with commands. Run the server's `/preloop` command with `/approve REQUEST_ID`, `/deny REQUEST_ID`, or `/answer REQUEST_ID ANSWER` in the `message` field. The bot acknowledges privately. |
 | Microsoft Teams | A personal Adaptive Card with **Approve**, **Decline**, and **Open in Preloop**. You can also reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. |
@@ -188,7 +207,7 @@ For a question with choices, enter the option number displayed in the message.
 Free-text questions accept a typed answer. Open the request in Preloop to fill
 a structured form. The bot updates its original prompt as the request closes
 or expires. If the platform refuses the update, the bot can send a short
-follow-up. You can receive a personal message even when the workflow also posts
+follow-up. You can receive a personal message even when the route also posts
 in Slack. Turning off the preference keeps your account linked.
 
 ![A private Mattermost question with two numbered choices and its reply command](../../assets/screenshots/approvals/mattermost-question.png)
@@ -234,19 +253,19 @@ in Slack. Turning off the preference keeps your account linked.
 | A test approval is missing | Open **Settings → Chat connections**. Check the destination beside **Test approval** and look in that DM or channel. **My delivery history** shows when Slack received the message and whether a decision is still pending. If the test stays queued, check **Worker ready**. |
 | Approval delivery failed | Open **Approval requests** to decide pending calls. Follow the delivery warning to **Chat connections**, correct the reported problem, and send another test. |
 | Channel is missing or delivery is refused | Invite the app to the channel. Refresh the channel list or enter the ID from **About**. Reinstall older apps with the current scopes. |
-| A click is refused | Link the correct accounts, check workflow voters and quorum, then open the request in Preloop for its live status and account authentication requirements. |
+| A click is refused | Link the correct accounts, check route voters and quorum, then open the request in Preloop for its live status and account authentication requirements. |
 | No flow responds | DM `help`. Check the alias, enabled state, and the sender’s flow permissions. In channels, mention the bot in the original thread. |
-| Only a Review link appears | The workflow uses an incoming webhook. For buttons, connect the bot and select its Slack destination. |
+| Only a Review link appears | The route uses an incoming webhook. For buttons, connect the bot and select its Slack destination. |
 
 ### Outgoing webhook only
 
-Open the incoming-webhook manifest link in the workflow form and choose your
+Open the incoming-webhook manifest link in the route form and choose your
 workspace. For manual setup, open **Incoming Webhooks** in the Slack app settings
 and turn on **Activate Incoming Webhooks**.
 Open **Incoming Webhooks → Add New Webhook to Workspace**, pick the channel and
 allow the install.
 The Review button opens the live request. The webhook message stays as sent.
-In the workflow select **Other / webhook · Slack incoming webhook**, paste the
+In the route select **Other / webhook · Slack incoming webhook**, paste the
 URL, select **Send test message**, then save. Treat the URL as a secret.
 [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
 

@@ -22,6 +22,12 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import yaml
 from sqlalchemy.orm import Session
 
+from preloop.services.tool_access_intent import (
+    Action,
+    ToolAccess,
+    class_action,
+    classify_tool,
+)
 from preloop.models.crud import crud_mcp_server, crud_mcp_tool
 from preloop.services.mcp_catalog import (
     CatalogAmount,
@@ -66,6 +72,21 @@ class InventoryTool:
     input_schema: Dict[str, Any]
     annotations: Optional[Dict[str, Any]] = None
     inspection_setting: str | None = None
+    sql_setting: Any = None
+    shadowed: bool = False
+
+    @property
+    def read_only_hint(self) -> bool | None:
+        """Return only explicit boolean hints from the server."""
+        if not isinstance(self.annotations, dict):
+            return None
+        hint = self.annotations.get("readOnlyHint")
+        return hint if isinstance(hint, bool) else None
+
+    @property
+    def access(self) -> ToolAccess:
+        """Classify the operation independently of the server prefix."""
+        return classify_tool(self.upstream_name, self.annotations)
 
 
 @dataclass
@@ -82,6 +103,27 @@ class InventoryServer:
     def display_name(self) -> str:
         """Name a person reads: the catalog name when recognised."""
         return self.catalog.name if self.catalog else self.name
+
+    def class_decisions(self, actions: dict[str, Action]) -> dict[str, Action | None]:
+        """Use the server's read-only preset for a full read/write split.
+
+        Once the server supplies hints, an unannotated tool needs approval
+        even when its name starts with a read verb.
+        """
+        preset = actions == {"read": "allow", "write": "require_approval"} and any(
+            tool.read_only_hint is not None for tool in self.tools.values()
+        )
+        if preset:
+            return {
+                name: "allow"
+                if tool.read_only_hint is True and tool.access.kind == "read"
+                else "require_approval"
+                for name, tool in self.tools.items()
+            }
+        return {
+            name: class_action(actions, tool.access.kind)
+            for name, tool in self.tools.items()
+        }
 
     def hints_for(self, tool_name: str) -> List[CatalogHint]:
         """Catalog hints that apply to an exposed tool name."""
@@ -141,7 +183,7 @@ class ToolInventory:
         """
         if source.lower() == "mcp":
             for server in self.servers.values():
-                if name in server.tools:
+                if name in server.tools and not server.tools[name].shadowed:
                     return server, server.tools[name]
             return None, None
         server = self._server(source)
@@ -179,15 +221,18 @@ class ReferenceProblem:
         }
 
 
-def build_tool_inventory(db: Session, account_id: str) -> ToolInventory:
+def build_tool_inventory(
+    db: Session, account_id: str, *, include_shadowed: bool = False
+) -> ToolInventory:
     """Read the account's active MCP servers and their callable tools.
 
-    Shadowed tools (a newer server's duplicate of an older server's name) are
-    left out, because agents cannot call them.
+    By default, omit duplicate names shadowed by an older server. A policy
+    scoped to a specific server can still target those tools.
 
     Args:
         db: Database session.
         account_id: Account id.
+        include_shadowed: Include tools hidden by a name collision.
 
     Returns:
         The account's tool inventory.
@@ -210,7 +255,8 @@ def build_tool_inventory(db: Session, account_id: str) -> ToolInventory:
             catalog=match_catalog_server(server.url, [t.name for t in server_tools]),
         )
         for tool in sorted(server_tools, key=lambda t: t.name):
-            if getattr(tool, "shadowed", False):
+            shadowed = bool(getattr(tool, "shadowed", False))
+            if shadowed and not include_shadowed:
                 continue
             exposed = exposed_tool_name(server.tool_prefix, tool.name)
             entry.tools[exposed] = InventoryTool(
@@ -219,6 +265,7 @@ def build_tool_inventory(db: Session, account_id: str) -> ToolInventory:
                 description=(tool.description or "").strip(),
                 input_schema=tool.input_schema or {},
                 annotations=getattr(tool, "annotations", None),
+                shadowed=shadowed,
             )
         inventory.servers[server.name] = entry
     return inventory
@@ -272,12 +319,17 @@ def render_inventory_block(
         ]
         if not tools:
             continue
-        label = f" ({server.catalog.name})" if server.catalog else ""
-        lines.append(f"\n## MCP server `{server.name}`{label}")
+        lines.append(f"\n## MCP server `{server.name}`")
         lines.append(f"Use `source: {server.name}` for these tools.")
+        if server.tool_prefix:
+            lines.append(
+                f"Tool names already include the `{server.tool_prefix}_` prefix. "
+                "Copy them exactly."
+            )
         for tool in tools:
             description = tool.description[:DESCRIPTION_LIMIT].replace("\n", " ")
             lines.append(f"\n### tool `{tool.name}`")
+            lines.append(f"Access class: {tool.access.kind}")
             if description:
                 lines.append(f"Description: {description}")
             schema = json.dumps(_compact_schema(tool.input_schema), sort_keys=True)
@@ -296,6 +348,8 @@ def render_inventory_block(
         "\n\n--- MCP TOOLS THIS ACCOUNT HAS ---\n"
         "These are the only MCP servers, tools and arguments that exist. A "
         "tool entry or condition that names anything else is rejected.\n"
+        "Use the access class for read/write requests. Never infer read-only "
+        "access for an unknown tool or use name patterns for these classes.\n"
         + "\n".join(lines)
         + "\n--- END MCP TOOLS ---\n"
     )
@@ -371,7 +425,11 @@ def fill_missing_sources(yaml_text: str, inventory: ToolInventory) -> str:
     for tool in data["tools"]:
         if not isinstance(tool, dict) or tool.get("source"):
             continue
-        owners = [s for s in inventory.servers.values() if tool.get("name") in s.tools]
+        owners = [
+            s
+            for s in inventory.servers.values()
+            if tool.get("name") in s.tools and not s.tools[tool["name"]].shadowed
+        ]
         if len(owners) == 1:
             tool["source"] = owners[0].name
             changed = True
@@ -657,7 +715,7 @@ def _action(condition: ToolCondition) -> str:
 def describe_action(action: str, workflow: Optional[str]) -> str:
     """Plain words for a rule action."""
     if action == "require_approval":
-        return f"ask for approval using {workflow or 'the default approval workflow'}"
+        return f"ask for approval using {workflow or 'the default approval route'}"
     if action == "deny":
         return "block the call"
     return "let it run without approval"
@@ -719,9 +777,7 @@ def describe_native_rule(
     outcome = {
         "deny": "block it",
         "allow": "let it run",
-    }.get(
-        action, f"ask for approval using {workflow or 'the default approval workflow'}"
-    )
+    }.get(action, f"ask for approval using {workflow or 'the default approval route'}")
     head = f"When an agent {verb}"
     if phrase:
         head = f"{head} {phrase}"
@@ -740,7 +796,7 @@ def describe_rule(
     """One sentence for one rule.
 
     Example: ``When any agent calls Stripe stripe_api_write for a refund:
-    ask for approval using Default Approval Workflow.``
+    ask for approval using Default Approval Route.``
     """
     if is_known_tool_source(server_label) and server_label.lower() != "mcp":
         return describe_native_rule(tool_name, condition, workflow)
@@ -774,7 +830,7 @@ def describe_changes(
     changes: List[Dict[str, Any]] = []
     for tool in _changed_tools(generated, current):
         server, _ = inventory.find(_source(tool), tool.name)
-        label = server.display_name if server else (tool.source or "")
+        label = server.name if server else (tool.source or "")
         hints = server.hints_for(tool.name) if server else []
         amounts = server.amounts_for(tool.name) if server else []
         old = before.get(_tool_key(tool))

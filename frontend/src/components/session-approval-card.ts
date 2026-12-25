@@ -1,3 +1,6 @@
+import { callLabel } from '../utils/tool-label';
+import { consoleHref } from '../console-route-aliases';
+import { argumentInspection } from '../utils/argument-language';
 import { hasExternalDecision } from '../actions/approval-actions';
 import { scopesForRequest } from '../utils/talk-control';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -11,10 +14,11 @@ import type { ApprovalRequest, ApprovalDecisionOptions } from '../types';
 import {
   awaitsMyDecision,
   normalizeApprovalRequest,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   approvalStatusVariant,
 } from '../utils/approvals';
-import { readablePayload } from '../utils/session-live';
+import './approval-request-content';
+import { withoutApprovalMetadata } from '../utils/approval-identity';
 import { requestNeedsForm } from '../actions/approval-actions';
 import { confirmDialog } from './confirm-dialog';
 import './question-answer-panel';
@@ -284,7 +288,7 @@ export class SessionApprovalCard extends LitElement {
       if (
         (await confirmDialog({
           title: 'Deny this request?',
-          message: `${this.request.tool_name} will not run.`,
+          message: `${callLabel(this.request)} will not run.`,
           detail: 'The agent receives the denial and continues without it.',
           confirmLabel: 'Deny',
           variant: 'danger',
@@ -321,36 +325,39 @@ export class SessionApprovalCard extends LitElement {
               : '';
       return html`<article
         class="resolved"
-        aria-label=${`Approval for ${r.tool_name}`}
+        aria-label=${`Approval for ${callLabel(r)}`}
         data-testid="approval-resolved"
       >
         <header>
-          <span>${r.tool_name}</span>${resolvedChip(
+          <span>${callLabel(r)}</span>${resolvedChip(
             approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status),
             approvedAtTimeout ? 'Approved at timeout' : resolution
           )}
         </header>
         ${by ? html`<span class="keys">Resolved · ${by}</span>` : nothing}
-        <a href=${`/console/approval/${encodeURIComponent(r.id)}`}>Details</a>
+        <a href=${consoleHref(`/console/approval/${encodeURIComponent(r.id)}`)}
+          >Details</a
+        >
       </article>`;
     }
     const command = commandOf(r.tool_args);
     return html`<article
-      aria-label=${`Approval for ${r.tool_name}`}
+      aria-label=${`Approval for ${callLabel(r)}`}
       tabindex=${keyboardChoices ? '0' : nothing}
       ?data-keyboard-choices=${keyboardChoices}
       aria-keyshortcuts=${keyboardChoices ? 'Y N 1 2' : nothing}
       @keydown=${keyboardChoices ? (event: KeyboardEvent) => this.onChoiceKey(event) : nothing}
     >
       <header>
-        <span>${r.tool_name}</span
+        <span>${callLabel(r)}</span
         ><sl-badge
           pill
           class="chip"
           variant=${approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status)}
-          >${approvedAtTimeout ? 'Approved at timeout' : approvalStatusLabel(r.status)}</sl-badge
+          >${approvedAtTimeout ? 'Approved at timeout' : approvalOutcomeLabel(r)}</sl-badge
         >
       </header>
+      ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${r.agent_reasoning}</p>` : nothing}
       ${
         command
           ? html`<pre
@@ -365,13 +372,16 @@ export class SessionApprovalCard extends LitElement {
         ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
       </div>
       ${r.external_url ? html`<p>The decision is made on the external service. <a href=${r.external_url} rel="noopener noreferrer" referrerpolicy="no-referrer">Decide on external service</a></p>` : nothing}
-      ${r.agent_reasoning ? html`<p>${r.agent_reasoning}</p>` : nothing}
       <approval-rule-context-block
         .ruleContext=${r.rule_context ?? null}
       ></approval-rule-context-block>
       <details>
         <summary>Arguments</summary>
-        <pre>${readablePayload(JSON.stringify(r.tool_args))}</pre>
+        <approval-request-content
+          outline
+          .args=${withoutApprovalMetadata(r.tool_args ?? {})}
+          .inspection=${argumentInspection(r.rule_context)}
+        ></approval-request-content>
       </details>
       ${
         enabled
@@ -379,7 +389,7 @@ export class SessionApprovalCard extends LitElement {
               r.is_question
                 ? html`<question-answer-panel
                     compact
-                    .question=${r.question || r.summary || r.tool_name}
+                    .question=${r.question || r.summary || callLabel(r)}
                     .options=${r.question_options || []}
                     .allowFreeText=${r.allow_free_text || false}
                     .inputSchema=${r.question_schema ?? null}
@@ -455,7 +465,7 @@ export class SessionApprovalCard extends LitElement {
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
       ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${approvedAtTimeout ? 'Preloop' : r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
       ${r.approver_comment ? html`<p>${r.approver_comment}</p>` : nothing}
-      <a href=${`/console/approval/${encodeURIComponent(r.id)}`}
+      <a href=${consoleHref(`/console/approval/${encodeURIComponent(r.id)}`)}
         >Approval details</a
       >
     </article>`;

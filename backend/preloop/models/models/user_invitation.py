@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -52,6 +52,12 @@ class UserInvitation(Base):
     """
 
     __tablename__ = "user_invitation"
+    __table_args__ = (
+        CheckConstraint(
+            "scope_digest IS NULL OR status <> 'accepted' OR tool_set_id IS NULL",
+            name="ck_invitation_reviewed_acceptance",
+        ),
+    )
 
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -108,6 +114,42 @@ class UserInvitation(Base):
         String(500),
         nullable=True,
         comment="Comma-separated team UUIDs to assign on acceptance",
+    )
+
+    # Exact scope. NULL in all three means a legacy invitation. The set
+    # reference blocks deleting the set while pending (NO ACTION) and is
+    # cleared on acceptance, cancellation and expiry. A deleted workflow
+    # nulls its reference, which changes the digest and makes acceptance
+    # fail as stale.
+    tool_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tool_set.id",
+            name="fk_user_invitation_tool_set",
+            deferrable=True,
+            initially="IMMEDIATE",
+        ),
+        nullable=True,
+        index=True,
+        comment="Reviewed tool set applied at acceptance",
+    )
+
+    workflow_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "approval_workflow.id",
+            name="fk_user_invitation_workflow",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+        comment="Approval workflow the invitee joins as approver",
+    )
+
+    scope_digest: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="sha256 of the reviewed scope; NULL for legacy invitations",
     )
 
     # Timestamps

@@ -1,8 +1,14 @@
+import { callLabel } from '../utils/tool-label';
+import { onLiveReturn } from '../utils/live-return';
+import './live-notice';
+import { tabPoll } from '../services/tab-poll';
+import { ActivityRefresh } from '../utils/activity-refresh';
+import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
-import { getBrandConfig } from '../brand-config';
+import { getBrandConfig, hasBrandConfig } from '../brand-config';
 import { releaseBlogUrl } from '../release-blog';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
@@ -12,11 +18,13 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import './talking-indicator';
 import './theme-switcher.ts';
+import './console-frame-switch';
 import './user-avatar.ts';
 import * as api from '../api';
-import { Router } from '../router';
+import { LOCATION_CHANGED, Router } from '../router';
 import {
   ConnectionState,
   unifiedWebSocketManager,
@@ -46,7 +54,53 @@ import {
   type AttentionSummary,
 } from '../utils/attention-summary';
 import { debugLog } from '../utils/debug';
+import { isNewConsole } from '../utils/console-preferences';
+import {
+  readInboxCounts,
+  renewInboxCounts,
+  INBOX_COUNT_EVENT,
+  routedInboxBadge,
+  refreshInboxPolicies,
+  inboxBreakdown,
+  type InboxCounts,
+} from '../console-inbox-item';
+import { legacyConsolePath } from '../console-route-aliases';
+import { policyPreview, policyReviewLabel } from '../console-inbox-policy';
 import { showToast } from './confirm-dialog';
+
+/** Destinations shared by Find and the person menu in the new frame. */
+export function personHelpLinks(
+  version: string,
+  cloudSupport: boolean
+): [string, string][] {
+  if (!hasBrandConfig()) return [];
+  const brand = getBrandConfig();
+  const links: [string, string][] = [];
+  if (cloudSupport) links.push(['Ask Preloop support', 'cloud-support']);
+  if (brand.docs_url) links.push(['Documentation', brand.docs_url]);
+  const changelog = releaseBlogUrl(brand.changelog_url, version);
+  if (changelog) links.push(["What's new", changelog]);
+  if (brand.report_issue_url)
+    links.push(['Report an issue', brand.report_issue_url]);
+  return links.filter(([, value]) => {
+    if (value === 'cloud-support') return cloudSupport;
+    try {
+      return ['https:', 'http:'].includes(
+        new URL(value, location.origin).protocol
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function openPersonHelp(value: string): void {
+  if (value === 'cloud-support') {
+    window.dispatchEvent(new Event('preloop-open-support'));
+    return;
+  }
+  window.open(value, '_blank', 'noopener');
+}
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
 function decisionErrorMessage(
@@ -69,6 +123,7 @@ export const PENDING_APPROVALS_EVENT = 'preloop-pending-approvals';
 export const INITIAL_LIVE_COUNTS_FALLBACK_MS = 3000;
 
 interface UserDetails {
+  account_id: string;
   username: string;
   email: string;
   full_name?: string | null;
@@ -109,6 +164,111 @@ export class ConsoleHeader extends LitElement {
   @state()
   private _user: UserDetails | null = null;
 
+  /** Drawn as the new frame's 56 px top bar (find and add slots). */
+  @property({ type: Boolean, reflect: true, attribute: 'new-frame' })
+  newFrame = false;
+
+  /** Empty outside an authorized, resolved Inbox. */
+  @property({ attribute: false }) inboxScope = '';
+  @property({ attribute: false }) countScope = '';
+  @property({ attribute: false }) inboxRevision = '';
+  @property({ attribute: false }) canDecide = false;
+  @property({ attribute: false }) canViewRuns = false;
+  @state() private reviewing = false;
+  private reviewOpener?: HTMLElement;
+  private previewVersion = 0;
+  @state() private reviewCounts?: InboxCounts;
+  @state() private countCheck: BellCheck = 'checking';
+  private badgeChanged = (): void => {
+    if (this.reviewing) this.requestUpdate();
+  };
+  private countRequest?: AbortController;
+  /** The scope whose count is in flight, so nothing asks for it twice. */
+  private counting = '';
+  private readonly activity = new ActivityRefresh(() => {
+    void this.refreshCount(true);
+    if (this.reviewing && this.inboxScope) void this.loadPendingApprovals();
+  });
+  private countTimer?: ReturnType<typeof setTimeout>;
+
+  private cancelCount(): void {
+    this.countRequest?.abort();
+    this.counting = '';
+    clearTimeout(this.countTimer);
+  }
+
+  private refreshCount(passive = false): Promise<void> {
+    const scope = this.countScope || this.inboxScope;
+    // The bar, the socket and the page can all ask while one read is out.
+    if (this.newFrame && scope && this.isConnected && this.counting === scope)
+      return Promise.resolve();
+    this.cancelCount();
+    if (!this.newFrame || !scope || !this.isConnected) return Promise.resolve();
+    this.counting = scope;
+    return this.activity.run(() => this.readCount(scope, passive));
+  }
+
+  private async readCount(scope: string, passive: boolean): Promise<void> {
+    const { signal } = (this.countRequest = new AbortController());
+    const cache = currentConsoleSession()?.cache;
+    // Inbox and Rules own their reads, including exact links. Avoid a
+    // second page of proposals just to refresh a tool count.
+    if (cache?.scope.scope.replace(/:as$/, '') === scope) {
+      const page = legacyConsolePath(location.pathname);
+      if (
+        this.reviewing ||
+        (!policyPreview(cache) &&
+          ![
+            '/console/attention',
+            '/console/approvals',
+            '/console/policies',
+          ].includes(page))
+      )
+        void refreshInboxPolicies(cache);
+    }
+    try {
+      const result = await (passive ? renewInboxCounts : readInboxCounts)(
+        {},
+        signal
+      );
+      if (signal.aborted) return;
+      if (
+        !result ||
+        result.scope !== scope ||
+        result.count === undefined ||
+        !Number.isSafeInteger(result.count) ||
+        result.count < 0
+      ) {
+        this.countCheck = 'failed';
+        this.reviewCounts = undefined;
+        this.publishWaiting(undefined);
+        return;
+      }
+      this.reviewCounts = result;
+      this.countCheck = 'ready';
+      this.publishWaiting(this.inboxScope ? result.count : undefined);
+      const expiry = result.next_expiry && Date.parse(result.next_expiry);
+      if (expiry && Number.isFinite(expiry)) {
+        this.countTimer = setTimeout(
+          () => this.refreshPendingApprovals(),
+          Math.min(Math.max(expiry - Date.now(), 1000), 2147483647)
+        );
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.reviewCounts = undefined;
+        this.countCheck = 'failed';
+        this.publishWaiting(undefined);
+      }
+    } finally {
+      if (!signal.aborted) this.counting = '';
+    }
+  }
+
+  private publishWaiting(count: number | undefined): void {
+    this.dispatchEvent(new CustomEvent('inbox-count', { detail: count }));
+  }
+
   @state() private approvalsCheck: BellCheck = 'checking';
   @state() private runsCheck: BellCheck = 'checking';
   @state() private noticesCheck: BellCheck = 'checking';
@@ -120,7 +280,7 @@ export class ConsoleHeader extends LitElement {
   private runnerNoticesForbidden = false;
   @state() private notificationPage = 0;
   private static readonly NOTICE_PAGE_SIZE = 10;
-  private async refreshRunnerNotices(): Promise<void> {
+  private async refreshRunnerNotices(poll = false): Promise<void> {
     if (document.visibilityState === 'hidden') return;
     if (!this.runnerNoticesEnabled || !this.isConnected) return;
     if (this.pollingRunnerNotices || this.runnerNoticesForbidden) return;
@@ -129,7 +289,9 @@ export class ConsoleHeader extends LitElement {
     // Keep an answered menu steady during the 15-second background poll.
     if (this.noticesCheck !== 'ready') this.noticesCheck = 'checking';
     try {
-      const notices = await api.getRunnerOwnerNotices();
+      const notices = await (poll
+        ? tabPoll('runner-notices', () => api.getRunnerOwnerNotices(true))
+        : api.getRunnerOwnerNotices());
       if (!this.isConnected || generation !== this.runnerNoticeGeneration)
         return;
       const known = new Set(this._userNotifications.map((n) => n.id));
@@ -153,13 +315,26 @@ export class ConsoleHeader extends LitElement {
   }
 
   private userRequestVersion = 0;
-  private handleIdentityChange = (): void => {
-    this._user = null;
+  private handleIdentityChange = (event: Event): void => {
+    if (!api.isTokenRefresh(event)) {
+      this.cancelCount();
+      this.reviewCounts = undefined;
+      this.closeReview();
+      this.previewVersion++;
+      this._pendingApprovals = [];
+      this._pendingApprovalsLoaded = false;
+      this._runningExecutions = [];
+      this.runsRequest++;
+      this._attentionSummary = null;
+      this.resolvedApprovals.clear();
+      this.closeApprovalNotifications();
+      this._user = null;
+      this._userNotifications = [];
+      this.notificationPage = 0;
+    }
     this.runnerNoticeGeneration += 1;
     this.pollingRunnerNotices = false;
     this.runnerNoticesForbidden = false;
-    this._userNotifications = [];
-    this.notificationPage = 0;
     if (this.runnerNoticesEnabled) this.noticesCheck = 'checking';
     void this.refreshRunnerNotices();
     void this.fetchUserDetails();
@@ -189,7 +364,9 @@ export class ConsoleHeader extends LitElement {
   private _attentionSummary: AttentionSummary | null = null;
 
   private handleAttentionSummary = (event: Event) => {
-    this._attentionSummary = (event as CustomEvent<AttentionSummary>).detail;
+    this._attentionSummary = (
+      event as CustomEvent<AttentionSummary | null>
+    ).detail;
   };
 
   private unsubscribeFlow?: () => void;
@@ -198,9 +375,17 @@ export class ConsoleHeader extends LitElement {
   private unsubscribeConnectionState?: () => void;
   private approvalExpiryTimer?: ReturnType<typeof setTimeout>;
   private pendingApprovalsRefreshTimer?: ReturnType<typeof setTimeout>;
+  private wasConnected = false;
   private loadingPendingApprovals = false;
   private pendingApprovalsReload = false;
   private initialLiveCountsTimer?: ReturnType<typeof setTimeout>;
+
+  private onDecision = (): void => {
+    if (!this.newFrame) return;
+    // The person changed the queue: an answer already on its way is old.
+    this.cancelCount();
+    this.refreshPendingApprovals();
+  };
 
   private refreshPendingApprovals = (): void => {
     this.pruneAndScheduleApprovalExpiry();
@@ -223,9 +408,16 @@ export class ConsoleHeader extends LitElement {
     // fallback must not issue those two counts again.
     clearTimeout(this.initialLiveCountsTimer);
     this.initialLiveCountsTimer = undefined;
-    this.refreshPendingApprovals();
-    void this.loadRunningExecutions();
+    if (this.newFrame) {
+      this.expireCount();
+      this.activity.prompt();
+    } else this.refreshPendingApprovals();
+    if (!this.newFrame || this.reviewing) void this.loadRunningExecutions();
   };
+
+  private expireCount(): void {
+    currentConsoleSession()?.cache.expire('console.inbox.count');
+  }
 
   /**
    * Coalesce focus/visibility/reconnect into one follow-up fetch, and retry
@@ -233,7 +425,8 @@ export class ConsoleHeader extends LitElement {
    */
   private schedulePendingApprovalsRefresh(): void {
     if (this.pendingApprovalsRefreshTimer !== undefined) return;
-    this.approvalsCheck = 'checking';
+    if (!this.newFrame || (this.reviewing && this.inboxScope))
+      this.approvalsCheck = 'checking';
     this.pendingApprovalsRefreshTimer = setTimeout(() => {
       this.pendingApprovalsRefreshTimer = undefined;
       void this.loadPendingApprovals();
@@ -250,6 +443,10 @@ export class ConsoleHeader extends LitElement {
    * with a short fallback for a socket that does not come up.
    */
   private loadInitialLiveCounts(): void {
+    if (this.newFrame) {
+      void this.refreshCount();
+      return;
+    }
     this.runsCheck = this.approvalsCheck = 'checking';
     const state = unifiedWebSocketManager.getState();
     if (
@@ -276,6 +473,17 @@ export class ConsoleHeader extends LitElement {
   // Track notification IDs to prevent duplicates
   private shownExecutionNotifications: Set<string> = new Set();
   private shownApprovalNotifications = new Map<string, Notification>();
+  private resolvedNotifications = new Set<Notification>();
+
+  private closeApprovalNotifications(): void {
+    for (const notice of this.shownApprovalNotifications.values()) {
+      notice.onclick = null;
+      notice.close();
+    }
+    this.shownApprovalNotifications.clear();
+    for (const notice of this.resolvedNotifications) notice.close();
+    this.resolvedNotifications.clear();
+  }
 
   /**
    * Approvals known to be resolved, each stamped with the number of pending
@@ -309,6 +517,39 @@ export class ConsoleHeader extends LitElement {
       align-items: center;
       padding: 0.4rem;
       border-bottom: 1px solid var(--console-hairline);
+    }
+    /* The new frame has account, Find, Add and the person menu. */
+    :host([new-frame]) .header-container {
+      height: 56px;
+      box-sizing: border-box;
+      padding: 0 24px;
+      gap: 12px;
+      justify-content: flex-start;
+    }
+    :host([new-frame]) .nav-toggle {
+      margin-right: 0;
+    }
+    :host([new-frame]) .user-menu {
+      flex: 1;
+      flex-wrap: nowrap;
+    }
+    :host([new-frame]) .grow {
+      flex: 1;
+    }
+    :host(:not([new-frame])) .grow {
+      display: none;
+    }
+    @media (max-width: 767px) {
+      :host([new-frame]) .header-container {
+        height: 54px;
+        padding: 0 8px;
+        gap: 6px;
+      }
+      /* Find hides its own field here; its dialog must still open from
+         the phone bar, so the slot itself stays rendered. */
+      :host([new-frame]) ::slotted([slot='find']) {
+        width: auto;
+      }
     }
     .nav-toggle {
       display: flex;
@@ -356,6 +597,33 @@ export class ConsoleHeader extends LitElement {
       outline: var(--sl-focus-ring);
       outline-offset: var(--sl-focus-ring-offset);
     }
+    sl-menu:has(> console-frame-switch:not([hidden])) {
+      max-width: calc(100vw - var(--sl-spacing-medium));
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 767px) {
+      sl-menu:has(> console-frame-switch:not([hidden])) {
+        width: calc(100vw - var(--sl-spacing-medium));
+      }
+    }
+    /* Today's frame keeps its own sizes; only the new frame's person menu
+       gets 44 px targets and the frame's 14 px type. */
+    :host([new-frame]) .person-menu {
+      --sl-font-size-medium: 14px;
+      font-size: 14px;
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      :host([new-frame])
+        sl-dropdown:has(console-frame-switch:not([hidden]))
+        .user-menu-trigger,
+      :host([new-frame])
+        sl-menu:has(> console-frame-switch:not([hidden]))
+        sl-menu-item::part(base) {
+        min-width: 44px;
+        min-height: 44px;
+        align-items: center;
+      }
+    }
     .user-info {
       padding: 0.5rem 1rem;
       line-height: 1.4;
@@ -397,11 +665,22 @@ export class ConsoleHeader extends LitElement {
       padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
       font-size: var(--sl-font-size-small);
     }
+    sl-dropdown[hidden] {
+      display: none;
+    }
     .notification-button {
       position: relative;
     }
+    .user-menu-trigger {
+      position: relative;
+    }
+    .notice-words {
+      font-weight: 600;
+    }
     .notification-badge {
       position: absolute;
+      /* The avatar is positioned too and would paint over the number. */
+      z-index: 1;
       top: -4px;
       right: -4px;
       min-width: 18px;
@@ -488,6 +767,36 @@ export class ConsoleHeader extends LitElement {
     .notification-list {
       max-height: 200px;
       overflow-y: auto;
+    }
+    sl-dialog .approval-list {
+      max-height: none;
+      overflow-wrap: anywhere;
+    }
+    sl-dialog .section-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 32px;
+    }
+    sl-dialog > .no-items {
+      margin-bottom: 0;
+    }
+
+    @media (max-width: 767px) {
+      sl-dialog::part(panel) {
+        width: 100vw;
+        height: 100dvh;
+        max-width: none;
+        max-height: none;
+        border-radius: 0;
+      }
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      sl-dialog .section-link,
+      sl-dialog .approval-actions sl-button::part(base),
+      sl-dialog::part(close-button__base) {
+        min-height: 44px;
+        min-width: 44px;
+      }
     }
     .execution-item,
     .approval-item,
@@ -604,7 +913,7 @@ export class ConsoleHeader extends LitElement {
         void this.refreshRunnerNotices();
         clearInterval(this.runnerNoticeTimer);
         this.runnerNoticeTimer = setInterval(
-          () => void this.refreshRunnerNotices(),
+          () => void this.refreshRunnerNotices(true),
           15000
         );
       })
@@ -612,6 +921,79 @@ export class ConsoleHeader extends LitElement {
         this.noticesCheck = 'failed';
       });
   }
+
+  private get offersReview(): boolean {
+    return (
+      this.newFrame &&
+      (!!this.countScope ||
+        !!this.inboxScope ||
+        this.canViewRuns ||
+        this._userNotifications.length > 0)
+    );
+  }
+
+  /** Keep the active page and its drafts while reviewing a few decisions. */
+  private openReview(opener?: HTMLElement): void {
+    if (!this.offersReview || this.reviewing) return;
+    this.reviewOpener = opener;
+    this.countCheck = this.countScope || this.inboxScope ? 'checking' : 'ready';
+    this.reviewing = true;
+    this.approvalsCheck = this.inboxScope ? 'checking' : 'ready';
+    this.runsCheck = this.canViewRuns ? 'checking' : 'ready';
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector('sl-dialog')?.show()
+    );
+    this._pendingApprovals = [];
+    this._runningExecutions = [];
+    this.showNotificationPage(0);
+    this.refreshPendingApprovals();
+    void this.loadRunningExecutions();
+  }
+
+  private closeReview = (): void => {
+    if (!this.reviewing) return;
+    this.reviewing = false;
+    this.reviewOpener = undefined;
+    this.previewVersion++;
+    this._pendingApprovals = [];
+  };
+
+  /** Only a dialog dismissal should move focus. Navigation and revocation
+   * close the preview without pulling focus back to the previous page. */
+  private dismissReview(event: Event): void {
+    if (event.target !== event.currentTarget || !this.reviewing) return;
+    const opener = this.reviewOpener;
+    this.closeReview();
+    const trigger =
+      this.renderRoot.querySelector<HTMLElement>('.user-menu-trigger');
+    (opener?.isConnected ? opener : trigger)?.focus({ preventScroll: true });
+  }
+
+  private reviewShortcut = (event: KeyboardEvent): void => {
+    if (
+      this.offersReview &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.code === 'KeyI' || event.key.toLowerCase() === 'i') &&
+      !event.defaultPrevented &&
+      !event.isComposing &&
+      !event.repeat
+    ) {
+      event.preventDefault();
+      let opener = document.activeElement;
+      while (opener?.shadowRoot?.activeElement)
+        opener = opener.shadowRoot.activeElement;
+      this.openReview(
+        opener instanceof HTMLElement &&
+          opener !== document.body &&
+          !this.renderRoot.contains(opener)
+          ? opener
+          : undefined
+      );
+    }
+  };
 
   /** Bring the deferred socket fallback forward only on first open. */
   private openBell(): void {
@@ -621,6 +1003,7 @@ export class ConsoleHeader extends LitElement {
 
   private retryChecks(): void {
     if (this.approvalsCheck === 'failed') void this.loadPendingApprovals();
+    else if (this.countCheck === 'failed') void this.refreshCount();
     if (this.runsCheck === 'failed') void this.loadRunningExecutions();
     if (this.noticesCheck === 'failed') {
       if (this.runnerNoticesEnabled) void this.refreshRunnerNotices();
@@ -630,12 +1013,17 @@ export class ConsoleHeader extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.phone.addEventListener('change', this.redraw);
     this._attentionSummary = readAttentionSummary();
     window.addEventListener(
       ATTENTION_SUMMARY_EVENT,
       this.handleAttentionSummary as EventListener
     );
     window.addEventListener('focus', this.refreshLiveCounts);
+    window.addEventListener(LOCATION_CHANGED, this.closeReview);
+    window.addEventListener('keydown', this.reviewShortcut);
+    window.addEventListener(INBOX_COUNT_EVENT, this.badgeChanged);
+    window.addEventListener(api.APPROVAL_DECIDED, this.onDecision);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.pruneAndScheduleApprovalExpiry();
     this.fetchUserDetails();
@@ -652,7 +1040,12 @@ export class ConsoleHeader extends LitElement {
   }
 
   disconnectedCallback() {
+    this.cancelCount();
+    this.activity.reset();
+    this.closeReview();
+    this.closeApprovalNotifications();
     super.disconnectedCallback();
+    this.phone.removeEventListener('change', this.redraw);
     this.userRequestVersion += 1;
     this.runnerNoticeGeneration += 1;
     this.pollingRunnerNotices = false;
@@ -667,6 +1060,11 @@ export class ConsoleHeader extends LitElement {
     this.unsubscribeNotifications?.();
     this.unsubscribeConnectionState?.();
     window.removeEventListener('focus', this.refreshLiveCounts);
+    window.removeEventListener(LOCATION_CHANGED, this.closeReview);
+    window.removeEventListener('keydown', this.reviewShortcut);
+    window.removeEventListener(INBOX_COUNT_EVENT, this.badgeChanged);
+    window.removeEventListener(api.APPROVAL_DECIDED, this.onDecision);
+    this.previewVersion++;
     document.removeEventListener(
       'visibilitychange',
       this.handleVisibilityChange
@@ -679,13 +1077,40 @@ export class ConsoleHeader extends LitElement {
     this.initialLiveCountsTimer = undefined;
   }
 
+  protected willUpdate(changed: PropertyValues): void {
+    if (
+      (changed.has('newFrame') && changed.get('newFrame') !== undefined) ||
+      (changed.has('countScope') && changed.get('countScope') !== undefined) ||
+      // The first revision only names the access this count already has.
+      (changed.has('inboxRevision') && !!changed.get('inboxRevision')) ||
+      (changed.has('inboxScope') && changed.get('inboxScope') !== undefined)
+    ) {
+      this.cancelCount();
+      this.reviewCounts = undefined;
+      this.closeReview();
+      this.previewVersion++;
+      this._pendingApprovals = [];
+      this._runningExecutions = [];
+      this.runsRequest++;
+      this.activity.reset();
+      if (this.newFrame) {
+        void this.loadPendingApprovals();
+        if (this.reviewing) void this.loadRunningExecutions();
+      } else this.refreshLiveCounts();
+    }
+  }
+
   /**
    * Drop expired rows and arm the next deadline after the current update.
    * Pruning here (rather than in `willUpdate`) avoids mutating
    * `_pendingApprovals` mid-cycle, which would dirty the same update pass.
    */
   protected updated(changed: PropertyValues): void {
-    if (!changed.has('_pendingApprovals')) return;
+    if (
+      !changed.has('_pendingApprovals') &&
+      !(changed.has('newFrame') && !this.newFrame)
+    )
+      return;
     this.pruneAndScheduleApprovalExpiry();
   }
 
@@ -700,6 +1125,7 @@ export class ConsoleHeader extends LitElement {
     this.approvalExpiryTimer = undefined;
     if (!this.isConnected) return;
 
+    if (this.newFrame) return;
     const pending = this.unexpiredPendingApprovals();
     if (pending.length !== this._pendingApprovals.length) {
       this._pendingApprovals = pending;
@@ -725,13 +1151,16 @@ export class ConsoleHeader extends LitElement {
    * second approval fetch in the shell.
    */
   private publishPendingApprovalsCount(count: number): void {
+    // The new console badges the routed queue, not every pending approval:
+    // the same count as Inbox and Home, read from the server.
+    if (isNewConsole()) return;
     window.dispatchEvent(
       new CustomEvent<number>(PENDING_APPROVALS_EVENT, { detail: count })
     );
   }
 
   private async loadRunningExecutions() {
-    if (!this.isConnected) return;
+    if (!this.isConnected || (this.newFrame && !this.canViewRuns)) return;
     const request = ++this.runsRequest;
     this.runsCheck = 'checking';
     try {
@@ -762,10 +1191,15 @@ export class ConsoleHeader extends LitElement {
 
   private async loadPendingApprovals() {
     if (!this.isConnected) return;
+    if (this.newFrame) {
+      void this.refreshCount();
+      if (!this.reviewing || !this.inboxScope) return;
+    }
     if (this.loadingPendingApprovals) {
       this.pendingApprovalsReload = true;
       return;
     }
+    const version = this.previewVersion;
     this.loadingPendingApprovals = true;
     this.approvalsCheck = 'checking';
     try {
@@ -775,8 +1209,9 @@ export class ConsoleHeader extends LitElement {
         const approvals: ApprovalRequest[] = await api.listApprovalRequests({
           status: 'pending',
           awaiting_me: true,
+          ...(this.newFrame && { inbox: true, limit: 10 }),
         });
-        if (!this.isConnected) return;
+        if (!this.isConnected || version !== this.previewVersion) return;
         this._pendingApprovals = approvals.filter(
           (approval) =>
             this.isUnexpiredPendingApproval(approval) &&
@@ -789,6 +1224,8 @@ export class ConsoleHeader extends LitElement {
       if (this.pendingApprovalsRefreshTimer === undefined)
         this.approvalsCheck = 'ready';
     } catch (error) {
+      if (version !== this.previewVersion) return;
+      if (this.newFrame) this._pendingApprovals = [];
       // A member without approval access has no list to check. A 401 can
       // follow a transient token refresh failure and remains retryable.
       if (error instanceof api.ApiError && error.status === 403) {
@@ -872,7 +1309,8 @@ export class ConsoleHeader extends LitElement {
     if (!approvalId) return;
     this.shownApprovalNotifications.get(approvalId)?.close();
     this.shownApprovalNotifications.delete(approvalId);
-    this.resolvedApprovals.set(approvalId, this.approvalFetchesStarted);
+    if (!this.newFrame || this.reviewing)
+      this.resolvedApprovals.set(approvalId, this.approvalFetchesStarted);
     const remaining = this._pendingApprovals.filter(
       (approval) => approval.id !== approvalId
     );
@@ -935,6 +1373,7 @@ export class ConsoleHeader extends LitElement {
     this.unsubscribeFlow = unifiedWebSocketManager.subscribe(
       'flow_executions',
       (message) => {
+        if (this.newFrame && !this.canViewRuns) return;
         debugLog('Console header received flow update:', message);
 
         // Handle new execution
@@ -1003,25 +1442,48 @@ export class ConsoleHeader extends LitElement {
     );
 
     // Track connection state
-    this.unsubscribeConnectionState = unifiedWebSocketManager.onStateChange(
-      (state) => {
-        if (state === ConnectionState.CONNECTED) {
-          // A reconnect means the gap is unknown: both counts are re-read
-          // rather than waited on, since the updates missed are gone. This
-          // is also the first read when the header mounted mid-connect.
-          clearTimeout(this.initialLiveCountsTimer);
-          this.initialLiveCountsTimer = undefined;
-          this.refreshLiveCounts();
-        }
+    const unwatch = onLiveReturn(() => {
+      if (this.newFrame) this.refreshLiveCounts();
+    });
+    const unsubscribe = unifiedWebSocketManager.onStateChange((state) => {
+      if (state === ConnectionState.CONNECTED && this.newFrame) {
+        // The first connection follows the count this bar has just asked
+        // for. Look once more later for what fell between the two.
+        const first = !this.wasConnected;
+        this.wasConnected = true;
+        // A later one is a return: `onLiveReturn` spreads those reads.
+        if (first) this.activity.request();
+      } else if (state === ConnectionState.CONNECTED) {
+        // A reconnect means the gap is unknown: both counts are re-read
+        // rather than waited on, since the updates missed are gone. This
+        // is also the first read when the header mounted mid-connect.
+        clearTimeout(this.initialLiveCountsTimer);
+        this.initialLiveCountsTimer = undefined;
+        this.refreshLiveCounts();
       }
-    );
+    });
+    this.unsubscribeConnectionState = () => {
+      unwatch();
+      unsubscribe();
+    };
   }
 
   private connectToApprovalUpdates() {
     this.unsubscribeApprovals = unifiedWebSocketManager.subscribe(
       'approvals',
       (message) => {
+        if (this.newFrame && !this.inboxScope) return;
+        const account =
+          currentConsoleSession()?.cache.scope.account ??
+          this._user?.account_id;
+        if (message.account_id != null && message.account_id !== account)
+          return;
         debugLog('Console header received approval update:', message);
+        // An event can affect any page, including a request never in the bell.
+        if (this.newFrame) {
+          this.expireCount();
+          this.activity.prompt();
+        }
 
         // Handle new approval request
         if (message.type === 'approval_created') {
@@ -1057,7 +1519,9 @@ export class ConsoleHeader extends LitElement {
             !this.resolvedApprovals.has(newApproval.id) &&
             this.isUnexpiredPendingApproval(newApproval)
           ) {
-            this._pendingApprovals = [newApproval, ...this._pendingApprovals];
+            // The new preview accepts only the recipient-filtered server rows.
+            if (!this.newFrame)
+              this._pendingApprovals = [newApproval, ...this._pendingApprovals];
             // Show desktop notification for new approval request
             this.showApprovalNotification(newApproval);
           }
@@ -1134,8 +1598,8 @@ export class ConsoleHeader extends LitElement {
     const titleMap: Record<string, string> = {
       team_member_added: 'Added to Team',
       team_member_removed: 'Removed from Team',
-      policy_assigned: 'Policy Assigned',
-      policy_unassigned: 'Policy Removed',
+      policy_assigned: 'Rule assigned',
+      policy_unassigned: 'Rule removed',
       role_changed: 'Role Updated',
     };
     return titleMap[messageType] || 'System Notification';
@@ -1276,8 +1740,8 @@ export class ConsoleHeader extends LitElement {
       const body = question
         ? this.questionPrompt(approval)
         : approval.agent_reasoning
-          ? `${approvalRequesterName(approval)}: ${approval.tool_name}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
-          : `${approvalRequesterName(approval)} requests approval for ${approval.tool_name}`;
+          ? `${approvalRequesterName(approval)}: ${callLabel(approval)}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
+          : `${approvalRequesterName(approval)} requests approval for ${callLabel(approval)}`;
 
       const notification = new Notification(
         question ? 'Agent question' : 'Approval Required',
@@ -1336,8 +1800,11 @@ export class ConsoleHeader extends LitElement {
         notification.close();
       };
 
-      // Auto-close after 8 seconds
-      setTimeout(() => notification.close(), 8000);
+      this.resolvedNotifications.add(notification);
+      setTimeout(() => {
+        if (this.resolvedNotifications.delete(notification))
+          notification.close();
+      }, 8000);
     } catch (error) {
       console.error('Failed to show approval resolved notification:', error);
     }
@@ -1346,6 +1813,8 @@ export class ConsoleHeader extends LitElement {
   @state() private serverVersion = '';
   /** Installed release (an edition's own version), for display only. */
   @state() private productVersion = '';
+  private phone = window.matchMedia('(max-width: 767px)');
+  private redraw = (): void => this.requestUpdate();
 
   async fetchUserDetails(): Promise<void> {
     const version = ++this.userRequestVersion;
@@ -1396,13 +1865,17 @@ export class ConsoleHeader extends LitElement {
         <div class="section-header">
           <div class="section-title">
             <sl-icon name="activity"></sl-icon>
-            Active executions
+            ${this.newFrame ? 'Active runs' : 'Active executions'}
             <span class="section-count"
               >(${this._runningExecutions.length})</span
             >
           </div>
           <!-- A real href: focusable, and the router intercepts it. -->
-          <a class="section-link" href="/console/flows/executions">View all</a>
+          <a
+            class="section-link"
+            href=${this.newFrame ? '/console/runs' : '/console/flows/executions'}
+            >View all</a
+          >
         </div>
         <div class="execution-list">
           ${this._runningExecutions.slice(0, 10).map(
@@ -1435,6 +1908,55 @@ export class ConsoleHeader extends LitElement {
     `;
   }
 
+  private reviewSummary(shown: number): unknown {
+    const cache = currentConsoleSession()?.cache;
+    const totals = cache ? routedInboxBadge(cache) : this.reviewCounts;
+    const unknown = html`<p class="no-items">
+      Open Inbox to check all waiting items.
+    </p>`;
+    if (
+      !totals ||
+      totals.scope !== (this.countScope || this.inboxScope) ||
+      !Number.isSafeInteger(totals.waiting) ||
+      totals.waiting < 0
+    )
+      return unknown;
+    const { waiting, partial, next_expiry } = totals;
+    if (next_expiry && !(Date.parse(next_expiry) > Date.now())) return unknown;
+    const reviews = policyPreview(cache);
+    const policy = reviews?.failed
+      ? 'Could not check rule reviews.'
+      : reviews?.first
+        ? policyReviewLabel(reviews) + ' waiting.'
+        : '';
+    const split = inboxBreakdown(cache, this.reviewCounts);
+    if (partial || !split || split.decisions < shown) {
+      const known =
+        partial && waiting
+          ? `At least ${waiting.toLocaleString()} item${waiting === 1 ? '' : 's'} waiting.`
+          : '';
+      return html`<p class="no-items">
+        ${[known, policy, 'Open Inbox to check all items.'].filter(Boolean).join(' ')}
+      </p>`;
+    }
+    const { decisions: count, others: other } = split;
+    const decisions =
+      count === 0
+        ? policy
+          ? ''
+          : 'No approvals to decide.'
+        : count > shown
+          ? `${count.toLocaleString()} approval${count === 1 ? '' : 's'} waiting in Inbox.`
+          : '';
+    const rest = other
+      ? `${other.toLocaleString()} other item${other === 1 ? '' : 's'} waiting.`
+      : '';
+    if (!decisions && !rest && !policy) return nothing;
+    return html`<p class="no-items">
+      ${[decisions, rest, policy].filter(Boolean).join(' ')}
+    </p>`;
+  }
+
   private renderApprovalsSection() {
     const pending = this.unexpiredPendingApprovals();
     if (pending.length === 0) return '';
@@ -1444,10 +1966,18 @@ export class ConsoleHeader extends LitElement {
         <div class="section-header">
           <div class="section-title">
             <sl-icon name="shield-check"></sl-icon>
-            Pending requests
-            <span class="section-count">(${pending.length})</span>
+            ${
+              this.newFrame
+                ? 'Waiting decisions'
+                : html`Pending requests
+                    <span class="section-count">(${pending.length})</span>`
+            }
           </div>
-          <a class="section-link" href="/console/approvals">View all</a>
+          <a
+            class="section-link"
+            href=${this.newFrame ? '/console/inbox/approvals' : '/console/approvals'}
+            >View all</a
+          >
         </div>
         <div class="approval-list">
           ${pending.slice(0, 10).map(
@@ -1463,11 +1993,11 @@ export class ConsoleHeader extends LitElement {
                 class="approval-item"
                 @click=${(event: Event) => {
                   if ((event.target as Element | null)?.closest?.('a')) return;
-                  Router.go(`/console/approval/${approval.id}`);
+                  Router.go(approvalDetailUrl(approval));
                 }}
               >
-                <a class="approval-name" href="/console/approval/${approval.id}"
-                  >${isApprovalQuestion(approval) ? this.questionPrompt(approval) : approval.tool_name}</a
+                <a class="approval-name" href=${approvalDetailUrl(approval)}
+                  >${isApprovalQuestion(approval) ? this.questionPrompt(approval) : callLabel(approval)}</a
                 >
                 <div class="approval-time">
                   ${approvalRequesterName(approval)} •
@@ -1498,6 +2028,8 @@ export class ConsoleHeader extends LitElement {
   }
 
   private renderApprovalActions(approval: ApprovalRequest) {
+    if (this.newFrame && !this.canDecide)
+      return html`<a href=${approvalDetailUrl(approval)}>View request</a>`;
     if (hasExternalDecision(approval) || requestNeedsForm(approval)) {
       return html`<a href=${approvalDetailUrl(approval)}
         >${isApprovalQuestion(approval) ? 'Answer' : 'Open request'}</a
@@ -1732,6 +2264,49 @@ export class ConsoleHeader extends LitElement {
     </sl-dropdown>`;
   }
 
+  /**
+   * Help in the new frame's person menu: the same links as the bar's menu. A
+   * phone has no room beside the menu, so there the links stand in the menu.
+   */
+  private renderPersonHelp() {
+    if (!hasBrandConfig()) return nothing;
+    const brand = getBrandConfig();
+    const links = personHelpLinks(this.serverVersion, this.cloudSupport);
+    const version = html`<div
+      class="dropdown-footer"
+      data-testid="person-help-version"
+    >
+      ${brand.name}
+      ${this.productVersion ? `v${this.productVersion}` : 'version unavailable'}
+    </div>`;
+    if (this.phone.matches)
+      return html`<sl-divider></sl-divider> ${links.map(
+          ([label, url]) =>
+            html`<sl-menu-item data-help @click=${() => openPersonHelp(url)}
+              >${label}</sl-menu-item
+            >`
+        )}
+        ${version}`;
+    return html`<sl-menu-item data-testid="person-help">
+      <sl-icon name="question-circle" slot="prefix"></sl-icon>
+      Help
+      <sl-menu
+        slot="submenu"
+        aria-label="Help"
+        @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
+          event.stopPropagation();
+          openPersonHelp(event.detail.item.value);
+        }}
+      >
+        ${links.map(
+          ([label, url]) =>
+            html`<sl-menu-item value=${url}>${label}</sl-menu-item>`
+        )}
+        ${links.length ? html`<sl-divider></sl-divider>` : nothing} ${version}
+      </sl-menu>
+    </sl-menu-item>`;
+  }
+
   render() {
     const pending = this.unexpiredPendingApprovals().length;
     const attention = this.liveAttentionSummary();
@@ -1749,6 +2324,8 @@ export class ConsoleHeader extends LitElement {
       .filter(Boolean)
       .join(', ');
     const checks = {
+      ...(this.newFrame &&
+        this.reviewing && { 'Inbox count': this.countCheck }),
       approvals: this.approvalsCheck,
       'active runs': this.runsCheck,
       [this.runnerNoticesEnabled
@@ -1773,13 +2350,19 @@ export class ConsoleHeader extends LitElement {
           <!-- The account switcher, when the deployment reports the
                multi_account capability (the console shell fills it). -->
           <slot name="account-switcher"></slot>
+          <slot name="find"></slot>
+          <span class="grow"></span>
+          ${this.newFrame ? html`<live-notice></live-notice>` : nothing}
+          <slot name="add"></slot>
           <!-- Open talk windows, left of the bell: they belong to the
                operator's current work, not to the notification history. -->
           <talking-indicator></talking-indicator>
 
-          ${this.renderHelpMenu()}
+          <!-- The new frame's bar is account, Find, Add and person: Inbox
+               carries the waiting count and Help lives in the person menu. -->
+          ${this.newFrame ? nothing : this.renderHelpMenu()}
           ${
-            attentionCount > 0
+            !this.newFrame && attentionCount > 0
               ? html`<a
                   class="attention-link"
                   href="/console/attention"
@@ -1791,53 +2374,61 @@ export class ConsoleHeader extends LitElement {
               : nothing
           }
           <!-- Notification Center -->
-          <sl-dropdown
-            distance="8"
-            placement="bottom-end"
-            @sl-show=${this.openBell}
-          >
-            <div
-              slot="trigger"
-              class="notification-button"
-              @click=${() => this.requestNotificationPermission()}
-            >
-              <sl-icon-button name="bell" label=${label}></sl-icon-button>
-              ${
-                bellCount > 0
-                  ? html`<span aria-hidden="true" class="notification-badge"
-                      >${bellCount > 99 ? '99+' : bellCount}</span
-                    >`
-                  : ''
-              }
-            </div>
-            <div class="notification-dropdown">
-              ${checking ? html`<div class="bell-status" role="status"><sl-spinner></sl-spinner>Checking notifications…</div>` : nothing}
-              ${
-                failed.length
-                  ? html`<div class="bell-status" role="alert">
-                      Could not check ${failed.join(', ')}.
-                      <sl-button size="small" @click=${this.retryChecks}
-                        >Retry</sl-button
+          ${
+            this.newFrame
+              ? nothing
+              : html`<sl-dropdown
+                  distance="8"
+                  placement="bottom-end"
+                  @sl-show=${this.openBell}
+                >
+                  <div
+                    slot="trigger"
+                    class="notification-button"
+                    @click=${() => this.requestNotificationPermission()}
+                  >
+                    <sl-icon-button name="bell" label=${label}></sl-icon-button>
+                    ${
+                      bellCount > 0
+                        ? html`<span
+                            aria-hidden="true"
+                            class="notification-badge"
+                            >${bellCount > 99 ? '99+' : bellCount}</span
+                          >`
+                        : ''
+                    }
+                  </div>
+                  <div class="notification-dropdown">
+                    ${checking ? html`<div class="bell-status" role="status"><sl-spinner></sl-spinner>Checking notifications…</div>` : nothing}
+                    ${
+                      failed.length
+                        ? html`<div class="bell-status" role="alert">
+                            Could not check ${failed.join(', ')}.
+                            <sl-button size="small" @click=${this.retryChecks}
+                              >Retry</sl-button
+                            >
+                          </div>`
+                        : nothing
+                    }
+                    ${
+                      hasContent
+                        ? html`
+                            ${this.renderNotificationsSection()}
+                            ${this.renderApprovalsSection()}
+                            ${this.renderExecutionsSection()}
+                          `
+                        : checking || failed.length
+                          ? nothing
+                          : this.renderEmptyState()
+                    }
+                    <div class="dropdown-footer">
+                      <a href="/console/attention"
+                        >Everything needing attention →</a
                       >
-                    </div>`
-                  : nothing
-              }
-              ${
-                hasContent
-                  ? html`
-                      ${this.renderNotificationsSection()}
-                      ${this.renderApprovalsSection()}
-                      ${this.renderExecutionsSection()}
-                    `
-                  : checking || failed.length
-                    ? nothing
-                    : this.renderEmptyState()
-              }
-              <div class="dropdown-footer">
-                <a href="/console/attention">Everything needing attention →</a>
-              </div>
-            </div>
-          </sl-dropdown>
+                    </div>
+                  </div>
+                </sl-dropdown>`
+          }
 
           <!-- User Menu -->
           <sl-dropdown distance="8">
@@ -1845,16 +2436,25 @@ export class ConsoleHeader extends LitElement {
               slot="trigger"
               class="user-menu-trigger"
               type="button"
-              aria-label="User Menu"
+              aria-label=${this.newFrame ? `Person menu${bellCount ? `, ${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}` : ''}` : 'User Menu'}
             >
+              ${
+                // Role, team and policy notices have no page of their own:
+                // Review Inbox in this menu lists them.
+                this.newFrame && bellCount
+                  ? html`<span aria-hidden="true" class="notification-badge"
+                      >${bellCount > 99 ? '99+' : bellCount}</span
+                    >`
+                  : nothing
+              }
               <user-avatar
                 .image=${this._user?.avatar_url || ''}
                 .label=${this._user?.full_name || this._user?.username || ''}
                 .seed=${this._user?.username || ''}
-                .size=${32}
+                .size=${this.newFrame ? 28 : 32}
               ></user-avatar>
             </button>
-            <sl-menu>
+            <sl-menu class="person-menu">
               <div class="theme-switcher-container">
                 <theme-switcher></theme-switcher>
               </div>
@@ -1891,9 +2491,26 @@ export class ConsoleHeader extends LitElement {
                   Router.go('/console/settings/notification-preferences')}
               >
                 <sl-icon name="bell" slot="prefix"></sl-icon>
-                Notification preferences
+                ${this.newFrame ? 'Notifications' : 'Notification preferences'}
               </sl-menu-item>
+              ${
+                this.offersReview
+                  ? html` <sl-menu-item
+                      aria-keyshortcuts="Alt+I"
+                      @click=${() => this.openReview()}
+                    >
+                      <sl-icon name="inbox" slot="prefix"></sl-icon>
+                      Review Inbox
+                      ${bellCount ? html`<span class="notice-words">${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}</span>` : nothing}
+                      <span slot="suffix">Alt+I</span>
+                    </sl-menu-item>`
+                  : nothing
+              }
+              ${this.newFrame ? this.renderPersonHelp() : nothing}
               <sl-divider></sl-divider>
+              <console-frame-switch
+                data-testid="console-frame-switch"
+              ></console-frame-switch>
               <sl-menu-item @click=${this.signOut}>
                 <sl-icon name="box-arrow-right" slot="prefix"></sl-icon>
                 Sign out
@@ -1902,6 +2519,33 @@ export class ConsoleHeader extends LitElement {
           </sl-dropdown>
         </div>
       </div>
+      ${
+        this.offersReview && this.reviewing
+          ? html`<sl-dialog
+              label="Review Inbox"
+              @sl-after-hide=${this.dismissReview}
+            >
+              ${checking ? html`<div class="bell-status" role="status">Checking Inbox…</div>` : nothing}
+              ${
+                failed.length
+                  ? html`<div class="bell-status" role="alert">
+                      Could not check ${failed.join(', ')}.
+                      <sl-button size="small" @click=${this.retryChecks}
+                        >Retry</sl-button
+                      >
+                    </div>`
+                  : nothing
+              }
+              ${this.renderApprovalsSection()}
+              ${this.renderNotificationsSection()}
+              ${this.renderExecutionsSection()}
+              ${!checking && !failed.length ? this.reviewSummary(pending) : nothing}
+              <a slot="footer" class="section-link" href="/console/inbox"
+                >Open Inbox →</a
+              >
+            </sl-dialog>`
+          : nothing
+      }
     `;
   }
 }

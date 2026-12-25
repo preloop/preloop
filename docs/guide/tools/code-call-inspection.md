@@ -9,7 +9,7 @@ covers every request in the snippet, including branches that might never run.
 ## Add a rule
 
 Open **API Catalog**, open the server's actions menu and choose **Write
-rules for multiple tools**. You can also choose **Add a rule** in the execute tool’s decision ladder on **Tools**. Under **Code inspection presets**, expand **Example
+rules for multiple tools**. You can also choose **Add a rule** in the execute tool’s decision ladder on **Tools**. Under **Inspection presets**, expand **Example
 calls** under a preset to see how reads, updates, deletes and an indirect call
 would be decided. Existing higher-priority rules match first.
 
@@ -20,8 +20,8 @@ would be decided. Existing higher-priority rules match first.
 | Deny deletes, approve other writes | Block a snippet with a recognized DELETE, require approval for other writes and allow reads. |
 
 Anything Preloop cannot read for certain is treated as a write. Approval rules
-use the tool's workflow or the account default. An approval needs a configured
-workflow before the gateway can release the call.
+use the tool's route or the account default. An approval needs a configured
+route before the gateway can release the call.
 
 The Cloudflare API MCP server's `execute` tool has a built-in profile for
 `cloudflare.request({method, path})` and `fetch`. On other execute tools with a

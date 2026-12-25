@@ -1,6 +1,22 @@
 import { html, nothing, TemplateResult } from 'lit';
 
 /**
+ * One flow's failed runs of the last 7 days, the window the Inbox counts.
+ * With a cause, exactly the runs of that Inbox item. Runs opens the one
+ * group such a link names, so the rows are on show on arrival.
+ */
+export function failedRunsHref(flowId: string, cause = ''): string {
+  const params = new URLSearchParams({
+    group: cause ? 'cause' : 'flow',
+    status: 'failed',
+    range: '7d',
+    flow_id: flowId,
+  });
+  if (cause) params.set('cause', cause);
+  return `/console/runs?${params}`;
+}
+
+/**
  * Why a flow run failed, in one word the console can group by.
  *
  * The backend derives `failure_category` once, at failure time, from the
@@ -99,12 +115,12 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   budget_exceeded: {
     label: 'budget exceeded',
     tooltip:
-      'The run reached a token, USD or turn ceiling configured for it, so the gateway refused further model calls.',
+      'The run reached a limit set for it or a budget. The error on the run names which one.',
   },
   default_limit_reached: {
     label: 'default limit reached',
     tooltip:
-      'The run reached a default token, USD or turn ceiling the flow did not set. Raise it under Advanced limits when you edit the flow.',
+      'The run reached a default turn, token or spend limit the flow did not set. Set one under Advanced limits when you edit the flow.',
   },
   repeated_upstream_failure: {
     label: 'repeated upstream failure',
@@ -242,6 +258,18 @@ export const FAILURE_CATEGORY_ORDER: string[] = Object.keys(
   FAILURE_CATEGORY_META
 );
 
+/** The exact limit behind a stop, as the server names it in a cause filter. */
+const LIMIT_CAUSE_LABELS: Record<string, string> = {
+  limit_turns: 'turn limit reached',
+  limit_tokens: 'token limit reached',
+  limit_spend: 'spending limit per run reached',
+  limit_hosted: 'hosted model limit reached',
+  limit_unpriced: 'budget needs a model price',
+  limit_budget: 'budget reached',
+  limit_unknown: 'a limit was reached, not recorded which',
+  provider_rate_limit: 'provider rate limit',
+};
+
 function normalize(value: string | null | undefined): string {
   return (value || '').trim().toLowerCase();
 }
@@ -257,6 +285,7 @@ export function failureCategoryLabel(value: string | null | undefined): string {
   if (!key) return '';
   const known = FAILURE_CATEGORY_META[key];
   if (known) return known.label;
+  if (LIMIT_CAUSE_LABELS[key]) return LIMIT_CAUSE_LABELS[key];
   return key.replace(/[_\s]+/g, ' ');
 }
 

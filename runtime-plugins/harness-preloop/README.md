@@ -38,7 +38,7 @@ removes only Preloop's shim or marked patch rows.
 
 Pi's extension exposes the configured Preloop MCP tools. DeepSeek uses its
 native Streamable HTTP MCP plugin. MCP tools remain subject to Preloop's tool
-permissions and approval workflows.
+permissions and approval routes.
 
 `--approvals` additionally gates native tools before execution. `bash`, `read`,
 `write`, and `edit` map to the existing Bash/Read/Write/Edit policy names, with

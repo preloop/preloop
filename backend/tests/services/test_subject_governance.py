@@ -112,3 +112,43 @@ def test_scoped_tool_rules_honour_agent_or_absent_source_when_requested():
         "allow",
         "require_approval",
     ]
+
+
+def test_member_restrictions_follow_agent_and_client_rules() -> None:
+    """A conditional machine override cannot mask a member rule on a miss."""
+    meta = {}
+    for kind, key in (
+        ("managed_agents", "agent"),
+        ("mcp_clients", "user:registration"),
+        ("members", "user"),
+    ):
+        meta = set_subject_governance(
+            meta,
+            subject_type=kind,
+            subject_id=key,
+            config={
+                "tool_rules": {
+                    "search": [
+                        {
+                            "id": kind,
+                            "action": "deny",
+                            "inherit_on_miss": kind != "managed_agents",
+                        }
+                    ]
+                }
+            },
+        )
+    for context, kind in (
+        ({"managed_agent_id": "agent"}, "managed_agents"),
+        (
+            {
+                "runtime_principal_type": "mcp_oauth",
+                "runtime_principal_id": "registration",
+            },
+            "mcp_clients",
+        ),
+    ):
+        rules = get_scoped_tool_rules(
+            meta, tool_name="search", subject_context={**context, "user_id": "user"}
+        )
+        assert [rule["id"] for rule in rules] == [kind, "members"]

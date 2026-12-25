@@ -1,15 +1,18 @@
 """Account-related endpoints."""
 
+import re
 import asyncio
 import logging
 import threading
 import time
 import secrets
 import anyio.from_thread
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
+from preloop.api.endpoints import agent_access
 from preloop.services.agent_offboard_flows import offboard_flows
 from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.schemas.ai_model import (
@@ -67,6 +70,11 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import get_db_session
 from preloop.models.crud.billing import billing
+from preloop.models.crud.console_inbox_usage import (
+    answered_models,
+    zero_price_item_id,
+)
+from preloop.models import models
 from preloop.models.models.account import Account
 from preloop.models.models.attention_dismissal import AttentionDismissal
 from preloop.models.models.user import User as UserModel
@@ -81,8 +89,15 @@ from preloop.schemas.attention import (
     AttentionDismissalListResponse,
     AttentionDismissalResponse,
     AttentionDismissalUpsertRequest,
+    ZeroPriceModel,
 )
 from preloop.schemas.resource_share import SharedResourceRead
+from preloop.schemas.spend import (
+    TrafficCountResponse,
+    TrafficCoverageResponse,
+    TrafficPageResponse,
+    TrafficRequest,
+)
 from preloop.schemas.weekly_report import (
     WeeklyReportPreferences,
     WeeklyReportPreferencesUpdate,
@@ -99,6 +114,7 @@ from preloop.schemas.gateway_usage import (
     GatewayTokenUsage,
     ManagedAgentCredentialCreateRequest,
     ManagedAgentCredentialCreateResponse,
+    ManagedAgentCredentialFirstUse,
     ManagedAgentCredentialSummary,
     ManagedAgentDetailResponse,
     ManagedAgentEnrollmentCancelRequest,
@@ -108,7 +124,8 @@ from preloop.schemas.gateway_usage import (
     ManagedAgentManualSetupResponse,
     ManagedAgentOnboardingRollbackRequest,
     ManagedAgentOnboardingRollbackResponse,
-    SubscriptionUsageSummary,
+    RuntimeSessionSubscriptionUsage,
+    RuntimeSessionInteractions,
     OnboardingCleanupRemoved,
     OnboardingCreatedResources,
     ManagedAgentEnrollmentRestoreRequest,
@@ -128,6 +145,7 @@ from preloop.schemas.gateway_usage import (
     ManagedAgentToolActivitySummary,
     ManagedAgentUpdateRequest,
     ManagedAgentUsageAggregate,
+    ManagedAgentUsageByModel,
     RuntimeSessionActivityListResponse,
     RuntimeSessionInteractionSummary,
     RuntimeSessionCacheSummary,
@@ -141,10 +159,12 @@ from preloop.schemas.gateway_usage import (
     DashboardTelemetryResponse,
 )
 from preloop.schemas.subject_governance import (
+    CLAUDE_CODE_PROMPTS_ASK,
     AccountGovernanceDefaults,
     AccountGovernanceDefaultsResponse,
     FlowGovernanceResponse,
     SubjectGovernanceConfig,
+    AgentToolLimitView,
     SubjectGovernanceResponse,
 )
 from preloop.services.analytics_history import (
@@ -176,10 +196,14 @@ from preloop.services.cache_accounting import (
 from preloop.services.artifact_media import ARTIFACT_KINDS
 from preloop.services.aux_model_retry import call_with_aux_retry
 from preloop.models.crud.managed_agent_enrollment import (
-    CLOSED_PENDING_ENROLLMENT_STATUSES,
     ENROLLMENT_STATUS_CANCELLED,
     ENROLLMENT_STATUS_EXPIRED,
     ENROLLMENT_STATUS_PENDING_LOCAL_CONFIG,
+)
+from preloop.services.agent_connection_state import (
+    _enrollment_section,
+    _managed_agent_onboarding_flags,
+    _managed_agent_live_validation_state,
 )
 from preloop.services import managed_agent_onboarding_cleanup as onboarding_cleanup
 from preloop.services.managed_agent_manual_setup import (
@@ -197,23 +221,42 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
     resolve_model_call_credentials,
 )
+from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.runtime_session_visibility import (
+    can_view_session_cost,
+    gateway_metadata,
+    include_opening_prompts,
+    private_session_response,
+    project_session_list,
+    require_session_reader,
+)
+from preloop.services.session_reader import require_active_member
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
+    claude_code_prompts_value,
     get_account_governance_defaults,
     get_subject_governance,
     normalize_subject_governance_store,
     set_account_governance_defaults,
     set_subject_governance,
 )
+from preloop.services.agent_visibility import (
+    AgentAccess,
+    agent_fact_allowed,
+    agent_write_summary,
+    require_agent_reader,
+)
 from preloop.services.member_scope import (
     can_manage_any_agent,
     own_work_user_id,
     restrict_session_list,
+    visible_session_ids,
     ensure_can_manage_agent,
+    ensure_rules_preserved,
     ensure_can_manage_agents,
 )
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -232,6 +275,7 @@ from preloop.services.agent_control_dispatch import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(agent_access.router)
 public_router = APIRouter()  # Public endpoints (no auth required)
 
 AGENT_CONTROL_INPUT_MODES = ["text", "voice_transcript"]
@@ -250,155 +294,6 @@ AGENT_CONTROL_STATE_UNSUPPORTED = "unsupported"
 AGENT_CONTROL_STATE_INSTALL_PENDING = "install_pending"
 AGENT_CONTROL_STATE_PLUGIN_CONFIGURED = "plugin_configured"
 AGENT_CONTROL_STATE_PLUGIN_CONNECTED = "plugin_connected"
-
-
-def _enrollment_section(enrollment: dict, key: str) -> dict:
-    """Return a dict section from an enrollment payload, or an empty dict."""
-    value = enrollment.get(key)
-    return value if isinstance(value, dict) else {}
-
-
-def _servers_dict_contains_preloop(servers: object) -> bool:
-    """Return True when a servers map includes the Preloop MCP entry."""
-    return isinstance(servers, dict) and "preloop" in servers
-
-
-def _validation_mcp_proxy_configured(validation: dict) -> bool:
-    """Return True when validation flags confirm MCP proxy wiring."""
-    return bool(
-        validation.get("preloop_server_present")
-        or validation.get("nested_mcp_servers_ok")
-    )
-
-
-def _managed_config_mcp_proxy_configured(managed_config: dict) -> bool:
-    """Return True when managed config includes a Preloop MCP server entry."""
-    if _servers_dict_contains_preloop(managed_config.get("servers")):
-        return True
-    if _servers_dict_contains_preloop(managed_config.get("mcpServers")):
-        return True
-    if _servers_dict_contains_preloop(managed_config.get("mcp_servers")):
-        return True
-    mcp = managed_config.get("mcp")
-    if isinstance(mcp, dict):
-        if _servers_dict_contains_preloop(mcp.get("servers")):
-            return True
-        if "preloop" in mcp:
-            return True
-    return False
-
-
-def _validation_gateway_configured(validation: dict) -> bool:
-    """Return True when validation flags confirm gateway routing."""
-    return bool(
-        validation.get("gateway_provider_ok") and validation.get("gateway_base_url_ok")
-    )
-
-
-def _hermes_managed_gateway_configured(managed_config: dict) -> bool:
-    """Return True for Hermes-style managed model gateway config."""
-    model = managed_config.get("model")
-    if not isinstance(model, dict):
-        return False
-    base_url = model.get("base_url")
-    return (
-        model.get("provider") == "custom"
-        and isinstance(base_url, str)
-        and "/openai/v1" in base_url
-        and (
-            isinstance(model.get("api_key"), str)
-            or isinstance(model.get("apiKey"), str)
-        )
-        and (
-            isinstance(model.get("default"), str) or isinstance(model.get("model"), str)
-        )
-    )
-
-
-def _openclaw_managed_gateway_configured(managed_config: dict) -> bool:
-    """Return True for OpenClaw-style Anthropic gateway env wiring."""
-    env = managed_config.get("env")
-    return (
-        isinstance(env, dict)
-        and isinstance(env.get("ANTHROPIC_BASE_URL"), str)
-        and isinstance(env.get("ANTHROPIC_MODEL"), str)
-    )
-
-
-def _generic_managed_gateway_configured(managed_config: dict) -> bool:
-    """Return True for other adapter managed gateway config shapes."""
-    preloop = managed_config.get("preloop")
-    if isinstance(preloop, dict):
-        model = preloop.get("model")
-        if isinstance(model, dict):
-            return bool(
-                model.get("baseUrl") and model.get("apiKey") and model.get("models")
-            )
-    models = managed_config.get("models")
-    if isinstance(models, dict) and isinstance(models.get("providers"), dict):
-        if "preloop" in models["providers"]:
-            return True
-    if (
-        managed_config.get("model_provider") == "preloop"
-        and isinstance(managed_config.get("model_providers"), dict)
-        and "preloop" in managed_config["model_providers"]
-    ):
-        return True
-    provider = managed_config.get("provider")
-    model = managed_config.get("model")
-    if (
-        isinstance(provider, dict)
-        and "preloop" in provider
-        and isinstance(model, str)
-        and model.startswith("preloop/")
-    ):
-        return True
-    base_url = managed_config.get("baseUrl")
-    api_key = managed_config.get("apiKey")
-    if isinstance(base_url, str) and isinstance(api_key, str):
-        nested_model = managed_config.get("model")
-        if isinstance(nested_model, dict) and isinstance(nested_model.get("name"), str):
-            return True
-        if isinstance(nested_model, str):
-            return True
-    return False
-
-
-def _managed_config_gateway_configured(managed_config: dict) -> bool:
-    """Return True when managed config routes models through Preloop."""
-    return (
-        _hermes_managed_gateway_configured(managed_config)
-        or _openclaw_managed_gateway_configured(managed_config)
-        or _generic_managed_gateway_configured(managed_config)
-    )
-
-
-def _live_validation_disables_gateway(validation: dict) -> bool:
-    """Return True when live validation results invalidate gateway onboarding."""
-    live_validation_status = str(validation.get("live_validation_status") or "").strip()
-    # "throttled" and "upstream_unavailable" are deliberately NOT treated as
-    # failed: an upstream 429, or a refusal for billing/quota, proves the
-    # credential authenticated at the gateway and the request reached the
-    # provider. The wiring works even though the probe was rejected, so the
-    # agent must not be downgraded to "mcp_proxy_only" over an empty wallet at
-    # the provider.
-    live_validation_failed = live_validation_status == "failed"
-    live_validation_missing_gateway = (
-        live_validation_status == "not_run"
-        and isinstance(validation.get("live_validation_skip_reason"), str)
-        and "gateway token" in validation["live_validation_skip_reason"].lower()
-    )
-    explicit_gateway_unavailable = (
-        validation.get("gateway_provider_ok") is False
-        or validation.get("gateway_base_url_ok") is False
-        or validation.get("gateway_token_ok") is False
-        or validation.get("model_provider_rewritten") is False
-        or validation.get("gateway_model_configured") is False
-    )
-    return (live_validation_failed or live_validation_missing_gateway) and (
-        explicit_gateway_unavailable
-        or validation.get("live_validation_attempted") is True
-    )
 
 
 def _managed_agent_model_routing_disabled(
@@ -421,47 +316,6 @@ def _managed_agent_model_routing_disabled(
         return False
     validation = _enrollment_section(latest_enrollment, "validation_result")
     return validation.get("model_routing_disabled") is True
-
-
-def _managed_agent_onboarding_flags(
-    latest_enrollment: Optional[dict],
-    *,
-    gateway_traffic_verified: bool = False,
-) -> tuple[bool, bool, str]:
-    if not latest_enrollment:
-        return False, False, "incomplete"
-    enrollment_status = latest_enrollment.get("status")
-    if enrollment_status == ENROLLMENT_STATUS_PENDING_LOCAL_CONFIG:
-        # Manual mode: the server side exists, the local config is not applied
-        # yet, so nothing is routed through Preloop.
-        return False, False, "waiting_for_local_config"
-    if enrollment_status in CLOSED_PENDING_ENROLLMENT_STATUSES:
-        # The planned config of a cancelled or expired setup was never applied.
-        return False, False, "incomplete"
-
-    validation = _enrollment_section(latest_enrollment, "validation_result")
-    managed_config = _enrollment_section(latest_enrollment, "managed_config")
-
-    mcp_proxy_configured = _validation_mcp_proxy_configured(
-        validation
-    ) or _managed_config_mcp_proxy_configured(managed_config)
-    cli_gateway_configured = _validation_gateway_configured(validation)
-    model_gateway_configured = cli_gateway_configured or (
-        bool(validation.get("gateway_model_configured"))
-        or _managed_config_gateway_configured(managed_config)
-    )
-    if _live_validation_disables_gateway(validation):
-        model_gateway_configured = False
-    if gateway_traffic_verified:
-        model_gateway_configured = True
-
-    if mcp_proxy_configured and model_gateway_configured:
-        return True, True, "fully_onboarded"
-    if mcp_proxy_configured:
-        return True, False, "mcp_proxy_only"
-    if model_gateway_configured:
-        return False, True, "gateway_only"
-    return False, False, "incomplete"
 
 
 def _lookup_nested_string(root: dict, *path: str) -> Optional[str]:
@@ -662,39 +516,6 @@ def _managed_agent_configured_models(
         latest_enrollment=latest_enrollment,
         account_models=account_models,
     )
-
-
-def _managed_agent_live_validation_state(
-    latest_enrollment: Optional[dict],
-) -> tuple[bool, Optional[bool], str, Optional[datetime]]:
-    if not latest_enrollment:
-        return False, None, "unsupported", None
-
-    validation = (
-        latest_enrollment.get("validation_result")
-        if isinstance(latest_enrollment.get("validation_result"), dict)
-        else {}
-    )
-    supported = bool(validation.get("live_validation_supported"))
-    status = str(validation.get("live_validation_status") or "").strip()
-    if not supported:
-        return (
-            False,
-            None,
-            status or "unsupported",
-            latest_enrollment.get("last_validated_at"),
-        )
-
-    passed = validation.get("live_validation_passed")
-    normalized_passed = passed if isinstance(passed, bool) else None
-    if not status:
-        if normalized_passed is True:
-            status = "passed"
-        elif normalized_passed is False:
-            status = "failed"
-        else:
-            status = "not_run"
-    return True, normalized_passed, status, latest_enrollment.get("last_validated_at")
 
 
 def _managed_agent_control_config_flags(
@@ -1021,6 +842,7 @@ def _enrich_managed_agent_summaries(
             summary["onboarding_state"],
         ) = _managed_agent_onboarding_flags(
             latest_enrollment_summary,
+            session_source_type=summary.get("session_source_type"),
             gateway_traffic_verified=bool(
                 latest_enrollment_summary
                 and str(latest_enrollment_summary["id"]) in verified_enrollments
@@ -1160,6 +982,31 @@ def _parse_detail_sections(include: Optional[str]) -> frozenset[str]:
     return frozenset(requested)
 
 
+#: Spend keys an account event never carries. Every subscriber of the topic
+#: gets the same payload whatever its own view_cost, so cost is left to each
+#: reader's own scoped read of the agent. Matching by name also drops spend
+#: fields added to the summary later.
+_AGENT_EVENT_COST_KEY = re.compile(
+    r"cost|spend|price|pricing|subscription|billing|budget|credit", re.IGNORECASE
+)
+
+
+def _agent_event_payload(summary: dict) -> dict:
+    """Return an agent summary for an account event, without any spend.
+
+    Args:
+        summary: Managed-agent summary dict.
+
+    Returns:
+        A copy without keys that name cost, price or subscription spend.
+    """
+    return {
+        key: value
+        for key, value in summary.items()
+        if not _AGENT_EVENT_COST_KEY.search(key)
+    }
+
+
 def _build_managed_agent_detail_response(
     db: Session,
     *,
@@ -1172,7 +1019,7 @@ def _build_managed_agent_detail_response(
     lightweight: bool = False,
     session_limit: int = 20,
     session_offset: int = 0,
-    current_user: Optional[UserModel] = None,
+    current_user: UserModel,
 ) -> Optional[ManagedAgentDetailResponse]:
     if start_date and start_date.tzinfo:
         start_date = start_date.astimezone(UTC).replace(tzinfo=None)
@@ -1183,6 +1030,13 @@ def _build_managed_agent_detail_response(
     )
     if agent_row is None:
         return None
+    # Decide identity enrichment from the original request. A denied tab
+    # must not turn a lightweight read into a credentials/enrollments read.
+    include_identity = not lightweight or not sections
+    access = AgentAccess.for_reader(db, current_user, include_sessions=True)
+    in_scope = access.in_scope(agent_row.owner_user_id)
+    can_see_cost = access.cost and in_scope
+    can_see_sessions = access.sessions and in_scope
     # The agent's sessions are resolved once and shared by the summary, the
     # windowed aggregate and the per-model rows below.
     ownership = crud_managed_agent.session_ownership(
@@ -1193,19 +1047,21 @@ def _build_managed_agent_detail_response(
         account_id=account_id,
         agent_id=agent_id,
         ownership=ownership,
-        include_usage=not lightweight,
+        include_usage=not lightweight and can_see_cost,
     )
     if summary is None:
         return None
-    if current_user is not None and not filter_viewable(
-        db, current_user, VISIBLE_MANAGED_AGENT, [summary]
-    ):
+    if not filter_viewable(db, current_user, VISIBLE_MANAGED_AGENT, [summary]):
         raise HTTPException(404, "Managed agent not found")
-    include_identity = not lightweight or not sections
+    can_see_sessions = can_see_sessions and access.in_scope(
+        summary.get("owner_user_id")
+    )
     if include_identity:
         summary = _enrich_managed_agent_summary(
             db, account_id=account_id, summary=summary
         )
+    summary = access.summary(summary)
+    can_see_cost = can_see_cost and not summary.get("cost_withheld")
     aggregate = (
         crud_managed_agent.get_usage_aggregate_for_account(
             db,
@@ -1215,7 +1071,7 @@ def _build_managed_agent_detail_response(
             end_date=end_date,
             ownership=ownership,
         )
-        if not lightweight or "aggregate" in sections
+        if can_see_cost and (not lightweight or "aggregate" in sections)
         else None
     )
     usage_by_model = (
@@ -1227,18 +1083,34 @@ def _build_managed_agent_detail_response(
             end_date=end_date,
             ownership=ownership,
         )
-        if "usage_by_model" in sections
+        if can_see_cost and "usage_by_model" in sections
         else []
     )
+    # Apply the same owner check as direct session reads before ranking,
+    # counting and grouping activity. A source may identify another agent.
+    visible_ids = None
+    if (
+        access.own is not None
+        and can_see_sessions
+        and sections.intersection({"sessions", "activity"})
+    ):
+        principal = (summary["session_source_type"], summary["session_source_id"])
+        owners = crud_runtime_session.owner_user_ids_for(
+            db,
+            account_id=account_id,
+            session_ids=ownership.sessions_by_principal.get(principal, []),
+        )
+        visible_ids = [key for key, owner in owners.items() if access.in_scope(owner)]
     activity_by_server: list[dict[str, Any]] = []
     activity_by_tool: list[dict[str, Any]] = []
-    if "activity" in sections:
+    if can_see_sessions and "activity" in sections:
         activity_by_server = (
             crud_runtime_session_activity.get_server_summary_for_principal(
                 db,
                 account_id=account_id,
                 runtime_principal_type=summary["session_source_type"],
                 runtime_principal_id=summary["session_source_id"],
+                session_ids=visible_ids,
             )
         )
         activity_by_tool = crud_runtime_session_activity.get_tool_summary_for_principal(
@@ -1246,15 +1118,17 @@ def _build_managed_agent_detail_response(
             account_id=account_id,
             runtime_principal_type=summary["session_source_type"],
             runtime_principal_id=summary["session_source_id"],
+            session_ids=visible_ids,
         )
     sessions: dict[str, Any] = {"items": [], "total": None}
-    if "sessions" in sections:
+    if can_see_sessions and "sessions" in sections:
         sessions = crud_runtime_session.list_account_sessions(
             db,
             account_id=account_id,
             # Use the scoped ranking probes for direct and legacy requests.
             principals=[(summary["session_source_type"], summary["session_source_id"])],
             min_requests=1,
+            session_ids=visible_ids,
             status="all",
             limit=session_limit,
             offset=session_offset,
@@ -1275,30 +1149,26 @@ def _build_managed_agent_detail_response(
         ),
         aggregate=(
             ManagedAgentUsageAggregate(
-                session_count=aggregate["session_count"] if aggregate else 0,
-                total_requests=aggregate["total_requests"] if aggregate else 0,
-                successful_requests=aggregate["successful_requests"]
-                if aggregate
-                else 0,
-                failed_requests=aggregate["failed_requests"] if aggregate else 0,
+                session_count=aggregate["session_count"],
+                total_requests=aggregate["total_requests"],
+                successful_requests=aggregate["successful_requests"],
+                failed_requests=aggregate["failed_requests"],
                 token_usage=GatewayTokenUsage.from_row(aggregate),
-                estimated_cost=aggregate["estimated_cost"] if aggregate else 0.0,
-                latest_model_alias=aggregate["latest_model_alias"]
-                if aggregate
-                else None,
-                latest_provider_name=(
-                    aggregate["latest_provider_name"] if aggregate else None
-                ),
-                last_request_at=aggregate["last_request_at"] if aggregate else None,
-                subscription_usage=(
-                    aggregate.get("subscription_usage") if aggregate else None
-                ),
+                estimated_cost=aggregate["estimated_cost"],
+                unpriced_requests=aggregate.get("unpriced_requests"),
+                latest_model_alias=aggregate["latest_model_alias"],
+                latest_provider_name=aggregate["latest_provider_name"],
+                last_request_at=aggregate["last_request_at"],
+                subscription_usage=aggregate.get("subscription_usage"),
             )
             if aggregate is not None
             else None
         ),
         usage_by_model=[
-            ModelGatewayUsageService._model_row_to_schema(row) for row in usage_by_model
+            ManagedAgentUsageByModel.model_validate(
+                {**row, "token_usage": GatewayTokenUsage.from_row(row)}
+            )
+            for row in usage_by_model
         ],
         activity_by_server=[
             ManagedAgentServerActivitySummary(**row) for row in activity_by_server
@@ -1307,10 +1177,15 @@ def _build_managed_agent_detail_response(
             ManagedAgentToolActivitySummary(**row) for row in activity_by_tool
         ],
         sessions=[
-            RuntimeSessionExplorerService._summary_row_to_schema(item)
+            RuntimeSessionExplorerService._summary_row_to_schema(
+                {**item, "cost_is_known": False}
+                if item.get("unpriced_requests")
+                else item
+            ).with_cost_visibility(can_view_cost=can_see_cost)
             for item in sessions["items"]
         ],
         session_total=sessions.get("total"),
+        sessions_withheld=not can_see_sessions,
         credentials=[
             ManagedAgentCredentialSummary(**item)
             for item in (
@@ -1776,17 +1651,36 @@ def get_account_gateway_usage_summary(
     session_offset: int = Query(
         0, ge=0, description="Sessions to skip when session_limit is set."
     ),
-):
-    """Get account-scoped model gateway usage summary."""
+    attributed_flows_only: bool = False,
+    defer_agent_estimates: bool = False,
+) -> AccountGatewayUsageSummaryResponse:
+    """Get account-scoped model gateway usage summary.
+
+    With attributed_flows_only, omit only the unassigned flow group.
+    Account totals still include every eligible request.
+    With defer_agent_estimates, the agents breakdown returns subscription
+    counts in place of API-equivalent estimates. Metered spend is unchanged.
+    """
+    sections: set[str] | None = set(breakdown) if isinstance(breakdown, list) else None
+    session_scope = gateway_usage_scope(
+        db,
+        account,
+        current_user,
+        include_sessions=include_breakdown
+        and (sections is None or bool(sections & {"sessions", "tools"})),
+    )
     return ModelGatewayUsageService(db).get_account_summary(
         account=account,
         start_date=start_date,
         end_date=end_date,
         runtime_principal_id=runtime_principal_id,
         include_breakdown=include_breakdown,
-        breakdowns=set(breakdown) if isinstance(breakdown, list) else None,
+        breakdowns=sections,
+        session_scope=session_scope,
         session_limit=session_limit,
         session_offset=session_offset,
+        attributed_flows_only=attributed_flows_only,
+        defer_agent_estimates=defer_agent_estimates,
     )
 
 
@@ -1855,10 +1749,21 @@ def search_account_gateway_usage(
             "whether another page exists."
         ),
     ),
-):
+    result: Optional[Literal["allowed", "failed", "rate_limited", "unpriced"]] = Query(
+        None,
+        description=(
+            "Only allowed requests, failed requests (other than rate limits), "
+            "rate-limited requests, or successful requests with no price."
+        ),
+    ),
+) -> AccountGatewayUsageSearchResponse:
     """Search or list indexed gateway interactions for the current account."""
+    session_scope = gateway_usage_scope(
+        db, account, current_user, include_sessions=True
+    )
     return ModelGatewayUsageService(db).search_account_interactions(
         account=account,
+        session_scope=session_scope,
         query=query,
         start_date=start_date,
         end_date=end_date,
@@ -1872,6 +1777,160 @@ def search_account_gateway_usage(
         limit=limit,
         offset=offset,
         include_total=include_total,
+        result=result,
+    )
+
+
+@router.get(
+    "/account/gateway-usage/coverage",
+    response_model=TrafficCoverageResponse,
+)
+@heavy_route
+@require_permission("view_cost")
+def get_account_gateway_coverage(
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+) -> TrafficCoverageResponse:
+    """Requests, failures, rate limits and price coverage for a window.
+
+    Carries the models with no rate and where to fix each, so Gateway
+    traffic can name the gap in its header and put Fix price beside it.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    from preloop.services import work_cost
+    from preloop.services.analytics_history import restrict_history_window
+    from preloop.services.model_gateway_usage import normalize_usage_period
+
+    start, end = normalize_usage_period(start_date, end_date)
+    restricted_start, restricted_end = restrict_history_window(
+        db, account=account, start_date=start, end_date=end
+    )
+    assert restricted_start is not None and restricted_end is not None
+    return work_cost.traffic_coverage(
+        db,
+        account_id=str(account.id),
+        start=restricted_start,
+        end=restricted_end,
+    )
+
+
+TrafficResultFilter = Optional[Literal["allowed", "failed", "rate_limited", "unpriced"]]
+
+
+def _traffic_window(
+    db: Session,
+    account: Account,
+    start_date: Optional[datetime],
+    end_date: Optional[datetime],
+) -> tuple[datetime, datetime]:
+    """Resolve and clamp the Gateway traffic window to the history allowance."""
+    from preloop.services.analytics_history import restrict_history_window
+    from preloop.services.model_gateway_usage import normalize_usage_period
+
+    start, end = normalize_usage_period(start_date, end_date)
+    restricted_start, restricted_end = restrict_history_window(
+        db, account=account, start_date=start, end_date=end
+    )
+    assert restricted_start is not None and restricted_end is not None
+    return restricted_start, restricted_end
+
+
+@router.get("/account/gateway-usage/requests", response_model=TrafficPageResponse)
+@heavy_route
+@require_permission("view_cost")
+def list_account_gateway_requests(
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    search: Optional[str] = Query(None, min_length=1, max_length=200),
+    result: TrafficResultFilter = Query(None),
+    model_alias: Optional[str] = Query(None),
+    provider_name: Optional[str] = Query(None),
+    api_key_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> TrafficPageResponse:
+    """List reportable gateway requests, newest first, without content.
+
+    Reads the usage rows, so requests whose content was never captured are
+    listed too. Search matches model, provider, agent, flow, key name or the
+    request id; captured content stays on the interaction search.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    from preloop.models.crud import spend_groups
+
+    start, end = _traffic_window(db, account, start_date, end_date)
+    items, has_more = spend_groups.list_traffic(
+        db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=True
+        ),
+        account_id=str(account.id),
+        start=start,
+        end=end,
+        search=search,
+        result=result,
+        model_alias=model_alias,
+        provider_name=provider_name,
+        api_key_id=api_key_id,
+        limit=limit,
+        offset=offset,
+    )
+    return TrafficPageResponse(
+        period_start=start,
+        period_end=end,
+        items=[TrafficRequest(**item) for item in items],
+        offset=offset,
+        limit=limit,
+        has_more=has_more,
+    )
+
+
+@router.get(
+    "/account/gateway-usage/requests/count", response_model=TrafficCountResponse
+)
+@heavy_route
+@require_permission("view_cost")
+def count_account_gateway_requests(
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    search: Optional[str] = Query(None, min_length=1, max_length=200),
+    result: TrafficResultFilter = Query(None),
+    model_alias: Optional[str] = Query(None),
+    provider_name: Optional[str] = Query(None),
+    api_key_id: Optional[str] = Query(None),
+) -> TrafficCountResponse:
+    """Count the requests of a Gateway traffic selection, as its own read."""
+    response.headers["Cache-Control"] = "private, no-store"
+    from preloop.models.crud import spend_groups
+
+    start, end = _traffic_window(db, account, start_date, end_date)
+    return TrafficCountResponse(
+        count=spend_groups.count_traffic(
+            db,
+            session_scope=gateway_usage_scope(
+                db, account, current_user, include_sessions=True
+            ),
+            account_id=str(account.id),
+            start=start,
+            end=end,
+            search=search,
+            result=result,
+            model_alias=model_alias,
+            provider_name=provider_name,
+            api_key_id=api_key_id,
+        )
     )
 
 
@@ -1888,6 +1947,10 @@ def get_account_rate_limit_report(
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     runtime_principal_id: Optional[str] = Query(None),
+    include_breakdown: Annotated[
+        bool,
+        Query(description="Include model and session breakdowns and latest snapshots."),
+    ] = True,
 ) -> AccountRateLimitReportResponse:
     """Get observed rate-limit telemetry and subscription headroom (#136).
 
@@ -1900,7 +1963,100 @@ def get_account_rate_limit_report(
         start_date=start_date,
         end_date=end_date,
         runtime_principal_id=runtime_principal_id,
+        include_breakdown=include_breakdown,
     )
+
+
+def _seat_route_installed(request: Request) -> bool:
+    """Check the installed GET route, independently of plugin declarations."""
+    from fastapi import routing
+
+    app = request.app
+    if not hasattr(app.state, "copilot_seat_route"):
+        # Extension routes are fixed when the application starts.
+        contexts = getattr(routing, "iter_route_contexts", iter)
+        app.state.copilot_seat_route = any(
+            getattr(route, "path_format", "") == "/api/v1/cost/copilot/seat-activity"
+            and "GET" in (route.methods or ())
+            for route in contexts(app.routes)
+        )
+    return bool(app.state.copilot_seat_route)
+
+
+@router.get("/agents/directory")
+@require_permission("view_agents")
+def agent_directory_page(
+    request: Request,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    count: bool = False,
+    limit: int = Query(50, ge=1, le=50),
+    cursor: str | None = Query(None, max_length=8192),
+    query: str = Query("", max_length=256),
+    kind: str = "",
+    source: str = "",
+    state: str = "",
+    owner: str = "",
+    coverage: str = "",
+    seen: str = "",
+    sort: str = "-seen",
+    group: bool = False,
+    identify: str = "",
+) -> dict[str, Any]:
+    """List visible agents and isolated discovery reports, or count that scope."""
+    from preloop.models.crud import agent_directory
+    from preloop.services.harness_inventory import viewer_is_account_admin
+
+    require_agent_reader(db, current_user, account.id)
+    access = AgentAccess.for_reader(db, current_user)
+    try:
+        page = agent_directory.agents(
+            db,
+            current_user,
+            count=count,
+            limit=limit,
+            cursor=cursor,
+            query=query,
+            kind=kind,
+            source=source,
+            state=state,
+            owner=owner,
+            coverage=coverage,
+            seen=seen,
+            sort=sort,
+            group=group,
+            identify=identify,
+            manage_all=can_manage_any_agent(db, current_user),
+            admin=viewer_is_account_admin(db, current_user),
+            cost_access=access,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid agent filter or cursor") from exc
+    if count:
+        from preloop.models.crud import crud_copilot_import_connection
+        from preloop.utils.permissions import user_holds_permission
+
+        # A paused import still has useful snapshots. The extension enforces
+        # entitlement and rechecks access when serving the actual evidence.
+        page["copilot_seat_activity"] = (
+            _seat_route_installed(request)
+            and user_holds_permission(db, current_user, "view_cost")
+            and crud_copilot_import_connection.get_for_account(
+                db, account_id=account.id
+            )
+            is not None
+        )
+    selected = {row["id"]: row for row in page.get("items", []) if row["agent_id"]}
+    if selected:
+        result = crud_managed_agent.list_for_account(
+            db, account_id=str(account.id), page_ids=list(selected), limit=limit
+        )
+        for summary in _enrich_managed_agent_summaries(
+            db, account_id=str(account.id), summaries=result["items"]
+        ):
+            selected[str(summary["id"])]["agent"] = access.list_item(summary)
+    return page
 
 
 @router.get("/agents", response_model=AccountManagedAgentListResponse)
@@ -1910,6 +2066,7 @@ def list_account_managed_agents(
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     query: Optional[str] = Query(None, min_length=1),
+    name_only: bool = False,
     agent_kind: Optional[str] = Query(None),
     last_seen_after: Optional[datetime] = Query(None),
     status: str = Query("all", pattern="^(all|active|ended)$"),
@@ -1917,8 +2074,9 @@ def list_account_managed_agents(
     tags: Optional[str] = Query(None),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-):
-    """List enrolled external agents for the current account."""
+) -> AccountManagedAgentListResponse:
+    """List enrolled agents. With name_only, rank exact display names first."""
+    require_agent_reader(db, current_user, account.id)
     parsed_tags = None
     if tags:
         import json
@@ -1938,6 +2096,8 @@ def list_account_managed_agents(
         "owner_username": owner_username,
         "tags": parsed_tags,
     }
+    if name_only:
+        filters["name_only"] = True
     if get_authorizer() is None:
         # Nothing is hidden, so the database pages and counts directly.
         result = crud_managed_agent.list_for_account(
@@ -1959,6 +2119,7 @@ def list_account_managed_agents(
         )
         total = len(visible)
         page = visible[offset : offset + limit]
+    access = AgentAccess.for_reader(db, current_user)
     return AccountManagedAgentListResponse(
         query=query,
         agent_kind=agent_kind,
@@ -1967,9 +2128,12 @@ def list_account_managed_agents(
         total=total,
         limit=limit,
         offset=offset,
-        items=_enrich_managed_agent_summaries(
-            db, account_id=str(account.id), summaries=page
-        ),
+        items=[
+            access.list_item(row)
+            for row in _enrich_managed_agent_summaries(
+                db, account_id=str(account.id), summaries=page
+            )
+        ],
     )
 
 
@@ -1982,13 +2146,14 @@ def list_account_controllable_agents(
     online_only: bool = Query(False),
     limit: int = Query(100, ge=1, le=100),
     offset: int = Query(0, ge=0),
-):
+) -> AccountManagedAgentListResponse:
     """List agents that expose the Agent Control product surface.
 
     Visibility and the control filters are per row, so they run over every
     candidate before ``offset``/``limit`` are applied; ``total`` counts the
     matching agents, not just the returned page.
     """
+    require_agent_reader(db, current_user, account.id)
     result = crud_managed_agent.list_for_account(
         db,
         account_id=str(account.id),
@@ -2014,12 +2179,13 @@ def list_account_controllable_agents(
     ]
     if online_only:
         items = [item for item in items if item.get("control_online")]
+    access = AgentAccess.for_reader(db, current_user)
     return AccountManagedAgentListResponse(
         status="active",
         total=len(items),
         limit=limit,
         offset=offset,
-        items=items[offset : offset + limit],
+        items=[access.list_item(row) for row in items[offset : offset + limit]],
     )
 
 
@@ -2136,12 +2302,13 @@ def get_account_managed_agent(
     ),
     session_limit: int = Query(20, ge=1, le=100),
     session_offset: int = Query(0, ge=0),
-):
+) -> SharedResourceRead | ManagedAgentDetailResponse:
     """Return one enrolled external agent for the current account."""
     from preloop.models.crud.resource_share import crud_resource_share
 
     # Validated before the shared-resource branch, so a mistyped section is a
     # 422 on every path (a shared read ignores the sections).
+    require_agent_reader(db, current_user, account.id)
     sections = _parse_detail_sections(include)
 
     shared = crud_resource_share.public_read(
@@ -2150,7 +2317,7 @@ def get_account_managed_agent(
     if shared is not None:
         if not filter_viewable(db, current_user, VISIBLE_MANAGED_AGENT, [shared]):
             raise HTTPException(404, "Resource not found")
-        return shared
+        return shared.model_copy(update={"price": None})
     response = _build_managed_agent_detail_response(
         db,
         account_id=str(account.id),
@@ -2173,7 +2340,7 @@ def get_account_managed_agent(
 
 def _require_managed_agent_view(
     db: Session, current_user: UserModel, *, account_id: str, agent_id: str
-) -> None:
+) -> dict[str, Any]:
     """Use the same raw summary fields as the agent inventory H4 check."""
     summary = crud_managed_agent.get_summary_for_account(
         db, account_id=account_id, agent_id=agent_id
@@ -2182,6 +2349,244 @@ def _require_managed_agent_view(
         db, current_user, VISIBLE_MANAGED_AGENT, [summary]
     ):
         raise HTTPException(404, "Managed agent not found")
+    return summary
+
+
+class AgentRangeTotals(BaseModel):
+    """Range facts of one agent beside its windowed usage aggregate."""
+
+    sessions: int | None
+    tool_calls: int | None
+    held: int | None
+    denied: int | None
+    estimated_cost: float | None = None
+    last_seen: Optional[datetime] = None
+
+
+class AgentRecentCase(BaseModel):
+    """One approval case raised by the agent, as the agent page lists it."""
+
+    id: str
+    kind: Literal["approval"] = "approval"
+    api_key_id: UUID | None = None
+    tool_name: str
+    server_name: Optional[str] = None
+    summary: Optional[str] = None
+    status: str
+    approver: Optional[str] = None
+    approver_hidden: bool = False
+    decided_by_rule: bool = False
+    requested_at: datetime
+    resolved_at: Optional[datetime] = None
+    href: str
+
+
+class AgentActivityResponse(BaseModel):
+    """Range facts and one page of recent cases for the agent page.
+
+    ``cases_visible`` is False when the caller may read the agent but not its
+    approval cases. Counts from unavailable sources are null.
+    """
+
+    totals: AgentRangeTotals
+    case_count: int | None = None
+    cases: list[AgentRecentCase] = Field(default_factory=list)
+    cases_visible: bool = True
+    next_cursor: Optional[str] = None
+
+
+def _case_cursor(value: Optional[str]) -> Optional[tuple[datetime, UUID]]:
+    """Decode ``<iso time>|<uuid>``; a malformed cursor is a 422."""
+    if not value:
+        return None
+    try:
+        at, row_id = value.rsplit("|", 1)
+        return datetime.fromisoformat(at), UUID(row_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid cursor") from None
+
+
+@router.get("/agents/{agent_id}/activity", response_model=AgentActivityResponse)
+@require_permission("view_agents")
+def read_agent_activity(
+    request: Request,
+    agent_id: str,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    limit: int = Query(10, ge=1, le=50),
+    cursor: Optional[str] = Query(None),
+    credential_id: UUID | None = None,
+    count_only: bool = False,
+    case_status: Optional[
+        Literal["pending", "approved", "declined", "expired", "cancelled"]
+    ] = Query(None),
+) -> AgentActivityResponse:
+    """Return one agent's range facts and recent cases, newest first.
+
+    Args:
+        agent_id: The managed agent.
+        account: The caller's account.
+        current_user: The caller.
+        db: Database session.
+        start_date: Range start; 30 days before ``end_date`` when omitted.
+        end_date: Range end; now when omitted.
+        limit: Cases per page.
+        cursor: ``next_cursor`` of the previous page.
+        case_status: Keep only cases in this state.
+        request: Verified console operator context.
+        credential_id: Filter cases by this agent credential.
+        count_only: Include totals without loading a case page.
+
+    Returns:
+        The facts and a page of cases. Cases name an approver only when the
+        caller may read other people's work.
+
+    Raises:
+        HTTPException: 404 for an agent the caller cannot see.
+    """
+    from preloop.models.crud import agent_activity
+    from preloop.models.crud import crud_work_case
+    from preloop.services.session_reader import reader_scope
+
+    account_id = str(account.id)
+    summary = crud_managed_agent.get_summary_for_account(
+        db, account_id=account_id, agent_id=agent_id, include_usage=False
+    )
+    if summary is None or not filter_viewable(
+        db, current_user, VISIBLE_MANAGED_AGENT, [summary]
+    ):
+        raise HTTPException(404, "Managed agent not found")
+    try:
+        agent_uuid = UUID(str(summary["id"]))
+    except ValueError:
+        raise HTTPException(404, "Managed agent not found") from None
+    until = end_date or datetime.now(UTC)
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    since = start_date or until - timedelta(days=30)
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    if since >= until:
+        raise HTTPException(422, "Choose an end after the start.")
+    own = own_work_user_id(db, current_user)
+    in_scope = own is None or str(summary.get("owner_user_id")) == str(own)
+    cases_visible = in_scope and agent_fact_allowed(db, current_user, "view_approvals")
+    sessions_visible = in_scope and agent_fact_allowed(
+        db, current_user, "view_runtime_sessions"
+    )
+    from preloop.models.crud import console_preference
+
+    operator = getattr(request.state, "impersonated_by", None)
+    frame = console_preference.get(
+        db, current_user, UUID(str(operator)) if operator else None
+    ).frame
+    enhanced = bool(frame and frame.new_console)
+    if (credential_id or count_only) and not enhanced:
+        raise HTTPException(404, "Open the new console to filter this view.")
+    scope = reader_scope(db, current_user) if sessions_visible else None
+    facts = agent_activity.range_facts(
+        db,
+        include_key_calls=enhanced,
+        account_id=account.id,
+        agent_id=agent_uuid,
+        scope=scope,
+        cases_visible=cases_visible,
+        since=since,
+        until=until,
+    )
+    cost = None
+    if enhanced and scope and agent_fact_allowed(db, current_user, "view_cost"):
+        from preloop.models.crud import session_collection
+
+        cost = session_collection.agent_range_cost(db, scope, agent_uuid, since, until)
+    totals = AgentRangeTotals(
+        estimated_cost=cost,
+        sessions=facts.sessions,
+        tool_calls=facts.tool_calls,
+        held=facts.held,
+        denied=facts.denied,
+        last_seen=facts.last_seen,
+    )
+    if not cases_visible:
+        return AgentActivityResponse(totals=totals, cases_visible=False)
+    rows = agent_activity.recent_cases(
+        db,
+        account_id=account.id,
+        agent_id=agent_uuid,
+        since=since,
+        until=until,
+        limit=limit,
+        before=_case_cursor(cursor),
+        status=case_status,
+        credential_id=credential_id,
+        count_only=count_only,
+    )
+    if isinstance(rows, int):
+        return AgentActivityResponse(totals=totals, case_count=rows)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    voters: list[Any] = []
+    for row in rows:
+        for vote in row.responses or []:
+            if isinstance(vote, dict) and vote.get("decision") in {
+                "approved",
+                "declined",
+            }:
+                voters.append(vote.get("user_id"))
+    visible_voters = [
+        voter for voter in voters if own is None or str(voter) == str(current_user.id)
+    ]
+    people = crud_work_case.users(db, account_id=account.id, user_ids=visible_voters)
+    cases: list[AgentRecentCase] = []
+    for row in rows:
+        decisive = next(
+            (
+                vote
+                for vote in reversed(row.responses or [])
+                if isinstance(vote, dict)
+                and vote.get("decision") in {"approved", "declined"}
+            ),
+            None,
+        )
+        person = people.get(str(decisive.get("user_id"))) if decisive else None
+        name = (
+            (person.full_name or person.username or person.email)
+            if person is not None
+            else None
+        )
+        requested = row.requested_at
+        cases.append(
+            AgentRecentCase(
+                id=str(row.id),
+                api_key_id=row.api_key_id if enhanced else None,
+                tool_name=row.tool_name,
+                server_name=row.server_name,
+                summary=row.summary,
+                status=str(row.status),
+                approver=name,
+                approver_hidden=decisive is not None and person is None,
+                decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
+                requested_at=(
+                    requested if requested.tzinfo else requested.replace(tzinfo=UTC)
+                ),
+                resolved_at=(
+                    row.resolved_at.replace(tzinfo=UTC)
+                    if row.resolved_at and row.resolved_at.tzinfo is None
+                    else row.resolved_at
+                ),
+                href=f"/console/approval/{row.id}",
+            )
+        )
+    next_cursor = None
+    if more and rows:
+        last = rows[-1]
+        next_cursor = f"{last.requested_at.isoformat()}|{last.id}"
+    return AgentActivityResponse(
+        totals=totals, cases=cases, cases_visible=True, next_cursor=next_cursor
+    )
 
 
 @router.get("/agents/{agent_id}/shared-sessions")
@@ -2198,9 +2603,15 @@ def list_owned_agent_shared_sessions(
         crud_resource_share,
     )
 
-    _require_managed_agent_view(
+    require_agent_reader(db, current_user, account.id)
+    summary = _require_managed_agent_view(
         db, current_user, account_id=str(account.id), agent_id=agent_id
     )
+    own = own_work_user_id(db, current_user)
+    if (
+        own is not None and str(summary.get("owner_user_id")) != str(own)
+    ) or not agent_fact_allowed(db, current_user, "view_runtime_sessions"):
+        return []
     try:
         return crud_resource_share.owner_agent_sessions(
             db, owner_account_id=account.id, agent_id=agent_id
@@ -2334,7 +2745,10 @@ def _governance_defaults_response(
     return AccountGovernanceDefaultsResponse(
         mcp_default=mcp_default,
         defaults=AccountGovernanceDefaults.model_validate(
-            get_account_governance_defaults(account.meta_data or {})
+            dict(
+                get_account_governance_defaults(account.meta_data or {}),
+                prefix_builtin_tools=account.prefix_builtin_tools,
+            )
         ),
         override_agent_ids=override_agent_ids,
     )
@@ -2345,7 +2759,7 @@ def _governance_defaults_response(
     response_model=AccountGovernanceDefaultsResponse,
 )
 @require_permission("view_policies")
-async def get_account_governance_defaults_endpoint(
+def get_account_governance_defaults_endpoint(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -2375,7 +2789,7 @@ async def update_account_governance_defaults_endpoint(
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid approval workflow id",
+                detail="Invalid approval route id",
             )
         workflow = crud_approval_workflow.get(
             db, id=workflow_id, account_id=str(account.id)
@@ -2383,15 +2797,25 @@ async def update_account_governance_defaults_endpoint(
         if workflow is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Approval workflow not found in this account",
+                detail="Approval route not found in this account",
             )
-    account.meta_data = set_account_governance_defaults(
-        account.meta_data or {},
-        defaults=payload.model_dump(),
-    )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
+
+    def save_defaults() -> Account:
+        """Merge only fields the editor owns under the account write lock."""
+        locked = crud_account.lock_for_update(db, account_id=account.id)
+        defaults = get_account_governance_defaults(locked.meta_data)
+        changes = payload.model_dump(exclude_unset=True)
+        update = {}
+        if "prefix_builtin_tools" in changes:
+            update["prefix_builtin_tools"] = changes.pop("prefix_builtin_tools")
+        if changes:
+            defaults.update(changes)
+            update["meta_data"] = set_account_governance_defaults(
+                locked.meta_data, defaults=defaults
+            )
+        return crud_account.update(db, db_obj=locked, obj_in=update)
+
+    account = await run_db_off_loop(save_defaults)
     invalidate_account_governance_cache(str(account.id))
     return _governance_defaults_response(db, account)
 
@@ -2407,7 +2831,7 @@ def _validate_governance_workflow(
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid approval workflow id",
+            detail="Invalid approval route id",
         )
     workflow = crud_approval_workflow.get(
         db, id=workflow_id, account_id=str(account.id)
@@ -2415,7 +2839,7 @@ def _validate_governance_workflow(
     if workflow is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Approval workflow not found in this account",
+            detail="Approval route not found in this account",
         )
 
 
@@ -2480,6 +2904,35 @@ def get_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
+def _governance_payload(
+    account: Account,
+    subject_type: str,
+    subject_id: str,
+    payload: SubjectGovernanceConfig,
+) -> dict[str, Any]:
+    """Return the config to store for a governance update.
+
+    These updates replace the whole config. A client that predates
+    ``claude_code_prompts`` cannot send it and must not reset it.
+
+    Args:
+        account: Account that owns the subject.
+        subject_type: Governance bucket of the subject.
+        subject_id: Subject within the bucket.
+        payload: Update as received.
+
+    Returns:
+        The full config, with a stored choice the client did not mention.
+    """
+    config = payload.model_dump()
+    if "claude_code_prompts" not in payload.model_fields_set:
+        stored = get_subject_governance(
+            account.meta_data or {}, subject_type=subject_type, subject_id=subject_id
+        )
+        config["claude_code_prompts"] = stored.get("claude_code_prompts")
+    return config
+
+
 @router.put(
     "/account/governance/flows/{flow_id}",
     response_model=FlowGovernanceResponse,
@@ -2494,13 +2947,14 @@ def update_account_flow_governance(
 ) -> FlowGovernanceResponse:
     """Store a governance override for one flow's executions."""
     ensure_permission_in_oss(db, current_user, "edit_flows")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
     _validate_governance_workflow(db, account, payload.approval_workflow_id)
     account.meta_data = set_subject_governance(
         account.meta_data or {},
         subject_type=SUBJECT_TYPE_FLOWS,
         subject_id=flow_id,
-        config=payload.model_dump(),
+        config=_governance_payload(account, SUBJECT_TYPE_FLOWS, flow_id, payload),
     )
     db.add(account)
     db.commit()
@@ -2522,6 +2976,7 @@ def reset_account_flow_governance(
 ) -> FlowGovernanceResponse:
     """Drop the flow's override so it inherits the account policy again."""
     ensure_permission_in_oss(db, current_user, "edit_flows")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
     account.meta_data = set_subject_governance(
         account.meta_data or {},
@@ -2536,12 +2991,48 @@ def reset_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
+def _agent_tool_limit(
+    db: Session, user: UserModel, agent: models.ManagedAgent
+) -> tuple[AgentToolLimitView | None, bool]:
+    """Read the tools the agent's sets leave it, for a reader who may see tools.
+
+    Args:
+        db: Active session.
+        user: The caller; servers they may not see are left out.
+        agent: The agent, already visible to the caller.
+
+    Returns:
+        The limit, or None, and whether a limit exists that cannot be shown.
+    """
+    from preloop.api.auth.permissions import has_permission
+    from preloop.models.crud import access_samples, agent_access
+    from preloop.services.effective_access import agent_tool_limit
+
+    may_see = has_permission(user, "view_tools", db)
+    visible: set[UUID] = set()
+    if may_see:
+        inventory = access_samples.inventory(db, agent.account_id)
+        visible = agent_access.visible_servers(
+            db, user, {row.server_id for row in inventory}
+        )
+    try:
+        limit = agent_tool_limit(
+            db, agent.account_id, agent.id, lambda server: server in visible
+        )
+    except LookupError:
+        return None, True
+    if limit is None or not may_see:
+        # The owner's and teams' sets limit the agent as much as its own.
+        return None, limit is not None
+    return AgentToolLimitView.model_validate(asdict(limit)), False
+
+
 @router.get(
     "/agents/{agent_id}/governance",
     response_model=SubjectGovernanceResponse,
 )
 @require_permission("view_agents")
-async def get_account_managed_agent_governance(
+def get_account_managed_agent_governance(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -2557,9 +3048,12 @@ async def get_account_managed_agent_governance(
     _require_managed_agent_view(
         db, current_user, account_id=str(agent.account_id), agent_id=agent_id
     )
+    tool_limit, tool_limit_unknown = _agent_tool_limit(db, current_user, agent)
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
+        tool_limit=tool_limit,
+        tool_limit_unknown=tool_limit_unknown,
         config=SubjectGovernanceConfig.model_validate(
             get_subject_governance(
                 account.meta_data or {},
@@ -2586,6 +3080,9 @@ async def update_account_managed_agent_governance(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
     await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "manage_policies")
+    )
     agent = crud_managed_agent.get_visible_target(
         db, account_id=str(account.id), agent_id=agent_id
     )
@@ -2598,7 +3095,9 @@ async def update_account_managed_agent_governance(
         account.meta_data or {},
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
-        config=payload.model_dump(),
+        config=_governance_payload(
+            account, SUBJECT_TYPE_MANAGED_AGENTS, agent_id, payload
+        ),
     )
     db.add(account)
     db.commit()
@@ -2706,7 +3205,10 @@ async def create_account_managed_agent(
             },
         )
     )
-    return ManagedAgentSummary(**summary)
+    projected = await run_db_off_loop(
+        lambda: agent_write_summary(db, current_user, summary)
+    )
+    return ManagedAgentSummary(**projected)
 
 
 @router.get(
@@ -2714,7 +3216,7 @@ async def create_account_managed_agent(
     response_model=list[ManagedAgentCredentialSummary],
 )
 @require_permission("view_agents")
-async def list_account_managed_agent_credentials(
+def list_account_managed_agent_credentials(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -2732,6 +3234,53 @@ async def list_account_managed_agent_credentials(
     ]
 
 
+@router.get(
+    "/agents/{agent_id}/credentials/{credential_id}/first-use",
+    response_model=ManagedAgentCredentialFirstUse,
+    responses={403: {"description": "Credential setup unavailable"}},
+)
+@require_permission("view_agents")
+@require_permission("manage_own_agents")
+def get_managed_agent_credential_first_use(
+    agent_id: UUID,
+    credential_id: UUID,
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ManagedAgentCredentialFirstUse:
+    """Check the issuing member's custom setup without returning traffic details."""
+    unavailable = HTTPException(403, "Credential setup unavailable")
+    if (
+        not isinstance(current_user, UserModel)
+        or getattr(current_user, "_auth_api_key", None) is not None
+        or current_user.account_id != account.id
+        or not current_user.is_active
+    ):
+        raise unavailable
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    agent = crud_managed_agent.get_for_account(
+        db, account_id=str(account.id), agent_id=str(agent_id)
+    )
+    if agent is None or not filter_viewable(
+        db, current_user, VISIBLE_MANAGED_AGENT, [agent]
+    ):
+        raise unavailable
+    ensure_can_manage_agent(db, current_user, agent_id)
+    result = crud_managed_agent_credential.first_use(
+        db,
+        account_id=account.id,
+        user_id=current_user.id,
+        agent_id=agent_id,
+        credential_id=credential_id,
+    )
+    if result is None:
+        raise unavailable
+    response.headers["Cache-Control"] = "no-store"
+    return ManagedAgentCredentialFirstUse(**result)
+
+
 @router.post(
     "/agents/{agent_id}/credentials",
     response_model=ManagedAgentCredentialCreateResponse,
@@ -2741,11 +3290,13 @@ async def list_account_managed_agent_credentials(
 async def create_account_managed_agent_credential(
     agent_id: str,
     payload: ManagedAgentCredentialCreateRequest,
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ):
     """Create a durable credential for one managed agent."""
+    response.headers["Cache-Control"] = "no-store"
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
@@ -2893,7 +3444,7 @@ async def revoke_account_managed_agent_credential(
     response_model=list[ManagedAgentEnrollmentSummary],
 )
 @require_permission("view_agents")
-async def list_account_managed_agent_enrollments(
+def list_account_managed_agent_enrollments(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -3349,7 +3900,7 @@ async def update_account_managed_agent(
     request: Request,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> ManagedAgentSummary:
     """Update managed-agent ownership or lifecycle controls."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
@@ -3371,10 +3922,28 @@ async def update_account_managed_agent(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
+    if update.access_revision is not None:
+        if "owner_user_id" in update.model_fields_set and not update.owner_user_id:
+            raise HTTPException(422, "Choose an owner.")
+        agent_access.check_update(
+            request,
+            db,
+            current_user,
+            agent,
+            update.access_revision,
+            update.owner_user_id,
+        )
     if update.offboard_flows is not None:
         if update.lifecycle_action not in {None, "decommission"}:
             raise HTTPException(422, "Flow choices apply only to offboarding")
         offboard_flows(db, current_user, agent, update.offboard_flows)
+    elif (
+        update.lifecycle_action == "decommission"
+        and crud_flow.has_unsupported_dependency(
+            db, account_id=account.id, agent_id=agent.id
+        )
+    ):
+        raise HTTPException(409, "The agent is still in use.")
     prior_lifecycle_state = agent.lifecycle_state
     previous_owner_user_id = str(agent.owner_user_id) if agent.owner_user_id else None
     previous_display_name = agent.display_name
@@ -3555,14 +4124,21 @@ async def update_account_managed_agent(
     db.commit()
     db.refresh(updated)
 
-    detail = _build_managed_agent_detail_response(
+    summary = crud_managed_agent.get_summary_for_account(
         db, account_id=str(account.id), agent_id=agent_id
     )
-    if detail is None:
+    if summary is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
+    summary = _enrich_managed_agent_summary(
+        db, account_id=str(account.id), summary=summary
+    )
+    projected = await run_db_off_loop(
+        lambda: agent_write_summary(db, current_user, summary)
+    )
+    agent_summary = ManagedAgentSummary(**projected)
     emit_account_event(
         build_account_event(
             account_id=str(account.id),
@@ -3572,8 +4148,8 @@ async def update_account_managed_agent(
                 if updated.lifecycle_state == "active"
                 else f"managed_agent_{updated.lifecycle_state}"
             ),
-            payload=detail.agent.model_dump(mode="json"),
-            runtime_session_id=detail.agent.runtime_session_id,
+            payload=_agent_event_payload(agent_summary.model_dump(mode="json")),
+            runtime_session_id=agent_summary.runtime_session_id,
         )
     )
     emit_account_event(
@@ -3583,17 +4159,17 @@ async def update_account_managed_agent(
             event_type="audit_event",
             payload={
                 "action": "managed_agent_updated",
-                "agent_id": detail.agent.id,
-                "display_name": detail.agent.display_name,
-                "owner_user_id": detail.agent.owner_user_id,
-                "owner_username": detail.agent.owner_username,
-                "lifecycle_state": detail.agent.lifecycle_state,
-                "lifecycle_reason": detail.agent.lifecycle_reason,
+                "agent_id": agent_summary.id,
+                "display_name": agent_summary.display_name,
+                "owner_user_id": agent_summary.owner_user_id,
+                "owner_username": agent_summary.owner_username,
+                "lifecycle_state": agent_summary.lifecycle_state,
+                "lifecycle_reason": agent_summary.lifecycle_reason,
             },
-            runtime_session_id=detail.agent.runtime_session_id,
+            runtime_session_id=agent_summary.runtime_session_id,
         )
     )
-    return detail.agent
+    return agent_summary
 
 
 @router.delete("/agents/{agent_id}", status_code=status.HTTP_200_OK)
@@ -3624,9 +4200,19 @@ async def delete_account_managed_agent(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
+    await run_db_off_loop(
+        lambda: ensure_rules_preserved(db, current_user, agent_id=agent.id)
+    )
     subscriptions = crud_ai_model.agent_subscription_models(
         db, account_id=account.id, agent_id=agent.id, for_update=detach_subscriptions
     )
+    if crud_flow.has_unsupported_dependency(
+        db,
+        account_id=account.id,
+        agent_id=agent.id,
+        model_ids={str(row.id) for row in subscriptions},
+    ):
+        raise HTTPException(409, "The agent or one of its models is still in use.")
     if subscriptions and not detach_subscriptions:
         raise HTTPException(
             409,
@@ -3892,6 +4478,7 @@ def rollback_account_managed_agent_onboarding(
 )
 @require_permission("view_agents")
 def get_account_managed_agent_manual_setup(
+    response: Response,
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     request: Request,
@@ -3906,6 +4493,7 @@ def get_account_managed_agent_manual_setup(
     URL; other kinds have none. Secrets are always the placeholder
     ``<AGENT_KEY>``.
     """
+    response.headers["Cache-Control"] = "no-store"
     account_id = str(account.id)
     _require_managed_agent_view(
         db, current_user, account_id=account_id, agent_id=agent_id
@@ -3960,7 +4548,7 @@ async def rekey_account_managed_agent(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> ManagedAgentRekeyResponse:
     """Rewrite one managed agent's durable principal id and dependent rows."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
@@ -4005,8 +4593,11 @@ async def rekey_account_managed_agent(
             },
         )
     )
+    projected = await run_db_off_loop(
+        lambda: agent_write_summary(db, current_user, summary)
+    )
     return ManagedAgentRekeyResponse(
-        agent=ManagedAgentSummary(**summary),
+        agent=ManagedAgentSummary(**projected),
         counts=ManagedAgentIdentityMutationCounts(
             usage_moved=counts.usage_moved,
             usage_deleted=counts.usage_deleted,
@@ -4017,7 +4608,9 @@ async def rekey_account_managed_agent(
             budget_policies_dropped=counts.budget_policies_dropped,
             approvals_moved=counts.approvals_moved,
             keys_deactivated=counts.keys_deactivated,
-            dropped_budget_policies=counts.dropped_budget_policies,
+            dropped_budget_policies=[]
+            if projected.get("cost_withheld")
+            else counts.dropped_budget_policies,
         ),
     )
 
@@ -4033,7 +4626,7 @@ async def merge_account_managed_agents(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> ManagedAgentMergeResponse:
     """Merge a duplicate managed agent into a survivor (dry-run capable)."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
@@ -4080,9 +4673,15 @@ async def merge_account_managed_agents(
                 },
             )
         )
+    first, second = await run_db_off_loop(
+        lambda: (
+            agent_write_summary(db, current_user, survivor_summary),
+            agent_write_summary(db, current_user, duplicate_summary),
+        )
+    )
     return ManagedAgentMergeResponse(
-        survivor=ManagedAgentSummary(**survivor_summary),
-        duplicate=ManagedAgentSummary(**duplicate_summary),
+        survivor=ManagedAgentSummary(**first),
+        duplicate=ManagedAgentSummary(**second),
         dry_run=body.dry_run,
         counts=ManagedAgentIdentityMutationCounts(
             usage_moved=counts.usage_moved,
@@ -4094,7 +4693,9 @@ async def merge_account_managed_agents(
             budget_policies_dropped=counts.budget_policies_dropped,
             approvals_moved=counts.approvals_moved,
             keys_deactivated=counts.keys_deactivated,
-            dropped_budget_policies=counts.dropped_budget_policies,
+            dropped_budget_policies=[]
+            if first.get("cost_withheld") or second.get("cost_withheld")
+            else counts.dropped_budget_policies,
         ),
     )
 
@@ -4102,6 +4703,7 @@ async def merge_account_managed_agents(
 @router.get("/runtime-sessions", response_model=AccountRuntimeSessionListResponse)
 @require_permission("view_runtime_sessions")
 async def list_account_runtime_sessions(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     background_tasks: BackgroundTasks,
     current_user: UserModel = Depends(get_current_active_user),
@@ -4114,6 +4716,9 @@ async def list_account_runtime_sessions(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     include_related: bool = Query(False),
+    session_ids: list[UUID] | None = Query(
+        None, min_length=1, max_length=50, description="Limit to these runtime sessions"
+    ),
     sort: Literal["last_activity", "started", "cost", "requests"] = Query(
         "last_activity", description="Descending order across all matching sessions"
     ),
@@ -4163,8 +4768,14 @@ async def list_account_runtime_sessions(
             "no agent matches no session"
         ),
     ),
+    include_prompt_previews: Annotated[
+        bool,
+        Query(description="Include opening prompts on lists without a search query"),
+    ] = True,
 ) -> AccountRuntimeSessionListResponse:
-    """List runtime sessions for the current account."""
+    """List sessions. Without cost access, cost sorting uses last activity."""
+    if session_ids and query is not None:
+        raise HTTPException(422, "Exact session lookups cannot include search words")
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4174,26 +4785,30 @@ async def list_account_runtime_sessions(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
-    # Members kept to their own work see only their agents' sessions,
-    # whatever owner filter they asked for.
-    own_only = await run_db_off_loop(lambda: own_work_user_id(db, current_user))
-    if own_only is not None:
-        owner_user_id = own_only
-    # Off the loop on purpose: the console polls this path, and a saturated
-    # pool must not stall the liveness probe. See preloop.api.loop_safety.
-    listed = await run_db_off_loop(
-        lambda: RuntimeSessionExplorerService(db).list_account_sessions(
+
+    def _query() -> AccountRuntimeSessionListResponse:
+        require_active_member(db, current_user)
+        # Apply permission-sensitive filters and ordering before pagination.
+        own_only = own_work_user_id(db, current_user)
+        owner = own_only if own_only is not None else owner_user_id
+        allowed = require_session_reader(db, current_user, response)
+        listed = RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
+            # Search uses the same permission gate for matching and previews.
+            include_opening_prompts=(include_prompt_previews or bool(query))
+            and include_opening_prompts(db, current_user, query),
             include_related=include_related,
+            session_ids=[str(value) for value in session_ids] if session_ids else None,
             session_source_type=session_source_type,
             status=status,
             start_date=start_date,
             end_date=end_date,
             limit=limit,
             offset=offset,
-            sort=sort,
-            background_tasks=background_tasks,
+            sort="last_activity" if sort == "cost" and not allowed else sort,
+            # Opening filters or row details must not schedule title generation.
+            background_tasks=None if session_ids else background_tasks,
             agent=str(agent_id) if agent_id is not None else agent,
             agent_kind=agent_kind,
             alias=alias,
@@ -4202,23 +4817,24 @@ async def list_account_runtime_sessions(
             active_within_minutes=active_within_minutes,
             has_artifacts=has_artifacts,
             workspace_id=workspace_id,
-            owner_user_id=str(owner_user_id) if owner_user_id else None,
+            owner_user_id=str(owner) if owner else None,
         )
-    )
-    if own_only is None:
-        return listed
-    return await run_db_off_loop(
-        lambda: restrict_session_list(db, current_user, listed)
-    )
+        if own_only is not None:
+            restrict_session_list(db, current_user, listed)
+        return project_session_list(listed, can_view_cost=allowed)
+
+    return await run_db_off_loop(_query)
 
 
 @router.post("/runtime-sessions", response_model=AccountRuntimeSessionListResponse)
 @require_permission("view_runtime_sessions")
 def search_account_runtime_session_identity(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     background_tasks: BackgroundTasks,
     query: Annotated[str, Body(embed=True, min_length=1, max_length=500)],
     current_user: UserModel = Depends(get_current_active_user),
+    name_only: bool = False,
     db: Session = Depends(get_db_session),
     session_source_type: Optional[str] = Query(None),
     status: str = Query("all", pattern="^(all|active|ended)$"),
@@ -4269,7 +4885,10 @@ def search_account_runtime_session_identity(
         ),
     ),
 ) -> AccountRuntimeSessionListResponse:
-    """Search session identity without placing the query in access-log URLs."""
+    """Search session identity without placing the query in access-log URLs.
+
+    With name_only, match titles alone and return exact titles first.
+    """
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4279,6 +4898,8 @@ def search_account_runtime_session_identity(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
+    require_active_member(db, current_user)
+    allowed = require_session_reader(db, current_user, response)
     own_only = own_work_user_id(db, current_user)
     if own_only is not None:
         owner_user_id = own_only
@@ -4286,6 +4907,8 @@ def search_account_runtime_session_identity(
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         query=query,
+        include_opening_prompts=include_opening_prompts(db, current_user, query),
+        sort="title_match" if name_only else "last_activity",
         session_source_type=session_source_type,
         status=status,
         start_date=start_date,
@@ -4302,9 +4925,9 @@ def search_account_runtime_session_identity(
         has_artifacts=has_artifacts,
         owner_user_id=str(owner_user_id) if owner_user_id else None,
     )
-    if own_only is None:
-        return listed
-    return restrict_session_list(db, current_user, listed)
+    if own_only is not None:
+        restrict_session_list(db, current_user, listed)
+    return project_session_list(listed, can_view_cost=allowed)
 
 
 @router.get(
@@ -4313,30 +4936,44 @@ def search_account_runtime_session_identity(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_runtime_session_detail(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
-):
+) -> AccountRuntimeSessionDetailResponse:
     """Return one runtime session detail summary without heavy arrays."""
-    return await run_db_off_loop(
-        lambda: RuntimeSessionExplorerService(db).get_account_session_detail(
+
+    def _query() -> AccountRuntimeSessionDetailResponse:
+        detail = RuntimeSessionExplorerService(db).get_account_session_detail(
             account=account,
             runtime_session_id=runtime_session_id,
             start_date=start_date,
             end_date=end_date,
+            can_view_cost=require_session_reader(db, current_user, response),
         )
-    )
+        if detail.related_sessions:
+            visible = visible_session_ids(
+                db, current_user, (row.id for row in detail.related_sessions)
+            )
+            if visible is not None:
+                detail.related_sessions = [
+                    row for row in detail.related_sessions if row.id in visible
+                ]
+        return detail
+
+    return await run_db_off_loop(_query)
 
 
 @router.get(
     "/runtime-sessions/{runtime_session_id}/interactions",
-    response_model=AccountGatewayUsageSearchResponse,
+    response_model=RuntimeSessionInteractions,
 )
 @require_permission("view_runtime_sessions")
 async def get_account_session_interactions(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4346,11 +4983,12 @@ async def get_account_session_interactions(
     end_date: Optional[datetime] = Query(None),
     interaction_limit: int = Query(50, ge=1, le=200),
     interaction_offset: int = Query(0, ge=0),
-):
+) -> RuntimeSessionInteractions:
     """Paginated search across captured interactions for this session."""
     return await run_db_off_loop(
         lambda: RuntimeSessionExplorerService(db).get_account_session_interactions(
             account=account,
+            can_view_cost=require_session_reader(db, current_user, response),
             runtime_session_id=runtime_session_id,
             interaction_query=interaction_query,
             start_date=start_date,
@@ -4367,6 +5005,7 @@ async def get_account_session_interactions(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_session_activity_timeline(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4398,7 +5037,7 @@ async def get_account_session_activity_timeline(
         max_length=64,
         description="Include this delivered note even beyond the recent activity page.",
     ),
-):
+) -> RuntimeSessionActivityListResponse:
     """Activity timeline overview for this session.
 
     Model gateway call items leave out the replayed conversation history in
@@ -4411,6 +5050,7 @@ async def get_account_session_activity_timeline(
     return await run_db_off_loop(
         lambda: RuntimeSessionExplorerService(db).get_account_session_activity_timeline(
             account=account,
+            can_view_cost=require_session_reader(db, current_user, response),
             runtime_session_id=runtime_session_id,
             interaction_limit=limit,
             operator_note_id=operator_note_id,
@@ -4511,12 +5151,13 @@ def _api_equivalent_cost(row: Any, meta: Any) -> Optional[float]:
 
 
 def _session_subscription_usage(
-    totals: dict[str, Any],
-) -> Optional[SubscriptionUsageSummary]:
+    totals: dict[str, Any], *, can_view_cost: bool
+) -> RuntimeSessionSubscriptionUsage | None:
     """Shape a session's subscription totals like the Cost page's block.
 
     Args:
         totals: ``crud_api_usage.get_subscription_usage_summary`` output.
+        can_view_cost: Whether this reader may see the API price estimate.
 
     Returns:
         The summary, or None when the session made no subscription requests.
@@ -4525,18 +5166,21 @@ def _session_subscription_usage(
     if not requests:
         return None
     covered = int(totals.get("coverage_rows") or 0)
-    return SubscriptionUsageSummary(
+    return RuntimeSessionSubscriptionUsage(
         request_count=requests,
         prompt_tokens=totals["prompt_tokens"],
         completion_tokens=totals["completion_tokens"],
         total_tokens=totals["total_tokens"],
-        api_equivalent_cost=totals["api_equivalent_cost"],
+        api_equivalent_cost=totals["api_equivalent_cost"]
+        if can_view_cost and covered
+        else None,
         covered_requests=covered,
         coverage=covered / requests,
+        billed=None,
     )
 
 
-def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
+def _request_row_to_item(row: Any, *, can_view_cost: bool) -> RuntimeSessionRequestItem:
     """Convert an ApiUsage row into a unified-timeline request item.
 
     Also carries the per-call prompt-cache split (read / write / miss) built by
@@ -4544,6 +5188,7 @@ def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
 
     Args:
         row: One ``ApiUsage`` ORM row for a gateway request.
+        can_view_cost: Whether this reader may see spend and estimates.
 
     Returns:
         The serialized per-request timeline item, including its tools (from
@@ -4582,8 +5227,8 @@ def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
         prompt_tokens=int(row.prompt_tokens or 0),
         completion_tokens=int(row.completion_tokens or 0),
         total_tokens=int(row.total_tokens or 0),
-        estimated_cost=float(row.estimated_cost or 0.0),
-        api_equivalent_cost=_api_equivalent_cost(row, meta),
+        estimated_cost=row.estimated_cost if can_view_cost else None,
+        api_equivalent_cost=_api_equivalent_cost(row, meta) if can_view_cost else None,
         endpoint=row.endpoint,
         auth_subject_type=row.auth_subject_type,
         tools=tools,
@@ -4600,6 +5245,7 @@ def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
 )
 @require_permission("view_runtime_sessions")
 async def list_account_runtime_session_requests(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4619,6 +5265,7 @@ async def list_account_runtime_session_requests(
     from preloop.models.crud.api_usage import crud_api_usage
 
     def _query() -> RuntimeSessionRequestListResponse:
+        allowed = require_session_reader(db, current_user, response)
         cutoff = history_cutoff(db, account=account)
         session = crud_runtime_session.get_account_session(
             db, account_id=str(account.id), runtime_session_id=runtime_session_id
@@ -4654,7 +5301,7 @@ async def list_account_runtime_session_requests(
             runtime_session_id=runtime_session_id,
             failed_only=True,
         )
-        items = [_request_row_to_item(row) for row in rows]
+        items = [_request_row_to_item(row, can_view_cost=allowed) for row in rows]
         # The cache rollup spans the whole session, not the current page, so
         # the summary block is stable while the user pages or filters the list.
         cache_summary = summarize_session_cache(
@@ -4665,6 +5312,10 @@ async def list_account_runtime_session_requests(
                 runtime_session_id=runtime_session_id,
             )
         )
+        if not allowed:
+            cache_summary.estimated_cache_savings_usd = None
+            cache_summary.savings_basis = None
+            cache_summary.savings_omitted_reason = "cost_withheld"
         subscription_usage = _session_subscription_usage(
             crud_api_usage.get_subscription_usage_summary(
                 db,
@@ -4672,10 +5323,12 @@ async def list_account_runtime_session_requests(
                 start=cutoff,
                 end=None,
                 runtime_session_id=runtime_session_id,
-            )
+            ),
+            can_view_cost=allowed,
         )
         next_offset = offset + len(items)
         return RuntimeSessionRequestListResponse(
+            cost_withheld=not allowed,
             items=items,
             total=total,
             failed_count=failed_count,
@@ -4696,15 +5349,19 @@ async def list_account_runtime_session_requests(
 )
 @require_permission("view_runtime_sessions")
 async def summarize_account_runtime_session(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> RuntimeSessionSummaryInsight:
     """Summarize one runtime session without hidden inspection spend."""
-    return RuntimeSessionExplorerService(db).get_account_session_summary_insight(
-        account=account,
-        runtime_session_id=runtime_session_id,
+    return await run_db_off_loop(
+        lambda: RuntimeSessionExplorerService(db).get_account_session_summary_insight(
+            account=account,
+            runtime_session_id=runtime_session_id,
+            can_view_cost=require_session_reader(db, current_user, response),
+        )
     )
 
 
@@ -4713,6 +5370,7 @@ async def summarize_account_runtime_session(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_runtime_session_gateway_events(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4759,6 +5417,7 @@ async def get_account_runtime_session_gateway_events(
     )
 
     def _query() -> dict[str, Any]:
+        allowed = require_session_reader(db, current_user, response)
         cutoff = history_cutoff(db, account=account)
         session = crud_runtime_session.get_account_session(
             db, account_id=str(account.id), runtime_session_id=runtime_session_id
@@ -4831,7 +5490,7 @@ async def get_account_runtime_session_gateway_events(
                 "id": str(row.id),
                 "timestamp": row.timestamp.isoformat() if row.timestamp else None,
                 "type": row.activity_type,
-                "payload": row.metadata_,
+                "payload": gateway_metadata(row.metadata_, can_view_cost=allowed),
             }
             for row in rows
         ]
@@ -4845,6 +5504,7 @@ async def get_account_runtime_session_gateway_events(
             has_more = next_offset < total
         return {
             "source": "database",
+            "cost_withheld": not allowed,
             "logs": events,
             "pagination": {
                 "limit": page_limit,
@@ -4865,6 +5525,7 @@ async def get_account_runtime_session_gateway_events(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_runtime_session_gateway_event_detail(
+    response: Response,
     runtime_session_id: str,
     activity_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
@@ -4877,6 +5538,7 @@ async def get_account_runtime_session_gateway_event_detail(
     )
 
     def _query() -> dict[str, Any]:
+        allowed = require_session_reader(db, current_user, response)
         cutoff = history_cutoff(db, account=account)
         session = crud_runtime_session.get_account_session(
             db, account_id=str(account.id), runtime_session_id=runtime_session_id
@@ -4902,12 +5564,15 @@ async def get_account_runtime_session_gateway_event_detail(
             )
 
         return {
+            "cost_withheld": not allowed,
             "id": str(activity.id),
             "timestamp": (
                 activity.timestamp.isoformat() if activity.timestamp else None
             ),
             "type": activity.activity_type,
-            "payload": activity.metadata_,
+            "payload": gateway_metadata(activity.metadata_, can_view_cost=allowed)
+            if activity.metadata_ is not None
+            else None,
         }
 
     return await run_db_off_loop(_query)
@@ -4973,6 +5638,7 @@ def _stop_runner_session_on_end(
 @router.patch(
     "/runtime-sessions/{runtime_session_id}",
     response_model=RuntimeSessionSummary,
+    dependencies=[Depends(private_session_response)],
 )
 @require_permission("manage_runtime_sessions")
 async def update_account_runtime_session(
@@ -4981,11 +5647,24 @@ async def update_account_runtime_session(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> RuntimeSessionSummary:
     """Update runtime-session lifecycle controls for the current account."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_runtime_sessions")
+    return await run_db_off_loop(
+        lambda: _end_runtime_session(
+            db, current_user, account, runtime_session_id, update
+        )
     )
+
+
+def _end_runtime_session(
+    db: Session,
+    current_user: UserModel,
+    account: Account,
+    runtime_session_id: str,
+    update: RuntimeSessionUpdateRequest,
+) -> RuntimeSessionSummary:
+    """Keep the transition, commit and follow-up reads on a database worker."""
+    ensure_permission_in_oss(db, current_user, "manage_runtime_sessions")
     session = crud_runtime_session.get_account_session(
         db, account_id=str(account.id), runtime_session_id=runtime_session_id
     )
@@ -5087,7 +5766,10 @@ async def update_account_runtime_session(
                 account_id=str(account.id),
                 topic=ACCOUNT_TOPIC_RUNTIME_SESSIONS,
                 event_type="runtime_session_ended",
-                payload=summary.model_dump(mode="json"),
+                # Subscribers do not inherit the caller's authority.
+                payload=summary.with_cost_visibility(can_view_cost=False).model_dump(
+                    mode="json"
+                ),
                 runtime_session_id=summary.id,
                 flow_id=summary.flow_id,
                 execution_id=summary.flow_execution_id,
@@ -5120,14 +5802,16 @@ async def update_account_runtime_session(
                     account_id=str(account.id),
                     topic=ACCOUNT_TOPIC_MANAGED_AGENTS,
                     event_type="managed_agent_updated",
-                    payload=managed_agent_summary,
+                    payload=_agent_event_payload(managed_agent_summary),
                     runtime_session_id=summary.id,
                     flow_id=summary.flow_id,
                     execution_id=summary.flow_execution_id,
                 )
             )
 
-    return summary
+    return summary.with_cost_visibility(
+        can_view_cost=can_view_session_cost(db, current_user)
+    )
 
 
 DELETION_RECEIVED_MESSAGE = (
@@ -5586,6 +6270,10 @@ def _dismissal_response(
         response.dismissed_by_username = usernames.get(
             str(dismissal.dismissed_by_user_id)
         )
+    response.zero_price_models = [
+        ZeroPriceModel(model=name, item_id=zero_price_item_id(name))
+        for name in answered_models(dismissal.item_id, dismissal.fingerprint)
+    ]
     return response
 
 
@@ -5745,6 +6433,38 @@ async def list_attention_dismissals(
     return await run_db_off_loop(_query)
 
 
+def _require_dismissal_access(
+    db: Session, current_user: UserModel, item_id: str
+) -> None:
+    """Recheck visibility for a specific managed agent on dismiss and restore."""
+    ensure_permission_in_oss(db, current_user, "manage_agents")
+    kind, _, key = item_id.partition(":")
+    if kind != "agent":
+        return
+    try:
+        agent_id = UUID(key)
+    except ValueError:
+        # Discovery items also use this namespace, with an agent kind as key.
+        return
+    from preloop.plugins.account_hooks import AuthorizationContext, authorize
+    from preloop.utils.permissions import user_holds_permission
+
+    context = AuthorizationContext(
+        db=db, user=current_user, account_id=current_user.account_id
+    )
+    if (
+        not user_holds_permission(db, current_user, "view_agents")
+        or not authorize(context, "view_agents").allowed
+    ):
+        raise HTTPException(404, "Managed agent not found")
+    _require_managed_agent_view(
+        db,
+        current_user,
+        account_id=str(current_user.account_id),
+        agent_id=str(agent_id),
+    )
+
+
 @router.put(
     "/attention/dismissals/{item_id:path}",
     response_model=AttentionDismissalResponse,
@@ -5769,9 +6489,7 @@ async def upsert_attention_dismissal(
     Writing takes ``manage_agents``: an operator who may reconfigure the fleet
     may also declare that one of its states is expected.
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
-    )
+    await run_db_off_loop(lambda: _require_dismissal_access(db, current_user, item_id))
     if payload.reason == "snoozed" and not payload.snooze_days:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -5816,9 +6534,7 @@ async def delete_attention_dismissal(
     db: Session = Depends(get_db_session),
 ) -> None:
     """Restore a silenced item so it shows in the inbox again."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
-    )
+    await run_db_off_loop(lambda: _require_dismissal_access(db, current_user, item_id))
     # Read before the delete commits: the row's attributes expire with it.
     existing = crud_attention_dismissal.get_by_item(
         db, account_id=account.id, item_id=item_id
@@ -5937,10 +6653,15 @@ def get_native_approval_readiness(
     account: Annotated[Account, Depends(get_account_for_user)],
     agent_id: UUID | None = None,
     workflow_id: UUID | None = None,
+    route_id: UUID | None = None,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ApprovalReadiness:
-    """Preview native approval routing without creating or changing a workflow."""
+    """Preview native approval routing without creating or changing a route."""
+    if route_id is not None:
+        if workflow_id is not None and route_id != workflow_id:
+            raise HTTPException(422, "Conflicting approval route IDs")
+        workflow_id = route_id
     agent = None
     if agent_id:
         agent = crud_managed_agent.get_for_account(
@@ -5977,6 +6698,13 @@ def get_native_approval_readiness(
         or defaults.get("native_tool_approvals")
         or "enforce"
     ) != "off"
+    result.claude_code_prompts = CLAUDE_CODE_PROMPTS_ASK
+    result.claude_code_prompts_source = "default"
+    for source, values in (("agent", config), ("account", defaults)):
+        if choice := claude_code_prompts_value(values.get("claude_code_prompts")):
+            result.claude_code_prompts = choice
+            result.claude_code_prompts_source = source
+            break
     from preloop.services.human_items import human_items_settings
 
     result.human_items = human_items_settings(account.meta_data)

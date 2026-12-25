@@ -140,6 +140,13 @@ def keeps_original_call(tool_name: str, context: Optional[Dict[str, Any]]) -> bo
     )
 
 
+def _inspection_references(expression: str) -> list[str]:
+    """Recognize inspection roots through negation, grouping and CEL subscripts."""
+    from preloop.services.policy_evaluator import references_code
+
+    return [name for name in ("code", "sql") if references_code(expression, name=name)]
+
+
 def referenced_args(expression: Optional[str]) -> List[str]:
     """Return argument names the expression mentions, in first-seen order.
 
@@ -153,6 +160,8 @@ def referenced_args(expression: Optional[str]) -> List[str]:
         name = match.group(1)
         if name not in names:
             names.append(name)
+    if not names:
+        names = _inspection_references(expression)
     if not names:
         bare = _BARE_REFERENCE.match(expression)
         if bare and bare.group(1).lower() not in _BOOLEAN_LITERALS:
@@ -256,8 +265,9 @@ def asked_by_argument_rule(context: Optional[Dict[str, Any]]) -> bool:
         return False
     if context.get("referenced_args"):
         return True
-    expression = str(context.get("expression") or "").strip().lower()
-    return (
-        expression not in {"", "true"}
-        and re.search(r"\bargs\b", expression) is not None
+    # Older approvals may predate the stored inspection hints.
+    expression = str(context.get("expression") or "").strip()
+    return bool(
+        re.search(r"\bargs\b", expression, re.IGNORECASE)
+        or _inspection_references(expression)
     )

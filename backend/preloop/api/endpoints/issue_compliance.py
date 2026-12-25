@@ -1,17 +1,50 @@
 """Endpoints for managing issue compliance."""
 
-import logging
 import json
+import logging
 import os
-from typing import List, Dict
+from datetime import datetime
+from typing import Dict, List
+from uuid import UUID
 
 import openai
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.config import get_settings, Settings
+from preloop.api.common import (
+    get_compliance_prompts_from_config,
+    load_compliance_prompts_config,
+)
+from preloop.config import Settings, get_settings
+from preloop.models.crud import (
+    CRUDAIModel,
+    CRUDIssue,
+    CRUDIssueComplianceResult,
+    CRUDOrganization,
+    CRUDProject,
+)
+from preloop.models.crud.issue import issue_text_unchanged
+from preloop.models.crud.issue_duplicate import crud_issue_duplicate
+from preloop.models.db.session import get_db_session as get_db
+from preloop.models.models.account import Account
+from preloop.models.models.ai_model import AIModel
+from preloop.models.models.issue import Issue
+from preloop.models.models.issue_compliance_result import IssueComplianceResult
+from preloop.models.models.organization import Organization
+from preloop.models.models.project import Project
+from preloop.models.models.user import User
 from preloop.schemas.issue import IssueResponse, IssueUpdate
+from preloop.schemas.issue_compliance import (
+    CompliancePromptMetadata,
+    ComplianceSuggestionResponse,
+    ComplianceWorkflow,
+    IssueComplianceBatchRequest,
+    IssueComplianceBatchResponse,
+    IssueComplianceResultCreate,
+    IssueComplianceResultResponse,
+)
 from preloop.services.aux_model_retry import call_with_aux_retry
 from preloop.services.model_credentials import (
     AuxApiKeyMissingError,
@@ -20,48 +53,37 @@ from preloop.services.model_credentials import (
     resolve_model_call_credentials,
 )
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
-from preloop.schemas.issue_compliance import (
-    ComplianceSuggestionResponse,
-    CompliancePromptMetadata,
-    ComplianceWorkflow,
-)
-from preloop.schemas.issue_compliance import (
-    IssueComplianceBatchRequest,
-    IssueComplianceBatchResponse,
-    IssueComplianceResultCreate,
-    IssueComplianceResultResponse,
-)
-from .issues import update_issue
-from preloop.models.crud import (
-    CRUDIssue,
-    CRUDIssueComplianceResult,
-    CRUDAIModel,
-    CRUDOrganization,
-    CRUDProject,
-)
-from preloop.models.crud.issue_duplicate import crud_issue_duplicate
-from preloop.models.db.session import get_db_session as get_db
-from preloop.models.models.account import Account
-from preloop.models.models.user import User
-from preloop.models.models.issue import Issue
-from preloop.models.models.issue_compliance_result import IssueComplianceResult
-from preloop.models.models.ai_model import AIModel
-from preloop.models.models.organization import Organization
-from preloop.models.models.project import Project
-from preloop.api.common import (
-    get_compliance_prompts_from_config,
-    load_compliance_prompts_config,
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+
+from .issues import (
+    checked_client,
+    require_check_scope,
+    reviewed_issue,
+    update_issue,
+    verified_update,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+work_router = APIRouter()
 
 crud_issue = CRUDIssue(Issue)
 crud_issue_compliance_result = CRUDIssueComplianceResult(IssueComplianceResult)
 crud_ai_model = CRUDAIModel(AIModel)
 crud_project = CRUDProject(Project)
 crud_organization = CRUDOrganization(Organization)
+
+
+@work_router.get("/work/requirements")
+@require_permission("view_issues")
+def requirements(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> list[CompliancePromptMetadata]:
+    """List requirements for stored scores even when checks are unavailable."""
+    return get_compliance_prompts_from_config(settings.PROMPTS_FILE)
 
 
 @router.get(
@@ -106,6 +128,7 @@ def _calculate_issue_compliance(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
+    checked_text = (issue.title, issue.description)
     project = crud_project.get(
         db, id=issue.project_id, account_id=current_user.account_id
     )
@@ -211,6 +234,8 @@ def _calculate_issue_compliance(
         annotated_description=annotated_description,
     )
 
+    if not issue_text_unchanged(db, issue, checked_text):
+        raise HTTPException(409, "The issue changed. Review again.")
     new_result = crud_issue_compliance_result.create(
         db, obj_in=compliance_result_in.model_dump()
     )
@@ -256,11 +281,22 @@ def get_issue_compliance_batch(
     return IssueComplianceBatchResponse(results=results)
 
 
+def _check_subject(
+    issue_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> None:
+    """Authorize the subject before reading or calculating a result."""
+    require_check_scope(db, current_user, [issue_id])
+
+
 @router.get(
     "/issue_compliance/{issue_id}",
+    dependencies=[Depends(_check_subject)],
     response_model=IssueComplianceResultResponse,
     tags=["Issues"],
 )
+@require_permission("view_issues")
 def get_issue_compliance(
     issue_id: str,
     prompt_name: str,
@@ -280,8 +316,10 @@ def get_issue_compliance(
 
 @router.get(
     "/issue_compliance_suggestion/{issue_id}",
+    dependencies=[Depends(_check_subject)],
     response_model=ComplianceSuggestionResponse,
 )
+@require_permission("view_issues")
 def get_compliance_improvement_suggestion(
     issue_id: str,
     prompt_name: str,
@@ -421,6 +459,7 @@ def get_compliance_improvement_suggestion(
 @router.patch(
     "/issue_compliance_update/{issue_id}", response_model=IssueResponse, tags=["Issues"]
 )
+@require_permission("edit_issues")
 async def update_issue_content(
     issue_id: str,
     issue_update: IssueUpdate,
@@ -454,3 +493,34 @@ async def update_issue_content(
         db=db,
         current_user=current_user,
     )
+
+
+class ReviewedWording(BaseModel):
+    """An explicitly reviewed edit, bound to the text it replaces."""
+
+    revision: datetime
+    title: str = Field(min_length=1, max_length=255)
+    description: str
+
+
+@work_router.patch("/work/compliance/{issue_id}")
+@require_permission("edit_issues")
+def apply_wording(
+    issue_id: UUID,
+    body: ReviewedWording,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, str]:
+    """Invalidate evidence only after reading back the requested wording."""
+    from preloop.tools.utils import run_async
+
+    ensure_permission_in_oss(db, current_user, "edit_issues")
+    issue = reviewed_issue(db, current_user, issue_id, body.revision)
+    client = run_async(checked_client(db, current_user, issue))
+    status = run_async(
+        verified_update(
+            db, client, issue, title=body.title, description=body.description
+        )
+    )
+    crud_issue_duplicate.remove_by_issue_id(db, issue_id=str(issue_id))
+    return {"status": status}

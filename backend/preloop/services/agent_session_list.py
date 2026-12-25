@@ -18,10 +18,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence
 
-from sqlalchemy import false
 from sqlalchemy.orm import Session
 
-from preloop.models.crud.runtime_session import CRUDRuntimeSession
+from preloop.models.crud.runtime_session import CRUDRuntimeSession, crud_runtime_session
 from preloop.models.models.runtime_session import RuntimeSession
 from preloop.services import agent_session_lineage
 from preloop.services.agent_session_search import (
@@ -205,7 +204,7 @@ def list_for_agent(
                 scope=SCOPE_ACCOUNT,
             )
 
-    query = db.query(RuntimeSession).filter(RuntimeSession.account_id == account_id)
+    parent_ids = None
     if parents is not None:
         parent_ids = [
             pid
@@ -214,28 +213,24 @@ def list_for_agent(
         ]
         if not parent_ids:
             return {"scope": scope, "results": [], "total": 0, "truncated": False}
-        query = query.filter(RuntimeSession.parent_session_id.in_(parent_ids))
-    if active_only is None or active_only:
-        query = query.filter(RuntimeSession.ended_at.is_(None))
-    if since is not None:
-        query = query.filter(RuntimeSession.started_at >= since)
-    if agent_kind:
-        query = query.filter(RuntimeSession.session_source_type == agent_kind.strip())
-    if cwd:
-        escaped = cwd.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        query = query.filter(RuntimeSession.cwd.like(f"{escaped}%", escape="\\"))
-    if alias:
-        query = query.filter(RuntimeSession.alias == alias)
+    session_ids = None
     if external_session_id:
         matches = agent_session_lineage.resolve_external_session(
             db, account_id=account_id, external_session_id=external_session_id
         )
-        query = query.filter(
-            RuntimeSession.id.in_([m.id for m in matches]) if matches else false()
-        )
-
-    total = query.count()
-    rows = query.order_by(RuntimeSession.started_at.desc()).limit(bounded).all()
+        session_ids = [row.id for row in matches]
+    rows, total = crud_runtime_session.list_for_agent(
+        db,
+        account_id=account_id,
+        parent_ids=parent_ids,
+        session_ids=session_ids,
+        active_only=active_only,
+        since=since,
+        agent_kind=agent_kind,
+        cwd=cwd,
+        alias=alias,
+        limit=bounded,
+    )
     now = datetime.now(UTC)
     return {
         "scope": scope,

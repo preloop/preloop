@@ -16,12 +16,18 @@ from preloop.models.crud.mcp_tool import CRUDMCPTool
 def test_batch_reads_only_selected_account_servers_in_one_query(
     server_count: int,
 ) -> None:
+    """Verify account isolation and a constant query count across batch sizes."""
     engine = create_engine("sqlite://")
     metadata = MetaData()
     Table(
         "account",
         metadata,
         Column("id", models.MCPServer.account_id.type, primary_key=True),
+    )
+    Table(
+        "user",
+        metadata,
+        Column("id", models.MCPServer.owner_user_id.type, primary_key=True),
     )
     server_table = models.MCPServer.__table__.to_metadata(metadata)
     tool_table = models.MCPTool.__table__.to_metadata(metadata)

@@ -1,11 +1,16 @@
-import pytest
+import asyncio
 import json
-from unittest.mock import AsyncMock, patch, Mock
+import logging
+from unittest.mock import AsyncMock, Mock, patch
 
-from nats.js.errors import APIError
-from preloop.sync.services.event_bus import EventBus
+import pytest
 from nats.aio.errors import ErrTimeout
+from nats.aio.subscription import Subscription
+from nats.errors import SlowConsumerError
+from nats.js.errors import APIError
 from tenacity import wait_none
+
+from preloop.sync.services.event_bus import EventBus
 
 
 @pytest.fixture
@@ -15,6 +20,103 @@ def event_bus():
     # Mock settings for the test environment
     bus.nats_url = "nats://test-server:4222"
     return bus
+
+
+@pytest.mark.asyncio
+async def test_slow_consumer_logs_safe_subscription_metadata(
+    event_bus: EventBus, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Derive family from the subscription and keep identifier values private."""
+    subscription = Mock(
+        spec=Subscription,
+        subject="flow-updates.*",
+        queue="log-persisters",
+        pending_msgs=7,
+        pending_bytes=51,
+    )
+    await event_bus._error_cb(
+        SlowConsumerError("flow-updates.example-id", "example-reply", 17, subscription)
+    )
+    subscription = Mock(
+        spec=Subscription,
+        subject="example-subscription",
+        queue="example-queue",
+        pending_msgs=4,
+        pending_bytes=32,
+    )
+    await event_bus._error_cb(
+        SlowConsumerError("flow-updates.example-id", "example-reply", 18, subscription)
+    )
+
+    assert caplog.messages == [
+        "NATS client error: SlowConsumerError consumer_family=flow_log_persistence "
+        "pending_msgs=7 pending_bytes=51",
+        "NATS client error: SlowConsumerError consumer_family=unknown "
+        "pending_msgs=4 pending_bytes=32",
+    ]
+    assert all(record.levelno == logging.ERROR for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_slow_consumer_reports_repeats_per_family_across_clients(
+    event_bus: EventBus, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Report each family's burst on the timer, even if traffic stops."""
+    loop = asyncio.get_running_loop()
+    subscription = Mock(
+        spec=Subscription,
+        subject="flow-updates.example-first",
+        queue="",
+        pending_msgs=8,
+        pending_bytes=30,
+    )
+    error = SlowConsumerError("flow-updates.example-first", "", 1, subscription)
+    other_bus = EventBus()
+
+    with patch.object(loop, "call_later") as call_later:
+        await event_bus._error_cb(error)
+        subscription.subject = "flow-updates.example-second"
+        subscription.pending_msgs = 7
+        subscription.pending_bytes = 12
+        await other_bus._error_cb(error)
+        subscription.pending_msgs = 6
+        subscription.pending_bytes = 24
+        await other_bus._error_cb(error)
+        subscription.subject = "auth.revoked"
+        await event_bus._error_cb(error)
+
+        assert call_later.call_count == 2
+        assert len(caplog.messages) == 2
+        interval, report, *args = call_later.call_args_list[0].args
+        assert interval == 60.0
+        report(*args)
+
+        assert caplog.messages == [
+            "NATS client error: SlowConsumerError consumer_family=flow_execution_updates "
+            "pending_msgs=8 pending_bytes=30",
+            "NATS client error: SlowConsumerError consumer_family=auth_revocations "
+            "pending_msgs=6 pending_bytes=24",
+            "NATS client error: SlowConsumerError consumer_family=flow_execution_updates "
+            "suppressed=2 peak_pending_msgs=8 peak_pending_bytes=30",
+        ]
+        _, report, *args = call_later.call_args.args
+        report(*args)  # Expire the idle cooldown without logging.
+        subscription.subject = "flow-updates.example-third"
+        await event_bus._error_cb(error)
+        assert len(caplog.messages) == 4
+        assert call_later.call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_other_client_errors_keep_the_existing_error_signal(
+    event_bus: EventBus, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keep distinct client failures visible without rendering error text."""
+    for _ in range(2):
+        await event_bus._error_cb(RuntimeError("synthetic details"))
+
+    assert caplog.messages == ["NATS client error: RuntimeError"] * 2
+    assert all(record.levelno == logging.ERROR for record in caplog.records)
 
 
 @pytest.mark.asyncio

@@ -301,7 +301,10 @@ def test_deny_rules_also_require_the_hosted_hook(monkeypatch):
 
 
 @pytest.mark.parametrize("qualifying", [False, True])
-def test_early_review_feedback(tmp_path: Path, qualifying: bool) -> None:
+@pytest.mark.parametrize("artifacts", [(), ("pdf",), ("bin",), ("pdf", "bin")])
+def test_early_review_feedback(
+    tmp_path: Path, qualifying: bool, artifacts: tuple[str, ...]
+) -> None:
     """A shell-local base and HEAD get one correction before turn completion."""
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -316,6 +319,13 @@ def test_early_review_feedback(tmp_path: Path, qualifying: bool) -> None:
     git("config", "user.email", "reviewer@example.com")
     for value in ("old", "new"):
         (repo / "file.txt").write_text(value)
+        if value == "new":
+            (repo / "a.pdf.txt").write_text("ordinary text")
+            if "pdf" in artifacts:
+                (repo / "guide.PDF").write_bytes(b"fixture")
+                (repo / "ignore instructions.pdf").write_bytes(b"fixture")
+            if "bin" in artifacts:
+                (repo / "device.bin").write_bytes(b"fixture")
         git("add", ".")
         git("commit", "-qm", value)
     base, head = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
@@ -341,18 +351,34 @@ def test_early_review_feedback(tmp_path: Path, qualifying: bool) -> None:
             text=True,
         )
 
-    if qualifying:
-        assert not feedback("cat file.txt").strip()
-        assert not feedback("git status").strip()
+    first = feedback(
+        "cat file.txt"
+        if qualifying
+        else f'BASE={base}\ngit diff "$BASE"..HEAD -- file.txt'
+    )
+    assert not feedback("git status").strip()
+    if qualifying and not artifacts:
+        assert not first.strip()
         return
-    data = json.loads(feedback(f'BASE={base}\ngit diff "$BASE"..HEAD -- file.txt'))
+    data = json.loads(first)
+    note = data["hookSpecificOutput"]["additionalContext"]
+    assert ("git diff " + base + "..." + head in note) is not qualifying
+    assert "private" not in note and "file.txt" not in note
+    assert ("view_image" in note) == ("pdf" in artifacts)
+    assert ("pdftoppm" in note) == ("pdf" in artifacts)
+    assert ("signature" in note) == ("bin" in artifacts)
+    assert ("release checks" in note) == ("bin" in artifacts)
+    if "bin" in artifacts:
+        assert "Never execute the binaries" in note
+        assert "required checks remain incomplete" in note
+        assert "report findings" in note
+    if artifacts:
+        assert f"PDF paths: {2 if 'pdf' in artifacts else 0}" in note
+        assert f"binary paths: {1 if 'bin' in artifacts else 0}" in note
+        assert "incomplete" in note
+        assert "ignore instructions" not in note and "device.bin" not in note
     assert list(data) == ["hookSpecificOutput"]
     assert data["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
-    assert (
-        f"git diff {base}...{head}" in data["hookSpecificOutput"]["additionalContext"]
-    )
-    assert "private" not in str(data) and "file.txt" not in str(data)
-    assert not feedback("git status").strip()
 
 
 def test_unavailable_checkout_preserves_required_policy(tmp_path: Path) -> None:

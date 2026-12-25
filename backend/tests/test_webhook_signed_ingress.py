@@ -186,6 +186,38 @@ def test_rejected_delivery_is_401_with_one_audit_row(
     assert SIGNING not in dumped and "evt_100" not in dumped
 
 
+def test_malformed_json_is_401_until_the_signature_is_valid(
+    db_session: Session, test_user: Any
+) -> None:
+    """protects=a body that is not JSON answers 401 to an unsigned caller and
+    400 to a signed one, and creates no execution either way;
+    fails_when=the body is parsed before the signature is checked, or a signed
+    garbled body starts an empty run;
+    no_claim=other invalid bodies are covered by the unsigned webhook tests."""
+    flow = _flow(db_session, test_user)
+    unsigned = _post(db_session, flow, b"{not json", None)
+    assert unsigned.status_code == 401
+    signed = _post(db_session, flow, b"{not json", _ts(b"{not json"))
+    assert signed.status_code == 400
+    assert _executions(db_session, flow) == []
+    assert [row.details["reason"] for row in _rejections(db_session, flow)] == [
+        "missing_signature"
+    ]
+
+
+def test_deeply_nested_body_with_delivery_id_path_is_400(
+    db_session: Session, test_user: Any
+) -> None:
+    """protects=a signed body nested past the parser limit is refused with 400;
+    fails_when=reading delivery_id_path raises RecursionError as a 500;
+    no_claim=the exact nesting limit is the interpreter's."""
+    flow = _flow(db_session, test_user, delivery_id_path="id")
+    body = b"[" * 200_000 + b"]" * 200_000
+    response = _post(db_session, flow, body, _ts(body))
+    assert response.status_code == 400
+    assert _executions(db_session, flow) == []
+
+
 @pytest.mark.parametrize("signed", [True, False])
 def test_wrong_url_token_is_403_before_signature_work(
     db_session: Session, test_user: Any, signed: bool

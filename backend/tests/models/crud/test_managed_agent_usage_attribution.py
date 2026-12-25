@@ -592,6 +592,7 @@ def test_the_agent_detail_response_carries_the_subscription_block(
         db_session,
         account_id=fleet["account_id"],
         agent_id=str(agent.id),
+        current_user=test_user,
         start_date=NOW - timedelta(days=30),
         sections=frozenset(),
     )
@@ -713,7 +714,7 @@ def test_the_list_reads_latest_models_in_one_statement(
 
 
 def test_the_agent_detail_resolves_its_sessions_once(
-    db_session: Session, fleet: dict[str, Any]
+    db_session: Session, fleet: dict[str, Any], test_user: models.User
 ) -> None:
     from preloop.api.endpoints.account import (
         MANAGED_AGENT_DETAIL_SECTIONS,
@@ -726,6 +727,7 @@ def test_the_agent_detail_resolves_its_sessions_once(
             account_id=fleet["account_id"],
             agent_id=str(fleet["a"].id),
             start_date=NOW - timedelta(days=30),
+            current_user=test_user,
             sections=frozenset({"usage_by_model"}) & MANAGED_AGENT_DETAIL_SECTIONS,
         )
     session_matches = [
@@ -745,6 +747,11 @@ def test_list_skips_subscription_metadata_reads(
     assert result["items"]
     assert all(item["subscription_usage_computed"] for item in result["items"])
     usage_reads = [statement for statement in statements if "api_usage" in statement]
+    # An index-only search finds costs that no total may add, such as another
+    # currency, and reads only those rows.
+    untrusted = [s for s in usage_reads if "untrusted_price_moments" in s]
+    assert len(untrusted) == 1
+    usage_reads = [s for s in usage_reads if s not in untrusted]
     # One primary-key lookup of each listed agent's newest row (is it one of
     # Preloop's own calls?) is bounded by the page; nothing scans history.
     latest_row_checks = [
@@ -773,7 +780,9 @@ def _assert_stored_matches_source(db: Session, account_id: str) -> None:
     for principal in principals:
         actual = dict(stored[principal])
         assert actual.pop("_stored_totals") is True
-        expected = source[principal]
+        expected = dict(source[principal])
+        assert expected.pop("unpriced_requests") == 0
+        assert actual.pop("unpriced_requests") == 0
         assert actual.pop("estimated_cost") == pytest.approx(expected["estimated_cost"])
         expected = {k: v for k, v in expected.items() if k != "estimated_cost"}
         assert actual == expected
@@ -972,10 +981,14 @@ def test_all_time_detail_reads_stored_totals_with_identical_figures(
 
         expected, expected_cost = _without_cost(live_aggregate)
         actual, actual_cost = _without_cost(stored_aggregate)
+        assert expected.pop("unpriced_requests") == 0
+        assert actual.pop("unpriced_requests") == 0
         assert actual == expected
         assert actual_cost == pytest.approx(expected_cost)
         expected, expected_cost = _without_cost(live_summary)
         actual, actual_cost = _without_cost(stored_summary)
+        assert expected.pop("cost_unpriced_requests") == 0
+        assert actual.pop("cost_unpriced_requests") == 0
         assert actual == expected
         assert actual_cost == pytest.approx(expected_cost)
 
@@ -1154,5 +1167,54 @@ def test_subscription_numeric_filter_preserves_metadata_types_and_attribution(
     assert result["estimated_cost"] == pytest.approx(0.16)
     assert len(statements) == 2
     for statement, _ in statements:
-        assert statement.count("jsonb_path_query_first(") == 2
+        assert statement.count("jsonb_path_query_first(") == 1
         assert "jsonb_typeof(" not in statement
+
+
+def test_inventory_can_defer_pricing_without_changing_agent_totals(
+    db_session: Session, fleet: dict[str, Any], test_user: Any
+) -> None:
+    """Count direct and session subscriptions without reading their metadata."""
+    agent = fleet["a"]
+    for principal_id, days in ((agent.session_source_id, 1), (None, 2), (None, 60)):
+        _subscription_usage(
+            db_session,
+            test_user,
+            session=fleet["run_colon"],
+            principal_id=principal_id,
+            api_equivalent=0.25,
+            days_ago=days,
+        )
+    service = ModelGatewayUsageService(db_session)
+    args: dict[str, Any] = dict(
+        account=db_session.get(models.Account, test_user.account_id),
+        start_date=NOW - timedelta(days=30),
+        end_date=NOW,
+        breakdowns={"agents"},
+    )
+    full = service.get_account_summary(**args)
+    with _statements(db_session) as queries:
+        lean = service.get_account_summary(**args, defer_agent_estimates=True)
+    assert not any("jsonb_path_query_first" in q for q in queries)
+    assert len(lean.usage_by_agent) == len(full.usage_by_agent)
+    by_id = {row.agent_id: row for row in full.usage_by_agent}
+    for row in lean.usage_by_agent:
+        original = by_id[row.agent_id].model_dump()
+        assert "deferred_subscription_requests" not in original
+        block = original.pop("subscription_usage")
+        assert row.subscription_usage is None
+        assert row.deferred_subscription_requests == (
+            block["request_count"] if block else 0
+        )
+        assert (
+            row.model_dump(
+                exclude={"subscription_usage", "deferred_subscription_requests"}
+            )
+            == original
+        )
+    assert (
+        next(
+            row for row in lean.usage_by_agent if row.agent_id == str(agent.id)
+        ).deferred_subscription_requests
+        == 2
+    )

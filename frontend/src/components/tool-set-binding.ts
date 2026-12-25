@@ -44,13 +44,15 @@ export class ToolSetBinding extends LitElement {
       this.pending = false;
     }
   }
+  @property() emptyLabel = 'No direct assignment';
   render() {
     return html`<select
+        part="select"
         aria-label="Tool set"
         ?disabled=${!this.sets || this.pending}
         @change=${this.bind}
       >
-        <option value="" .selected=${!this.value}>No direct assignment</option>
+        <option value="" .selected=${!this.value}>${this.emptyLabel}</option>
         ${this.value && !this.sets?.some((set) => set.id === this.value) ? html`<option value=${this.value} selected>Assigned tool set</option>` : nothing}
         ${this.sets?.map((set) => html`<option value=${set.id} .selected=${this.value === set.id}>${set.name}</option>`)}</select
       >${this.error ? html`<span role="alert">${this.error}</span>` : nothing}`;

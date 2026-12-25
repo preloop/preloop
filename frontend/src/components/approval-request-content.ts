@@ -1,3 +1,6 @@
+import './approval-code';
+import { sqlStatements } from '../utils/sql-inspection';
+import { argumentLanguage, type Inspection } from '../utils/argument-language';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 
@@ -10,8 +13,22 @@ export interface HeldSegment {
 
 const PREVIEW_LENGTH = 600;
 
+/** Show only the request sites the server could inspect, in source order. */
+export function requestOutline(inspection: Inspection) {
+  if (!inspection) return nothing;
+  if ('statements' in inspection) return sqlStatements(inspection);
+  return html`<ol>
+      ${inspection.requests.map((r) => html`<li><code>${r.method} ${r.path}</code></li>`)}
+    </ol>
+    ${inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}`;
+}
+
 @customElement('approval-request-content')
 export class ApprovalRequestContent extends LitElement {
+  @property({ type: Boolean }) outline = false;
+  /** Render every value whole: the host bounds it and says what it hides. */
+  @property({ type: Boolean }) full = false;
+  @property({ attribute: false }) inspection?: Inspection;
   @property({ attribute: false }) args?: Record<string, unknown>;
   @property({ attribute: false }) segments?: HeldSegment[];
   @property({ attribute: false }) argumentSpans?: Record<
@@ -38,9 +55,8 @@ export class ApprovalRequestContent extends LitElement {
     .segment {
       padding: var(--sl-spacing-small) var(--sl-spacing-medium);
       margin: var(--sl-spacing-2x-small) 0 var(--sl-spacing-small);
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
+      min-width: 0;
+      border-top: 1px solid var(--console-hairline);
       overflow-wrap: anywhere;
       white-space: pre-wrap;
     }
@@ -77,10 +93,14 @@ export class ApprovalRequestContent extends LitElement {
   }
 
   private text(text: string, spans: [number, number][] = []) {
-    if (text.length <= PREVIEW_LENGTH) return this.highlight(text, spans);
+    if (this.full || text.length <= PREVIEW_LENGTH)
+      return this.highlight(text, spans);
     const preview = Array.from(text).slice(0, PREVIEW_LENGTH).join('');
     return html`<details>
-        <summary>Show full content</summary>
+        <summary>
+          Show full content · ${Array.from(text).length.toLocaleString('en-US')}
+          characters
+        </summary>
         <p>${this.highlight(text, spans)}</p>
       </details>
       <p class="preview">${this.highlight(preview, spans)}…</p>`;
@@ -101,6 +121,15 @@ export class ApprovalRequestContent extends LitElement {
     const spans = this.flagged
       ? [[0, Array.from(text).length] as [number, number]]
       : this.argumentSpans?.[path];
+    if (typeof value === 'string' && !spans?.length) {
+      const language = argumentLanguage(text, path, this.inspection);
+      if (language !== 'text' || text.length > PREVIEW_LENGTH)
+        return html`<approval-code
+          ?full=${this.full}
+          .source=${text}
+          .language=${language}
+        ></approval-code>`;
+    }
     return this.text(text, spans);
   }
 
@@ -130,6 +159,6 @@ export class ApprovalRequestContent extends LitElement {
       });
     }
     if (!this.args) return nothing;
-    return this.fields(this.args);
+    return html`${this.outline ? requestOutline(this.inspection) : nothing}${this.fields(this.args)}`;
   }
 }

@@ -10,9 +10,9 @@ from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
 
 from preloop.api.managed_credentials import is_runtime_key
-from preloop.schemas.auth import TokenData
 from preloop.models import models
 from preloop.models.crud import crud_audit_log
+from preloop.schemas.auth import TokenData
 
 DECISION_SCOPE = "decide_approvals"
 
@@ -91,16 +91,7 @@ def require_decision_key_scope(
     resource_id: str | None = None,
 ) -> None:
     """Enforce the decision scope before generic REST scope checks."""
-    scopes = key.scopes
-    if (
-        isinstance(scopes, (tuple, list))
-        and DECISION_SCOPE in scopes
-        and not is_runtime_key(key)
-        and not any(
-            isinstance(scope, str) and (scope.startswith("mcp:") or scope == "*")
-            for scope in scopes
-        )
-    ):
+    if key_has_decision_scope(key):
         return
     _deny(
         db,
@@ -114,6 +105,20 @@ def require_decision_key_scope(
     )
 
 
+def key_has_decision_scope(key: models.ApiKey) -> bool:
+    """Check a key for display without logging a denial or attempting a vote."""
+    scopes = key.scopes
+    return (
+        isinstance(scopes, (tuple, list))
+        and DECISION_SCOPE in scopes
+        and not is_runtime_key(key)
+        and not any(
+            isinstance(scope, str) and (scope.startswith("mcp:") or scope == "*")
+            for scope in scopes
+        )
+    )
+
+
 def require_decision_credential(
     db: Session, user: models.User, approval: models.ApprovalRequest
 ) -> None:
@@ -121,6 +126,26 @@ def require_decision_credential(
     key = vars(user).get("_auth_api_key")
     if key is not None:
         require_decision_key_scope(db, key, resource_id=str(approval.id))
+    denial = requester_denial(user, approval)
+    if denial:
+        code, message = denial
+        _deny(
+            db,
+            account_id=user.account_id,
+            user_id=user.id,
+            resource_type="approval_request",
+            resource_id=str(approval.id),
+            key_id=key.id if key is not None else None,
+            code=code,
+            message=message,
+        )
+
+
+def requester_denial(
+    user: models.User, approval: models.ApprovalRequest
+) -> tuple[str, str] | None:
+    """Return a credential refusal without recording a decision on a case read."""
+    key = vars(user).get("_auth_api_key")
     if (
         approval.api_key_id is None
         and approval.requester_session_digest
@@ -129,7 +154,7 @@ def require_decision_credential(
         # Original sign-in time survives refresh. A paired chat action is bound
         # to its decision route and could never have raised the request.
         if key is None and vars(user).get("_auth_bound_channel_action"):
-            return
+            return None
         started = (
             key.created_at.replace(tzinfo=UTC).timestamp()
             if key is not None
@@ -139,30 +164,17 @@ def require_decision_credential(
             isinstance(started, (float, int))
             and started > approval.requested_at.replace(tzinfo=UTC).timestamp()
         ):
-            return
-        _deny(
-            db,
-            account_id=user.account_id,
-            user_id=user.id,
-            resource_type="approval_request",
-            resource_id=str(approval.id),
-            key_id=key.id if key is not None else None,
-            code="unknown_requester_credential",
-            message="Sign in again or use a decision key issued after this request.",
+            return None
+        return (
+            "unknown_requester_credential",
+            "Sign in again or use a decision key issued after this request.",
         )
-    fields = requester_fields(user)
-    if not any(
+    if any(
         value and getattr(approval, name, None) == value
-        for name, value in fields.items()
+        for name, value in requester_fields(user).items()
     ):
-        return
-    _deny(
-        db,
-        account_id=user.account_id,
-        user_id=user.id,
-        resource_type="approval_request",
-        resource_id=str(approval.id),
-        key_id=fields.get("api_key_id"),
-        code="requester_credential",
-        message="Use a different credential to decide this approval request.",
-    )
+        return (
+            "requester_credential",
+            "Use a different credential to decide this approval request.",
+        )
+    return None

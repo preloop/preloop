@@ -11,10 +11,10 @@ nothing.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, Query
 from pydantic import BaseModel, Field, field_serializer
 from sqlalchemy.orm import Session
 
@@ -23,12 +23,17 @@ from preloop.api.flow_preconditions import if_match_condition
 from preloop.api.heavy_routes import heavy_route
 from preloop.models.crud import (
     crud_flow,
-    crud_flow_execution,
     crud_flow_governor_policy,
 )
-from preloop.models.crud.flow_governor_policy import GovernorRevisionConflictError
+from preloop.models.crud.flow_decisions import require_current_permission
+from preloop.models.crud.flow_governor_policy import (
+    GovernorRevisionConflictError,
+    participants,
+    participant_details,
+    evaluation_flows,
+)
 from preloop.models.db.session import get_db_session as get_db
-from preloop.models.models.user import User
+from preloop.models import models
 from preloop.models.schemas.flow_governor import (
     DEFAULT_ESCALATE_HOURS,
     FlowGovernorPolicyDocument,
@@ -86,6 +91,32 @@ class FlowGovernorResponse(FlowGovernorPolicyDocument):
         return self.rules_as_json()
 
 
+class GovernorParticipant(BaseModel):
+    """One visible flow, including a case and Inbox link only for a live hold."""
+
+    flow_id: uuid.UUID
+    flow_name: str
+    execution_id: uuid.UUID | None = None
+    held_since: datetime | None = None
+    governor: dict[str, Any] | None = None
+    inbox_id: str | None = None
+
+
+class GovernorParticipantPage(BaseModel):
+    """Flow names and hold receipts ordered by name and id."""
+
+    flows: list[GovernorParticipant]
+    next_after: uuid.UUID | None
+
+
+class GovernorParticipantCounts(BaseModel):
+    """Participating, currently waiting and matching flows in the caller's scope."""
+
+    total: int
+    held: int
+    matched: int
+
+
 class GovernorEvaluateRequest(BaseModel):
     """What to evaluate: one flow or every governed flow, saved or draft policy."""
 
@@ -93,6 +124,10 @@ class GovernorEvaluateRequest(BaseModel):
         default=None,
         description="One flow; omitted means every flow that obeys the governor.",
     )
+    after: uuid.UUID | None = None
+    limit: int = Field(default=100, ge=1, le=100)
+    revision: int | None = Field(default=None, ge=0)
+    q: str = Field(default="", max_length=200)
     policy: Optional[FlowGovernorPolicyDocument] = Field(
         default=None,
         description="An unsaved draft to evaluate instead of the stored policy.",
@@ -120,12 +155,13 @@ class GovernorEvaluateResponse(BaseModel):
     """Dry run of the governor; nothing was recorded."""
 
     policy_revision: int
+    next_after: uuid.UUID | None = None
     flows: List[GovernorFlowResult]
     truncated: bool = Field(
         default=False,
         description=(
-            "More governed flows exist than one dry run evaluates "
-            f"({MAX_EVALUATED_FLOWS}); evaluate the rest by flow_id."
+            "More flows remain. Pass next_after as after with the same draft "
+            "and revision to evaluate the next page."
         ),
     )
 
@@ -146,24 +182,27 @@ def _precondition_failed(current: int) -> HTTPException:
     )
 
 
-def _read_policy(db: Session, user: User) -> FlowGovernorResponse:
+def _read_policy(
+    db: Session, user: models.User, summary: bool = False
+) -> FlowGovernorResponse:
     """The stored policy (or the defaults) with the account's active holds."""
     row = crud_flow_governor_policy.get_for_account(db, account_id=user.account_id)
-    governed = filter_viewable(
-        db,
-        user,
-        VISIBLE_FLOW,
-        crud_flow.get_governed(db, account_id=user.account_id),
-    )
-    names = {str(flow.id): flow.name for flow in governed}
-    # A policy switched off (or never saved) holds nothing.
-    holds = crud_flow_execution.active_holds(
-        db, flow_ids=list(names), account_id=user.account_id
-    )
-    active = [
-        ActiveHold(flow_id=flow_id, flow_name=names[flow_id], **hold)
-        for flow_id, hold in holds.items()
-    ]
+    active: list[ActiveHold] = []
+    if not summary and row and row.enabled:
+        for item in participants(db, user, held=True):
+            check = item.check_result
+            governor = check.get("governor")
+            governor = governor if isinstance(governor, dict) else {}
+            active.append(
+                ActiveHold(
+                    flow_id=str(item.id),
+                    flow_name=item.name,
+                    held_by=governor.get("held_by"),
+                    governor=governor,
+                    held_since=check.get("first_skipped_at")
+                    or item.start_time.isoformat(),
+                )
+            )
     active.sort(key=lambda hold: hold.held_since or "")
     if row is None:
         return FlowGovernorResponse(
@@ -188,7 +227,8 @@ def _read_policy(db: Session, user: User) -> FlowGovernorResponse:
 def read_flow_governor(
     *,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: models.User = Depends(get_current_active_user),
+    summary: bool = False,
     response: Response = None,  # type: ignore[assignment]
 ) -> FlowGovernorResponse:
     """Read the account's governor policy and the flows it holds now.
@@ -197,7 +237,7 @@ def read_flow_governor(
     save); send it back as ``If-Match`` on ``PUT``.
     """
     ensure_permission_in_oss(db, current_user, "view_flows")
-    policy = _read_policy(db, current_user)
+    policy = _read_policy(db, current_user, summary)
     if isinstance(response, Response):
         response.headers["ETag"] = flow_etag(policy.revision)
     return policy
@@ -217,7 +257,7 @@ def replace_flow_governor(
     *,
     db: Session = Depends(get_db),
     body: FlowGovernorPolicyDocument,
-    current_user: User = Depends(get_current_active_user),
+    current_user: models.User = Depends(get_current_active_user),
     if_match: Optional[str] = Header(
         default=None,
         alias="If-Match",
@@ -227,6 +267,7 @@ def replace_flow_governor(
             "is refused with 412."
         ),
     ),
+    summary: bool = False,
     response: Response = None,  # type: ignore[assignment]
 ) -> FlowGovernorResponse:
     """Replace the account's governor policy.
@@ -268,6 +309,7 @@ def replace_flow_governor(
             escalate_after_hours=body.escalate_after_hours,
             expected_revision=expected,
             updated_by_user_id=current_user.id,
+            actor=current_user,
         )
     except GovernorRevisionConflictError as exc:
         raise _precondition_failed(exc.current) from None
@@ -286,7 +328,72 @@ def replace_flow_governor(
     )
     if isinstance(response, Response):
         response.headers["ETag"] = flow_etag(row.revision)
-    return _read_policy(db, current_user)
+    return _read_policy(db, current_user, summary)
+
+
+@router.get("/flow-governor/flows/count", response_model=GovernorParticipantCounts)
+@require_permission("view_flows")
+def count_participants(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user),
+    q: str = Query("", max_length=200),
+    held: bool = False,
+    flow_id: uuid.UUID | None = None,
+    execute: bool = False,
+) -> dict[str, int]:
+    """Count covered flows and live holds without reading tracker state."""
+    ensure_permission_in_oss(db, current_user, "view_flows")
+    if execute:
+        require_current_permission(db, current_user, "execute_flows")
+    return dict(
+        participants(
+            db,
+            current_user,
+            search=q,
+            held=held,
+            flow_id=flow_id,
+            execute=execute,
+            count=True,
+        )
+    )
+
+
+@router.get("/flow-governor/flows", response_model=GovernorParticipantPage)
+@require_permission("view_flows")
+def list_participants(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user),
+    q: str = Query("", max_length=200),
+    held: bool = False,
+    flow_id: uuid.UUID | None = None,
+    after: uuid.UUID | None = None,
+    limit: int = Query(50, ge=1, le=50),
+) -> dict[str, Any]:
+    """Show participating flows, the latest hold receipt and overdue links."""
+    ensure_permission_in_oss(db, current_user, "view_flows")
+    stored = crud_flow_governor_policy.get_for_account(
+        db, account_id=current_user.account_id
+    )
+    rows = participants(
+        db,
+        current_user,
+        search=q,
+        held=held,
+        flow_id=flow_id,
+        after=after,
+        limit=limit + 1,
+    )
+    now = datetime.now(UTC)
+    return {
+        "flows": participant_details(
+            db,
+            current_user,
+            rows[:limit],
+            stored.escalate_after_hours if stored else None,
+            now,
+        ),
+        "next_after": rows[limit - 1].id if len(rows) > limit else None,
+    }
 
 
 @router.post(
@@ -300,7 +407,7 @@ def evaluate_flow_governor(
     *,
     db: Session = Depends(get_db),
     body: Optional[GovernorEvaluateRequest] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: models.User = Depends(get_current_active_user),
 ) -> GovernorEvaluateResponse:
     """Dry run: which governed flows would be held right now, and by what.
 
@@ -322,26 +429,44 @@ def evaluate_flow_governor(
 
     ensure_permission_in_oss(db, current_user, "execute_flows")
     request = body or GovernorEvaluateRequest()
+    stored = crud_flow_governor_policy.get_for_account(
+        db, account_id=current_user.account_id
+    )
+    current = int(stored.revision) if stored else 0
+    if request.revision is not None and request.revision != current:
+        raise _precondition_failed(current)
+    limit = min(request.limit, MAX_EVALUATED_FLOWS)
+    next_after = None
     if request.flow_id is not None:
         flow = crud_flow.get(
             db=db, id=request.flow_id, account_id=current_user.account_id
         )
         if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
             raise HTTPException(status_code=404, detail="Flow not found")
-        if (flow.precheck or {}).get("governor") != "obey":
+        check: Any = flow.precheck
+        if (
+            flow.is_preset
+            or flow.builtin_agent
+            or (check or {}).get("governor") != "obey"
+        ):
             raise HTTPException(
                 status_code=422, detail="The flow does not obey the governor"
             )
+        if not participants(db, current_user, flow_id=request.flow_id, limit=1):
+            raise HTTPException(status_code=404, detail="Flow not found")
         flows = [flow]
     else:
-        flows = filter_viewable(
+        page = participants(
             db,
             current_user,
-            VISIBLE_FLOW,
-            crud_flow.get_governed(db, account_id=current_user.account_id),
+            search=request.q,
+            after=request.after,
+            limit=limit + 1,
+            execute=True,
         )
-    truncated = len(flows) > MAX_EVALUATED_FLOWS
-    flows = flows[:MAX_EVALUATED_FLOWS]
+        if len(page) > limit:
+            next_after = page[limit - 1].id
+        flows = evaluation_flows(db, current_user, [row.id for row in page[:limit]])
 
     service = FlowTriggerService(db)
     context = AuthorizationContext(
@@ -357,15 +482,8 @@ def evaluate_flow_governor(
             continue
         allowed.append(flow)
 
-    stored = crud_flow_governor_policy.get_for_account(
-        db, account_id=current_user.account_id
-    )
     draft = request.policy
-    if draft is None:
-        # The stored policy, read through the same validation a tick uses.
-        revision = int(stored.revision) if stored is not None else 0
-    else:
-        revision = 0
+    revision = current if draft is None else 0
 
     results: List[GovernorFlowResult] = []
     for flow in allowed:
@@ -395,7 +513,7 @@ def evaluate_flow_governor(
         results.append(
             GovernorFlowResult(
                 flow_id=str(flow.id),
-                flow_name=flow.name,
+                flow_name=str(flow.name),
                 action=action,
                 held_by=(hold or {}).get("held_by"),
                 summary=(
@@ -409,5 +527,8 @@ def evaluate_flow_governor(
             )
         )
     return GovernorEvaluateResponse(
-        policy_revision=revision, flows=results, truncated=truncated
+        policy_revision=revision,
+        flows=results,
+        truncated=next_after is not None,
+        next_after=next_after,
     )

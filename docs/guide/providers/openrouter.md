@@ -147,6 +147,14 @@ alongside usage totals. The authenticated API is
 `view_cost` permission, and reporting history limits apply. Exports over 10,000
 requests ask you to select a shorter range instead of silently truncating.
 
+The export includes the gateway request ID, a non-secret credential reference
+and a Private Review indicator when recorded. For requests that explicitly
+set a response storage flag, look for the boolean `store` in
+`upstream_parameters` or the execution routing receipt. It describes the
+body prepared by the adapter. A missing value is unknown. A false value
+does not establish that a provider received the request, or certify
+retention, training or logging policies.
+
 ## Restrict a hosted PR review to one approved route
 
 On the model detail page, **Configured route** shows the upstream hostname,
@@ -201,3 +209,23 @@ with `view_flows`. The receipt reads recorded gateway facts, including
 session summaries and retry counts. It excludes prompts, code, replay
 validation and governance analysis. Missing historical fields stay unknown.
 An upstream retry count does not identify intermediate serving providers.
+
+For strict reviews, **Model routing receipt** shows **Gateway attempt**,
+**Upstream retries** and **Transport attempts** separately. A transport count
+of **0** means the gateway recorded no dispatches for that request.
+**Not recorded** means the count is unavailable. The **Gateway request ID**
+is separate from the upstream request ID.
+
+On older consoles that omit these fields, use the API above. To verify
+dispatches, match each receipt’s `gateway_request_id` to gateway
+log entries marked `strict_review_dispatch` for the execution. Check for
+exactly one entry per attempt numbered 1 through `transport_attempts`,
+including retries. Each entry contains only the execution ID, gateway
+request ID and attempt number. The counter measures entry into the HTTP
+transport after route validation, even if connection setup later fails.
+It does not establish provider acceptance or stream completion.
+
+A null count means measurement is unavailable. Missing or unmatched
+records leave verification incomplete. Both measurements come from the
+same gateway transport. To verify zero outbound traffic or rule out calls
+outside that path, use independent egress observation as well.

@@ -1,0 +1,934 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+
+import { denyConfirmation } from '../../actions/approval-actions';
+import { invalidateApiCaches } from '../../api';
+import './approval-view';
+import type { ApprovalView } from './approval-view';
+import type { WorkCase } from '../../components/work-case';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import type { ApprovalCase } from '../../work-case-api';
+
+/** Rendered text with template line wrapping collapsed. */
+function text(node: Node | null | undefined): string {
+  return (node?.textContent ?? '').replace(/\s+/g, ' ');
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function request(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'req-1',
+    account_id: 'acc-1',
+    approval_workflow_id: 'aw-1',
+    tool_name: 'create_refund',
+    tool_args: { amount: 24000, currency: 'gbp' },
+    status: 'pending',
+    managed_agent_name: 'Example agent',
+    requested_at: new Date(Date.now() - 41_000).toISOString(),
+    expires_at: new Date(Date.now() + 4 * 60_000).toISOString(),
+    ...overrides,
+  };
+}
+
+function caseOf(overrides: Partial<ApprovalCase> = {}): ApprovalCase {
+  return {
+    kind: 'approval',
+    id: 'req-1',
+    status: 'pending',
+    tool_name: 'create_refund',
+    server_name: 'payments',
+    agent_name: 'Example agent',
+    requester: 'Jane Doe',
+    requester_hidden: false,
+    sign_in: 'Example key',
+    requested_at: null,
+    resolved_at: null,
+    rule: {
+      source: 'current',
+      rule_name: 'Refunds over 100',
+      expression: 'args.amount > 10000',
+      explanation: 'Refunds over 100 need approval.',
+      rule_id: null,
+    },
+    routing: {
+      workflow: 'Refund approvers',
+      approvers: ['Jane Doe', 'John Doe'],
+      hidden_approvers: 0,
+      approvals_required: 1,
+      timeout_decision: 'deny',
+      expires_at: null,
+      votes: [],
+    },
+    my_decision: null,
+    can_decide: true,
+    cannot_decide_reason: null,
+    receipt: { state: 'waiting', status: null, summary: null },
+    own_refusal: false,
+    rule_draft: {
+      tool_name: 'create_refund',
+      server_name: 'payments',
+      fields: ['amount'],
+      href: '/console/rule-editor?from_approval=req-1',
+    },
+    links: [
+      {
+        kind: 'agent',
+        id: 'a-1',
+        label: 'Example agent',
+        href: '/console/agents/a-1',
+      },
+    ],
+    record: {
+      retention_days: 365,
+      retention_class: 'approvals',
+      can_open: true,
+      events: [],
+      more: false,
+      missing: false,
+      href: '/console/audit?approval_id=req-1',
+    },
+    decided_href: '/console/inbox?tab=decided',
+    ...overrides,
+  };
+}
+
+describe('ApprovalView in the new console', () => {
+  let fetchStub: sinon.SinonStub;
+  let stubs: sinon.SinonStub[] = [];
+  let decisions: string[] = [];
+
+  function stubFetch(
+    req: Record<string, unknown>,
+    data: ApprovalCase | number
+  ) {
+    decisions = [];
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url.endsWith('/api/v1/approval-requests/req-1') && method === 'GET')
+          return json(req);
+        if (url.endsWith('/api/v1/cases/approval/req-1'))
+          return typeof data === 'number'
+            ? json({ detail: 'x' }, data)
+            : json(data);
+        if (
+          /\/req-1\/(approve|decline|decide)$/.test(url) &&
+          method === 'POST'
+        ) {
+          decisions.push(url.split('/').pop()!);
+          return json(request({ status: 'pending', my_decision: 'approved' }));
+        }
+        if (url.includes('/auth/users/me'))
+          return json({ email: 'jane@example.com', permissions: null });
+        if (url.includes('/history')) return json([]);
+        if (url.includes('approval-requests?')) return json([]);
+        return json({ detail: 'not stubbed' }, 404);
+      });
+  }
+
+  async function mount(): Promise<{ view: ApprovalView; frame: WorkCase }> {
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(
+      () => view.shadowRoot!.querySelector('work-case')?.heading,
+      'case did not render'
+    );
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    await waitUntil(() => !frame.loading || frame.error, 'case did not load');
+    await frame.updateComplete;
+    return { view, frame };
+  }
+
+  beforeEach(() => {
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'test-access-token');
+    localStorage.setItem('refreshToken', 'test-refresh-token');
+    stubs = [
+      sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {}),
+      sinon.stub(unifiedWebSocketManager, 'onStateChange').returns(() => {}),
+    ];
+    setNewConsoleForTest(true);
+  });
+
+  afterEach(() => {
+    fetchStub?.restore();
+    stubs.forEach((stub) => stub.restore());
+    resetConfirmDialogForTests();
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
+    localStorage.clear();
+  });
+
+  it("links one of Claude Code's own prompts to its setting", async () => {
+    const prompt = {
+      managed_agent_id: 'a-1',
+      rule_context: { asked_locally_on_expiry: true },
+    };
+    stubFetch(request(prompt), caseOf());
+    const { view } = await mount();
+    const links = view.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+      '[data-prompt-setting]'
+    );
+    expect(links.length).to.equal(1);
+    expect(links[0].getAttribute('href')).to.contain(
+      '/console/agents/a-1?tab=tools#claude-code-prompts'
+    );
+    expect(links[0].closest('[slot="side"]'), 'beside the actions').to.exist;
+  });
+
+  it('says that nobody reviewed an automatic approval', async () => {
+    stubFetch(
+      request({
+        managed_agent_id: 'a-1',
+        rule_context: { asked_locally_on_expiry: true },
+        status: 'approved',
+        auto_approved_reason: 'claude_code_prompts_auto',
+      }),
+      caseOf({ status: 'approved', can_decide: false })
+    );
+    const { frame } = await mount();
+    expect(text(frame.shadowRoot)).to.contain('No person reviewed this call.');
+  });
+
+  it('learns of a decision made while live updates were away and keeps the typed comment', async () => {
+    startLive();
+    try {
+      const current = request();
+      stubFetch(current, caseOf());
+      const { view } = await mount();
+      view['comment'] = 'Half a sentence';
+      dropLive();
+      Object.assign(current, { status: 'approved' });
+      returnLive();
+      await waitUntil(() => view['approvalRequest']?.status === 'approved');
+      expect(view['comment']).to.equal('Half a sentence');
+      expect(decisions).to.deep.equal([]);
+    } finally {
+      endLive();
+    }
+  });
+
+  it('looks again after every gap', async () => {
+    startLive();
+    try {
+      const current = request();
+      stubFetch(current, caseOf());
+      const { view } = await mount();
+      await waitUntil(() => !view['loading']);
+      for (const tool_name of ['first', 'second', 'third']) {
+        dropLive();
+        Object.assign(current, { tool_name });
+        returnLive();
+        await waitUntil(
+          () => view['approvalRequest']?.tool_name === tool_name,
+          tool_name
+        );
+      }
+    } finally {
+      endLive();
+    }
+  });
+
+  for (const busy of ['loading', 'submitting'] as const)
+    it(`looks again once it is no longer ${busy}`, async () => {
+      startLive();
+      try {
+        const current = request();
+        stubFetch(current, caseOf());
+        const { view } = await mount();
+        await waitUntil(() => !view['loading']);
+        view[busy] = true;
+        dropLive();
+        Object.assign(current, { status: 'approved' });
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(view['approvalRequest']?.status).to.equal('pending');
+        view[busy] = false;
+        await waitUntil(() => view['approvalRequest']?.status === 'approved');
+      } finally {
+        endLive();
+      }
+    });
+
+  it('shows the request heading while case evidence is pending', async () => {
+    stubFetch(request(), caseOf());
+    fetchStub
+      .withArgs(sinon.match(/cases\/approval\/req-1$/))
+      .returns(new Promise(() => undefined));
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).endsWith('/cases/approval/req-1'))
+    );
+    await view.updateComplete;
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    expect(frame.heading).to.include(request().tool_name);
+    expect(frame.loading).to.equal(true);
+  });
+
+  it('reads the held call as a case with one chip, the chain and Approve as primary', async () => {
+    stubFetch(request(), caseOf());
+    const { view, frame } = await mount();
+    expect(document.title).to.match(/^Approval case/);
+    expect(frame.heading).to.equal('Example agent asked to run create_refund');
+    expect(frame.chip).to.equal('Held');
+    expect(frame.facts).to.include('cost not metered');
+    const steps = frame.steps.map((step) => step.label);
+    expect(steps).to.deep.equal([
+      'Asked by',
+      'Rules evaluated',
+      'Approval',
+      'Calls',
+      'Result',
+      'Cost',
+    ]);
+    const root = view.shadowRoot!;
+    const actions = [...root.querySelectorAll('work-case > [slot="actions"]')];
+    expect(actions.map((node) => node.textContent!.trim())).to.deep.equal([
+      'Deny',
+      'Approve',
+    ]);
+    expect(
+      root.querySelectorAll('work-case > [slot="actions"][variant="primary"]')
+    ).to.have.length(1);
+    // One primary only: the old decision bar keeps its comment but no buttons.
+    expect(root.querySelector('.decision-buttons')).not.to.exist;
+    expect(root.querySelector('.decision-comment')).to.exist;
+    expect(text(frame.shadowRoot)).to.include(
+      'Jane Doe or John Doe can decide in Inbox.'
+    );
+    expect(text(frame.shadowRoot)).to.include(
+      'Refunds over 100 need approval.'
+    );
+    expect(text(frame.shadowRoot)).to.include('Waiting for a decision.');
+    expect(
+      root.querySelector(
+        'a[href="/console/rule-editor?from_approval=req-1"], sl-button[href="/console/rule-editor?from_approval=req-1"]'
+      )
+    ).to.exist;
+    expect(root.querySelector('sl-button[href="/console/inbox?tab=decided"]'))
+      .to.exist;
+  });
+
+  it('uses the case action once for an approved member call under the account default', async () => {
+    stubFetch(
+      request({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          decision: 'require_approval',
+          upstream_identity: { mode: 'member' },
+        },
+      }),
+      caseOf({ status: 'approved' })
+    );
+    const { frame } = await mount();
+    expect(frame.querySelectorAll('[href*="from_approval"]')).to.have.length(1);
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Create a rule from this call'
+    );
+  });
+
+  it('explains owner consent without suggesting a missing permission', async () => {
+    stubFetch(
+      request({ tool_name: 'owner_consent' }),
+      caseOf({ tool_name: 'owner_consent', rule_draft: null })
+    );
+    const { frame } = await mount();
+    expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Owner consent'
+    );
+    expect(text(frame)).not.to.include('Ask a rule manager');
+  });
+
+  it('explains a missing case draft without offering a second link in history', async () => {
+    stubFetch(request(), caseOf({ rule_draft: null }));
+    const { frame } = await mount();
+    expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'No rule draft is available for this approval'
+    );
+  });
+
+  for (const status of ['expired', 'cancelled'] as const) {
+    it(`explains why the case editor cannot open a call marked ${status}`, async () => {
+      stubFetch(request({ status }), caseOf({ status }));
+      const { frame } = await mount();
+      expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+      expect(text(frame.querySelector('[slot="side"]'))).to.include(
+        'Create a rule in Tools instead'
+      );
+    });
+  }
+
+  it('keeps an authorized argument-free proposal for a redacted call', async () => {
+    stubFetch(
+      request({ rule_context: { tool_args_redacted: true } }),
+      caseOf({
+        rule_draft: { ...caseOf().rule_draft!, fields: [], propose_only: true },
+      })
+    );
+    const { frame } = await mount();
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Propose a rule from this call'
+    );
+    expect(text(frame)).not.to.include('Call arguments were redacted');
+  });
+
+  it('keeps intent visible once above the folded argument evidence', async () => {
+    const reason = 'Review <em>the statement</em> before running it.';
+    stubFetch(
+      request({
+        agent_reasoning: reason,
+        summary: 'Check the statement',
+        tool_name: 'execute_sql',
+        tool_args: { query: 'SELECT 1' },
+        rule_context: {
+          sql_inspection: {
+            language: 'sql',
+            argument: 'query',
+            statements: [{ kind: 'SELECT', relations: [] }],
+            complete: true,
+          },
+        },
+      }),
+      caseOf({ tool_name: 'execute_sql' })
+    );
+    const { frame } = await mount();
+    const details = frame.querySelector<HTMLDetailsElement>('.case-details')!;
+    expect(details.open).to.be.false;
+    const intent = frame.querySelector<HTMLElement>('[slot="intent"]')!;
+    expect(text(intent)).to.include(reason);
+    expect(text(frame).split(reason).length).to.equal(2);
+    expect(intent.querySelectorAll('em').length).to.equal(0);
+    const calls = frame.shadowRoot!.querySelector('[data-step="calls"]')!;
+    expect(intent.getBoundingClientRect().bottom).to.be.at.most(
+      calls.getBoundingClientRect().top
+    );
+    expect(text(details)).not.to.include(reason);
+    // The statement is part of the call, which is open; only history folds.
+    expect(
+      text(frame.querySelector('[slot="call"] section.content-section code'))
+    ).to.include('SELECT');
+    expect(decisions).to.deep.equal([]);
+  });
+
+  it('preserves refusal when the desktop needs another approver', async () => {
+    stubFetch(request(), caseOf({ can_decide: true, can_approve: false }));
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    expect(root.querySelector('work-case > sl-button.approve:not([disabled])'))
+      .not.to.exist;
+    expect(root.querySelector('work-case > sl-button.deny')).to.exist;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(decisions).to.deep.equal([]);
+  });
+
+  it('answers a routed question without using the tool-call shortcuts', async () => {
+    stubFetch(
+      request({
+        is_question: true,
+        question: 'Proceed?',
+        allow_free_text: true,
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const question = view.shadowRoot!.querySelector('question-answer-panel')!;
+    question.dispatchEvent(
+      new CustomEvent('question-answer', { detail: { answerText: 'Continue' } })
+    );
+    await waitUntil(() => decisions.length === 1);
+    expect(decisions).to.deep.equal(['approve']);
+  });
+
+  /** The open confirmation, and a press of one of its buttons. */
+  async function confirmation(press: 'confirm' | 'cancel'): Promise<string> {
+    const root = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(
+      () => Boolean(root()?.querySelector('sl-dialog[open]')),
+      'no confirmation'
+    );
+    const shown = text(root());
+    expect(decisions).to.deep.equal([]);
+    (press === 'confirm'
+      ? root()!.querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-confirm"]'
+        )!
+      : root()!.querySelector<HTMLElement>('sl-button[slot="footer"]')!
+    ).click();
+    return shown;
+  }
+
+  for (const how of ['button', 'D key'] as const) {
+    const deny = (view: ApprovalView) =>
+      how === 'button'
+        ? view
+            .shadowRoot!.querySelector<HTMLElement>(
+              'work-case > sl-button.deny'
+            )!
+            .click()
+        : document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
+
+    it(`asks before denying from the ${how}`, async () => {
+      stubFetch(request(), caseOf());
+      const { view } = await mount();
+      deny(view);
+      const said = await confirmation('confirm');
+      expect(said).to.include('create_refund will not run.');
+      expect(said).to.include('is told it was denied.');
+      await waitUntil(() => decisions.length === 1);
+      expect(decisions).to.deep.equal(['decline']);
+    });
+
+    it(`keeps the request when the ${how} confirmation is dismissed`, async () => {
+      stubFetch(request(), caseOf());
+      const { view } = await mount();
+      deny(view);
+      await confirmation('cancel');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(decisions).to.deep.equal([]);
+    });
+  }
+
+  /** The open call, outside the folded history. */
+  function call(view: ApprovalView): HTMLElement {
+    const node = view.shadowRoot!.querySelector<HTMLElement>(
+      'work-case > [data-testid="held-call"]'
+    )!;
+    if (!node) throw new Error('the call is not on the page');
+    expect(Boolean(node.closest('details'))).to.equal(false);
+    return node;
+  }
+
+  it('shows every argument by name before the decision, nested ones too', async () => {
+    stubFetch(
+      request({
+        tool_args: {
+          amount: 24000,
+          currency: 'gbp',
+          customer: 'cus_1',
+          reason: 'duplicate',
+          metadata: { order: 'A-17', lines: ['first', 'second'] },
+        },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const content = call(view).querySelector('approval-request-content')!;
+    await content.updateComplete;
+    const shown = text(content.shadowRoot);
+    for (const part of [
+      'amount',
+      '24000',
+      'currency',
+      'customer',
+      'cus_1',
+      'reason',
+      'metadata',
+      'order',
+      'A-17',
+      'second',
+    ])
+      expect(shown).to.include(part);
+    expect(content.getBoundingClientRect().height).to.be.greaterThan(0);
+    // Said once: the folded part keeps the history, not a second copy.
+    expect(
+      view.shadowRoot!.querySelectorAll('approval-request-content')
+    ).to.have.length(1);
+  });
+
+  it('shows a file edit as a diff and SQL as statements, unfolded', async () => {
+    stubFetch(
+      request({
+        tool_name: 'Edit',
+        tool_args: {
+          file_path: '/srv/app.py',
+          old_string: 'retries = 3',
+          new_string: 'retries = 0',
+        },
+      }),
+      caseOf({ tool_name: 'Edit' })
+    );
+    const { view } = await mount();
+    const diff = call(view).querySelector('args-diff')!;
+    await diff.updateComplete;
+    expect(text(diff.shadowRoot)).to.include('retries = 0');
+    expect(diff.getBoundingClientRect().height).to.be.greaterThan(0);
+  });
+
+  it('says beside Approve how much of a long call is hidden', async () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `line ${i + 1}`);
+    stubFetch(
+      request({
+        tool_name: 'Write',
+        tool_args: { file_path: '/srv/a.txt', content: lines.join('\n') },
+      }),
+      caseOf({ tool_name: 'Write' })
+    );
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    await waitUntil(
+      () => root.querySelector('[data-testid="hidden-call"]'),
+      'the hidden part is named'
+    );
+    const note = root.querySelector<HTMLElement>(
+      'work-case > [slot="actions"][data-testid="hidden-call"]'
+    )!;
+    expect(text(note)).to.match(/About [\d,]+ more lines are hidden/);
+    note.querySelector('button')!.click();
+    await waitUntil(() => !root.querySelector('[data-testid="hidden-call"]'));
+    expect(text(call(view).querySelector('args-diff')!.shadowRoot)).to.include(
+      'line 400'
+    );
+  });
+
+  it('says nothing is hidden when nothing is', async () => {
+    stubFetch(request(), caseOf());
+    const { view } = await mount();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      Boolean(view.shadowRoot!.querySelector('[data-testid="hidden-call"]'))
+    ).to.equal(false);
+  });
+
+  it('puts a required form with the decision and sends its answer', async () => {
+    stubFetch(
+      request({
+        question_schema: {
+          type: 'object',
+          required: ['ticket'],
+          properties: { ticket: { type: 'string', title: 'Change ticket' } },
+        },
+      }),
+      caseOf()
+    );
+    const { view, frame } = await mount();
+    const root = view.shadowRoot!;
+    const form = root.querySelector<HTMLElement>('answer-form.decision-form')!;
+    if (!form) throw new Error('no form');
+    expect(Boolean(form.closest('details')), 'folded').to.equal(false);
+    expect(form.getBoundingClientRect().height).to.be.greaterThan(0);
+    // The buttons follow the form at every width.
+    const approve = root.querySelector<HTMLElement>(
+      'work-case > sl-button.approve'
+    )!;
+    expect(form.getBoundingClientRect().bottom).to.be.at.most(
+      approve.getBoundingClientRect().top
+    );
+    expect(frame.actionsAt).to.equal('decision');
+    approve.click();
+    await view.updateComplete;
+    expect(decisions).to.deep.equal([]);
+    await waitUntil(() => Boolean(form.shadowRoot!.activeElement), 'focus');
+  });
+
+  it('puts the call above the buttons on a phone', async () => {
+    stubFetch(request(), caseOf());
+    const { view, frame } = await mount();
+    expect(frame.actionsAt).to.equal('narrow-decision');
+    (frame as unknown as { narrow: boolean }).narrow = true;
+    await frame.updateComplete;
+    const approve = view.shadowRoot!.querySelector<HTMLElement>(
+      'work-case > sl-button.approve'
+    )!;
+    // The page's own scroller, as the console frame has one.
+    const scroller = view.parentElement as HTMLElement;
+    scroller.style.cssText =
+      'height: 360px; overflow-y: auto; width: 390px; padding: 16px; box-sizing: border-box';
+    await setViewport({ width: 390, height: 844 });
+    await frame.updateComplete;
+    const bar = () =>
+      frame.shadowRoot!.querySelector('.actions')!.getBoundingClientRect();
+    const edge = () => scroller.getBoundingClientRect().bottom;
+    scroller.scrollTop = 0;
+    expect(Math.abs(bar().bottom - edge())).to.be.below(2);
+    expect(approve.getBoundingClientRect().bottom).to.be.at.most(edge());
+    // At the end the bar has its own place, so it covers nothing.
+    scroller.scrollTop = scroller.scrollHeight;
+    const last = view.shadowRoot!.querySelector('.case-side-actions')!;
+    expect(last.getBoundingClientRect().bottom).to.be.at.most(bar().top);
+    // The call is still read before the buttons.
+    const slot = frame.shadowRoot!.querySelector('slot[name=call]')!;
+    expect(
+      slot.compareDocumentPosition(
+        frame.shadowRoot!.querySelector('.actions')!
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+    await setViewport({ width: 1440, height: 900 });
+  });
+
+  it('does not promise the end of a request that needs several approvals', () => {
+    const several = denyConfirmation({
+      tool: 'create_refund',
+      agent: 'Example agent',
+      approvalsRequired: 2,
+    });
+    expect(several.message).to.equal(
+      'create_refund will not run unless enough other people approve it.'
+    );
+    expect(several.detail).to.equal(
+      'Example agent is told when the request closes.'
+    );
+  });
+
+  it('never shows a redacted call as if it had no arguments', async () => {
+    stubFetch(
+      request({
+        tool_args: {},
+        rule_context: { reference_only: true, tool_args_redacted: true },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    expect(text(call(view))).to.include(
+      'The rule kept the original content redacted.'
+    );
+  });
+
+  it('tells an agent credential why it cannot decide and shows no decision buttons', async () => {
+    stubFetch(
+      request(),
+      caseOf({
+        can_decide: false,
+        cannot_decide_reason: 'Agents cannot decide approvals.',
+      })
+    );
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    expect(root.querySelector('work-case > sl-button.approve')).not.to.exist;
+    expect(text(root)).to.include('Agents cannot decide approvals.');
+  });
+
+  it('shows my recorded vote and keeps both decisions away after voting', async () => {
+    stubFetch(
+      request({ my_decision: 'approved' }),
+      caseOf({
+        my_decision: 'approved',
+        can_decide: false,
+        cannot_decide_reason: 'You already voted.',
+        routing: {
+          ...caseOf().routing,
+          approvals_required: 2,
+          votes: [
+            {
+              actor: 'Jane Doe',
+              actor_hidden: false,
+              mine: true,
+              decision: 'approved',
+              channel: 'console',
+              at: null,
+            },
+          ],
+        },
+      })
+    );
+    const { view, frame } = await mount();
+    expect(view.shadowRoot!.querySelector('work-case > sl-button.approve')).not
+      .to.exist;
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="approval"]'))
+    ).to.include('2 approvals are needed.');
+  });
+
+  it('offers Ask for access on my own refusal', async () => {
+    stubFetch(
+      request({ status: 'declined' }),
+      caseOf({
+        status: 'declined',
+        own_refusal: true,
+        receipt: { state: 'not_run', status: null, summary: null },
+      })
+    );
+    const { view, frame } = await mount();
+    const primary = view.shadowRoot!.querySelector(
+      'work-case > [slot="actions"][variant="primary"]'
+    )!;
+    expect(primary.textContent!.trim()).to.equal('Ask for access');
+    expect(frame.chip).to.equal('Denied');
+    expect(text(frame.shadowRoot)).to.include('The call did not run.');
+  });
+
+  it('opens a decided request in the audit log and says when no receipt came back', async () => {
+    stubFetch(
+      request({ status: 'approved', resolved_at: new Date().toISOString() }),
+      caseOf({
+        status: 'approved',
+        can_decide: false,
+        receipt: { state: 'missing', status: null, summary: null },
+      })
+    );
+    const { view, frame } = await mount();
+    const primary = view.shadowRoot!.querySelector(
+      'work-case > [slot="actions"][variant="primary"]'
+    )!;
+    expect(primary.textContent!.trim()).to.equal('Open in Audit log');
+    expect(primary.getAttribute('href')).to.equal(
+      '/console/audit?approval_id=req-1'
+    );
+    expect(text(frame.shadowRoot)).to.include(
+      'Cannot tell yet. No result was recorded'
+    );
+  });
+
+  for (const [ran, chip, result] of [
+    [
+      false,
+      'Not answered in Preloop',
+      'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.',
+    ],
+    [true, 'Allowed in the terminal', 'The call ran.'],
+  ] as const)
+    it(`does not say that a prompt answered in the terminal did not run: ${chip}`, async () => {
+      const at = new Date().toISOString();
+      stubFetch(
+        request({
+          status: 'expired',
+          resolved_at: at,
+          rule_context: {
+            source: 'agent_permission_hook',
+            decision: 'require_approval',
+            asked_locally_on_expiry: true,
+            ...(ran && { local_run: { at, status: 'executed' } }),
+          },
+        }),
+        caseOf({
+          status: 'expired',
+          can_decide: false,
+          receipt: ran
+            ? {
+                state: 'received',
+                status: 'executed',
+                summary: null,
+                ran_at: at,
+              }
+            : { state: 'missing', status: null, summary: null },
+        })
+      );
+      const { frame } = await mount();
+      expect(frame.chip).to.equal(chip);
+      const words = text(frame.shadowRoot);
+      expect(words).to.include(result);
+      expect(words).not.to.include('Timed out');
+      expect(words).not.to.include('did not run');
+    });
+
+  it('names the asker as the Inbox does, and the route when no rule was kept', async () => {
+    stubFetch(
+      request({ managed_agent_name: null }),
+      caseOf({
+        agent_name: 'Example flow',
+        rule: {
+          source: 'missing',
+          rule_name: null,
+          expression: null,
+          explanation: null,
+          rule_id: null,
+        },
+        routing: {
+          ...(caseOf().routing as object),
+          workflow: 'Default Approval Workflow',
+        },
+      })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal('Example flow asked to run create_refund');
+    const words = text(frame.shadowRoot);
+    expect(words).to.include('Held for approval by Default Approval Route.');
+    expect(words).to.include('The rule was not recorded.');
+    expect(words).not.to.include('AI agent');
+  });
+
+  for (const [status, words] of [
+    ['executed', 'The call ran.'],
+    ['upstream_error', 'The server returned an error.'],
+  ])
+    it(`says how an approved call ended when the audit log has it: ${status}`, async () => {
+      stubFetch(
+        request({ status: 'approved', resolved_at: new Date().toISOString() }),
+        caseOf({
+          status: 'approved',
+          can_decide: false,
+          receipt: {
+            state: 'received',
+            status,
+            summary: null,
+            ran_at: new Date().toISOString(),
+          },
+        })
+      );
+      const { frame } = await mount();
+      expect(text(frame.shadowRoot)).to.include(words);
+      expect(text(frame.shadowRoot)).not.to.include('Cannot tell');
+    });
+
+  it('keeps the request when the case read fails and offers a retry', async () => {
+    stubFetch(request(), 500);
+    const { frame } = await mount();
+    expect(frame.error).to.equal('The latest decision is unavailable.');
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Retry loading the case'
+    );
+    expect(text(frame.shadowRoot)).to.include('the case record did not load');
+    expect(text(frame.shadowRoot)).not.to.include('Checking how long');
+    expect(frame.heading).to.equal('Example agent asked to run create_refund');
+  });
+
+  it('hides request data from someone without access', async () => {
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/auth/users/me')) return json({ permissions: [] });
+      return json({ detail: 'forbidden' }, 403);
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(
+      () => view.shadowRoot!.querySelector('work-case')?.noAccess
+    );
+    expect(view.shadowRoot!.querySelector('work-case')!.noAccess).to.equal(
+      'This request is unavailable to you.'
+    );
+    expect(view.shadowRoot!.textContent).not.to.include('create_refund');
+  });
+
+  it('keeps the old page when the switch is off', async () => {
+    setNewConsoleForTest(false);
+    stubFetch(request(), caseOf());
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => view.shadowRoot!.querySelector('.decision-buttons'));
+    expect(view.shadowRoot!.querySelector('work-case')).not.to.exist;
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/cases/'))
+    ).to.be.false;
+  });
+});

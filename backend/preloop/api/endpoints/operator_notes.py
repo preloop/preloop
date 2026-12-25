@@ -496,10 +496,6 @@ def list_operator_notes(
     account_id = str(current_user.account_id)
 
     def _load() -> tuple[list[Any], int]:
-        crud_agent_control_command.expire_notes(
-            db, account_id=account_id, now=datetime.now(timezone.utc)
-        )
-        db.commit()
         session_id = runtime_session_id
         if execution_id is not None:
             session = operator_notes.session_for_execution(
@@ -508,11 +504,23 @@ def list_operator_notes(
             if session is None:
                 return [], 0
             session_id = session.id
+        elif (
+            session_id is not None
+            and crud_runtime_session.get_account_session(
+                db, account_id=account_id, runtime_session_id=str(session_id)
+            )
+            is None
+        ):
+            return [], 0
         if agent_id is None and session_id is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Name an agent_id, runtime_session_id or execution_id",
             )
+        crud_agent_control_command.expire_notes(
+            db, account_id=account_id, now=datetime.now(timezone.utc)
+        )
+        db.commit()
         scope = {
             "account_id": account_id,
             "managed_agent_id": agent_id,
@@ -587,15 +595,15 @@ def get_operator_note(
     """Read one delivery receipt within the same account and permission as list."""
     ensure_permission_in_oss(db, current_user, CONTROL_PERMISSION)
     account_id = str(current_user.account_id)
-    crud_agent_control_command.expire_notes(
-        db, account_id=account_id, now=datetime.now(timezone.utc)
-    )
-    db.commit()
     note = crud_agent_control_command.get_note(
         db, account_id=account_id, note_id=note_id
     )
     if note is None:
         raise HTTPException(status_code=404, detail="Note not found")
+    crud_agent_control_command.expire_notes(
+        db, account_id=account_id, now=datetime.now(timezone.utc)
+    )
+    db.commit()
     return _to_response(note)
 
 

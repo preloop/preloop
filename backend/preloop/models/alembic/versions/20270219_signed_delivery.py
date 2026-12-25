@@ -6,7 +6,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270219_signed_delivery"
-down_revision = "20270217_tool_set_rules"
+down_revision = "20270305_server_request"
 branch_labels = None
 depends_on = None
 

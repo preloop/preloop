@@ -1,53 +1,22 @@
+import {
+  consoleSessionReady,
+  type ConsoleSession,
+} from '../../console-session';
+import './proposal-queue';
+import { consoleHref } from '../../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import '../../components/view-header';
 
-type Change = { field: string; before: unknown; after: unknown };
-interface Proposal {
-  digest: string;
-  flow_name: string;
-  status: string;
-  note: string | null;
-  applied_revision: number | null;
-  document: {
-    base_revision: number;
-    reason: string;
-    expected_outcome: string;
-    evaluation_window_days: number;
-    diff: Change[];
-    evidence: {
-      execution_ids?: string[];
-      metric?: string;
-      value?: number | null;
-      runs?: number;
-      start?: string;
-      end?: string;
-    };
-  };
-}
-
+import {
+  fieldLabels,
+  format,
+  metricFormat,
+  type Proposal,
+} from './proposal-fields';
 const url = REST_API_PREFIX + '/flow-change-proposals';
-const format = (value: unknown) =>
-  typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-
-const fieldLabels: Record<string, string> = {
-  prompt_template: 'Prompt',
-  ai_model_id: 'Model',
-  source_preset_id: 'Source preset',
-  schedule: 'Schedule',
-  interval_every: 'Interval count',
-  timeout_seconds: 'Timeout (seconds)',
-  trigger_event_source: 'Trigger source',
-  trigger_event_types: 'Trigger events',
-  allowed_mcp_tools: 'Allowed tools',
-  max_budget: 'Maximum spend (USD)',
-  max_iterations: 'Maximum iterations',
-};
-const metricFormat = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 4,
-});
 
 @customElement('flow-proposals-view')
 export class FlowProposalsView extends LitElement {
@@ -62,8 +31,26 @@ export class FlowProposalsView extends LitElement {
     null;
   private generation = 0;
 
+  @state() private frame: ConsoleSession | null | undefined;
+  private visit = 0;
+
+  disconnectedCallback(): void {
+    this.visit++;
+    this.frame = undefined;
+    super.disconnectedCallback();
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
+    const visit = ++this.visit;
+    void consoleSessionReady().then((frame) => {
+      if (visit !== this.visit) return;
+      this.frame = frame;
+      if (!frame?.enabled) this.loadClassic();
+    });
+  }
+
+  private loadClassic(): void {
     void this.load();
   }
 
@@ -198,7 +185,7 @@ export class FlowProposalsView extends LitElement {
             </p>`
           : html`<p>Historical proposal with caller-reported evidence.</p>`
       }
-      ${e.execution_ids?.map((id) => html`<a href=${'/console/flows/executions/' + id}>${id}</a> `)}
+      ${e.execution_ids?.map((id) => html`<a href=${consoleHref('/console/flows/executions/' + id)}>${id}</a> `)}
       <p>
         <strong>Expected in ${doc.evaluation_window_days} days</strong> ·
         ${doc.expected_outcome}
@@ -236,6 +223,9 @@ export class FlowProposalsView extends LitElement {
   }
 
   render() {
+    if (this.frame === undefined) return html``;
+    if (this.frame?.enabled)
+      return html`<proposal-queue .session=${this.frame}></proposal-queue>`;
     if (this.loadFailure === 'denied') {
       return html`<view-header
           headerText="Flow proposals"

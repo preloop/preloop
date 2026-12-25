@@ -1,3 +1,38 @@
+import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
+import { onLiveReturn } from '../../utils/live-return';
+import {
+  type AgentAccess,
+  readAgentAccess,
+  visibleAgent,
+  watchAgentAccess,
+  AGENT_SNAPSHOT_PREFIX,
+  agentUsageRead,
+  forgetAgentSnapshots,
+} from './agent-spend';
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
+import type { ConsoleReadCache } from '../../console-read-cache';
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../console-session';
+import { hasPermission } from '../../permissions';
+import './agent-inventory';
+import '../../components/add-agent';
+import '../../components/discovery-type-review';
+import {
+  agentListAddress,
+  onboardingAddress,
+} from '../../components/onboard-agents';
+import { keyed } from 'lit/directives/keyed.js';
+import '../../components/extension-directory';
+import type { AgentInventory } from './agent-inventory';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
@@ -5,7 +40,7 @@ import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
-  removeConsoleSnapshots,
+  removeFlowSnapshots,
   writeConsoleSnapshot,
 } from '../../utils/console-snapshot';
 import { clearOnboardingStep } from '../../utils/cli-install';
@@ -20,10 +55,26 @@ import {
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
+import { flowPrice } from './flow-price';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import {
+  agentSpendOf,
+  hasLegacyZero,
+  spendWords,
+  withholdAgentCost,
+  withholdFlowCost,
+  type AgentSpend,
+} from '../../utils/agent-spend';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
-import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { Router } from '../../router';
 import { styleMap } from 'lit/directives/style-map.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -86,8 +137,8 @@ import {
   getFeatures,
   updateAccountAgent,
   getUserProfile,
-  onApiCachesInvalidated,
   ApiError,
+  type FlowSummary,
   type ManagedAgentListParams,
 } from '../../api';
 import type {
@@ -95,6 +146,7 @@ import type {
   ManagedAgentSummary,
   AccountGatewayUsageSummaryResponse,
   AIModel,
+  Flow,
   GatewayTokenUsage,
 } from '../../types';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -111,10 +163,11 @@ import {
   getAgentStatusChip,
   getSystemAgentTags,
   getVisibleAgentTags,
+  ORGANIZATION_MANAGED,
   WAITING_FOR_LOCAL_CONFIG,
   WAITING_FOR_LOCAL_CONFIG_LABEL,
 } from '../../utils/agent-display';
-import { formatRelativeTime, parseUTCDate } from '../../utils/date';
+import { formatRelativeTime, parseUtc, parseUTCDate } from '../../utils/date';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import {
   AGENTS_VIEW_MODES,
@@ -222,18 +275,81 @@ export interface AgentListRow {
   modelTitle: string;
   modelId: string | null;
   modelGated: boolean;
-  requests: number;
+  requests: number | null;
   /**
    * The token split behind the spend, or null for a row nothing measured
    * tokens for (a flow node, whose stats window may hold no run).
    */
   tokenUsage: GatewayTokenUsage | null;
-  spend: number;
+  /** Amount, unpriced, unknown or withheld; never a stand-in zero. */
+  spend: AgentSpend;
   withoutSubscriptions: SubscriptionEstimate | null;
   withoutSubscriptionsStale?: boolean;
   lastSeen: string | null;
   /** The original API item, so row actions keep working on the real object. */
   source: any;
+}
+
+function flowExecutions(flow: Flow): number | null {
+  return flow.execution_stats?.total_execs ?? null;
+}
+
+function unavailableMetric(label: string, className = ''): TemplateResult {
+  return html`<span class=${className} title=${label}>
+    <span aria-hidden="true">—</span
+    ><span class="visually-hidden">${label}</span>
+  </span>`;
+}
+
+function unavailableCount(isFlow: boolean): TemplateResult {
+  return unavailableMetric(
+    isFlow ? 'Execution count unavailable' : 'Request count unavailable'
+  );
+}
+
+function usageCount(row: AgentListRow): TemplateResult {
+  if (row.requests == null) return unavailableCount(row.isFlow);
+  const unit = row.isFlow ? 'execution' : 'request';
+  const units = row.requests === 1 ? unit : `${unit}s`;
+  const exact = `${formatCountExact(row.requests)} ${units}`;
+  return html`<span title=${exact}>
+    <span aria-hidden="true"
+      >${formatCount(row.requests)}
+      <span class="count-unit">${units}</span></span
+    ><span class="visually-hidden">${exact}</span>
+  </span>`;
+}
+
+const NEVER_SEEN = Number.MIN_SAFE_INTEGER;
+
+/** Sort confirmed inactivity before any date. Unknowns always sort last. */
+function lastSeenTime(
+  date: string | null | undefined,
+  count: number | null | undefined
+): number | undefined {
+  if (!date) return count === 0 ? NEVER_SEEN : undefined;
+  return parseUtc(date) ?? undefined;
+}
+
+function lastSeenTitle(time: number | undefined): string {
+  if (time === undefined) return 'Last seen unavailable';
+  return time === NEVER_SEEN ? 'Never seen' : new Date(time).toLocaleString();
+}
+
+/** Flow sums include measured zero even when other receipts lack a price. */
+function flowSpendOf(
+  flow: Flow & { cost_withheld?: boolean },
+  allowed: boolean
+): AgentSpend {
+  const stats = flow.execution_stats;
+  const spend = agentSpendOf(
+    stats,
+    allowed && !flow.cost_withheld && !flow.is_shared
+  );
+  const missing = stats?.unpriced_requests;
+  if (spend.kind === 'withheld' || missing == null) return spend;
+  if (spend.kind === 'amount') return { ...spend, unpriced: missing };
+  return missing > 0 ? { kind: 'unpriced', count: missing } : spend;
 }
 
 const CANVAS_LAYOUT_VERSION = 'polygon-rings-v1';
@@ -242,8 +358,16 @@ const CANVAS_CARD_HALF_HEIGHT = 118;
 const CANVAS_CARD_GAP = 48;
 
 const AGENT_SNAPSHOT_LIMIT = 25;
-const AGENT_SNAPSHOT_PREFIX = 'agents-list-v1:';
 const AGENT_GATEWAY_SNAPSHOT_KEY = 'agents-gateway-v1';
+
+// A saved page can establish history, never current price access. Apply this
+// on restore too, since earlier versions saved the subscription calculation.
+const uncheckedSpend = {
+  estimated_cost: null,
+  cost_unpriced_requests: null,
+  subscription_usage: null,
+  subscription_usage_computed: false,
+};
 
 /** Keep the first page's display fields. Control and edit state come from live rows. */
 function agentListSnapshot(
@@ -282,10 +406,10 @@ function agentListSnapshot(
       total_requests: agent.total_requests,
       failed_requests: agent.failed_requests,
       usage_computed: agent.usage_computed,
+      is_shared: agent.is_shared,
       token_usage: agent.token_usage,
-      estimated_cost: agent.estimated_cost,
-      subscription_usage: agent.subscription_usage,
-      subscription_usage_computed: agent.subscription_usage_computed,
+      cost_withheld: agent.cost_withheld,
+      ...uncheckedSpend,
       configured_model_alias: agent.configured_model_alias,
       configured_model_id: agent.configured_model_id,
       latest_model_alias: agent.latest_model_alias,
@@ -305,15 +429,13 @@ function agentListSnapshot(
 
 type AgentGatewaySnapshot = Pick<
   AccountGatewayUsageSummaryResponse,
-  'period_start' | 'period_end' | 'token_usage' | 'requests_by_day'
->;
+  'period_start' | 'period_end' | 'token_usage'
+> & { days?: number };
 
 function gatewaySummaryDays(summary: AgentGatewaySnapshot): number {
   // Prefer timeseries length when present; otherwise derive from the period
   // window so include_breakdown=false still yields a sensible tokens/day.
-  if (summary.requests_by_day?.length > 0) {
-    return summary.requests_by_day.length;
-  }
+  if (summary.days) return summary.days;
   const start = Date.parse(summary.period_start);
   const end = Date.parse(summary.period_end);
   if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
@@ -367,6 +489,8 @@ export class AgentsView extends LitElement {
 
   @state() private gatewaySummary: AgentGatewaySnapshot | null = null;
 
+  /** The button that opened Onboard, to return to on close. */
+  private onboardingOrigin?: HTMLElement;
   @state() private showOnboardingDialog = ['govern', 'cli'].includes(
     new URL(window.location.href).searchParams.get('onboard') ?? ''
   );
@@ -409,6 +533,7 @@ export class AgentsView extends LitElement {
   @state() private computeFeatureEnabled = false;
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
+  /** view_cost from the profile, for a frame without a console session. */
   @state() private showDeployDialog = false;
 
   // Canvas Viewport State
@@ -451,7 +576,7 @@ export class AgentsView extends LitElement {
   });
 
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
+  private activity = new ActivityRefresh(() => void this.loadAgents(true));
   private searchTimer?: number;
 
   static styles = [
@@ -465,6 +590,36 @@ export class AgentsView extends LitElement {
       css`
         :host {
           display: block;
+        }
+        .mode-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-small);
+          align-items: center;
+        }
+        .mode-switch {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-2x-small);
+        }
+        .mode-switch a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 2.75rem;
+          padding: 0 var(--sl-spacing-small);
+          border-radius: var(--sl-border-radius-medium);
+          color: var(--sl-color-neutral-700);
+          text-decoration: none;
+          font-size: var(--sl-font-size-small);
+        }
+        .mode-switch a[aria-current='page'] {
+          color: var(--sl-color-neutral-900);
+          background: var(--sl-color-neutral-100);
+          font-weight: var(--sl-font-weight-semibold);
+        }
+        .mode-switch a:focus-visible {
+          outline: var(--sl-focus-ring);
+          outline-offset: var(--sl-focus-ring-offset);
         }
         .usage-window {
           color: var(--sl-color-neutral-600);
@@ -534,24 +689,17 @@ export class AgentsView extends LitElement {
         .content-bounds {
           padding-block: 1rem 0;
         }
-        /* Fixed layout: the header widths (status, counts, last seen) are
-         the budget and Agent takes what is left, so an agent named after a
-         container hash cannot push the kebab out of the card. The pixel
-         columns sum to 880px (select 40, status 150, requests 110, tokens
-         110, spend 110, without subscriptions 160, last seen 128, actions 72);
-         1120px leaves Agent its
-         220px minimum with room for borders. Owner and Model start hidden (column picker), which
-         is what lets the default list fit a 1440px window without scrolling
-         sideways; turned on, they share Agent's space and the card scrolls
-         only below 1120px. The list falls back to cards under 640px. */
+        /* Reserve room for Agent even with a long name. The default fixed
+           columns use 900px including selection and the actions menu. */
         .agents-table {
           table-layout: fixed;
           width: 100%;
-          min-width: 1120px;
+          min-width: var(--agents-table-min, 1120px);
         }
         .table-scroll {
           overflow-x: auto;
           width: 100%;
+          container-type: inline-size;
         }
         .agents-table th,
         .agents-table td {
@@ -675,7 +823,84 @@ export class AgentsView extends LitElement {
         .agents-table th.numeric {
           text-align: right;
           font-variant-numeric: tabular-nums;
-          white-space: nowrap;
+        }
+        .agents-table .count-unit {
+          display: block;
+          font-size: var(--console-text-meta);
+          color: var(--console-meta-color);
+        }
+        .agents-table th.numeric .sort-button,
+        .agents-table td.numeric {
+          padding-inline: var(--sl-spacing-small);
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .agents-table .sort-caret {
+          flex-shrink: 0;
+        }
+        .agents-table .sort-button {
+          min-height: 44px;
+          padding-block: var(--sl-spacing-x-small);
+        }
+        /* The header and name both clip content outside their cells. */
+        .agents-table :is(.sort-button, .row-link) {
+          outline-offset: -2px;
+        }
+        /* Keep the same sortable cells and controls. In the space below
+           each identity, label the secondary figures on their own line.
+           A reader's custom column order and widths still scroll as set. */
+        @container (width < 1120px) {
+          .agents-table.standard,
+          .agents-table.standard :is(thead, tbody) {
+            display: block;
+            min-width: 0;
+          }
+          .agents-table.standard tr {
+            display: grid;
+            grid-template-columns:
+              48px minmax(152px, 1fr)
+              60px 144px 110px 136px 64px;
+            align-items: center;
+          }
+          .agents-table.standard :is(th, td) {
+            box-sizing: border-box;
+            max-width: 100%;
+            border-bottom: 0;
+          }
+          .agents-table.standard :is(.col-agent, .agent-cell) {
+            grid-column: 2 / 4;
+          }
+          .agents-table.standard :is(.col-tokens, .tokens-cell) {
+            grid-area: 2 / 2;
+          }
+          .agents-table.standard
+            :is(.col-without_subscriptions, .subscription-cell) {
+            grid-area: 2 / 3 / 3 / 6;
+          }
+          .agents-table.standard :is(.col-last_seen, .last-seen-cell) {
+            grid-area: 2 / 6 / 3 / 8;
+          }
+          .agents-table.standard th.col-without_subscriptions {
+            min-width: 100%;
+          }
+          .agents-table.standard
+            :is(.col-without_subscriptions, .col-tokens)
+            .sort-button {
+            justify-content: flex-start;
+            padding-left: var(--sl-spacing-medium);
+          }
+          .agents-table.standard td[data-label] {
+            display: flex;
+            flex-wrap: wrap;
+            column-gap: var(--sl-spacing-small);
+            align-items: baseline;
+            font-size: var(--console-text-meta);
+            padding: 0 var(--sl-spacing-medium) var(--sl-spacing-small);
+          }
+          .agents-table.standard td[data-label]::before {
+            content: attr(data-label) / '';
+            color: var(--console-meta-color);
+          }
         }
         .model-cell {
           overflow: hidden;
@@ -1285,21 +1510,182 @@ export class AgentsView extends LitElement {
     }
   }
 
+  private get extensionsPage(): boolean {
+    return (
+      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
+      'extensions'
+    );
+  }
+
+  private get inlineExtensions(): boolean {
+    return (
+      this.extensionsPage &&
+      (isNewConsole() || location.pathname === '/console/agents/extensions')
+    );
+  }
+
+  @state() private inventorySession?: ConsoleSession;
+  @state() private directoryAddress = '';
+  @state() private adding = false;
+  /**
+   * Add an agent opens the production key setup. Other setups keeps the
+   * earlier wizard reachable from inside it.
+   */
+  @state() private productionAdd = true;
+  @state() private resolving = false;
+  private unsubscribeFrame?: () => void;
+  private unsubscribeScope?: () => void;
+  private classic = false;
+  /**
+   * In the new console, the optional Usage and cost, Cards and Canvas views
+   * keep the classic bodies and data but sit inside the Agents frame.
+   */
+  @state() private modeBody: '' | 'cards' | 'canvas' | 'metrics' = '';
+
+  onAfterEnter(): void {
+    this.routeAgents();
+    this.requestUpdate();
+  }
+
+  private routeAgents = (): void => {
+    if (!this.isConnected || consoleSessionResolving()) return;
+    this.resolving = false;
+    const session = currentConsoleSession();
+    const params = new URLSearchParams(location.search);
+    const mode = params.get('view');
+    if (this.showsGuidedOnboard && params.get('dialog') !== 'onboard')
+      this.showOnboardingDialog = false;
+    this.directoryAddress = location.href;
+    if (
+      session?.enabled &&
+      isNewConsole() &&
+      !['cards', 'canvas', 'metrics'].includes(mode || '')
+    ) {
+      if (this.inventorySession?.cache !== session.cache) {
+        this.unsubscribeScope?.();
+        this.inventorySession = session;
+        this.activity.markRead();
+        this.unsubscribeScope = session.cache.onDispose(() => {
+          this.showDeployDialog = this.showOnboardingDialog = false;
+          this.activity.reset();
+          this.inventorySession = undefined;
+          this.resolving = true;
+          this.availableUsers = [];
+          this.aiModels = [];
+        });
+        if (!this.unsubscribeRealtime) this.connectRealtime();
+        void this.fetchAdminStatus();
+        void getFeatures()
+          .then((data) => {
+            if (this.inventorySession !== session) return;
+            this.featureFlags = data.features || {};
+            this.computeFeatureEnabled = !!this.featureFlags.compute;
+            this.edition = editionOf(data);
+          })
+          .catch(() => undefined);
+      }
+      if (
+        !this.inlineExtensions &&
+        hasPermission(session.permissions, 'manage_own_agents') &&
+        (params.get('dialog') === 'add' ||
+          params.get('dialog') === 'onboard' ||
+          params.has('onboard'))
+      ) {
+        this.adding = params.get('dialog') === 'add';
+        this.showOnboardingDialog = true;
+      }
+      return;
+    }
+    this.unsubscribeScope?.();
+    this.inventorySession = undefined;
+    this.adding = false;
+    this.modeBody =
+      session?.enabled &&
+      isNewConsole() &&
+      (mode === 'cards' || mode === 'canvas' || mode === 'metrics')
+        ? mode
+        : '';
+    if (
+      session?.enabled &&
+      (mode === 'cards' || mode === 'canvas' || mode === 'metrics')
+    )
+      this.currentView = mode === 'metrics' ? 'list' : mode;
+    if (!this.classic) {
+      this.classic = true;
+      this.startClassic();
+    }
+  };
+
+  private directoryAction(action: string): void {
+    if (!this.inventorySession) return;
+    const params = new URLSearchParams(location.search);
+    params.set('tab', 'map');
+    const links: Record<string, string> = {
+      flows: '/console/flows',
+      map: '/console?' + params,
+      coverage: '/console/devices',
+      types: '/console/settings/compliance?kind=agent',
+      approval: '/console/rules?discovery=1',
+      connections: '/console/agents/connections?agent=unassigned',
+    };
+    if (action === 'builtin' && this.featureFlags.preloop_agent === true)
+      Router.go('/console/agents/preloop_agent');
+    else if (
+      action === 'cards' ||
+      action === 'canvas' ||
+      action === 'metrics'
+    ) {
+      const url = new URL(location.href);
+      url.searchParams.set('view', action);
+      Router.go(url.pathname + url.search + url.hash);
+    } else if (links[action]) Router.go(links[action]);
+    else if (action === 'deploy') this.showDeployDialog = true;
+    else if (action === 'onboard') {
+      // The guided dialog lives in the address so Back and reload resume it.
+      const url = onboardingAddress(location.href);
+      Router.go(url.pathname + url.search + url.hash);
+    } else if (action === 'add') {
+      this.adding = action === 'add';
+      this.showOnboardingDialog = true;
+      void focusFormTitle(
+        this,
+        new AbortController().signal,
+        this.showsProductionAdd ? 'add-agent' : undefined
+      );
+    }
+  }
+
   private openExtensions(): void {
+    if (isNewConsole()) {
+      Router.go('/console/agents/extensions');
+      return;
+    }
     this.extensionsMounted = true;
     this.extensionsOpen = true;
   }
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.unsubscribeFrame = subscribeConsolePreferences(() =>
+      queueMicrotask(this.routeAgents)
+    );
+    if (consoleSessionResolving()) {
+      this.resolving = true;
+      void consoleSessionReady().then(this.routeAgents);
+    } else this.routeAgents();
+  }
+
+  private startClassic(): void {
     this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
-    if (
-      new URLSearchParams(window.location.search).get('section') ===
-      'extensions'
-    )
-      this.openExtensions();
-    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
+    if (this.extensionsPage && !this.inlineExtensions) this.openExtensions();
+    this.unsubscribeCacheReset = watchAgentAccess((reason) => {
+      // On entry the pending page already awaits this profile. Restarting it
+      // here would issue the same list request twice on a cost revision.
+      if (reason === 'cost' && this.loading && !this.access && !this.agents)
+        return;
+      forgetAgentSnapshots(this.access?.scope ?? null);
+      this.access = null;
       const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
         this.extensionsMounted = false;
@@ -1369,7 +1755,7 @@ export class AgentsView extends LitElement {
 
     void this.loadAgents();
     void this.fetchAdminStatus();
-    this.connectRealtime();
+    if (!this.unsubscribeRealtime) this.connectRealtime();
     requestAnimationFrame(() => {
       this.resizeObserver.observe(this);
     });
@@ -1404,7 +1790,13 @@ export class AgentsView extends LitElement {
       });
       if (!isCurrent()) return;
       received = true;
-      this.gatewaySummary = gatewayData;
+      // Only the token figures are shown; no spend total is kept in state.
+      this.gatewaySummary = {
+        period_start: gatewayData.period_start,
+        period_end: gatewayData.period_end,
+        token_usage: gatewayData.token_usage,
+        days: gatewayData.requests_by_day?.length,
+      };
       void scope.then((identity) => {
         if (isCurrent())
           writeConsoleSnapshot(identity, AGENT_GATEWAY_SNAPSHOT_KEY, {
@@ -1438,6 +1830,22 @@ export class AgentsView extends LitElement {
     ) {
       clearOnboardingStep();
     }
+    if (
+      this.inventorySession &&
+      !this.showsGuidedOnboard &&
+      changedProperties.get('showOnboardingDialog') === true &&
+      !this.showOnboardingDialog
+    ) {
+      const url = new URL(location.href);
+      if (['add', 'onboard'].includes(url.searchParams.get('dialog') || ''))
+        url.searchParams.delete('dialog');
+      url.searchParams.delete('onboard');
+      // The wizard's reopenable check ends with the dialog.
+      url.searchParams.delete('operation');
+      history.replaceState(history.state, '', url);
+      this.adding = false;
+      this.productionAdd = true;
+    }
     if (this.restoreListPosition && !this.loading) void this.restorePosition();
     this.classList.toggle('canvas-fill', this.effectiveView === 'canvas');
     if (
@@ -1462,6 +1870,7 @@ export class AgentsView extends LitElement {
    * alone.
    */
   private get effectiveView(): AgentsViewMode {
+    if (this.inventorySession) return 'list';
     if (this.narrowViewport && this.currentView !== 'cards') {
       return 'cards';
     }
@@ -1482,19 +1891,28 @@ export class AgentsView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.unwatchCostScope?.();
+    this.unwatchCostScope = null;
+    this.costScope = null;
+    this.unsubscribeFrame?.();
+    this.unsubscribeScope?.();
+    this.classic = false;
+    this.inventorySession = undefined;
     super.disconnectedCallback();
     this.unsubscribeCacheReset?.();
     this.unsubscribeCacheReset = null;
+    this.access = null;
+    this.agents = null;
+    this.flows = [];
+    this.exitingCanvasItems.clear();
     this.subscriptionEstimates.clear();
     ++this.agentsLoadGeneration;
+    this.activity.reset();
     this.unsubscribeRealtime?.();
+    this.unsubscribeRealtime = undefined;
     this.narrowViewportSubscription?.disconnect();
     this.narrowViewportSubscription = null;
     this.resizeObserver.disconnect();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
     window.clearTimeout(this.searchTimer);
     this.searchTimer = undefined;
     for (const timer of this.nodeAnimationTimers.values()) {
@@ -1561,7 +1979,7 @@ export class AgentsView extends LitElement {
     window.history.replaceState(window.history.state, '', url);
   }
 
-  onBeforeLeave() {
+  async onBeforeLeave(target?: { pathname: string }): Promise<void> {
     if (
       window.location.pathname === '/console/agents' ||
       !window.location.pathname.startsWith('/console/')
@@ -1584,17 +2002,33 @@ export class AgentsView extends LitElement {
         composed: true,
       })
     );
+    // Both routes use this host. Let the pressed tab paint before swapping
+    // out its header and constructing the inventory window.
+    if (
+      target?.pathname === '/console/agents/extensions' &&
+      this.inventorySession?.enabled &&
+      !this.inlineExtensions &&
+      !document.hidden
+    ) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => window.setTimeout(resolve, 0))
+      );
+    }
   }
 
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
+    const update = (message: unknown) => {
+      if (!isAgentActivity(message)) this.activity.prompt();
+      else this.activity.request();
+    };
     const unsubscribers = [
-      unifiedWebSocketManager.subscribe('managed_agents', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('agent_control', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('runtime_sessions', scheduleRefresh),
+      unifiedWebSocketManager.subscribe('managed_agents', update),
+      unifiedWebSocketManager.subscribe('agent_control', this.activity.prompt),
+      unifiedWebSocketManager.subscribe('runtime_sessions', update),
       unifiedWebSocketManager.subscribe('gateway_activity', (message) =>
         this.handleGatewayActivity(message)
       ),
+      onLiveReturn(this.activity.prompt),
     ];
     this.unsubscribeRealtime = () => {
       for (const unsubscribe of unsubscribers) {
@@ -1602,16 +2036,6 @@ export class AgentsView extends LitElement {
       }
     };
     void unifiedWebSocketManager.connect();
-  }
-
-  private scheduleRefresh(): void {
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.loadAgents();
-    }, 250);
   }
 
   private async fetchUsers(): Promise<
@@ -1633,6 +2057,12 @@ export class AgentsView extends LitElement {
     // Explicit null means no subscription traffic. An omitted block means
     // unavailable, even if an older/partial response claims it was computed.
     return (
+      this.costVisible() &&
+      agentUsageRead(agent) &&
+      !hasLegacyZero(agent) &&
+      agent.cost_unpriced_requests !== null &&
+      !agent.cost_unpriced_requests &&
+      agent.cost_withheld !== true &&
       agent.subscription_usage_computed === true &&
       agent.subscription_usage !== undefined &&
       typeof agent.estimated_cost === 'number' &&
@@ -1640,9 +2070,59 @@ export class AgentsView extends LitElement {
     );
   }
 
+  private access: AgentAccess | null = null;
+
+  private async checkAccess(generation: number): Promise<AgentAccess> {
+    const access = await readAgentAccess();
+    if (generation !== this.agentsLoadGeneration) return access;
+    const previous = this.access;
+    this.access = access;
+    if (!access.canSpend || previous?.scope?.owner !== access.scope?.owner) {
+      this.subscriptionEstimates.clear();
+      this.exitingCanvasItems.clear();
+      if (previous) {
+        forgetAgentSnapshots(previous.scope);
+        this.flows = this.flows.map(withholdFlowCost);
+        if (this.agents)
+          this.agents = {
+            ...this.agents,
+            items: this.agents.items.map((row) => visibleAgent(row, false)),
+          };
+      }
+    }
+    return access;
+  }
+
+  private clearListSpend(): void {
+    this.subscriptionEstimates.clear();
+    this.exitingCanvasItems.clear();
+    if (this.agents)
+      this.agents = {
+        ...this.agents,
+        items: this.agents.items.map((row) => ({ ...row, ...uncheckedSpend })),
+      };
+  }
+
+  private discardDeniedPage(): void {
+    this.agents = null;
+    this.showingAgentSnapshot = false;
+    this.exitingCanvasItems.clear();
+    this.subscriptionEstimates.clear();
+    forgetAgentSnapshots(this.access?.scope ?? null);
+  }
+
   private rememberSubscriptionEstimates(agents: ManagedAgentSummary[]): void {
     for (const agent of agents) {
-      if (this.hasSubscriptionEstimate(agent)) {
+      if (
+        !agentUsageRead(agent) ||
+        agent.cost_withheld ||
+        hasLegacyZero(agent) ||
+        (agent.cost_unpriced_requests !== undefined &&
+          agent.cost_unpriced_requests !== 0) ||
+        agent.estimated_cost == null
+      ) {
+        this.subscriptionEstimates.delete(agent.id);
+      } else if (this.hasSubscriptionEstimate(agent)) {
         // Retain the entire previous calculation; never add stale subscription
         // pricing to fresh metered spend from a partial response.
         this.subscriptionEstimates.set(
@@ -1653,7 +2133,19 @@ export class AgentsView extends LitElement {
     }
   }
 
-  private async loadAgents(): Promise<void> {
+  private loadAgents(passive = false): Promise<void> {
+    return this.activity.run(() => this.readAgents(passive));
+  }
+
+  private async readAgents(passive: boolean): Promise<void> {
+    if (this.inventorySession) {
+      const inventory =
+        this.renderRoot.querySelector<AgentInventory>('agent-inventory');
+      const totals = this.activity.totals(passive);
+      if (passive) await inventory?.revalidate(totals);
+      else inventory?.refresh();
+      return;
+    }
     const generation = ++this.agentsLoadGeneration;
     this.error = null;
 
@@ -1679,7 +2171,7 @@ export class AgentsView extends LitElement {
     }
     // We handle the 'flows' display separately in frontend
     const includeFlows = this.agentKinds.includes('flows');
-    const previousCanvasItems = this.getCanvasItems({ includeExiting: false });
+    let previousCanvasItems = this.getCanvasItems({ includeExiting: false });
 
     if (this.lastSeenAfter !== 'all') {
       const now = Date.now();
@@ -1748,28 +2240,72 @@ export class AgentsView extends LitElement {
       this.agents = null;
       this.flows = [];
       this.showingAgentSnapshot = false;
+    } else if (this.agents && !this.access?.canSpend) {
+      this.clearListSpend();
     }
     this.loading = true;
 
     // Free-text queries and shifting last-seen cutoffs have no disk snapshot.
-    const snapshotKey =
+    const filter =
       !skipAgentsFetch &&
       !this.searchQuery.trim() &&
       this.lastSeenAfter === 'all'
-        ? AGENT_SNAPSHOT_PREFIX + (params.agentKind || 'all')
+        ? params.agentKind || 'all'
         : null;
-    const scope = snapshotKey ? getConsoleSnapshotScope(['view_agents']) : null;
+    const snapshotKey = filter && AGENT_SNAPSHOT_PREFIX + filter;
+    const previousScope = this.access?.scope;
+    const flowCache = currentConsoleSession()?.cache;
+    const access = this.checkAccess(generation);
     const isCurrent = () => generation === this.agentsLoadGeneration;
+
+    const onFlowError = async (error: unknown): Promise<FlowSummary[]> => {
+      if (!isCurrent()) return [];
+      if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+        return this.flows;
+
+      // The managed page may still be pending. Drop refused Flows from both
+      // the running exits and the items that could start exiting on its return.
+      this.flows = [];
+      previousCanvasItems = previousCanvasItems.filter(
+        (item) => 'display_name' in item
+      );
+      for (const [id, item] of this.exitingCanvasItems) {
+        if (!('display_name' in item)) this.exitingCanvasItems.delete(id);
+      }
+      this.agentTable.data = this.agentTable.data.filter((row) => !row.isFlow);
+      this.initializeNodePositions(false);
+
+      // Returning to Flows must not paint a refused page while it refreshes.
+      flowCache?.invalidateList('flows');
+
+      // A verified scope can retire saved ranges during a profile refresh.
+      // On first load wait for the scope of this read and recheck its generation.
+      const scope = previousScope ?? (await access).scope;
+      if (isCurrent()) removeFlowSnapshots(scope);
+      return [];
+    };
+
     let received = false;
-    if (snapshotKey && scope)
-      void scope.then((identity) => {
-        if (received || !isCurrent() || this.agents) return;
+    if (snapshotKey)
+      void access.then(({ scope, canList, canSpend }) => {
+        if (received || !isCurrent() || !canList || this.agents) return;
         const snapshot = readConsoleSnapshot<AccountManagedAgentListResponse>(
-          identity,
+          scope,
           snapshotKey
         );
         if (!Array.isArray(snapshot?.items) || !snapshot.items.length) return;
-        this.agents = snapshot;
+        const items = snapshot.items.map((row) =>
+          visibleAgent({ ...row, ...uncheckedSpend }, canSpend)
+        );
+        this.agents = { ...snapshot, items };
+        // Never renew a saved page on a failed refresh.
+        if (
+          snapshot.items.some(
+            (row) =>
+              row.estimated_cost != null || row.subscription_usage != null
+          )
+        )
+          forgetAgentSnapshots(scope);
         this.showingAgentSnapshot = true;
         this.loading = false;
         this.initializeNodePositions(false);
@@ -1812,28 +2348,30 @@ export class AgentsView extends LitElement {
         })
         .catch(() => undefined);
       const [agentsData, flowsData] = await Promise.all([
-        firstPage.then((page) => {
+        firstPage.then(async (page) => {
           // A page without items (an older server, a partial stub) is an
           // empty page. Every count below reads items.length, and one
           // missing array used to crash the whole render.
+          const { scope, canList, canSpend } = await access;
+          const items = Array.isArray(page?.items) ? page.items : [];
           const data = {
             ...page,
-            items: Array.isArray(page?.items) ? page.items : [],
+            items: items.map((row) => visibleAgent(row, canSpend)),
           };
           if (isCurrent()) {
             received = true;
             this.showingAgentSnapshot = false;
-            if (snapshotKey && scope)
-              void scope.then((identity) => {
-                if (!isCurrent()) return;
-                if (data.items.length)
-                  writeConsoleSnapshot(
-                    identity,
-                    snapshotKey,
-                    agentListSnapshot(data)
-                  );
-                else removeConsoleSnapshot(identity, snapshotKey);
-              });
+            if (!canList || !canSpend || items.some((row) => row.cost_withheld))
+              forgetAgentSnapshots(scope);
+            if (snapshotKey && filter && canList) {
+              if (items.length)
+                writeConsoleSnapshot(
+                  scope,
+                  snapshotKey,
+                  agentListSnapshot(data)
+                );
+              else forgetAgentSnapshots(scope, filter);
+            }
             this.rememberSubscriptionEstimates(data.items);
             this.agents = data;
             this.loading = false;
@@ -1842,7 +2380,7 @@ export class AgentsView extends LitElement {
           return data;
         }),
         includeFlows
-          ? getFlowSummaries({ includeStats: true }).catch(() => this.flows)
+          ? getFlowSummaries({ includeStats: true }).catch(onFlowError)
           : Promise.resolve([]),
       ]);
       if (generation !== this.agentsLoadGeneration) return;
@@ -1850,11 +2388,11 @@ export class AgentsView extends LitElement {
 
       // Registration can precede credential delivery. Keep the wizard open
       // until the user finishes, even when a fleet refresh finds new agents.
-      this.agents = agentsData;
       // Only a first visit with no agents at all opens the wizard. A filter
       // that matches nothing (a kind hidden last time, a search) is not "no
       // agents": it gets the filtered empty state instead.
       if (
+        !this.extensionsPage &&
         !this.hasAutoOpenedOnboarding &&
         !this.agentFiltersActive &&
         (agentsData.total ?? 0) === 0 &&
@@ -1865,11 +2403,13 @@ export class AgentsView extends LitElement {
       }
 
       // Filter flows locally if lastSeenAfter is set (since backend getFlows doesn't support it)
-      let activeFlows = includeFlows
-        ? Array.isArray(flowsData)
-          ? flowsData
-          : (flowsData as any).items || []
-        : [];
+      let activeFlows = this.withheldFlows(
+        includeFlows
+          ? Array.isArray(flowsData)
+            ? flowsData
+            : (flowsData as any).items || []
+          : []
+      );
 
       // Filter flows locally by query
       if (params.query) {
@@ -1910,7 +2450,7 @@ export class AgentsView extends LitElement {
 
       this.updateCanvasItemTransitions(
         this.getCanvasItems({ includeExiting: false }),
-        previousCanvasItems
+        this.access?.canSpend ? previousCanvasItems : []
       );
 
       const items = this.getCanvasItems({ includeExiting: false });
@@ -1932,13 +2472,10 @@ export class AgentsView extends LitElement {
       if (generation !== this.agentsLoadGeneration) return;
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
         received = true;
-        this.agents = null;
-        this.showingAgentSnapshot = false;
-        this.exitingCanvasItems.clear();
-        void (scope ?? getConsoleSnapshotScope()).then((identity) =>
-          removeConsoleSnapshots(identity, AGENT_SNAPSHOT_PREFIX)
-        );
-      }
+        await access;
+        if (!isCurrent()) return;
+        this.discardDeniedPage();
+      } else this.clearListSpend();
       console.error('Failed to load managed agents or gateway summary:', error);
       this.error =
         error instanceof Error
@@ -2550,13 +3087,6 @@ export class AgentsView extends LitElement {
     return getAgentSourceLabel(sourceType);
   }
 
-  private formatDateTime(value: string | null | undefined): string {
-    if (!value) return 'None';
-    const parsed = parseUTCDate(value);
-    if (Number.isNaN(parsed.getTime())) return value;
-    return parsed.toLocaleString();
-  }
-
   /**
    * Timestamps on this page read as "4d ago", with the exact instant on hover.
    * A wall of absolute datetimes tells you nothing at a glance about which
@@ -2564,15 +3094,20 @@ export class AgentsView extends LitElement {
    */
   private renderRelativeTimestamp(
     value: string | null | undefined,
+    count: number | null | undefined,
     className = ''
-  ) {
-    if (!value) {
-      return html`<span class=${className} title="Never seen">Never</span>`;
-    }
-    return html`<span class=${className} title=${this.formatDateTime(value)}
-      >${formatRelativeTime(value, undefined, {
-        maxRelativeDays: RELATIVE_TIME_DAYS,
-      })}</span
+  ): TemplateResult {
+    const time = lastSeenTime(value, count);
+    const title = lastSeenTitle(time);
+    if (time === undefined) return unavailableMetric(title, className);
+    return html`<span class=${className} title=${title}
+      >${
+        value
+          ? formatRelativeTime(value, undefined, {
+              maxRelativeDays: RELATIVE_TIME_DAYS,
+            })
+          : 'Never'
+      }</span
     >`;
   }
 
@@ -2585,6 +3120,8 @@ export class AgentsView extends LitElement {
   }
 
   private getOnboardingLabel(agent: ManagedAgentSummary): string {
+    if (agent.onboarding_state === 'organization_managed')
+      return ORGANIZATION_MANAGED.label;
     if (agent.onboarding_state === 'fully_onboarded') return 'Fully onboarded';
     if (agent.onboarding_state === 'mcp_proxy_only') {
       return agent.model_routing_disabled ? OWN_MODEL_LOGIN_LABEL : 'MCP only';
@@ -2597,6 +3134,8 @@ export class AgentsView extends LitElement {
   }
 
   private getOnboardingDescription(agent: ManagedAgentSummary): string {
+    if (agent.onboarding_state === 'organization_managed')
+      return ORGANIZATION_MANAGED.tooltip;
     if (agent.total_requests > 0) return '';
     if (agent.onboarding_state === 'fully_onboarded') {
       return 'Tool calls and model traffic both flow through Preloop.';
@@ -2958,13 +3497,21 @@ export class AgentsView extends LitElement {
     };
 
     this.liveActivity = { ...this.liveActivity, [agentId]: next };
+    if (!this.agents) return;
+    if (payload.cost_withheld === true) {
+      this.subscriptionEstimates.delete(agentId);
+      forgetAgentSnapshots(this.access?.scope ?? null);
+    }
     this.agents = {
       ...(this.agents as any),
       items: this.agents!.items.map((agent) =>
         agent.id !== agentId
           ? agent
           : {
-              ...agent,
+              ...visibleAgent(
+                agent,
+                !!this.access?.canSpend && payload.cost_withheld !== true
+              ),
               activity_status: 'active_now',
               last_seen_at: next.lastActivityAt ?? agent.last_seen_at,
               last_activity_at: next.lastActivityAt ?? agent.last_activity_at,
@@ -2987,10 +3534,11 @@ export class AgentsView extends LitElement {
     });
     if (!confirmed) return;
     this.actionAgentId = agent.id;
+    this.error = null;
     try {
       const scope = getConsoleSnapshotScope(['view_agents']);
       await removeAccountAgent(agent.id, { detachSubscriptions: true });
-      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
+      forgetAgentSnapshots(await scope);
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to remove managed agent:', error);
@@ -3008,10 +3556,11 @@ export class AgentsView extends LitElement {
     payload: Parameters<typeof updateAccountAgent>[1]
   ): Promise<void> {
     this.actionAgentId = agent.id;
+    this.error = null;
     try {
       const scope = getConsoleSnapshotScope(['view_agents']);
       await updateAccountAgent(agent.id, payload);
-      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
+      forgetAgentSnapshots(await scope);
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to update managed agent:', error);
@@ -3056,7 +3605,22 @@ export class AgentsView extends LitElement {
     void this.updateAgent(agent, { tags });
   }
 
-  private promptChangeAgentOwner(agent: ManagedAgentSummary): void {
+  private async promptChangeAgentOwner(
+    agent: ManagedAgentSummary
+  ): Promise<void> {
+    const session = this.inventorySession;
+    if (session) {
+      const users = await this.fetchUsers().catch(() => []);
+      if (
+        session.cache.disposed ||
+        this.inventorySession !== session ||
+        !this.isConnected
+      )
+        return;
+      this.availableUsers = users;
+      if (!users.length)
+        showToast('Could not load eligible owners. Try again.', 'warning');
+    }
     if (!this.availableUsers.length) return;
     const currentOwner = agent.owner_username || agent.owner_email || '';
     const input = window.prompt(
@@ -3328,6 +3892,8 @@ export class AgentsView extends LitElement {
   private selectionRows: AgentListRow[] = [];
 
   protected willUpdate(): void {
+    this.watchCostScope();
+    if (!this.costVisible()) this.withholdHeldCost();
     // The canvas has no checkboxes, so it offers no rows and the selection
     // empties itself the moment the operator switches to it.
     this.selectionRows =
@@ -3459,8 +4025,7 @@ export class AgentsView extends LitElement {
         }),
       { verb: wording.verb, verbPast: wording.verbPast, noun: 'agent' }
     );
-    if (result.succeeded.length)
-      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
+    if (result.succeeded.length) forgetAgentSnapshots(await scope);
     await this.loadAgents();
   }
 
@@ -3483,7 +4048,10 @@ export class AgentsView extends LitElement {
     return actionsFor('agent', agent, {
       busy: this.actionAgentId === agent.id,
       canChangeOwner:
-        this.featureFlags.user_management && this.availableUsers.length > 0,
+        this.featureFlags.user_management &&
+        (this.inventorySession
+          ? hasPermission(this.inventorySession.permissions, 'manage_agents')
+          : this.availableUsers.length > 0),
       // The table has no room for a Talk button per row, so the kebab carries
       // it there. Cards and canvas nodes show the button itself and would
       // otherwise offer the same action twice.
@@ -3631,7 +4199,137 @@ export class AgentsView extends LitElement {
     `;
   }
 
-  /** Model label + link target for one agent, shared by the list and cards. */
+  /**
+   * One spend figure: the amount (a lower bound when some requests have no
+   * price), "Unpriced" when none has, or a dash for nothing measured or a
+   * figure this reader may not see. Never a stand-in $0.00.
+   */
+  private renderSpend(spend: AgentSpend, isFlow = false) {
+    if (
+      spend.kind === 'amount' &&
+      spend.value === 0 &&
+      spend.unpriced === null
+    ) {
+      const { text, title } = spendWords(spend, formatUsd, formatUsdExact);
+      return html`<span style="white-space: normal" title=${title}
+        >${text}</span
+      >`;
+    }
+    if (isFlow && spend.kind === 'amount')
+      return flowPrice(spend.value, spend.unpriced, true);
+    if (spend.kind === 'amount') {
+      const exact = formatUsdExact(spend.value);
+      if (typeof spend.unpriced === 'number' && spend.unpriced > 0) {
+        const why = `${exact} priced; leaves out ${spend.unpriced.toLocaleString()} unpriced ${spend.unpriced === 1 ? 'request' : 'requests'}`;
+        return html`<span data-testid="spend-partial" title=${why}
+          ><span aria-hidden="true">≥ ${formatUsd(spend.value)}</span
+          ><span class="visually-hidden">${why}</span></span
+        >`;
+      }
+      if (spend.unpriced === null)
+        return html`<span
+          data-testid="spend-coverage-unknown"
+          title=${`${exact}; price coverage not checked yet`}
+          >≥ ${formatUsd(spend.value)}</span
+        >`;
+      return html`<span title=${exact}>${formatUsd(spend.value)}</span>`;
+    }
+    if (spend.kind === 'unpriced') {
+      const why =
+        spend.count === null
+          ? 'No price recorded yet; coverage not checked'
+          : `${spend.count.toLocaleString()} ${spend.count === 1 ? 'request has' : 'requests have'} no price`;
+      return html`<span data-testid="spend-unpriced" title=${why}
+        ><span aria-hidden="true">Unpriced</span
+        ><span class="visually-hidden">${why}</span></span
+      >`;
+    }
+    const why =
+      spend.kind === 'withheld' ? 'Cost not shown to you' : 'No spend recorded';
+    return html`<span data-testid="spend-absent" title=${why}
+      ><span aria-hidden="true">—</span
+      ><span class="visually-hidden">${why}</span></span
+    >`;
+  }
+
+  /**
+   * Whether this reader may see cost: the live session's permissions, the
+   * profile's where no session exists, and no while either is unknown.
+   */
+  private costVisible(): boolean {
+    if (!this.access?.canSpend) return false;
+    const session = currentConsoleSession();
+    if (session) return hasPermission(session.permissions, 'view_cost');
+    // readAgentAccess already verified the profile for this generation.
+    return !consoleSessionResolving();
+  }
+
+  /** Strip spend from a page before it reaches state, a snapshot or a sort. */
+  private withheldPage<T extends AccountManagedAgentListResponse>(page: T): T {
+    if (!Array.isArray(page?.items)) return page;
+    const visible = this.costVisible();
+    return {
+      ...page,
+      items: page.items.map((agent) => {
+        if (!visible || agent.cost_withheld || agent.is_shared)
+          return withholdAgentCost(agent);
+        if (!agentUsageRead(agent))
+          return {
+            ...agent,
+            estimated_cost: null,
+            cost_unpriced_requests: undefined,
+            subscription_usage: null,
+            subscription_usage_computed: false,
+          };
+        return agent;
+      }),
+    };
+  }
+
+  private withheldFlows<T extends object>(flows: T[]): T[] {
+    if (this.costVisible() || !Array.isArray(flows)) return flows;
+    return flows.map((flow) => withholdFlowCost(flow));
+  }
+
+  /**
+   * Drop every held figure once cost is not visible: rows, flow stats and
+   * remembered subscription estimates. Runs before each render, so a reply
+   * that landed before a permission change never paints or orders by cost.
+   */
+  private withholdHeldCost(): void {
+    this.subscriptionEstimates.clear();
+    if (this.agents?.items?.length) {
+      const items = this.agents.items.map((a) => withholdAgentCost(a));
+      if (items.some((item, i) => item !== this.agents!.items[i]))
+        this.agents = { ...this.agents, items };
+    }
+    if (this.flows?.length) {
+      const flows = this.flows.map((flow) => withholdFlowCost(flow));
+      if (flows.some((flow, i) => flow !== this.flows[i])) this.flows = flows;
+    }
+  }
+
+  private costScope: ConsoleReadCache | null = null;
+  private unwatchCostScope: (() => void) | null = null;
+
+  /**
+   * Re-render when the session's access changes: the shell replaces the
+   * read cache on any permission change, and disposing the old one tells
+   * this view to check cost again.
+   */
+  private watchCostScope(): void {
+    const cache = currentConsoleSession()?.cache ?? null;
+    if (cache === this.costScope) return;
+    this.unwatchCostScope?.();
+    this.costScope = cache;
+    this.unwatchCostScope = cache
+      ? cache.onDispose(() => {
+          this.subscriptionEstimates.clear();
+          this.requestUpdate();
+        })
+      : null;
+  }
+
   private getAgentModelPresentation(agent: ManagedAgentSummary): {
     label: string;
     title: string;
@@ -3794,26 +4492,34 @@ export class AgentsView extends LitElement {
     }
     const generation = this.agentsLoadGeneration;
     this.loadingMoreAgents = true;
+    const access = this.checkAccess(generation);
     try {
       const page = await getAccountAgents({
         ...this.lastAgentListParams,
         offset: this.agents.items.length,
       });
+      const { scope, canSpend } = await access;
       if (generation !== this.agentsLoadGeneration || !this.agents) return;
-      const seen = new Set(this.agents.items.map((item) => item.id));
-      this.rememberSubscriptionEstimates(
-        page.items.filter((item) => !seen.has(item.id))
-      );
+      page.items = this.withheldPage(page).items;
+      const rows = new Map(this.agents.items.map((item) => [item.id, item]));
+      const items = page.items.map((item) => visibleAgent(item, canSpend));
+      for (const item of items) rows.set(item.id, item);
+      if (page.items.some((agent) => agent.cost_withheld))
+        forgetAgentSnapshots(scope);
+      this.rememberSubscriptionEstimates(items);
       this.agents = {
         ...this.agents,
         total: page.total,
-        items: [
-          ...this.agents.items,
-          ...page.items.filter((item) => !seen.has(item.id)),
-        ],
+        items: [...rows.values()],
       };
       this.initializeNodePositions(false);
     } catch (error) {
+      if (generation !== this.agentsLoadGeneration) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        await access;
+        if (generation !== this.agentsLoadGeneration) return;
+        this.discardDeniedPage();
+      }
       showToast(
         error instanceof Error && error.message
           ? `Could not load more agents: ${error.message}`
@@ -3864,7 +4570,10 @@ export class AgentsView extends LitElement {
         <div class="empty-actions">
           <sl-button
             variant="primary"
-            @click=${() => (this.showOnboardingDialog = true)}
+            @click=${(e: Event) => {
+              this.onboardingOrigin = e.currentTarget as HTMLElement;
+              this.showOnboardingDialog = true;
+            }}
           >
             <sl-icon slot="prefix" name="plus-lg"></sl-icon>
             Onboard existing agent
@@ -3880,11 +4589,13 @@ export class AgentsView extends LitElement {
 
   /** Flattens agents and flow nodes into the rows the table renders. */
   private getListRows(): AgentListRow[] {
+    const costVisible = this.costVisible();
     return this.getCanvasItems({ includeExiting: false }).map((item: any) => {
       const isFlow =
         'flow_status' in item || ('name' in item && !('display_name' in item));
       if (isFlow) {
         const stats = item.execution_stats || {};
+        const spend = flowSpendOf(item, costVisible);
         return {
           id: item.id,
           isFlow: true,
@@ -3905,11 +4616,15 @@ export class AgentsView extends LitElement {
           modelTitle: item.ai_model_id ? item.ai_model_id : '',
           modelId: item.ai_model_id || null,
           modelGated: Boolean(item.ai_model_id),
-          requests: stats.total_execs || 0,
-          tokenUsage: stats.token_usage || null,
-          spend: stats.estimated_cost || 0,
+          requests: flowExecutions(item),
+          tokenUsage:
+            spend.kind === 'withheld' ? null : stats.token_usage || null,
+          spend,
           withoutSubscriptions: null,
-          lastSeen: stats.last_seen_at || null,
+          lastSeen:
+            this.liveActivity[item.id]?.lastActivityAt ||
+            stats.last_seen_at ||
+            null,
           source: item,
         };
       }
@@ -3918,6 +4633,7 @@ export class AgentsView extends LitElement {
       const chip = getAgentStatusChip(agent);
       const model = this.getAgentModelPresentation(agent);
       const live = this.liveActivity[agent.id];
+      const measured = agentUsageRead(agent);
       return {
         id: agent.id,
         isFlow: false,
@@ -3942,12 +4658,21 @@ export class AgentsView extends LitElement {
         modelTitle: model.title,
         modelId: model.modelId,
         modelGated: model.gated,
-        requests: agent.total_requests || 0,
-        tokenUsage: agent.token_usage || null,
-        spend: agent.estimated_cost || 0,
-        withoutSubscriptions: this.hasSubscriptionEstimate(agent)
-          ? subscriptionEstimate(agent.estimated_cost, agent.subscription_usage)
-          : (this.subscriptionEstimates.get(agent.id) ?? null),
+        requests: measured ? (agent.total_requests ?? null) : null,
+        tokenUsage: measured ? (agent.token_usage ?? null) : null,
+        spend: agentSpendOf(agent, costVisible),
+        withoutSubscriptions:
+          !costVisible ||
+          agent.cost_withheld ||
+          !measured ||
+          hasLegacyZero(agent)
+            ? null
+            : this.hasSubscriptionEstimate(agent)
+              ? subscriptionEstimate(
+                  agent.estimated_cost as number,
+                  agent.subscription_usage
+                )
+              : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
           this.showingAgentSnapshot ||
           this.loading ||
@@ -4027,13 +4752,14 @@ export class AgentsView extends LitElement {
         id: 'status',
         header: 'Status',
         firstSort: 'asc',
-        width: 150,
+        width: 144,
         value: (row) => byText(row.statusLabel),
         cell: (row) => this.renderStatusChip(row),
       },
       {
         id: 'owner',
         header: 'Owner',
+        width: 160,
         firstSort: 'asc',
         visible: false,
         truncate: true,
@@ -4052,6 +4778,7 @@ export class AgentsView extends LitElement {
       {
         id: 'model',
         header: 'Model',
+        width: 160,
         firstSort: 'asc',
         visible: false,
         truncate: true,
@@ -4062,7 +4789,7 @@ export class AgentsView extends LitElement {
           row.modelId
             ? html`<a
                 class="row-link"
-                href="/console/ai-models/${encodeURIComponent(row.modelId)}"
+                href=${consoleHref(`/console/ai-models/${encodeURIComponent(row.modelId)}`)}
                 >${row.modelLabel}</a
               >`
             : row.modelGated
@@ -4071,29 +4798,29 @@ export class AgentsView extends LitElement {
       },
       {
         id: 'requests',
-        header: 'Requests',
+        header: 'Requests / executions',
         numeric: true,
         sort: 'number',
         width: 110,
         // The list totals are lifetime: the Last seen filter picks which
         // agents are listed, not the window their numbers cover (U-16).
-        headerTitle: 'Requests, all time',
-        headerLabel: 'Requests, all time',
-        value: (row) => row.requests || 0,
+        headerTitle: 'Agent requests and flow executions, all time',
+        headerLabel: 'Agent requests and flow executions, all time',
+        value: (row) => row.requests ?? undefined,
+        sortUndefined: 'last',
         searchText: () => '',
-        cell: (row) =>
-          html`<span title=${formatCountExact(row.requests || 0)}
-            >${formatCount(row.requests || 0)}</span
-          >`,
+        cell: usageCount,
       },
       {
         // The list states the total; in, out and the cache split are in the
         // tooltip and on the agent's own page.
         id: 'tokens',
         header: 'Tokens',
+        cellClass: 'tokens-cell',
+        cellLabel: 'Tokens',
         numeric: true,
         sort: 'number',
-        width: 110,
+        width: 94,
         headerTitle: 'Total tokens, input plus output, all time',
         headerLabel: 'Total tokens, input plus output, all time',
         value: (row) => totalTokensOf(row.tokenUsage),
@@ -4107,22 +4834,24 @@ export class AgentsView extends LitElement {
       {
         id: 'spend',
         header: 'Est. spend',
+        cellClass: 'spend-cell',
         pickerLabel: 'Estimated spend',
         numeric: true,
         sort: 'number',
-        width: 110,
+        width: 136,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => row.spend,
+        value: (row) =>
+          row.spend.kind === 'amount' ? row.spend.value : undefined,
+        sortUndefined: 'last',
         searchText: () => '',
-        cell: (row) =>
-          html`<span title=${formatUsdExact(row.spend)}
-            >${formatUsd(row.spend)}</span
-          >`,
+        cell: (row) => this.renderSpend(row.spend, row.isFlow),
       },
       {
         id: 'without_subscriptions',
         header: 'Without subscriptions',
+        cellLabel: 'Without subscriptions',
+        cellClass: 'subscription-cell',
         pickerLabel: 'Estimated spend without subscriptions',
         numeric: true,
         sort: 'number',
@@ -4130,14 +4859,16 @@ export class AgentsView extends LitElement {
         headerTitle: 'Estimated spend without subscriptions, all time',
         headerLabel: 'Estimated spend without subscriptions, all time',
         value: (row) =>
-          row.withoutSubscriptions?.value ?? Number.NEGATIVE_INFINITY,
+          row.spend.kind === 'withheld'
+            ? undefined
+            : (row.withoutSubscriptions?.value ?? undefined),
+        sortUndefined: 'last',
         searchText: () => '',
         cell: (row) => {
+          if (row.spend.kind === 'withheld') return this.renderSpend(row.spend);
           const estimate = row.withoutSubscriptions;
           if (!estimate)
-            return html`<span title="No subscription estimate available"
-              >—</span
-            >`;
+            return unavailableMetric('No subscription estimate available');
           return html`<span
             data-testid="without-subscriptions"
             class=${row.withoutSubscriptionsStale ? 'stale' : ''}
@@ -4147,7 +4878,13 @@ export class AgentsView extends LitElement {
                 : estimate.title
             }
           >
-            ${estimate.value === null ? 'No estimate' : `${estimate.partial ? '≥ ' : ''}${formatUsd(estimate.value)}`}
+            ${
+              estimate.partial && estimate.value !== null
+                ? html`<span aria-hidden="true"
+                      >≥ ${formatUsd(estimate.value)}</span
+                    ><span class="visually-hidden">${estimate.text}</span>`
+                : estimate.text
+            }
             ${
               row.withoutSubscriptionsStale
                 ? html`<span class="visually-hidden"
@@ -4161,24 +4898,16 @@ export class AgentsView extends LitElement {
       {
         id: 'last_seen',
         header: 'Last seen',
+        cellLabel: 'Last seen',
         sort: 'number',
         width: 128,
-        value: (row) =>
-          row.lastSeen
-            ? Date.parse(row.lastSeen) || 0
-            : Number.MIN_SAFE_INTEGER,
+        value: (row) => lastSeenTime(row.lastSeen, row.requests),
+        sortUndefined: 'last',
         searchText: () => '',
         cellClass: 'muted-cell last-seen-cell',
         cellTitle: (row) =>
-          row.lastSeen ? this.formatDateTime(row.lastSeen) : 'Never',
-        // Ninety days of relative time, the Overview's cutoff; the absolute
-        // value stays in the cell's title.
-        cell: (row) =>
-          row.lastSeen
-            ? formatRelativeTime(row.lastSeen, undefined, {
-                maxRelativeDays: RELATIVE_TIME_DAYS,
-              })
-            : 'Never',
+          lastSeenTitle(lastSeenTime(row.lastSeen, row.requests)),
+        cell: (row) => this.renderRelativeTimestamp(row.lastSeen, row.requests),
       },
     ];
   }
@@ -4191,11 +4920,22 @@ export class AgentsView extends LitElement {
       return html` <div class="list-bounds">${this.renderEmptyState()}</div> `;
     }
 
+    // Fixed layout ignores a minimum on the fluid name column. Reserve
+    // its space even after the reader adds columns or resizes a neighbour.
+    const custom = this.agentTable.hasColumnChanges;
+    const minWidth = custom
+      ? this.agentTable.headers.reduce(
+          (width, { width: size, column }) =>
+            width + (size ?? column.minWidth ?? 0),
+          128 // Selection and actions, including their padding.
+        )
+      : undefined;
     return html`
       <div class="list-bounds">
         <sl-card class="table-card">
           ${pending ? html`<span role="status" class="visually-hidden">Loading agents…</span>` : nothing}
           <data-table
+            style=${styleMap({ '--agents-table-min': minWidth ? `${minWidth}px` : undefined })}
             .loading=${pending}
             skeleton-rows="8"
             .table=${this.agentTable}
@@ -4207,7 +4947,7 @@ export class AgentsView extends LitElement {
             .rowClass=${() => 'agent-row'}
             .rowLabel=${(row: AgentListRow) => row.name}
             .stickyHeader=${false}
-            table-class="agents-table"
+            table-class=${custom ? 'agents-table' : 'agents-table standard'}
             label="Agents and flows"
             noun="agents"
             activatable
@@ -4259,11 +4999,14 @@ export class AgentsView extends LitElement {
       ? flowNode?.description || ''
       : agent?.session_source_id;
     const totalRequests = isFlow
-      ? flowNode?.execution_stats?.total_execs || 0
-      : agent?.total_requests;
+      ? flowExecutions(flowNode)
+      : agent && agentUsageRead(agent)
+        ? agent.total_requests
+        : null;
     const estimatedCost = isFlow
-      ? flowNode?.execution_stats?.estimated_cost || 0
-      : agent?.estimated_cost || 0;
+      ? flowSpendOf(flowNode, this.costVisible())
+      : agentSpendOf(agent, this.costVisible());
+    const costWithheld = estimatedCost.kind === 'withheld';
     const model = agent
       ? this.getAgentModelPresentation(agent)
       : {
@@ -4439,7 +5182,7 @@ export class AgentsView extends LitElement {
                       ${
                         model.modelId
                           ? html`<a
-                              href=${`/console/ai-models/${encodeURIComponent(model.modelId)}`}
+                              href=${consoleHref(`/console/ai-models/${encodeURIComponent(model.modelId)}`)}
                               @pointerdown=${(event: Event) => event.stopPropagation()}
                               @click=${(event: Event) => event.stopPropagation()}
                               >${model.label}</a
@@ -4464,9 +5207,11 @@ export class AgentsView extends LitElement {
                       <a
                         href=${
                           agent.runtime_session_id
-                            ? `/console/runtime-sessions?sessionId=${encodeURIComponent(
-                                agent.runtime_session_id
-                              )}`
+                            ? consoleHref(
+                                `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                  agent.runtime_session_id
+                                )}`
+                              )
                             : `/console/agents/${encodeURIComponent(agent.id)}`
                         }
                         @pointerdown=${(e: Event) => e.stopPropagation()}
@@ -4524,17 +5269,21 @@ export class AgentsView extends LitElement {
                 : ''
             }
           </details>
-          <div class="metric-row">
-            <span class="label">Estimated spend</span>
-            <span class="value numeric"
-              >${html`<span title=${formatUsdExact(estimatedCost!)}>${formatUsd(estimatedCost!)}</span>`}</span
-            >
-          </div>
+          ${
+            costWithheld
+              ? nothing
+              : html`<div class="metric-row" data-testid="card-spend">
+                  <span class="label">Estimated spend</span>
+                  <span class="value numeric"
+                    >${this.renderSpend(estimatedCost, isFlow)}</span
+                  >
+                </div>`
+          }
 
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
             <span class="value numeric"
-              >${(totalRequests || 0).toLocaleString()}</span
+              >${totalRequests?.toLocaleString() ?? unavailableCount(isFlow)}</span
             >
           </div>
 
@@ -4542,6 +5291,7 @@ export class AgentsView extends LitElement {
             <span class="label">Last seen</span>
             ${this.renderRelativeTimestamp(
               liveActivity?.lastActivityAt || lastSeen,
+              totalRequests,
               'value'
             )}
           </div>
@@ -4720,15 +5470,15 @@ export class AgentsView extends LitElement {
                   const agent = isFlow ? null : (item as ManagedAgentSummary);
                   const flowName = isFlow ? item.name : '';
                   const flowNode = isFlow ? (item as any) : null;
-                  const totalExecs = isFlow
-                    ? item.execution_stats?.total_execs || 0
-                    : 0;
                   const totalSpend = isFlow
-                    ? item.execution_stats?.estimated_cost || 0
-                    : agent?.estimated_cost || 0;
-                  const lastSeenFlow = isFlow
-                    ? item.execution_stats?.last_seen_at
-                    : null;
+                    ? flowSpendOf(item, this.costVisible())
+                    : agentSpendOf(agent, this.costVisible());
+                  const spendWithheld = totalSpend.kind === 'withheld';
+                  const totalRequests = agent
+                    ? agentUsageRead(agent)
+                      ? agent.total_requests
+                      : null
+                    : flowExecutions(item);
                   const pos = this.nodePositions[item.id] || { x: 250, y: 250 };
                   const liveActivity = this.liveActivity[item.id];
                   const liveTotal = liveActivity
@@ -4922,9 +5672,11 @@ export class AgentsView extends LitElement {
                                     <a
                                       href=${
                                         agent.runtime_session_id
-                                          ? `/console/runtime-sessions?sessionId=${encodeURIComponent(
-                                              agent.runtime_session_id
-                                            )}`
+                                          ? consoleHref(
+                                              `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                                agent.runtime_session_id
+                                              )}`
+                                            )
                                           : `/console/agents/${encodeURIComponent(
                                               agent.id
                                             )}`
@@ -4962,9 +5714,11 @@ export class AgentsView extends LitElement {
                                     style="color: var(--sl-color-primary-500);"
                                   ></sl-icon>
                                   <a
-                                    href="/console/ai-models/${encodeURIComponent(
-                                      (agent as any).ai_model_id
-                                    )}"
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        (agent as any).ai_model_id
+                                      )}`
+                                    )}
                                     style="max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline;"
                                     @click=${(e: Event) => e.stopPropagation()}
                                     >${(agent as any).ai_model_id}</a
@@ -4982,9 +5736,11 @@ export class AgentsView extends LitElement {
                                     style="color: var(--sl-color-primary-500);"
                                   ></sl-icon>
                                   <a
-                                    href="/console/ai-models/${encodeURIComponent(
-                                      flowNode.ai_model_id
-                                    )}"
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        flowNode.ai_model_id
+                                      )}`
+                                    )}
                                     style="max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline;"
                                     @click=${(e: Event) => e.stopPropagation()}
                                     >${flowNode.ai_model_id}</a
@@ -5050,32 +5806,26 @@ export class AgentsView extends LitElement {
                               >
                               <strong
                                 >${
-                                  isFlow ? totalExecs : agent?.total_requests
+                                  totalRequests ?? unavailableCount(isFlow)
                                 }</strong
                               >
                             </div>
-                            <div
-                              style="display: flex; flex-direction: column; text-align: center;"
-                            >
-                              <span
-                                style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
-                                >Spend</span
-                              >
-                              <strong
-                                >${html`<span
-                                  title=${formatUsdExact(
-                                    isFlow
-                                      ? totalSpend
-                                      : agent?.estimated_cost || 0
-                                  )}
-                                  >${formatUsd(
-                                    isFlow
-                                      ? totalSpend
-                                      : agent?.estimated_cost || 0
-                                  )}</span
-                                >`}</strong
-                              >
-                            </div>
+                            ${
+                              spendWithheld
+                                ? nothing
+                                : html`<div
+                                    data-testid="canvas-spend"
+                                    style="display: flex; flex-direction: column; text-align: center;"
+                                  >
+                                    <span
+                                      style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
+                                      >Spend</span
+                                    >
+                                    <strong
+                                      >${this.renderSpend(totalSpend, isFlow)}</strong
+                                    >
+                                  </div>`
+                            }
                             <div
                               style="display: flex; flex-direction: column; text-align: right;"
                             >
@@ -5085,7 +5835,10 @@ export class AgentsView extends LitElement {
                               >
                               ${this.renderRelativeTimestamp(
                                 liveActivity?.lastActivityAt ||
-                                  (isFlow ? lastSeenFlow : agent?.last_seen_at),
+                                  (isFlow
+                                    ? item.execution_stats?.last_seen_at
+                                    : agent?.last_seen_at),
+                                totalRequests,
                                 'canvas-last-seen'
                               )}
                             </div>
@@ -5154,14 +5907,125 @@ export class AgentsView extends LitElement {
     `;
   }
 
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (!['agent.add', 'agent.onboard'].includes(id) || signal.aborted) return;
+    if (this.inventorySession) {
+      if (
+        !hasPermission(
+          this.inventorySession.permissions,
+          'manage_own_agents'
+        ) ||
+        (id === 'agent.onboard' &&
+          !hasPermission(this.inventorySession.permissions, 'manage_agents'))
+      )
+        return;
+      this.adding = id === 'agent.add';
+    }
+    this.hasAutoOpenedOnboarding = true;
+    this.showOnboardingDialog = true;
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.showOnboardingDialog = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(
+      this,
+      signal,
+      this.showsProductionAdd ? 'add-agent' : undefined
+    );
+  }
+
+  /**
+   * Back to what opened Onboard: the page's own button, also when Add or
+   * Find opened it from the header, never the document body.
+   */
+  private returnOnboardingFocus(adding = this.adding): void {
+    if (!this.isConnected || this.resolving) return;
+    if (this.inventorySession) {
+      if (this.inventorySession.cache.disposed) return;
+      const inventory =
+        this.renderRoot.querySelector('agent-inventory')?.shadowRoot;
+      const primary = inventory?.querySelector<HTMLElement>(
+        '.actions sl-button[variant=primary]'
+      );
+      const more = inventory?.querySelector<HTMLElement>(
+        '.actions sl-button[slot=trigger]'
+      );
+      (adding ? (primary ?? more) : (more ?? primary))?.focus({
+        preventScroll: true,
+      });
+      return;
+    }
+    const buttons = [
+      ...this.renderRoot.querySelectorAll<HTMLElement>('sl-button'),
+    ].filter((b) => b.textContent?.trim() === 'Onboard existing agent');
+    const target = this.onboardingOrigin?.isConnected
+      ? this.onboardingOrigin
+      : buttons[0];
+    this.onboardingOrigin = undefined;
+    target?.focus({ preventScroll: true });
+  }
+
+  /** The production setup replaces the wizard only in the new console. */
+  private get showsProductionAdd(): boolean {
+    return (
+      this.adding &&
+      this.productionAdd &&
+      !!this.inventorySession &&
+      !this.inventorySession.cache.disposed
+    );
+  }
+
+  /** New console `?dialog=onboard`; `?onboard=` keeps the classic wizard. */
+  private get showsGuidedOnboard(): boolean {
+    const params = new URL(
+      this.directoryAddress || location.href,
+      location.origin
+    ).searchParams;
+    return (
+      !!this.inventorySession &&
+      !this.inventorySession.cache.disposed &&
+      params.get('dialog') === 'onboard' &&
+      !params.has('onboard')
+    );
+  }
+
   private renderOnboardingDialog() {
+    if (this.showsGuidedOnboard)
+      return html`<onboard-agents
+        .session=${this.inventorySession!}
+        .address=${this.directoryAddress}
+        @onboard-close=${() => {
+          this.showOnboardingDialog = false;
+        }}
+      ></onboard-agents>`;
+    if (this.showsProductionAdd)
+      return this.showOnboardingDialog
+        ? html`<add-agent
+            .session=${this.inventorySession!}
+            @agent-created=${() => void this.loadAgents()}
+            @other-setup=${async () => {
+              this.productionAdd = false;
+              await focusFormTitle(this, new AbortController().signal);
+            }}
+            @setup-close=${() => {
+              this.showOnboardingDialog = false;
+              void this.updateComplete.then(() =>
+                this.returnOnboardingFocus(true)
+              );
+            }}
+          ></add-agent>`
+        : nothing;
     return html`
       <sl-dialog
-        label="Onboard an existing agent"
+        label=${this.adding ? 'Add an agent' : 'Onboard an existing agent'}
         ?open=${this.showOnboardingDialog}
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) {
             this.showOnboardingDialog = false;
+            this.returnOnboardingFocus();
           }
         }}
         style="--width: 760px;"
@@ -5170,12 +6034,15 @@ export class AgentsView extends LitElement {
           this.showOnboardingDialog
             ? html`
                 <preloop-deploy-wizard
-                  initial-path="govern"
+                  initial-path=${this.adding ? 'custom' : 'govern'}
                   remember-onboarding
                   .aiModels=${this.aiModels}
                   .computeFeatureEnabled=${this.computeFeatureEnabled}
                   .edition=${this.edition}
                   .isAdmin=${this.isAdmin}
+                  @deploy-custom-agent-success=${() => {
+                    if (this.inventorySession) void this.loadAgents();
+                  }}
                   @deploy-agent-success=${this.handleDeployAgentSuccess}
                   @deploy-wizard-done=${() => {
                     this.showOnboardingDialog = false;
@@ -5193,7 +6060,7 @@ export class AgentsView extends LitElement {
   }
 
   private handleDeployAgentSuccess(event: CustomEvent): void {
-    const mockAgent = event.detail.agent;
+    const mockAgent = visibleAgent(event.detail.agent, !!this.access?.canSpend);
     if (this.agents) {
       this.agents = {
         ...this.agents,
@@ -5215,7 +6082,110 @@ export class AgentsView extends LitElement {
     this.requestUpdate();
   }
 
+  /**
+   * The Agents frame over an optional view: shell tabs, one state sentence,
+   * a switch between the list and the optional views, and Add an agent.
+   *
+   * @returns The header for Usage and cost, Cards or Canvas.
+   */
+  private renderModeHeader() {
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    // Cost figures follow view_cost; do not promise them.
+    const cost = this.costVisible();
+    const views = [
+      ['', 'List'],
+      ['metrics', cost ? 'Usage and cost' : 'Usage'],
+      ['cards', 'Cards'],
+      ['canvas', 'Canvas'],
+    ] as const;
+    const href = (view: string): string => {
+      const url = new URL(location.href);
+      if (view) url.searchParams.set('view', view);
+      else url.searchParams.delete('view');
+      return url.pathname + url.search + url.hash;
+    };
+    const sentence = {
+      metrics: cost
+        ? 'All-time agent requests, flow executions, tokens and estimated cost.'
+        : 'All-time agent requests, flow executions and tokens.',
+      cards: cost
+        ? 'Each agent as a card with its state, model and cost.'
+        : 'Each agent as a card with its state and model.',
+      canvas: 'Agents and the flows they reach, drawn as a map.',
+    }[this.modeBody as 'metrics' | 'cards' | 'canvas'];
+    // A narrow screen paints cards for every view; say so instead of
+    // promising a table or a map that is not there.
+    const narrow =
+      this.effectiveView === 'cards' && this.modeBody !== 'cards'
+        ? ' On a narrow screen agents show as cards.'
+        : '';
+    const add = hasPermission(permissions, 'manage_own_agents');
+    return html`<view-header
+      directory
+      headerText="Agents"
+      description=${sentence + narrow}
+      width="extra-wide"
+    >
+      <div class="mode-actions" slot="main-column">
+        <nav class="mode-switch" aria-label="Agents view">
+          ${views.map(
+            ([view, label]) =>
+              html`<a
+                href=${href(view)}
+                data-mode=${view || 'list'}
+                aria-current=${this.modeBody === view ? 'page' : nothing}
+                >${label}</a
+              >`
+          )}
+        </nav>
+        ${
+          add
+            ? html`<sl-button
+                size="small"
+                variant="primary"
+                href="/console/agents?dialog=add"
+                >Add an agent</sl-button
+              >`
+            : nothing
+        }
+      </div>
+    </view-header>`;
+  }
+
   render() {
+    if (
+      this.resolving &&
+      this.inlineExtensions &&
+      !consoleSessionResolving() &&
+      !currentConsoleSession()
+    ) {
+      return html`<p role="alert">
+        You cannot review discoveries here. An account admin can review your
+        access.
+        <a href="/console">Home</a>
+      </p>`;
+    }
+    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.inlineExtensions && this.inventorySession) {
+      return html`<extension-directory
+        .session=${this.inventorySession}
+        .address=${this.directoryAddress}
+        .features=${this.featureFlags}
+        @agents-action=${(event: CustomEvent<string>) => {
+          if (event.detail === 'onboard')
+            Router.go('/console/agents?dialog=onboard');
+          else this.directoryAction(event.detail);
+        }}
+      ></extension-directory>`;
+    }
+    if (this.inlineExtensions) {
+      return html`<view-header
+          headerText="Extensions"
+          width="extra-wide"
+        ></view-header>
+        <extension-inventory-settings></extension-inventory-settings>
+        <extension-inventory></extension-inventory>`;
+    }
     return html`
       <div
         class="page ${
@@ -5239,7 +6209,7 @@ export class AgentsView extends LitElement {
               ? html`<preloop-deploy-wizard
                   initial-path="deploy"
                   .aiModels=${this.aiModels}
-                  modelsFromHost
+                  ?modelsFromHost=${!this.inventorySession}
                   .computeFeatureEnabled=${this.computeFeatureEnabled}
                   .edition=${this.edition}
                   .isAdmin=${this.isAdmin}
@@ -5258,185 +6228,231 @@ export class AgentsView extends LitElement {
           }
         </sl-dialog>
 
-        <div class="content-bounds ${this.pageBoxClass}">
-          <view-header
-            headerText="Agents"
-            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
-            width="extra-wide"
-          >
-            <div
-              slot="main-column"
-              style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
-            >
-              <sl-button
-                variant="default"
-                @click=${() => {
-                  this.showDeployDialog = true;
-                }}
-              >
-                <sl-icon slot="prefix" name="cloud-arrow-up"></sl-icon>
-                Deploy new agent
-              </sl-button>
-              <sl-button
-                variant="primary"
-                @click=${() => (this.showOnboardingDialog = true)}
-              >
-                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                Onboard existing agent
-              </sl-button>
-            </div>
-          </view-header>
-
-          <sl-dialog
-            label="Extensions"
-            class="extensions-dialog"
-            style="--width: min(1400px, 96vw);"
-            ?open=${this.extensionsOpen}
-            @sl-after-hide=${(event: Event) => {
-              if (event.target === event.currentTarget)
-                this.extensionsOpen = false;
-            }}
-          >
-            ${
-              this.extensionsMounted
-                ? html`<extension-inventory-settings></extension-inventory-settings>
-                    <extension-inventory></extension-inventory>`
-                : nothing
-            }
-          </sl-dialog>
-          <list-toolbar
-            .search=${this.searchQuery}
-            searchPlaceholder="Search name, tags:env=prod, owner:username"
-            toggleLabel="Agents view"
-            .view=${this.currentView}
-            .views=${AGENTS_VIEW_MODES}
-            ?selecting=${this.selection.count > 0}
-            @search-change=${this.handleSearchChange}
-            @view-change=${this.handleViewChange}
-          >
-            <sl-button class="extensions-entry" @click=${this.openExtensions}>
-              <sl-icon slot="prefix" name="puzzle"></sl-icon>
-              Extensions
-              (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
-            </sl-button>
-            <sl-dropdown stay-open-on-select>
-              <sl-button slot="trigger" caret variant="default">
-                Agent kinds
-                (${
-                  this.agentKinds.length === AVAILABLE_AGENT_KINDS.length
-                    ? 'All'
-                    : this.agentKinds.length
-                })
-              </sl-button>
-              <div
-                style="padding: var(--sl-spacing-medium); background: var(--sl-panel-background-color); border: solid 1px var(--sl-panel-border-color); border-radius: var(--sl-border-radius-medium); box-shadow: var(--sl-shadow-large); display: flex; flex-direction: column; gap: var(--sl-spacing-small); min-width: 200px;"
-              >
-                <sl-checkbox
-                  .checked=${
-                    this.agentKinds.length === AVAILABLE_AGENT_KINDS.length
+        ${
+          this.inventorySession
+            ? html`
+                ${new URL(this.directoryAddress, location.origin).searchParams.has('reviewType') ? keyed(this.directoryAddress, html`<discovery-type-review .session=${this.inventorySession} .address=${this.directoryAddress}></discovery-type-review>`) : nothing}
+                <agent-inventory
+                  .address=${this.showsGuidedOnboard ? agentListAddress(this.directoryAddress).href : this.directoryAddress}
+                  .session=${this.inventorySession}
+                  .features=${this.featureFlags}
+                  .pending=${this.actionAgentId || ''}
+                  .actions=${(agent: ManagedAgentSummary) => this.getCardActions(agent, { includeTalk: true })}
+                  @agents-action=${(event: CustomEvent<string>) => this.directoryAction(event.detail)}
+                ></agent-inventory>
+                ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+              `
+            : html`
+                <div class="content-bounds ${this.pageBoxClass}">
+                  ${
+                    this.modeBody
+                      ? this.renderModeHeader()
+                      : html`${currentConsoleSession()?.enabled ? html`<a href="/console/agents">Back to all agents</a>` : nothing}
+                          <view-header
+                            headerText="Agents"
+                            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
+                            width="extra-wide"
+                          >
+                            <div
+                              slot="main-column"
+                              style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
+                            >
+                              <sl-button
+                                variant="default"
+                                @click=${() => {
+                                  this.showDeployDialog = true;
+                                }}
+                              >
+                                <sl-icon
+                                  slot="prefix"
+                                  name="cloud-arrow-up"
+                                ></sl-icon>
+                                Deploy new agent
+                              </sl-button>
+                              <sl-button
+                                variant="primary"
+                                @click=${(e: Event) => {
+                                  this.onboardingOrigin =
+                                    e.currentTarget as HTMLElement;
+                                  this.showOnboardingDialog = true;
+                                }}
+                              >
+                                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                                Onboard existing agent
+                              </sl-button>
+                            </div>
+                          </view-header>
+                          ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}`
                   }
-                  .indeterminate=${
-                    this.agentKinds.length > 0 &&
-                    this.agentKinds.length < AVAILABLE_AGENT_KINDS.length
-                  }
-                  @sl-change=${(e: any) =>
-                    this.handleAgentKindChange('all', e.target.checked)}
-                >
-                  Select all
-                </sl-checkbox>
-                <sl-divider
-                  style="margin: var(--sl-spacing-x-small) 0;"
-                ></sl-divider>
-                ${AVAILABLE_AGENT_KINDS.map(
-                  (kind) => html`
-                    <sl-checkbox
-                      .checked=${this.agentKinds.includes(kind.value)}
-                      @sl-change=${(e: any) =>
-                        this.handleAgentKindChange(
-                          kind.value,
-                          e.target.checked
-                        )}
-                    >
-                      ${kind.label}
-                    </sl-checkbox>
-                  `
-                )}
-              </div>
-            </sl-dropdown>
 
-            <sl-select
-              class="last-seen-filter"
-              label="Last seen"
-              value=${this.lastSeenAfter}
-              @sl-change=${this.handleLastSeenAfterChange}
-            >
-              <sl-option value="all">All time</sl-option>
-              <sl-option value="last_10_minutes">Last 10 minutes</sl-option>
-              <sl-option value="last_1_hour">Last 1 hour</sl-option>
-              <sl-option value="last_24_hours">Last 24 hours</sl-option>
-              <sl-option value="last_7_days">Last 7 days</sl-option>
-            </sl-select>
-            <span slot="count">${this.resultsLabel}</span>
-            ${this.renderKindFilterNotice()}
-            ${
-              // The numbers are lifetime totals; the Last seen filter picks
-              // which agents are listed, not the window they cover (B-02).
-              this.effectiveView === 'list' && this.resultsLabel
-                ? html`<span
-                    slot="count"
-                    class="usage-window"
-                    data-testid="agents-usage-window"
-                    title="Requests, tokens and spend are totals over all time"
+                  <sl-dialog
+                    label="Extensions"
+                    class="extensions-dialog"
+                    style="--width: min(1400px, 96vw);"
+                    ?open=${this.extensionsOpen}
+                    @sl-after-hide=${(event: Event) => {
+                      if (event.target === event.currentTarget)
+                        this.extensionsOpen = false;
+                    }}
                   >
-                    · all time</span
-                  >`
-                : nothing
-            }
-            ${this.renderBulkBar()}
-          </list-toolbar>
-          ${
-            this.showingAgentSnapshot
-              ? html`<p role="status">
+                    ${
+                      this.extensionsMounted
+                        ? html`<extension-inventory-settings></extension-inventory-settings>
+                            <extension-inventory></extension-inventory>`
+                        : nothing
+                    }
+                  </sl-dialog>
+                  <list-toolbar
+                    .search=${this.searchQuery}
+                    searchPlaceholder="Search name, tags:env=prod, owner:username"
+                    toggleLabel="Agents view"
+                    .view=${this.currentView}
+                    .views=${this.modeBody ? [] : AGENTS_VIEW_MODES}
+                    ?selecting=${this.selection.count > 0}
+                    @search-change=${this.handleSearchChange}
+                    @view-change=${this.handleViewChange}
+                  >
+                    ${
+                      this.modeBody
+                        ? nothing
+                        : html`<sl-button
+                            class="extensions-entry"
+                            @click=${this.openExtensions}
+                          >
+                            <sl-icon slot="prefix" name="puzzle"></sl-icon>
+                            Extensions
+                            (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
+                          </sl-button>`
+                    }
+                    <sl-dropdown stay-open-on-select>
+                      <sl-button slot="trigger" caret variant="default">
+                        Agent kinds
+                        (${
+                          this.agentKinds.length ===
+                          AVAILABLE_AGENT_KINDS.length
+                            ? 'All'
+                            : this.agentKinds.length
+                        })
+                      </sl-button>
+                      <div
+                        style="padding: var(--sl-spacing-medium); background: var(--sl-panel-background-color); border: solid 1px var(--sl-panel-border-color); border-radius: var(--sl-border-radius-medium); box-shadow: var(--sl-shadow-large); display: flex; flex-direction: column; gap: var(--sl-spacing-small); min-width: 200px;"
+                      >
+                        <sl-checkbox
+                          .checked=${
+                            this.agentKinds.length ===
+                            AVAILABLE_AGENT_KINDS.length
+                          }
+                          .indeterminate=${
+                            this.agentKinds.length > 0 &&
+                            this.agentKinds.length <
+                              AVAILABLE_AGENT_KINDS.length
+                          }
+                          @sl-change=${(e: any) =>
+                            this.handleAgentKindChange('all', e.target.checked)}
+                        >
+                          Select all
+                        </sl-checkbox>
+                        <sl-divider
+                          style="margin: var(--sl-spacing-x-small) 0;"
+                        ></sl-divider>
+                        ${AVAILABLE_AGENT_KINDS.map(
+                          (kind) => html`
+                            <sl-checkbox
+                              .checked=${this.agentKinds.includes(kind.value)}
+                              @sl-change=${(e: any) =>
+                                this.handleAgentKindChange(
+                                  kind.value,
+                                  e.target.checked
+                                )}
+                            >
+                              ${kind.label}
+                            </sl-checkbox>
+                          `
+                        )}
+                      </div>
+                    </sl-dropdown>
+
+                    <sl-select
+                      class="last-seen-filter"
+                      label="Last seen"
+                      value=${this.lastSeenAfter}
+                      @sl-change=${this.handleLastSeenAfterChange}
+                    >
+                      <sl-option value="all">All time</sl-option>
+                      <sl-option value="last_10_minutes"
+                        >Last 10 minutes</sl-option
+                      >
+                      <sl-option value="last_1_hour">Last 1 hour</sl-option>
+                      <sl-option value="last_24_hours">Last 24 hours</sl-option>
+                      <sl-option value="last_7_days">Last 7 days</sl-option>
+                    </sl-select>
+                    <span slot="count">${this.resultsLabel}</span>
+                    ${this.renderKindFilterNotice()}
+                    ${
+                      // The numbers are lifetime totals; the Last seen filter picks
+                      // which agents are listed, not the window they cover (B-02).
+                      this.effectiveView === 'list' && this.resultsLabel
+                        ? html`<span
+                            slot="count"
+                            class="usage-window"
+                            data-testid="agents-usage-window"
+                            title=${
+                              this.costVisible()
+                                ? 'Agent requests, flow executions, tokens and spend are totals over all time'
+                                : 'Agent requests, flow executions and tokens are totals over all time'
+                            }
+                          >
+                            · all time</span
+                          >`
+                        : nothing
+                    }
+                    ${this.renderBulkBar()}
+                  </list-toolbar>
+                  ${
+                    this.showingAgentSnapshot
+                      ? html`<p role="status">
+                          ${
+                            this.error
+                              ? 'Showing saved agents. Refresh failed.'
+                              : 'Showing saved agents while refreshing.'
+                          }
+                        </p>`
+                      : nothing
+                  }
                   ${
                     this.error
-                      ? 'Showing saved agents. Refresh failed.'
-                      : 'Showing saved agents while refreshing.'
+                      ? html`<sl-alert open variant="danger" class="mx-6 mb-4"
+                          >${this.error}</sl-alert
+                        >`
+                      : null
                   }
-                </p>`
-              : nothing
-          }
-          ${
-            this.error
-              ? html`<sl-alert open variant="danger" class="mx-6 mb-4"
-                  >${this.error}</sl-alert
-                >`
-              : null
-          }
-        </div>
+                </div>
 
-        ${
-          this.effectiveView === 'canvas'
-            ? this.renderCanvas()
-            : this.effectiveView === 'list'
-              ? this.renderListView()
-              : this.renderCardsView()
-        }
-        ${
-          this.effectiveView === 'canvas'
-            ? nothing
-            : html`<div class="content-bounds ${this.pageBoxClass}">
-                <discovered-agents-panel
-                  hideExtensions
-                ></discovered-agents-panel>
                 ${
-                  this.featureFlags.copilot_seat_activity === true
-                    ? html`<copilot-activity-panel
-                        enabled
-                        inventory
-                      ></copilot-activity-panel>`
-                    : nothing
+                  this.effectiveView === 'canvas'
+                    ? this.renderCanvas()
+                    : this.effectiveView === 'list'
+                      ? this.renderListView()
+                      : this.renderCardsView()
                 }
-              </div>`
+                ${
+                  this.effectiveView === 'canvas' || this.modeBody
+                    ? nothing
+                    : html`<div class="content-bounds ${this.pageBoxClass}">
+                        <discovered-agents-panel
+                          hideExtensions
+                        ></discovered-agents-panel>
+                        ${
+                          this.featureFlags.copilot_seat_activity === true
+                            ? html`<copilot-activity-panel
+                                enabled
+                                inventory
+                              ></copilot-activity-panel>`
+                            : nothing
+                        }
+                      </div>`
+                }
+              `
         }
       </div>
     `;

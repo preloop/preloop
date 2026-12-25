@@ -438,8 +438,11 @@ describe('Governance findings', () => {
     const el = await fixture<GovernanceView>(
       html`<governance-view></governance-view>`
     );
-    await waitUntil(() => api.callsTo('/api/v1/features').length > 0);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitUntil(
+      () =>
+        api.callsTo('/api/v1/features').length > 0 && el['loading'] === false,
+      'the governance view to finish loading without the plugin'
+    );
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('view-header')).to.equal(null);
     expect(api.callsTo(`${BASE}/findings`)).to.have.length(0);
@@ -455,11 +458,35 @@ describe('Governance findings clarity', () => {
     expect(ruleLabel('must.data_handling')).to.equal(
       'Data handling (requirement)'
     );
-    expect(ruleLabel('must.account.2')).to.equal('Your policy (requirement)');
-    expect(ruleLabel('policy_notice.no-secrets')).to.equal(
-      'Policy rule no-secrets'
+    expect(ruleLabel('must.account.2')).to.equal('Your rules (requirement)');
+    expect(ruleLabel('policy_notice.no-secrets')).to.equal('Rule no-secrets');
+    expect(ruleLabel(null)).to.equal('No matching rule');
+  });
+
+  it('words first-seen findings without internal kind names', async () => {
+    const { findingTitle } = await import('./governance-view');
+    expect(findingTitle('First seen discovered_agent: Example agent')).to.equal(
+      'First seen agent: Example agent'
     );
-    expect(ruleLabel(null)).to.equal('Not a policy rule');
+    expect(findingTitle('First seen mcp_tool: lookup')).to.equal(
+      'First seen tool: lookup'
+    );
+    expect(findingTitle('First seen cli_client: example-cli')).to.equal(
+      'First seen client: example-cli'
+    );
+    expect(
+      findingTitle('First seen gateway_subject: Example identity')
+    ).to.equal('First seen gateway identity: Example identity');
+    expect(findingTitle('First seen new_kind: x')).to.equal(
+      'First seen new kind: x'
+    );
+    // Labels keep their own spelling, including underscores.
+    expect(findingTitle('First seen mcp_tool: read_file')).to.equal(
+      'First seen tool: read_file'
+    );
+    expect(findingTitle('Spend spike in review_bot')).to.equal(
+      'Spend spike in review_bot'
+    );
   });
 });
 

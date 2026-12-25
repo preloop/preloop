@@ -1,6 +1,7 @@
 """Sequenced execution updates and bounded lifecycle-only projections."""
 
 import logging
+from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,27 @@ from preloop.services.db_executor import run_db_async, run_db_sync
 from preloop.utils.execution_credentials import CredentialMasker
 
 logger = logging.getLogger(__name__)
+
+
+def persistence_entry(execution_id: str, log_data: dict) -> tuple[str, dict]:
+    """Give local and relayed writes the same replay identity."""
+    persistence_id = str(uuid4())
+    payload = log_data.get("payload") or {}
+    container_id, ordinal = (
+        payload.get("docker_container_id"),
+        payload.get("docker_log_ordinal"),
+    )
+    if (
+        log_data.get("type") == "agent_log_line"
+        and isinstance(container_id, str)
+        and len(container_id) == 64
+        and type(ordinal) is int
+        and ordinal > 0
+    ):
+        from preloop.models.crud.flow_execution_log import docker_log_id
+
+        persistence_id = docker_log_id(execution_id, container_id, ordinal)
+    return execution_id, {**log_data, "_persistence_id": persistence_id}
 
 
 def _unsequenced(event: dict) -> dict:

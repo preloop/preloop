@@ -7,6 +7,7 @@ export interface SetMember {
 }
 
 export interface SetRule extends SetMember {
+  preset?: 'code_writes' | 'code_no_delete' | null;
   decision: 'allow' | 'deny' | 'require_approval';
 }
 
@@ -33,12 +34,15 @@ export interface SetInput {
   include_builtins: boolean;
   members: SetMember[];
   read_only?: boolean;
+  approve_changes?: boolean;
   rules?: SetRule[];
 }
 
 export interface ToolSet extends SetInput {
   id: string;
   bound_callers: string[];
+  /** One agent's own selection; nobody else can use it. */
+  private?: boolean;
 }
 
 export class ToolSetRequestError extends Error {
@@ -54,15 +58,18 @@ export function toolSetRequest<T>(): Promise<T>;
 export function toolSetRequest<T = void>(
   path: string,
   method: string,
-  body?: unknown
+  body?: unknown,
+  cache?: RequestCache
 ): Promise<T>;
 export async function toolSetRequest(
   path = '',
   method = 'GET',
-  body?: unknown
+  body?: unknown,
+  cache?: RequestCache
 ): Promise<unknown> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/tool-sets' + path, {
     method,
+    cache,
     headers:
       body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -75,4 +82,35 @@ export async function toolSetRequest(
     );
   }
   return response.status === 204 ? undefined : response.json();
+}
+
+export interface MemberAccess {
+  can_manage: boolean;
+  assignments: {
+    source: 'member' | 'team';
+    name: string;
+    label: string;
+    slug: string;
+    enabled: boolean;
+  }[];
+}
+
+/** Only an explicitly empty assignment list permits the account URL. */
+export function assignmentBlocker(access: MemberAccess | null): string {
+  if (
+    typeof access?.can_manage !== 'boolean' ||
+    !Array.isArray(access.assignments) ||
+    access.assignments.some(
+      (set) =>
+        !set?.name ||
+        typeof set.enabled !== 'boolean' ||
+        typeof set.slug !== 'string' ||
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(set.slug) ||
+        (set.source !== 'member' && set.source !== 'team')
+    )
+  )
+    return 'Could not verify your assigned tool sets.';
+  if (access.assignments.some((set) => !set.enabled))
+    return 'An assigned tool set is disabled. Ask an account admin to review your access.';
+  return '';
 }

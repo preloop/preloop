@@ -3,10 +3,10 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import Text, and_, cast, func, or_
+from sqlalchemy import ColumnElement, Text, and_, cast, false, func, literal_column, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Query, Session, selectinload
+from sqlalchemy.orm import Query, Session, aliased, selectinload
 from sqlalchemy.future import select
 
 from preloop.models import models
@@ -15,6 +15,7 @@ from ..models.approval_request import ApprovalRequest
 from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
 from .base import CRUDBase
+from .owner_consent import visible_approval
 
 __all__ = ["EXTERNAL_GRANT_MARKER"]
 
@@ -89,6 +90,75 @@ def _sent_before_deadline(value: str | None, deadline: datetime) -> bool:
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
 
+    def active_voter(
+        self, db: Session, *, account_id: UUID, user_id: UUID
+    ) -> models.User | None:
+        """Reload a decision's human membership inside the vote transaction."""
+        return db.scalar(
+            select(models.User)
+            .join(models.Person, models.User.person_id == models.Person.id)
+            .join(models.Account, models.User.account_id == models.Account.id)
+            .where(
+                models.User.id == user_id,
+                models.User.account_id == account_id,
+                models.User.is_active.is_(True),
+                models.Person.identity_status == "active",
+                models.Account.is_active.is_(True),
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update(read=True, of=(models.User, models.Person))
+        )
+
+    def workflow_routes_to(
+        self,
+        db: Session,
+        request: models.ApprovalRequest,
+        user: models.User,
+        *,
+        for_vote: bool = False,
+    ) -> bool:
+        """Check the current recipients of a workflow, independent of status.
+
+        A vote holds the route through commit. Notice delivery only reads it.
+        Escalation adds recipients once triggered. An unnamed workflow remains
+        open to account deciders.
+        """
+        if request.account_id != user.account_id or not user.is_active:
+            return False
+        query = select(models.ApprovalWorkflow).where(
+            models.ApprovalWorkflow.id == request.approval_workflow_id,
+            models.ApprovalWorkflow.account_id == request.account_id,
+        )
+        if for_vote:
+            query = query.with_for_update(read=True)
+        workflow = db.scalar(query.execution_options(populate_existing=True))
+        if workflow is None:
+            return False
+        users = list(workflow.approver_user_ids or ())
+        teams = list(workflow.approver_team_ids or ())
+        if not users and not teams:
+            return True
+        if request.escalation_triggered_at is not None:
+            users.extend(workflow.escalation_user_ids or ())
+            teams.extend(workflow.escalation_team_ids or ())
+        if user.id in users:
+            return True
+        if not teams:
+            return False
+        membership = (
+            select(models.TeamMembership.id)
+            .join(models.Team, models.Team.id == models.TeamMembership.team_id)
+            .where(
+                models.TeamMembership.user_id == user.id,
+                models.Team.id.in_(teams),
+                models.Team.account_id == request.account_id,
+            )
+            .limit(1)
+        )
+        if for_vote:
+            membership = membership.with_for_update(read=True)
+        return db.scalar(membership) is not None
+
     def _chat_receipts(self, db: Session, account_id: UUID) -> Query:
         """Join notification work to its request, within the owning account."""
         work = models.ChatWork
@@ -149,14 +219,18 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         return result
 
     def pending_chat_failures(
-        self, db: Session, account_id: UUID
+        self, db: Session, account_id: UUID, *, viewer_id: UUID | None = None
     ) -> list[dict[str, Any]]:
         """Count pending requests whose every delivery to a provider failed."""
         work, conn = models.ChatWork, models.ChatConnection
         failures = (
             self._chat_receipts(db, account_id)
             .join(conn, conn.id == work.connection_id)
-            .filter(self.model.status == "pending", conn.account_id == account_id)
+            .filter(
+                self.model.status == "pending",
+                conn.account_id == account_id,
+                visible_approval(viewer_id),
+            )
             .group_by(self.model.id, conn.provider)
             .having(
                 func.bool_and(
@@ -255,6 +329,56 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             .limit(200)
         ]
 
+    def get_for_update(self, db: Session, request_id: UUID) -> ApprovalRequest | None:
+        """Read one request and lock it until the transaction ends.
+
+        Args:
+            db: Database session.
+            request_id: The request, already authorized by the caller.
+
+        Returns:
+            The current row, or None when it is gone.
+        """
+        return db.scalar(
+            select(self.model)
+            .where(self.model.id == request_id)
+            .with_for_update(of=self.model)
+            .execution_options(populate_existing=True)
+        )
+
+    def unanswered_local_prompt(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        tool_use_id: Any,
+    ) -> UUID | None:
+        """Find the expired prompt of one call that Claude Code also asked.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            runtime_session_id: Session the call belongs to.
+            tool_use_id: Claude Code's id of the call.
+
+        Returns:
+            The request id, or None when no prompt names this call or its run
+            is already recorded.
+        """
+        context = self.model.rule_context
+        return db.scalar(
+            select(self.model.id)
+            .where(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.status == "expired",
+                context["local_tool_use_id"].astext == str(tool_use_id),
+                ~context.has_key("local_run"),
+            )
+            .limit(1)
+        )
+
     def expire_stale_pending(
         self,
         db: Session,
@@ -263,6 +387,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         execution_id: Optional[str] = None,
         now: Optional[datetime] = None,
         commit: bool = True,
+        visibility: ColumnElement[bool] | None = None,
     ) -> int:
         """Mark pending approval requests past their expiry as expired."""
         from .account_halt import crud_account_halt
@@ -273,6 +398,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             self.model.timeout_decision == "decline",
             self.model.expires_at <= now,
         )
+        if visibility is not None:
+            query = query.filter(visibility)
         if account_id:
             query = query.filter(self.model.account_id == account_id)
         if execution_id:
@@ -290,6 +417,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.timeout_decision == "decline",
                 self.model.expires_at <= now,
             )
+            if visibility is not None:
+                pending = pending.filter(visibility)
             if execution_id:
                 pending = pending.filter(self.model.execution_id == execution_id)
             # Desktop control requests (#1567) expire through the approvals
@@ -314,6 +443,9 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             from .runtime_session_turn_state import release_approval_wait
 
             pending_rows = pending.all()
+            from .chat import crud_chat
+
+            crud_chat.wake_approval_copies(db, owner, [row.id for row in pending_rows])
             for row in pending_rows:
                 cleaned, removed = strip_sealed_original(
                     getattr(row, "tool_args", None)
@@ -366,6 +498,135 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             )
         )
 
+    def period_records(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[tuple[models.ApprovalRequest, bool]]:
+        """Read a bounded period with consent payloads marked for omission."""
+        row = models.ApprovalRequest
+        return list(
+            db.execute(
+                select(row, visible_approval(None))
+                .where(
+                    row.account_id == account_id,
+                    row.requested_at >= start,
+                    row.requested_at < end,
+                )
+                .order_by(row.requested_at, row.id)
+                .limit(limit)
+            ).tuples()
+        )
+
+    def visible_ids(
+        self, db: Session, *, ids: list[UUID], account_id: UUID, viewer_id: UUID | None
+    ) -> set[UUID]:
+        """Scope a selection before credential checks or decision processing."""
+        return set(
+            db.scalars(
+                select(self.model.id).where(
+                    self.model.id.in_(ids),
+                    self.model.account_id == account_id,
+                    visible_approval(viewer_id),
+                )
+            )
+        )
+
+    def tool_sources(
+        self, db: Session, account_id: UUID, rows: list[models.ApprovalRequest]
+    ) -> dict[UUID, str]:
+        """Resolve a page of tool origins without guessing from ambiguous names."""
+        config = models.ToolConfiguration
+        ids = {row.tool_configuration_id for row in rows if row.tool_configuration_id}
+        if not ids:
+            return {}
+        return {
+            key: source
+            for key, source in db.execute(
+                select(config.id, config.tool_source).where(
+                    config.account_id == account_id, config.id.in_(ids)
+                )
+            )
+        }
+
+    def marked_destructive(
+        self, db: Session, account_id: UUID, rows: list[models.ApprovalRequest]
+    ) -> set[UUID]:
+        """Find the requests whose own server marks the called tool destructive.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the requests.
+            rows: One page of requests.
+
+        Returns:
+            The ids of requests for a tool with ``destructiveHint: true``.
+        """
+        if not rows:
+            return set()
+        config, server, tool = (
+            models.ToolConfiguration,
+            models.MCPServer,
+            models.MCPTool,
+        )
+        called = func.coalesce(config.upstream_name, self.model.tool_name)
+        return set(
+            db.scalars(
+                select(self.model.id)
+                .outerjoin(
+                    config,
+                    and_(
+                        config.id == self.model.tool_configuration_id,
+                        config.account_id == account_id,
+                    ),
+                )
+                .join(
+                    server,
+                    and_(
+                        server.account_id == account_id,
+                        or_(
+                            server.id == config.mcp_server_id,
+                            and_(
+                                config.mcp_server_id.is_(None),
+                                server.name == self.model.server_name,
+                            ),
+                        ),
+                    ),
+                )
+                .join(
+                    tool,
+                    and_(
+                        tool.mcp_server_id == server.id,
+                        or_(
+                            tool.name == called,
+                            server.tool_prefix + "_" + tool.name == called,
+                        ),
+                    ),
+                )
+                .where(
+                    self.model.account_id == account_id,
+                    self.model.id.in_([row.id for row in rows]),
+                    tool.annotations.contains({"destructiveHint": True}),
+                )
+            )
+        )
+
+    def get_visible(
+        self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
+    ) -> ApprovalRequest | None:
+        """Read a single approval within both account and consent scope."""
+        return db.scalar(
+            select(self.model).where(
+                self.model.id == request_id,
+                self.model.account_id == account_id,
+                visible_approval(viewer_id),
+            )
+        )
+
     def get_by_token(
         self,
         db: Session,
@@ -373,7 +634,11 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         token: str,
     ) -> Optional[ApprovalRequest]:
         """Get approval request by approval token."""
-        return db.query(self.model).filter(self.model.approval_token == token).first()
+        return (
+            db.query(self.model)
+            .filter(self.model.approval_token == token, visible_approval(None))
+            .first()
+        )
 
     def get_by_id_and_token(
         self,
@@ -398,6 +663,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             .filter(
                 self.model.id == request_id,
                 self.model.approval_token == token,
+                visible_approval(None),
             )
             .first()
         )
@@ -497,7 +763,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         self,
         db: Session,
         *,
-        account_id: str,
+        account_id: UUID | str,
+        visibility: ColumnElement[bool],
         execution_id: Optional[str] = None,
         status: Optional[str] = None,
         runtime_session_id: Optional[Union[UUID, str]] = None,
@@ -506,7 +773,9 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
+        inbox_recipient: Any = None,
     ) -> "Query[ApprovalRequest]":
         """The account's requests with the list filters applied, unordered.
 
@@ -518,7 +787,9 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         of requests waiting on other approvers cannot crowd out the ones that
         still wait on this user.
         """
-        query = db.query(self.model).filter(self.model.account_id == account_id)
+        query = db.query(self.model).filter(
+            self.model.account_id == account_id, visibility
+        )
 
         if execution_id:
             query = query.filter(self.model.execution_id == execution_id)
@@ -528,7 +799,34 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.runtime_session_id == str(runtime_session_id)
             )
 
-        if status and now is not None and status in ("pending", "expired"):
+        # Inbox has its own strict deadline predicate, including requests
+        # without a deadline. The sweep's nullable comparison would drop those.
+        if inbox_recipient is not None:
+            now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+            query = query.filter(
+                self.model.status == "pending",
+                or_(self.model.expires_at.is_(None), self.model.expires_at > now),
+                inbox_recipient,
+            )
+            if status and status != "pending":
+                return query.filter(false())
+        elif status == "decided":
+            # Match the history group before counting or paging. A recorded
+            # vote can leave a request pending for the other approvers.
+            history: list[ColumnElement[bool]] = [
+                self.model.status.in_(("approved", "declined", "expired", "cancelled"))
+            ]
+            if now is not None:
+                history.append(self._stale_pending(now, halt_cutoff))
+            if decided_for is not None:
+                history.extend(
+                    self.model.responses.contains(
+                        [{"user_id": str(decided_for), "decision": decision}]
+                    )
+                    for decision in ("approved", "declined")
+                )
+            query = query.filter(or_(*history))
+        elif status and now is not None and status in ("pending", "expired"):
             stale = self._stale_pending(now, halt_cutoff)
             if status == "pending":
                 query = query.filter(self.model.status == "pending", ~stale)
@@ -587,7 +885,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         self,
         db: Session,
         *,
-        account_id: str,
+        account_id: UUID | str,
+        viewer_id: UUID | None = None,
         execution_id: Optional[str] = None,
         status: Optional[str] = None,
         runtime_session_id: Optional[Union[UUID, str]] = None,
@@ -598,7 +897,9 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
+        inbox_recipient: Any = None,
     ) -> list[ApprovalRequest]:
         """Get approval requests for an account with optional filters.
 
@@ -617,6 +918,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         query = self._account_query(
             db,
             account_id=account_id,
+            visibility=visible_approval(viewer_id),
             execution_id=execution_id,
             status=status,
             runtime_session_id=runtime_session_id,
@@ -625,7 +927,9 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             now=now,
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
+            decided_for=decided_for,
             uncollected_human_items=uncollected_human_items,
+            inbox_recipient=inbox_recipient,
         )
         return (
             query.order_by(self.model.requested_at.desc(), self.model.id.desc())
@@ -638,7 +942,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         self,
         db: Session,
         *,
-        account_id: str,
+        account_id: UUID | str,
+        viewer_id: UUID | None = None,
         execution_id: Optional[str] = None,
         status: Optional[str] = None,
         runtime_session_id: Optional[Union[UUID, str]] = None,
@@ -647,12 +952,15 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
+        inbox_recipient: Any = None,
     ) -> int:
         """How many rows ``get_multi_by_account`` pages over, same filters."""
         query = self._account_query(
             db,
             account_id=account_id,
+            visibility=visible_approval(viewer_id),
             execution_id=execution_id,
             status=status,
             runtime_session_id=runtime_session_id,
@@ -661,19 +969,24 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             now=now,
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
+            decided_for=decided_for,
             uncollected_human_items=uncollected_human_items,
+            inbox_recipient=inbox_recipient,
         )
         return int(
             query.with_entities(func.count(self.model.id)).order_by(None).scalar() or 0
         )
 
-    def stats_by_account(self, db: Session, *, account_id: str) -> dict[str, Any]:
+    def stats_by_account(
+        self, db: Session, *, account_id: UUID | str, viewer_id: UUID | None = None
+    ) -> dict[str, Any]:
         """Counts, human approval rate inputs and mean response for the strip.
 
         One aggregate over the account's requests instead of the browser
         counting whatever page it happened to load.
         """
         model = self.model
+        scope = (model.account_id == account_id, visible_approval(viewer_id))
         # A bare string binds as varchar; PostgreSQL has no
         # jsonb_path_exists(jsonb, varchar), so type it as jsonpath.
         recorded_response = func.jsonb_path_exists(
@@ -713,19 +1026,25 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 func.avg(
                     func.extract("epoch", model.resolved_at - model.requested_at)
                 ).filter(decided, model.resolved_at.isnot(None)),
-                func.count(model.id).filter(
-                    model.tool_args["_preloop_native_delivery_warning"].astext.isnot(
-                        None
-                    )
-                ),
+                # Probe the partial index once. Reading tool_args for every
+                # request otherwise decompresses the whole account's payloads.
+                select(model.id)
+                .where(
+                    *scope,
+                    model.tool_args.op("->>")(
+                        literal_column("'_preloop_native_delivery_warning'")
+                    ).is_not(None),
+                )
+                .correlate(None)
+                .exists(),
             )
-            .filter(model.account_id == account_id)
+            .filter(*scope)
             .one()
         )
         tools = [
             name
             for (name,) in db.query(model.tool_name)
-            .filter(model.account_id == account_id)
+            .filter(*scope)
             .distinct()
             .order_by(model.tool_name)
             .limit(500)
@@ -1053,6 +1372,42 @@ async def get_approval_request_async(
     return result.scalar_one_or_none()
 
 
+async def awaiting_decision_async(db: Session, request_id: UUID) -> bool:
+    """Async: Read from the database whether a person can still decide.
+
+    Selects columns, not the entity, so an instance the session loaded before
+    another session's vote cannot answer with its old status.
+
+    Args:
+        db: The async database session.
+        request_id: The ID of the approval request.
+
+    Returns:
+        True while the request is pending and its deadline has not passed. A
+        tools halt freezes the deadline, so the request stays open past it.
+    """
+    row = (
+        await db.execute(
+            select(
+                ApprovalRequest.status,
+                ApprovalRequest.expires_at,
+                ApprovalRequest.account_id,
+            ).where(ApprovalRequest.id == request_id)
+        )
+    ).one_or_none()
+    if row is None or row.status != "pending":
+        return False
+    if row.expires_at is None or row.expires_at > datetime.utcnow():
+        return True
+    from .account_halt import crud_account_halt
+
+    return await db.run_sync(
+        lambda sync_db: crud_account_halt.approval_frozen(
+            sync_db, row.account_id, row.expires_at
+        )
+    )
+
+
 async def get_approval_request_for_update_async(
     db: Session, request_id: UUID
 ) -> Optional[ApprovalRequest]:
@@ -1121,6 +1476,8 @@ async def get_replay_request_async(
         .where(
             models.ApprovalRequest.id == request_id,
             models.ApprovalRequest.account_id == account_id,
+            # A private consent is never a replayable tool call.
+            visible_approval(None),
         )
         .options(
             selectinload(models.ApprovalRequest.approval_workflow),
@@ -1129,6 +1486,76 @@ async def get_replay_request_async(
         .with_for_update()
     )
     return result.scalar_one_or_none()
+
+
+async def is_approval_continuation(
+    db: AsyncSession,
+    *,
+    request: models.ApprovalRequest,
+    flow_id: str,
+    execution_id: str,
+    user_id: str,
+) -> bool:
+    """Verify the committed human park link and the original credential owner.
+
+    Args:
+        db: Session holding the approval lock.
+        request: Account-scoped approval being polled.
+        flow_id: Flow from the authenticated runtime credential.
+        execution_id: Execution bound to that credential.
+        user_id: User behind the polling credential.
+
+    Returns:
+        Whether this execution directly resumed this user's parked call.
+    """
+    from . import crud_flow_execution
+
+    if not request.api_key_id or not request.execution_id:
+        return False
+    try:
+        original = UUID(str(request.execution_id))
+        resumed = UUID(str(execution_id))
+        flow = UUID(str(flow_id))
+        owner = UUID(str(user_id))
+    except ValueError:
+        return False
+
+    parked = models.FlowExecution
+    continuation = aliased(models.FlowExecution)
+    key = models.ApiKey
+    # The original key is normally inactive by now. Its ownership survives
+    # rotation, while the runtime session and execution principal both change.
+    result = await db.execute(
+        select(parked.id)
+        .join(continuation, continuation.id == parked.resume_execution_id)
+        .join(models.Flow, models.Flow.id == parked.flow_id)
+        .join(key, key.id == request.api_key_id)
+        .where(
+            parked.id == original,
+            parked.park_request_id == request.id,
+            parked.parked_at.is_not(None),
+            or_(
+                parked.park_kind == crud_flow_execution.PARK_KIND_HUMAN,
+                parked.park_kind.is_(None),
+            ),
+            continuation.id == resumed,
+            continuation.flow_id == flow,
+            continuation.root_execution_id.is_not_distinct_from(
+                parked.root_execution_id
+            ),
+            continuation.parent_execution_id.is_not_distinct_from(
+                parked.parent_execution_id
+            ),
+            continuation.delegation_depth == parked.delegation_depth,
+            parked.flow_id == flow,
+            models.Flow.account_id == request.account_id,
+            key.account_id == request.account_id,
+            key.user_id == owner,
+            key.context_data.op("->>")("flow_id") == str(flow),
+            key.context_data.op("->>")("flow_execution_id") == str(original),
+        )
+    )
+    return result.scalar_one_or_none() is not None
 
 
 async def hand_off_pending_call(

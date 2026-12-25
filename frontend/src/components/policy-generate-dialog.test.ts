@@ -1,6 +1,10 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import {
+  startTestSession,
+  endTestSession,
+} from '../test-helpers/console-session';
 import './policy-generate-dialog';
 import type { PolicyGenerateDialog } from './policy-generate-dialog';
 
@@ -288,9 +292,9 @@ describe('PolicyGenerateDialog', () => {
     expect(save.disabled).to.be.false;
   });
 
-  it('requires confirmation for a new workflow without explicit conditions', async () => {
+  it('requires confirmation for a new route without explicit conditions', async () => {
     const draft = {
-      tools: [{ name: 'pay', source: 'Billing', approval_workflow: 'Finance' }],
+      tools: [{ name: 'pay', source: 'Billing', approval_route: 'Finance' }],
     };
     stubGenerate(JSON.stringify(draft));
     const el = await fixture<PolicyGenerateDialog>(
@@ -361,6 +365,63 @@ describe('PolicyGenerateDialog', () => {
     expect(el.open).to.be.false;
   });
 
+  it('lists exact matches and flags risky allows before saving', async () => {
+    const matches = [
+      { server: 'Support', tool: 'list_cases', action: 'allow' },
+      {
+        server: 'Support',
+        tool: 'sync_cases',
+        enabled: false,
+        action: 'allow',
+        write_warning: 'Server marks this tool as writable',
+      },
+      { server: 'Support', tool: 'archive_case', action: 'require_approval' },
+      {
+        server: 'Support',
+        tool: 'get_case',
+        action: 'unmatched',
+        shadowed: true,
+      },
+      {
+        server: 'Support',
+        tool: 'sync_cases',
+        action: 'deny',
+        conditional: true,
+      },
+    ];
+    fetchStub.callsFake(async (url: string) =>
+      Response.json(
+        String(url).endsWith('/generate')
+          ? { yaml: 'tools: []', tool_matches: matches }
+          : { summary: '3 tools' }
+      )
+    );
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog
+        .open=${true}
+        currentYaml="tools: null"
+      ></policy-generate-dialog>`
+    );
+    await (el as any)._generate();
+    await el.updateComplete;
+    const list = el.shadowRoot!.querySelector('[data-testid="tool-matches"]')!;
+    expect(
+      [...list.querySelectorAll('code')].map((e) => e.textContent)
+    ).to.have.members([...new Set(matches.map((m) => m.tool))]);
+    const rows = [...list.querySelectorAll('li')];
+    expect(rows).to.have.length(4);
+    expect(rows[0].textContent).to.contain('sync_cases');
+    expect(rows[0].textContent).to.contain('Disabled');
+    expect(rows[0].textContent).to.contain('Allow / Block (conditional)');
+    expect(rows[1].textContent).not.to.contain('Disabled');
+    expect(rows[3].textContent).to.contain('No matching rule');
+    expect(rows[3].textContent).to.contain('Name conflict');
+    expect(list.querySelectorAll('[role=alert]')).to.have.length(1);
+    expect(list.querySelector('[role=alert]')!.textContent).to.contain(
+      'writable'
+    );
+  });
+
   it('shows the proposal in plain words before the exact rule and YAML', async () => {
     const yamlContent = 'version: "1.0"\nmetadata:\n  name: edited';
     const changes = [
@@ -419,6 +480,7 @@ describe('PolicyGenerateDialog', () => {
     ).to.include(
       'Require approval for matching calls to stripe_api_write on Stripe'
     );
+    expect(plain.textContent).to.contain('using Default Approval Route.');
     expect(plain.textContent).to.contain(
       'When any agent calls Stripe stripe_api_write for a refund'
     );
@@ -458,6 +520,203 @@ describe('PolicyGenerateDialog', () => {
       });
     });
   }
+
+  const mismatch = {
+    yaml: 'tools: []',
+    deviations: ['You asked to allow pay. This draft has no matching rule.'],
+    tool_matches: [{ server: 'Demo', tool: 'pay', action: 'unmatched' }],
+    checks: [{ label: 'Original example', outcome: 'deny' }],
+    requested_draft: {
+      yaml: 'tools: [{name: pay, source: Demo, conditions: [{expression: "true", action: allow}]}]',
+      tool_matches: [
+        {
+          server: 'Demo',
+          tool: 'pay',
+          action: 'allow',
+          write_warning: 'Writable',
+        },
+      ],
+      changes: [
+        {
+          server: 'Demo',
+          server_label: 'Demo',
+          tool: 'pay',
+          sentences: ['Allow pay.'],
+          rules: [{ expression: 'true', action: 'allow', new: true }],
+        },
+      ],
+    },
+  };
+
+  it('offers the requested decision above the preview and reviews it before Save', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await (el as any)._generate();
+    const root = el.shadowRoot!;
+    const notice = root.querySelector('[data-testid="draft-deviations"]')!;
+    const preview = root.querySelector('.tool-matches')!;
+    expect(notice.textContent).to.contain(mismatch.deviations[0]);
+    expect(
+      notice.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.ok;
+    (el as any)._confirmEvery = true;
+    await el.updateComplete;
+    notice.querySelector<HTMLElement>('[data-testid="use-request"]')!.click();
+    await waitUntil(() =>
+      root.querySelector('.tool-matches')?.textContent?.includes('Writable')
+    );
+    expect(root.querySelector('[data-testid="draft-deviations"]')).not.to.exist;
+    expect(root.querySelector('[data-testid="generate-checks"]')).not.to.exist;
+    expect(root.querySelector('.plain')!.textContent).to.contain('Allow pay.');
+    expect(root.querySelector('.yaml-diff')!.textContent).to.contain(
+      'action: allow'
+    );
+    expect((el as any)._generatedYaml).to.equal(mismatch.requested_draft.yaml);
+    expect(
+      root
+        .querySelector('sl-button[variant="primary"]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).endsWith('/generate'))
+    ).to.have.length(1);
+    expect(
+      fetchStub.getCalls().some((c) => String(c.args[0]).endsWith('/upload'))
+    ).to.be.false;
+  });
+
+  it('can keep the original draft and its example checks', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await (el as any)._generate();
+    const root = el.shadowRoot!;
+    const keep = root.querySelector<HTMLElementTagNameMap['sl-button']>(
+      'sl-button[data-testid="keep-draft"]'
+    )!;
+    await keep.updateComplete;
+    keep.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid="draft-deviations"]')).not.to.exist;
+    expect(root.querySelector('.tool-matches')!.textContent).to.contain(
+      'No matching rule'
+    );
+    expect(root.textContent).to.contain('Original example');
+    expect((el as any)._generatedYaml).to.equal(mismatch.yaml);
+  });
+
+  const policyCallCount = (): number =>
+    fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).includes('/policies/')).length;
+
+  it('retires both draft choices on a scope edit before the next render', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await el['_generate']();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const apply = root.querySelector<HTMLElement>('[data-testid=use-request]')!;
+    const keep = root.querySelector<HTMLElement>('[data-testid=keep-draft]')!;
+    const calls = policyCallCount();
+    el.scopeServer = 'Another server';
+    apply.click();
+    keep.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=draft-deviations]')).to.be.null;
+    expect(root.querySelector('.tool-matches')).to.be.null;
+    expect(el['_generatedYaml']).to.equal('');
+    expect(policyCallCount()).to.equal(calls);
+  });
+
+  it('keeps missing tools visible after revising an already current draft', async () => {
+    const missing = 'No such tool on Demo.';
+    stubResult({
+      ...mismatch,
+      already: ['No matching rule'],
+      deviations: [...mismatch.deviations, missing],
+      requested_draft: { ...mismatch.requested_draft, deviations: [missing] },
+    });
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await el['_generate']();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.result h4')?.textContent).to.contain(
+      'Current rules'
+    );
+    const apply = root.querySelector<HTMLElement>('[data-testid=use-request]')!;
+    apply.click();
+    await waitUntil(
+      () => !!root.querySelector('[data-testid=generate-result]')
+    );
+    const notice = root.querySelector('[data-testid=draft-deviations]')!;
+    expect(notice.textContent).to.contain(missing);
+    expect(notice.querySelector('[data-testid=use-request]')).to.be.null;
+    const calls = policyCallCount();
+    notice.querySelector<HTMLElement>('[data-testid=keep-draft]')!.click();
+    apply.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=draft-deviations]')).to.be.null;
+    expect(el['_generatedYaml']).to.equal(mismatch.requested_draft.yaml);
+    expect(policyCallCount()).to.equal(calls);
+  });
+
+  it('focuses the mismatch and disables both choices while a save is pending', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog></policy-generate-dialog>`
+    );
+    const root = el.shadowRoot!;
+    el.open = true;
+    await waitUntil(() => root.activeElement?.localName === 'sl-textarea');
+    await el['_generate']();
+    await el.updateComplete;
+    const notice = root.querySelector<HTMLElement>(
+      '[data-testid=draft-deviations]'
+    )!;
+    expect(root.activeElement === notice).to.be.true;
+    expect(notice.tabIndex).to.equal(0);
+    const choices = [...notice.querySelectorAll('sl-button')];
+    expect(choices).to.have.length(2);
+    const calls = policyCallCount();
+    el['_saving'] = true;
+    for (const choice of choices) choice.click();
+    await el.updateComplete;
+    expect(choices.every((button) => button.disabled)).to.be.true;
+    expect(policyCallCount()).to.equal(calls);
+    expect(el['_generatedYaml']).to.equal(mismatch.yaml);
+    expect(notice.isConnected).to.be.true;
+  });
+
+  it('still calls a mismatched current draft Current rules after Keep', async () => {
+    stubResult({ ...mismatch, already: ['No matching rule'] });
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await el['_generate']();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const keep = root.querySelector<HTMLElementTagNameMap['sl-button']>(
+      '[data-testid=keep-draft]'
+    )!;
+    await keep.updateComplete;
+    keep.click();
+    await el.updateComplete;
+    expect(root.querySelector('.result h4')?.textContent).to.contain(
+      'Current rules'
+    );
+    expect(root.querySelector('[data-testid=draft-deviations]')).to.be.null;
+    expect(el['_generatedYaml']).to.equal('');
+  });
 
   const NARROWED = {
     yaml: 'version: "1.0"\nmetadata:\n  name: edited',
@@ -578,12 +837,12 @@ describe('PolicyGenerateDialog', () => {
       '[data-testid="generate-destination"]'
     )!;
     expect(line.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Approvals go to Default Approval Workflow: the console and email.'
+      'Approvals go to Default Approval Route: the console and email.'
     );
     const link = line.querySelector('a')!;
     expect(link.textContent!.trim()).to.equal('Add Slack');
     expect(link.getAttribute('href')).to.equal(
-      '/console/tools?edit_workflow=wf-1'
+      '/console/inbox/approval-routes?edit_workflow=wf-1'
     );
     expect(
       el.shadowRoot!.querySelector('sl-switch')!.textContent!.trim()
@@ -933,5 +1192,493 @@ describe('PolicyGenerateDialog', () => {
     await el.updateComplete;
     const link = el.shadowRoot!.querySelector('a.models-link');
     expect(link?.getAttribute('href')).to.equal('/console/ai-models');
+  });
+});
+
+describe('Generated rule review lifetime', () => {
+  const yaml =
+    'tools:\n  - name: archive_record\n    approval_workflow: Review';
+  const proposal = {
+    yaml,
+    warnings: ['Check the target.'],
+    tool_matches: [
+      { server: 'Records', tool: 'archive_record', action: 'require_approval' },
+    ],
+  };
+  let el: PolicyGenerateDialog;
+  let root: ShadowRoot;
+  let fetchStub: sinon.SinonStub;
+  let upload: sinon.SinonStub;
+  let saved: sinon.SinonSpy;
+
+  function heldResponse(): {
+    pending: Promise<Response>;
+    finish: (response: Response) => void;
+  } {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    return { pending, finish };
+  }
+
+  function edit(
+    field: HTMLElementTagNameMap['sl-textarea' | 'sl-input'],
+    value: string
+  ): void {
+    field.value = value;
+    field.dispatchEvent(new CustomEvent('sl-input'));
+  }
+
+  const primary = (): HTMLElement =>
+    root.querySelector<HTMLElement>(
+      '.footer-actions sl-button[variant=primary]'
+    )!;
+  const confirm = (): HTMLElementTagNameMap['sl-checkbox'] | null =>
+    root.querySelector('sl-checkbox');
+  const prompt = (): HTMLElementTagNameMap['sl-textarea'] =>
+    root.querySelector('sl-textarea')!;
+
+  beforeEach(async () => {
+    localStorage.setItem('accessToken', 'synthetic');
+    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub
+      .withArgs(sinon.match(/\/generate(-from-audit)?$/))
+      .callsFake(async () => Response.json(proposal));
+    fetchStub
+      .withArgs(sinon.match(/\/diff$/))
+      .callsFake(async () => Response.json({ summary: 'Reviewed change' }));
+    upload = fetchStub
+      .withArgs(sinon.match(/\/upload$/))
+      .callsFake(async () => Response.json({ success: true }));
+    el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog
+        open
+        currentYaml="tools: []"
+      ></policy-generate-dialog>`
+    );
+    root = el.shadowRoot!;
+    saved = sinon.spy();
+    el.addEventListener('policy-saved', saved);
+    edit(prompt(), 'Review archiving');
+    await el.updateComplete;
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    localStorage.clear();
+  });
+
+  async function review(): Promise<void> {
+    primary().click();
+    await waitUntil(() => !!confirm());
+    expect(root.querySelector('[data-testid=tool-matches]')).to.exist;
+    expect(root.querySelector('.warning-list')?.textContent).to.contain(
+      'Check the target'
+    );
+    expect(confirm()!.checked).to.be.false;
+    expect(primary().hasAttribute('disabled')).to.be.true;
+    confirm()!.checked = true;
+    confirm()!.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(primary().hasAttribute('disabled')).to.be.false;
+  }
+
+  async function reopen(): Promise<void> {
+    el.open = false;
+    await el.updateComplete;
+    el.open = true;
+    await el.updateComplete;
+    edit(prompt(), 'A new request');
+    await el.updateComplete;
+  }
+
+  for (const reason of ['already covered', 'same YAML']) {
+    it(`reviews coverage without uploading when there is no change (${reason})`, async () => {
+      el.currentYaml = proposal.yaml;
+      fetchStub.withArgs(sinon.match(/\/generate$/)).callsFake(async () =>
+        Response.json({
+          ...proposal,
+          already: reason === 'already covered' ? ['Review archiving'] : null,
+        })
+      );
+      await el.updateComplete;
+      primary().click();
+      const coverage = () => root.querySelector('[data-testid=tool-matches]');
+      await waitUntil(coverage);
+      expect(coverage()!.textContent).to.include('archive_record');
+      expect(confirm()).to.be.null;
+      expect(
+        primary().textContent?.trim() !== 'Save' ||
+          primary().hasAttribute('disabled')
+      ).to.be.true;
+      edit(prompt(), 'Block archiving');
+      await el.updateComplete;
+      expect(coverage()).to.be.null;
+      expect(upload.called).to.be.false;
+    });
+  }
+
+  for (const change of [
+    'prompt',
+    'mode',
+    'context',
+    'start',
+    'end',
+    'server',
+    'tool',
+    'code',
+    'baseline',
+  ]) {
+    it(`retires the reviewed file, matches and consent when ${change} changes`, async () => {
+      if (change === 'tool') el.scopeServer = 'Records';
+      if (change === 'start' || change === 'end') {
+        root.querySelector('sl-tab-group')!.show('audit');
+        await waitUntil(() =>
+          root.querySelector('sl-tab[panel=audit]')!.hasAttribute('active')
+        );
+      }
+      await review();
+      const staleSave = primary();
+      switch (change) {
+        case 'prompt':
+          edit(prompt(), 'Block archiving');
+          break;
+        case 'mode':
+          root.querySelector('sl-tab-group')!.show('audit');
+          break;
+        case 'context': {
+          const toggle = root.querySelector('sl-switch')!;
+          toggle.checked = false;
+          toggle.dispatchEvent(new CustomEvent('sl-change'));
+          break;
+        }
+        case 'start':
+        case 'end':
+          edit(
+            root.querySelectorAll('sl-input')[change === 'start' ? 0 : 1],
+            '2026-01-02'
+          );
+          break;
+        case 'server':
+          el.scopeServer = 'Another server';
+          break;
+        case 'tool':
+          el.scopeTool = 'another_tool';
+          break;
+        case 'code':
+          el.freeFormCode = true;
+          break;
+        case 'baseline':
+          el.currentYaml = 'tools: null';
+      }
+      // A second event can arrive before Lit paints the new footer.
+      staleSave.click();
+      await el.updateComplete;
+      expect(upload.callCount).to.equal(0);
+      expect(
+        root.querySelector('.result, .warning-list, .yaml-diff, sl-checkbox')
+      ).not.to.exist;
+      expect(primary().textContent).to.contain('Suggest a rule');
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).includes('/generate'))
+      ).to.have.length(1);
+      await review();
+    });
+  }
+
+  it('drops consent even if the prompt is immediately restored', async () => {
+    await review();
+    edit(prompt(), 'Block archiving');
+    edit(prompt(), 'Review archiving');
+    await el.updateComplete;
+    expect(confirm() === null).to.be.true;
+    expect(primary().textContent).to.contain('Suggest a rule');
+  });
+
+  for (const enabled of [false, true]) {
+    it(`retires generated consent on scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled);
+      try {
+        await reopen();
+        await review();
+        const submit = primary();
+        cache.dispose();
+        submit.click();
+        await el.updateComplete;
+        expect(upload.called).to.be.false;
+        expect(el.open).to.be.false;
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('refuses a different account even before an auth event arrives', async () => {
+    await review();
+    localStorage.setItem('accessToken', 'another-session');
+    primary().click();
+    await el.updateComplete;
+    expect(upload.called).to.be.false;
+    expect(root.querySelector('.result')).not.to.exist;
+    expect(prompt().value).to.equal('');
+  });
+
+  for (const step of ['generate', 'export', 'diff']) {
+    it(`ignores a late ${step} and its cleanup during a new request`, async () => {
+      const first = heldResponse();
+      const second = heldResponse();
+      if (step === 'export') el.currentYaml = '';
+      const delayed = fetchStub.withArgs(
+        sinon.match(new RegExp('/' + step + '(\\?|$)'))
+      );
+      delayed.returns(first.pending);
+      const old = (el as any)._generate();
+      await waitUntil(() => delayed.called);
+      const signal = delayed.firstCall.args[1]?.signal;
+      await reopen();
+      el.currentYaml = 'tools: []';
+      fetchStub
+        .withArgs(sinon.match(/\/generate(-from-audit)?$/))
+        .returns(second.pending);
+      const current = (el as any)._generate();
+      first.finish(
+        step === 'export'
+          ? new Response('tools: []')
+          : Response.json({ ...proposal, summary: 'Obsolete' })
+      );
+      await old;
+      await el.updateComplete;
+      expect(signal?.aborted).to.be.true;
+      expect(el.open).to.be.true;
+      expect(root.querySelector('[data-testid=generate-progress]')).to.exist;
+      expect(root.querySelector('.result, .warning-list')).not.to.exist;
+      expect(root.textContent).not.to.contain('Obsolete');
+      second.finish(Response.json({ already: ['No new change'] }));
+      await current;
+      await el.updateComplete;
+      expect(root.textContent).to.contain('No new change');
+      expect(upload.called).to.be.false;
+    });
+  }
+
+  it('keeps a reopened dialog visible after the previous hide animation', async () => {
+    const dialog = root.querySelector('sl-dialog')!;
+    const hidden = new Promise<void>((resolve) =>
+      dialog.addEventListener('sl-after-hide', () => resolve(), { once: true })
+    );
+    await reopen();
+    await hidden;
+    await el.updateComplete;
+    expect(el.open).to.be.true;
+    expect(prompt().value).to.equal('A new request');
+    await waitUntil(() => prompt().getBoundingClientRect().width > 0);
+  });
+
+  it('does not save twice or let an old upload close or unlock a new review', async () => {
+    const first = heldResponse();
+    const second = heldResponse();
+    upload.onFirstCall().returns(first.pending);
+    upload.onSecondCall().returns(second.pending);
+    await review();
+    const old = (el as any)._applyPolicy();
+    primary().click();
+    expect(upload.callCount).to.equal(1);
+    await reopen();
+    await review();
+    const current = (el as any)._applyPolicy();
+    first.finish(Response.json({ success: true }));
+    await old;
+    await el.updateComplete;
+    expect(saved.called).to.be.false;
+    expect(el.open).to.be.true;
+    expect(primary().hasAttribute('loading')).to.be.true;
+    second.finish(
+      Response.json({ detail: 'Review the limits' }, { status: 422 })
+    );
+    await current;
+    await el.updateComplete;
+    expect(root.textContent).to.contain('Review the limits');
+    expect(upload.callCount).to.equal(2);
+  });
+
+  it('reports the submitted file and destination, including after a delayed response', async () => {
+    const workflow = {
+      id: 'review',
+      name: 'Review',
+      notification_channels: ['slack'],
+    };
+    el.workflows = [workflow];
+    await review();
+    const held = heldResponse();
+    upload.returns(held.pending);
+    const pending = (el as any)._applyPolicy();
+    const file = (upload.firstCall.args[1].body as FormData).get(
+      'file'
+    ) as File;
+    expect(file.name).to.equal('generated.yaml');
+    expect(await file.text()).to.equal(yaml);
+    workflow.name = 'Replacement';
+    (el as any)._generatedYaml = 'tools: []';
+    held.finish(Response.json({ success: true }));
+    await pending;
+    expect(saved.calledOnce).to.be.true;
+    expect(saved.firstCall.args[0].detail.yaml).to.equal(yaml);
+    await waitUntil(() =>
+      document.body.textContent!.includes('Approvals go to Review')
+    );
+  });
+
+  it('ignores the response body after disconnect', async () => {
+    await review();
+    const response = Response.json({ success: true });
+    let finish!: (data: unknown) => void;
+    const body = sinon
+      .stub(response, 'json')
+      .returns(new Promise((resolve) => (finish = resolve)));
+    upload.resolves(response);
+    const pending = (el as any)._applyPolicy();
+    await waitUntil(() => body.called);
+    el.remove();
+    finish({ success: true, warnings: ['Old response'] });
+    await pending;
+    expect(saved.called).to.be.false;
+    expect(document.body.textContent).not.to.contain('Old response');
+  });
+
+  it('warns on a confirmed save with warnings and never announces an unconfirmed save', async () => {
+    await review();
+    upload.resolves(
+      Response.json({ success: false, errors: ['Invalid policy'] })
+    );
+    await (el as any)._applyPolicy();
+    await el.updateComplete;
+    expect(saved.called).to.be.false;
+    expect(root.textContent).to.contain('Invalid policy');
+    expect(confirm()!.checked).to.be.false;
+    confirm()!.checked = true;
+    confirm()!.dispatchEvent(new CustomEvent('sl-change'));
+    upload.resolves(
+      Response.json({ success: true, warnings: ['Check routing'] })
+    );
+    await (el as any)._applyPolicy();
+    expect(saved.calledOnce).to.be.true;
+    await waitUntil(() =>
+      [...document.querySelectorAll('sl-alert[variant=warning]')].some(
+        (alert) => alert.textContent?.includes('Check routing')
+      )
+    );
+  });
+
+  it('requires a new review on authority loss during the optional diff', async () => {
+    fetchStub
+      .withArgs(sinon.match(/\/diff$/))
+      .resolves(new Response('', { status: 403 }));
+    await (el as any)._generate();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=generate-error]')).to.exist;
+    expect(confirm() === null).to.be.true;
+    expect(primary().textContent).to.contain('Suggest a rule');
+  });
+
+  it('focuses the warning before the decision and returns to the prompt on Discard', async () => {
+    primary().click();
+    await waitUntil(() => !!confirm());
+    expect(root.activeElement?.classList.contains('warning-list')).to.be.true;
+    root.querySelector<HTMLElement>('.footer-actions sl-button')!.click();
+    await waitUntil(() => root.activeElement === prompt());
+    expect(prompt().value).to.equal('Review archiving');
+    expect(upload.called).to.be.false;
+  });
+
+  it('ignores a late upload error after an account change', async () => {
+    const held = heldResponse();
+    upload.returns(held.pending);
+    await review();
+    const pending = (el as any)._applyPolicy();
+    localStorage.setItem('accessToken', 'changed');
+    window.dispatchEvent(new Event('auth-change'));
+    held.finish(Response.json({ detail: 'Previous error' }, { status: 400 }));
+    await pending;
+    await el.updateComplete;
+    expect(root.textContent).not.to.contain('Previous error');
+    expect(root.querySelector('.result')).not.to.exist;
+    expect(saved.called).to.be.false;
+  });
+
+  for (const mode of ['prompt', 'audit']) {
+    it(`requires an explicit retry after a refusal in ${mode} mode`, async () => {
+      if (mode === 'audit') {
+        root.querySelector('sl-tab-group')!.show('audit');
+        await waitUntil(() =>
+          root.querySelector('sl-tab[panel=audit]')!.hasAttribute('active')
+        );
+      }
+      localStorage.setItem('refreshToken', 'synthetic');
+      fetchStub
+        .withArgs(sinon.match(/\/auth\/refresh$/))
+        .callsFake(async () => Response.json({ access_token: 'synthetic' }));
+      const generate = fetchStub
+        .withArgs(sinon.match(/\/generate(-from-audit)?$/))
+        .callsFake(async () =>
+          Response.json({ detail: 'Sign in again' }, { status: 401 })
+        );
+      const pending = (el as any)._generate();
+      primary().click();
+      await pending;
+      await el.updateComplete;
+      expect(generate.callCount).to.equal(1);
+      expect(root.textContent).to.contain('Sign in again');
+      expect(root.querySelector('.result')).not.to.exist;
+    });
+  }
+
+  it('does not retry the file after a 401 or keep its consent', async () => {
+    await review();
+    localStorage.setItem('refreshToken', 'synthetic');
+    fetchStub
+      .withArgs(sinon.match(/\/auth\/refresh$/))
+      .callsFake(async () => Response.json({ access_token: 'synthetic' }));
+    upload.callsFake(async () =>
+      Response.json({ detail: 'Sign in again' }, { status: 401 })
+    );
+    await (el as any)._applyPolicy();
+    await el.updateComplete;
+    expect(upload.callCount).to.equal(1);
+    expect(
+      fetchStub.getCalls().some((c) => String(c.args[0]).includes('/refresh'))
+    ).to.be.false;
+    expect(root.querySelector('.result')).not.to.exist;
+    expect(root.textContent).to.contain('Sign in again');
+    expect(saved.called).to.be.false;
+  });
+
+  it('requires a fresh review after a lost response', async () => {
+    await review();
+    upload.rejects(new TypeError('Network failure'));
+    await (el as any)._applyPolicy();
+    await el.updateComplete;
+    expect(root.textContent).to.contain('could not confirm');
+    expect(saved.called).to.be.false;
+    expect(primary().textContent).to.contain('Suggest a rule');
+    await (el as any)._applyPolicy();
+    expect(upload.callCount).to.equal(1);
+  });
+
+  it('blocks a missing baseline but tolerates an unavailable optional diff', async () => {
+    el.currentYaml = '';
+    const read = fetchStub.withArgs(sinon.match(/\/export\?/));
+    read.resolves(new Response('', { status: 503 }));
+    await (el as any)._generate();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=generate-error]')).to.exist;
+    expect(root.querySelector('.result')).not.to.exist;
+    read.resolves(new Response('tools: []'));
+    fetchStub
+      .withArgs(sinon.match(/\/diff$/))
+      .rejects(new TypeError('Offline'));
+    await review();
+    expect(root.querySelector('.yaml-diff')).to.exist;
+    expect(upload.called).to.be.false;
   });
 });

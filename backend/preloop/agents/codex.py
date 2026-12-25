@@ -704,7 +704,9 @@ fi
                 "{ echo PRELOOP_SETUP_FAILED environment_harness_version_mismatch; exit 78; }"
             )
             if self.environment_profile
-            else f"npm install -g @openai/codex@{cli_version}"
+            # Checkpoint setup leaves umask 077. Keep credentials private,
+            # but make the public CLI package executable by the agent.
+            else f"(umask 022; npm install -g @openai/codex@{cli_version})"
         )
 
         # Get execution details for logging
@@ -1136,6 +1138,7 @@ exit $CODEX_EXIT_CODE
         the round starts cold and says so in the agent log.
         """
         import base64
+        from preloop.agents.codex_native_hook import AGENT_USER
         from preloop.services.read_only_review import read_only_review
         from preloop.services.flow_result_schema import check_result_schema
         from preloop.services.native_result import (
@@ -1166,6 +1169,8 @@ exit $CODEX_EXIT_CODE
             f'| tee -a "{AGENT_OUTPUT_LOG_PATH}" >&2; '
             'CODEX_RESUME_ARGS=""; PRELOOP_CLI_SESSION_RESTORED=0; fi\n'
             f"printf %s {shlex.quote(encoded)} | base64 -d > {path}\n"
+            'if [ -n "${PRELOOP_AS_AGENT:-}" ]; then '
+            f"chgrp {AGENT_USER} {path} && chmod 0640 {path} || exit 78; fi\n"
             f"rm -f -- /workspace/result.json {NATIVE_RESULT_PATH} "
             f"{NATIVE_RESULT_BUNDLE_PATH}\n"
         )

@@ -144,6 +144,14 @@ class TestInitializeMcpWithTools:
             assert tool.name == name
 
     @pytest.mark.asyncio
+    async def test_status_description_names_the_approval_route(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """Expose current terminology to clients discovering the polling tool."""
+        tool = await mcp_server.get_tool("get_approval_status")
+        assert "approval route" in tool.description.lower()
+
+    @pytest.mark.asyncio
     async def test_unknown_tool_not_registered(self, mcp_server):
         assert await mcp_server.get_tool("definitely_not_a_tool") is None
 
@@ -202,10 +210,12 @@ class TestRegisteredToolBehaviour:
             ) as other_replay,
             patch(
                 "preloop.services.approval_service._log_approval_tool_executed_async"
-            ),
+            ) as audit,
         ):
             result = json.loads(await tool.fn(request_id=str(request_id)))
 
+        assert audit.call_args.kwargs["extra_details"]["tool_source"] == source
+        assert audit.call_args.kwargs["tool_name"] == "get_issue"
         assert result["tool_result"] == {"text": "Replay completed"}
         assert result["approval_outcome"]["required"] is True
         assert result["approval_outcome"]["status"] == "approved"
@@ -369,7 +379,13 @@ class TestRegisteredToolBehaviour:
 
     @pytest.mark.parametrize(
         "channel,match",
-        [("api_key_id", True), ("api_key_id", False), ("oauth_client_id", False)],
+        [
+            ("api_key_id", True),
+            ("api_key_id", False),
+            ("oauth_client_id", False),
+            ("managed_agent_id", True),
+            ("managed_agent_id", False),
+        ],
     )
     async def test_tool_set_approval_replay_requires_original_caller(
         self, mcp_server: DynamicFastMCP, channel: str, match: bool
@@ -380,7 +396,9 @@ class TestRegisteredToolBehaviour:
 
         account_id = str(uuid4())
         caller = UserContext(str(uuid4()), account_id, "Member")
-        setattr(caller, channel, "original")
+        setattr(caller, channel, str(uuid4()))
+        if channel == "managed_agent_id":
+            caller.api_key_id = str(uuid4())
         transport = AsyncMock()
         middleware = MCPPathRewriteMiddleware(transport)
         await middleware(
@@ -398,6 +416,8 @@ class TestRegisteredToolBehaviour:
             tool_name="desk_read",
             tool_args={},
             responses=[],
+            managed_agent_id=original["agent_id"],
+            api_key_id=original["api_key_id"],
             rule_context={"tool_set_caller": original, "mcp_execution": "poll"},
         )
         result = MagicMock()
@@ -1032,10 +1052,14 @@ class TestRegisteredToolBehaviour:
             )
         assert result.startswith("Error: publication_candidates")
 
-    async def test_async_pending_payload_passes_through_untouched(self, mcp_server):
+    async def test_async_pending_payload_keeps_links_and_route(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """Both MCP outputs retain polling details alongside the route."""
         fn = await self._fn(mcp_server, "request_approval")
         workflow = MagicMock()
         workflow.id = uuid4()
+        workflow.name = "Review"
         pending = (
             '{"status": "pending_approval", "request_id": "abc", '
             '"approval_console_url": "https://p.example/console/approval/abc"}'
@@ -1062,7 +1086,9 @@ class TestRegisteredToolBehaviour:
             ),
         ):
             result = await fn(operation="deploy", context="prod", reasoning="needed")
-        assert result == pending
+        expected = {**json.loads(pending), "route": workflow.name}
+        assert result.structured_content == expected
+        assert json.loads(result.content[0].text) == expected
 
 
 @pytest.mark.asyncio

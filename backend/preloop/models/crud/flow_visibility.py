@@ -1,0 +1,204 @@
+"""Resource predicates for shared flow, session and command readers."""
+
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    ColumnElement,
+    SQLColumnExpression,
+    Select,
+    String,
+    and_,
+    cast,
+    func,
+    or_,
+    select,
+)
+
+from preloop.models import models
+from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
+
+
+def ordinary_flow() -> ColumnElement[bool]:
+    """Only explicit ordinary hosts may appear in shared resources."""
+    return models.Flow.builtin_agent.is_(False)
+
+
+def ordinary_execution() -> ColumnElement[bool]:
+    """Scope a standalone execution read without locking its parent flow."""
+    return models.FlowExecution.flow_id.in_(
+        select(models.Flow.id).where(ordinary_flow())
+    )
+
+
+def ordinary_session_id(
+    session_id: Any,
+    account_id: UUID | str | None,
+    *,
+    target_id: Any = None,
+    agent_id: Any = None,
+    ancestor_ids: Select[tuple[UUID]] | None = None,
+    probe_usage: bool = False,
+) -> ColumnElement[bool]:
+    """Exclude reserved runtimes before paging, enrichment or content reads.
+
+    The small set of reserved flows is evaluated once per statement. An
+    account with none skips the session and usage probes. Check both source
+    and principal (including client and idle suffixes), plus independently
+    recorded activity and usage. A conflicting ordinary link cannot grant
+    access. Follow descendants without looping on malformed parent cycles.
+    A bulk reader checking every ancestor itself can supply that complete set
+    to bound direct evidence and skip the second traversal.
+    """
+    flow = models.Flow
+    run = models.FlowExecution
+    session = models.RuntimeSession
+    usage = models.ApiUsage
+    activity = models.RuntimeSessionActivity
+    command = models.AgentControlCommand
+    hosts = select(flow.id, flow.account_id).where(~ordinary_flow())
+    if agent_id is not None:
+        # A shared agent's receipt may refer to a consuming account's session.
+        consumers = select(command.consuming_account_id).where(
+            command.managed_agent_id == agent_id
+        )
+        owners = select(command.account_id).where(command.managed_agent_id == agent_id)
+        hosts = hosts.where(flow.account_id.in_(owners.union_all(consumers)))
+    elif account_id is not None:
+        hosts = hosts.where(flow.account_id == account_id)
+    reserved = hosts.cte()
+    flow_ids = select(reserved.c.id)
+
+    def scoped(column: SQLColumnExpression[Any]) -> ColumnElement[bool]:
+        """Restrict background scans to accounts with a reserved flow."""
+        if account_id is None or agent_id is not None:
+            return column.in_(select(reserved.c.account_id))
+        return column == account_id
+
+    binding = run.trigger_event_details[AGENT_CONTROL_BINDING_KEY]
+    runs = (
+        select(
+            run.id,
+            binding["runtime_session_id"].astext.label("live"),
+            binding["history_session_id"].astext.label("history"),
+        )
+        .where(run.flow_id.in_(flow_ids))
+        .cte()
+    )
+    run_ids = select(runs.c.id)
+    sources = select(cast(runs.c.id, String))
+
+    def bound(kind: Any, identity: Any) -> ColumnElement[bool]:
+        """Match a typed run, including client, idle and per-run suffixes."""
+        return and_(
+            kind == "flow_execution",
+            func.lower(func.left(identity, 36)).in_(sources),
+            func.substr(identity, 37, 1).in_(("", ":", "-")),
+        )
+
+    linked = select(usage.runtime_session_id).where(
+        scoped(usage.account_id),
+        usage.runtime_session_id.is_not(None),
+        or_(
+            usage.flow_id.in_(flow_ids),
+            usage.flow_execution_id.in_(run_ids),
+            bound(usage.runtime_principal_type, usage.runtime_principal_id),
+        ),
+    )
+    recorded = select(activity.runtime_session_id).where(
+        scoped(activity.account_id), activity.flow_execution_id.in_(run_ids)
+    )
+    controlled = (
+        select(command.runtime_session_id)
+        .where(
+            or_(scoped(command.account_id), scoped(command.consuming_account_id)),
+            command.runtime_session_id.is_not(None),
+            command.flow_execution_id.in_(run_ids),
+        )
+        .correlate(None)
+    )
+    dispatched = select(runs.c.live).union_all(select(runs.c.history))
+    # For single-resource checks follow only the target's ancestors and
+    # constrain the history probes to that set. UNION terminates cycles.
+    candidates = select(session.id).where(scoped(session.account_id))
+    if target_id is not None:
+        ancestors = (
+            candidates.add_columns(session.parent_session_id, session.root_session_id)
+            .where(session.id == target_id)
+            .cte(recursive=True)
+        )
+        ancestors = ancestors.union(
+            select(session.id, session.parent_session_id, session.root_session_id)
+            .join(
+                ancestors,
+                or_(
+                    session.id == ancestors.c.parent_session_id,
+                    session.id == ancestors.c.root_session_id,
+                ),
+            )
+            .where(scoped(session.account_id))
+        )
+        ancestor_ids = select(ancestors.c.id)
+    if ancestor_ids is not None:
+        candidates = candidates.where(session.id.in_(ancestor_ids))
+        if not probe_usage:
+            linked = linked.where(usage.runtime_session_id.in_(ancestor_ids))
+        recorded = recorded.where(activity.runtime_session_id.in_(ancestor_ids))
+        controlled = controlled.where(command.runtime_session_id.in_(ancestor_ids))
+
+    binding_row, thread = models.SessionBinding, models.FlowConversation
+    bound_sessions = (
+        select(binding_row.runtime_session_id)
+        .join(thread, binding_row.conversation_id == thread.id)
+        .where(scoped(binding_row.account_id), thread.flow_id.in_(flow_ids))
+    )
+    if ancestor_ids is not None:
+        bound_sessions = bound_sessions.where(
+            binding_row.runtime_session_id.in_(ancestor_ids)
+        )
+    # For a bounded page, probe historical usage by candidate session.
+    # An IN subplan can scan every receipt before checking the ancestor set.
+    # Bulk reports retain their set-based lookup.
+    has_link = (
+        linked.where(usage.runtime_session_id == session.id)
+        .correlate(session)
+        .offset(0)
+        .exists()
+        if probe_usage
+        else session.id.in_(linked)
+    )
+    direct = candidates.where(
+        or_(
+            bound(session.session_source_type, session.session_source_id),
+            bound(session.runtime_principal_type, session.runtime_principal_id),
+            has_link,
+            session.id.in_(bound_sessions),
+            session.id.in_(recorded),
+            session.id.in_(controlled),
+            cast(session.id, String).in_(dispatched),
+        )
+    )
+    if target_id is not None:
+        return and_(
+            session_id == target_id,
+            or_(~flow_ids.exists(), ~direct.correlate(None).exists()),
+        )
+    if ancestor_ids is not None:
+        return and_(
+            session_id.in_(ancestor_ids),
+            or_(~flow_ids.exists(), session_id.not_in(direct.correlate(None))),
+        )
+
+    hidden = direct.cte(recursive=True)
+    hidden = hidden.union(
+        select(session.id)
+        .join(
+            hidden,
+            or_(
+                session.parent_session_id == hidden.c.id,
+                session.root_session_id == hidden.c.id,
+            ),
+        )
+        .where(scoped(session.account_id))
+    )
+    return or_(~flow_ids.exists(), session_id.not_in(select(hidden.c.id)))

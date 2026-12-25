@@ -36,6 +36,10 @@ class MCPServer(Base):
         index=True,
     )
 
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+
     # Server configuration
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(1024), nullable=False)
@@ -50,6 +54,10 @@ class MCPServer(Base):
 
     connection_mode: Mapped[str] = mapped_column(
         String(16), default="shared", server_default="shared"
+    )
+
+    agent_key_header: Mapped[str] = mapped_column(
+        String(128), default="Authorization", server_default="Authorization"
     )
 
     # Authentication configuration

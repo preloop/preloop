@@ -1,0 +1,101 @@
+{
+  "get": {
+    "status": 405
+  },
+  "post": {
+    "status": 401,
+    "www-authenticate": "Bearer resource_metadata=\"https://api.affonso.io/.well-known/oauth-protected-resource\""
+  },
+  "redirect": {
+    "status": 301,
+    "location": "https://affonso.io"
+  },
+  "resource": {
+    "resource": "https://api.affonso.io",
+    "authorization_servers": [
+      "https://api.affonso.io"
+    ],
+    "scopes_supported": [
+      "read",
+      "write",
+      "delete",
+      "read:affiliates",
+      "write:affiliates",
+      "delete:affiliates",
+      "read:referrals",
+      "write:referrals",
+      "delete:referrals",
+      "read:commissions",
+      "write:commissions",
+      "delete:commissions",
+      "read:payouts",
+      "write:payouts",
+      "delete:payouts",
+      "read:clicks",
+      "write:clicks",
+      "read:coupons",
+      "write:coupons",
+      "read:program",
+      "write:program",
+      "delete:program",
+      "read:finder",
+      "write:finder",
+      "delete:finder",
+      "read:discovery",
+      "write:discovery"
+    ],
+    "bearer_methods_supported": [
+      "header"
+    ]
+  },
+  "issuer": {
+    "issuer": "https://api.affonso.io",
+    "authorization_endpoint": "https://api.affonso.io/oauth/authorize",
+    "token_endpoint": "https://api.affonso.io/oauth/token",
+    "registration_endpoint": "https://api.affonso.io/oauth/register",
+    "revocation_endpoint": "https://api.affonso.io/oauth/revoke",
+    "scopes_supported": [
+      "read",
+      "write",
+      "delete",
+      "read:affiliates",
+      "write:affiliates",
+      "delete:affiliates",
+      "read:referrals",
+      "write:referrals",
+      "delete:referrals",
+      "read:commissions",
+      "write:commissions",
+      "delete:commissions",
+      "read:payouts",
+      "write:payouts",
+      "delete:payouts",
+      "read:clicks",
+      "write:clicks",
+      "read:coupons",
+      "write:coupons",
+      "read:program",
+      "write:program",
+      "delete:program",
+      "read:finder",
+      "write:finder",
+      "delete:finder",
+      "read:discovery",
+      "write:discovery"
+    ],
+    "response_types_supported": [
+      "code"
+    ],
+    "grant_types_supported": [
+      "authorization_code",
+      "refresh_token"
+    ],
+    "token_endpoint_auth_methods_supported": [
+      "none"
+    ],
+    "code_challenge_methods_supported": [
+      "S256"
+    ],
+    "service_documentation": "https://api.affonso.io/docs"
+  }
+}

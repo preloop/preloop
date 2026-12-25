@@ -754,3 +754,110 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
         with Session(db_engine) as db:
             db.delete(db.get(models.Account, account_id))
             db.commit()
+
+
+async def test_missing_tool_explains_member_sign_in(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext
+) -> None:
+    """Both the agent and audit get the server-specific explanation."""
+    from preloop.services.mcp_client_pool import MCPToolNotAdvertisedError
+
+    gateway, _, audit, _ = _setup(
+        monkeypatch, user_context, raises=MCPToolNotAdvertisedError()
+    )
+    result = await gateway.call_tool("safe_tool", {})
+    assert result.is_error
+    expected = "Your upstream sign-in does not include this tool."
+    assert result.content[0].text == expected
+    assert _audit_kwargs(audit)["error_reason"] == expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "query", "retry"),
+    [
+        ("sql.read_only", "SELECT 1", True),
+        ("sql.strict_read_only", "SELECT 1", True),
+        ("true", "SELECT 1", False),
+        ("sql.writes", "DELETE FROM records", False),
+    ],
+)
+async def test_only_a_verified_read_rule_permits_transport_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    user_context: UserContext,
+    expression: str,
+    query: str,
+    retry: bool,
+) -> None:
+    """The rule description and a generic allow never confer retry permission."""
+    from preloop.services import policy_evaluator as policy
+    from preloop.services.sql_inspection import SqlProfile, sql_binding
+
+    gateway, client, _, _ = _setup(monkeypatch, user_context, upstream=[])
+    context: dict[str, Any] = {}
+    args = {"ok": query}
+    token = policy._inspected_code.set(None)
+    try:
+        policy._install_code_bindings(
+            context, None, SqlProfile("ok"), sql_binding(query)
+        )
+        decision = policy._evaluate_rule_candidates(
+            rules=[
+                {
+                    "action": "allow",
+                    "condition_type": "cel",
+                    "condition_expression": expression,
+                    "description": "Read-only",
+                }
+            ],
+            tool_name="safe_tool",
+            tool_args=args,
+            context=context,
+            account_id=UUID(user_context.account_id),
+            user_id=None,
+            execution_id=None,
+            record=False,
+        )
+    finally:
+        policy._inspected_code.reset(token)
+    assert decision is not None
+    monkeypatch.setattr(
+        policy, "evaluate_policy_async", AsyncMock(return_value=decision)
+    )
+    result = await gateway.call_tool("safe_tool", args)
+    assert not result.is_error
+    assert client.call_tool.await_args.kwargs.get("read_only", False) is retry
+
+
+async def test_exhausted_read_names_the_exposed_tool_in_audit_and_response(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext
+) -> None:
+    """The proxy must not replace the read explanation with generic downtime."""
+    from preloop.services.mcp_client_pool import MCPReadOnlyCallError
+
+    gateway, _, audit, _ = _setup(
+        monkeypatch, user_context, raises=MCPReadOnlyCallError("tool")
+    )
+    result = await gateway.call_tool("safe_tool", {})
+    assert result.is_error
+    expected = "The call to safe_tool failed; it was read-only, nothing changed."
+    assert result.content[0].text == expected
+    details = _audit_kwargs(audit)
+    assert details["error_reason"] == expected
+    assert details["error_code"] == "unavailable"
+
+
+async def test_invalid_read_result_audit(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext
+) -> None:
+    """A validation failure should not send agents into an outage retry loop."""
+    from preloop.services.mcp_client_pool import MCPReadValidationError
+
+    gateway, _, audit, _ = _setup(
+        monkeypatch, user_context, raises=MCPReadValidationError()
+    )
+    result = await gateway.call_tool("safe_tool", {})
+    assert result.is_error
+    assert "could not validate" in result.content[0].text
+    details = _audit_kwargs(audit)
+    assert details["error_code"] == "MCPReadValidationError"
+    assert details["error_reason"] == result.content[0].text

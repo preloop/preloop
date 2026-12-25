@@ -1,3 +1,13 @@
+import { disclose } from '../../console-motion';
+import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
+import {
+  ClassicPrices,
+  priceAdviceStyles,
+} from '../../controllers/classic-prices';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import {
   setBulkExtensionApproval,
   type ExtensionKey,
@@ -10,7 +20,12 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { css, html, nothing, unsafeCSS } from 'lit';
+import {
+  unifiedInboxChosen,
+  unifiedInboxKnownOff,
+} from '../../console-inbox-item';
 import { customElement, state } from 'lit/decorators.js';
+import { isNewConsole } from '../../utils/console-preferences';
 import { repeat } from 'lit/directives/repeat.js';
 
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -28,9 +43,17 @@ import '../../components/attribution-line.ts';
 import '../../components/budget-limits-dialog.ts';
 import '../../components/spend-outlier-settings-dialog.ts';
 import '../../components/view-header.ts';
+import '../../components/policy-proposals';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  proposalPrefix,
+  receipt,
+} from '../../components/rule-proposal-summary';
+import type { PolicyProposal } from '../../policy-proposals-api';
 
 import {
   AuthedElement,
+  APPROVAL_DECIDED,
   approveRequest,
   declineRequest,
   dismissAttentionItem,
@@ -128,6 +151,7 @@ export class AttentionView extends AuthedElement {
   @state() private approvalsReady = false;
   @state() private answeredItems: AttentionApproval[] = [];
   private resolvedApprovalIds = new Set<string>();
+  private resolvedPolicyIds = new Set<string>();
   @state() private agents: ManagedAgentSummary[] = [];
   @state() private sessions: RuntimeSessionSummary[] = [];
   @state() private executions: AttentionFlowExecution[] = [];
@@ -139,6 +163,9 @@ export class AttentionView extends AuthedElement {
   @state() private approvingBaselineExtensions = false;
   @state() private extensionItems: PreparedExtensionAttentionItem[] = [];
   @state() private deliveryReports: DeliveryReportAttention[] = [];
+  @state() private proposalSearch = '';
+  @state() private proposalReceipt?: PolicyProposal;
+  @state() private policyProposals: AttentionInputs['policyProposals'] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
   @state() private classifierStatus: AttentionClassifierStatus[] = [];
   @state() private policyBlocks: AttentionPolicyBlock[] = [];
@@ -173,11 +200,23 @@ export class AttentionView extends AuthedElement {
   @state() private rowOverrides: Record<string, boolean> = {};
 
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
   private highlightTimer: number | null = null;
   private handledHash: string | null = null;
 
+  private readonly prices = new ClassicPrices(
+    () => {
+      this.requestUpdate();
+      publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
+    },
+    () => {
+      this.usageSummary = null;
+      this.requestUpdate();
+      publishAttentionSummary(null);
+    }
+  );
+
   static styles = [
+    priceAdviceStyles,
     tableScrollStyles,
     [
       unsafeCSS(consoleStyles),
@@ -568,6 +607,11 @@ export class AttentionView extends AuthedElement {
 
         /* Pricing evidence: the same widths the columns carried inline, now in
          the stylesheet so the phone layout below can change them. */
+        .pricing-table td.price-advice {
+          white-space: normal;
+          overflow-wrap: anywhere;
+          padding-bottom: var(--sl-spacing-small);
+        }
         .pricing-table .provider-cell {
           width: 18%;
         }
@@ -579,6 +623,7 @@ export class AttentionView extends AuthedElement {
           width: 16%;
         }
         .pricing-table .price-cell {
+          white-space: normal;
           width: 80px;
         }
         .pricing-table .stacked-provider {
@@ -691,6 +736,9 @@ export class AttentionView extends AuthedElement {
           font-size: 2.5rem;
         }
 
+        .approvals-link {
+          margin-right: var(--sl-spacing-small);
+        }
         .updated-at {
           color: var(--console-meta-color);
           font-size: var(--sl-font-size-small);
@@ -719,8 +767,28 @@ export class AttentionView extends AuthedElement {
     ],
   ];
 
+  /** True once the new console hands this address to the unified Inbox. */
+  @state() private unified = false;
+  @state() private choosing = false;
+
   connectedCallback(): void {
     super.connectedCallback();
+    if (unifiedInboxKnownOff()) {
+      this.startLegacy();
+      return;
+    }
+    // Cold load in the new frame: wait for the frame before any read.
+    this.choosing = true;
+    void unifiedInboxChosen().then(async (unified) => {
+      if (!this.isConnected) return;
+      if (unified) await import('./inbox-view');
+      this.choosing = false;
+      this.unified = unified;
+      if (!unified) this.startLegacy();
+    });
+  }
+
+  private startLegacy(): void {
     // Permissions recover independently when an older analytics wave is held.
     void this.loadPermissions();
     void this.fetchAll();
@@ -729,32 +797,54 @@ export class AttentionView extends AuthedElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.prices.clear();
+    this.usageSummary = null;
     ++this.refreshGeneration;
     ++this.permissionsGeneration;
     this.permissionsRequest = null;
     this.permissionsLoading = false;
     this.permissionsReady = false;
+    this.proposalSearch = '';
+    this.proposalReceipt = undefined;
+    this.policyProposals = [];
+    this.resolvedPolicyIds.clear();
     this.permissions = null;
     this.permissionsError = null;
     this.refreshQueued = false;
+    this.activity.reset();
+    this.heldSummary = undefined;
     this.unsubscribeRealtime?.();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
     if (this.highlightTimer !== null) {
       window.clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
     }
   }
 
+  private activity = new ActivityRefresh(() => void this.fetchAll(true));
+  /** The last spend summary, which live activity does not renew each time. */
+  private heldSummary?: {
+    source: unknown;
+    value: AccountGatewayUsageSummaryResponse;
+  };
+
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
+    const scheduleRefresh = this.activity.prompt;
+    const onDecision = (): void => {
+      if (currentConsoleSession()?.enabled) scheduleRefresh();
+    };
+    window.addEventListener(APPROVAL_DECIDED, onDecision);
     const unsubscribers = [
+      () => window.removeEventListener(APPROVAL_DECIDED, onDecision),
       unifiedWebSocketManager.subscribe('approvals', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('managed_agents', scheduleRefresh),
+      unifiedWebSocketManager.subscribe('managed_agents', (message) => {
+        if (isAgentActivity(message)) this.activity.request();
+        else scheduleRefresh();
+      }),
       unifiedWebSocketManager.subscribe('flow_executions', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('gateway_activity', scheduleRefresh),
+      unifiedWebSocketManager.subscribe(
+        'gateway_activity',
+        this.activity.request
+      ),
       unifiedWebSocketManager.subscribe('budget_health', scheduleRefresh),
     ];
     this.unsubscribeRealtime = () => {
@@ -769,40 +859,23 @@ export class AttentionView extends AuthedElement {
   private refreshQueued = false;
   private refreshGeneration = 0;
 
-  /** Bursts collapse into one refresh after the current wave completes. */
-  private scheduleRefresh(): void {
-    if (this.refreshInFlight) {
-      this.refreshQueued = true;
-      return;
-    }
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.fetchAll();
-    }, 1500);
-  }
-
-  private async fetchAll(): Promise<void> {
+  private async fetchAll(passive = false): Promise<void> {
     if (this.refreshInFlight) {
       this.refreshQueued = true;
       return this.refreshInFlight;
     }
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
     this.refreshQueued = false;
-    const pending = this.performFetchAll(++this.refreshGeneration);
+    const finish = this.activity.begin();
+    const pending = this.performFetchAll(++this.refreshGeneration, passive);
     this.refreshInFlight = pending;
     try {
       await pending;
     } finally {
+      finish();
       if (this.refreshInFlight === pending) this.refreshInFlight = null;
       if (this.refreshQueued && this.isConnected) {
         this.refreshQueued = false;
-        this.scheduleRefresh();
+        this.activity.prompt();
       }
     }
   }
@@ -836,17 +909,30 @@ export class AttentionView extends AuthedElement {
     return request;
   }
 
-  private async performFetchAll(generation: number): Promise<void> {
+  private async performFetchAll(
+    generation: number,
+    passive: boolean
+  ): Promise<void> {
+    const source = (await consoleSessionReady())?.cache;
+    if (generation !== this.refreshGeneration || !this.isConnected) return;
+    const priceScope = this.prices.watch();
+    const held =
+      this.heldSummary?.source === source ? this.heldSummary?.value : undefined;
+    const usageSummary = this.activity.totals(passive && !!held)
+      ? undefined
+      : held;
     // Exactly the same loader the Overview uses, so the hero count and this
     // page can never be computed from differently shaped data.
     const [inputs, features] = await Promise.all([
       loadAttentionInputs({
+        prefetched: { usageSummary },
         includeMCPFindings: this.focusedItemId?.startsWith('mcp:'),
         onAnswersLoaded: (answers, dismissals) => {
           // Subsequent refreshes must keep the existing, interactive lane
           // intact until the whole batch is ready.
           if (
             !this.loading ||
+            source !== currentConsoleSession()?.cache ||
             generation !== this.refreshGeneration ||
             !this.isConnected
           )
@@ -855,7 +941,11 @@ export class AttentionView extends AuthedElement {
           this.dismissals = dismissals;
         },
         onApprovalsLoaded: (approvals) => {
-          if (generation !== this.refreshGeneration || !this.isConnected)
+          if (
+            generation !== this.refreshGeneration ||
+            !this.isConnected ||
+            source !== currentConsoleSession()?.cache
+          )
             return;
           this.approvals = this.withRecordedAnswers(approvals);
           this.approvalsReady = true;
@@ -866,6 +956,7 @@ export class AttentionView extends AuthedElement {
     ]);
 
     if (generation !== this.refreshGeneration || !this.isConnected) return;
+    if (source !== currentConsoleSession()?.cache) return;
     // A row answered elsewhere keeps showing the recorded answer until the
     // page is left, instead of vanishing under the person reading it.
     this.approvals = this.withRecordedAnswers(
@@ -877,9 +968,20 @@ export class AttentionView extends AuthedElement {
     this.executions = (inputs.executions || []) as AttentionFlowExecution[];
     this.gatewayFailures = inputs.gatewayFailures || [];
     this.budgetPolicies = inputs.budgetPolicies || [];
-    this.usageSummary = inputs.usageSummary || null;
+    this.heldSummary = inputs.usageSummary
+      ? { source, value: inputs.usageSummary }
+      : undefined;
+    const summary =
+      priceScope() && hasPermission(this.permissions, 'view_cost')
+        ? (inputs.usageSummary ?? null)
+        : null;
+    void this.prices.load(this.permissionsReady ? summary : null);
+    this.usageSummary = this.prices.denied ? null : summary;
     this.priceOverrides = inputs.priceOverrides || [];
     this.mcpFindings = inputs.mcpFindings || [];
+    this.policyProposals = inputs.policyProposals?.filter(
+      (row) => !this.resolvedPolicyIds.has(row.id)
+    );
     this.policyNotices = inputs.policyNotices || [];
     this.classifierStatus = inputs.classifierStatus || [];
     this.policyBlocks = inputs.policyBlocks || [];
@@ -897,6 +999,14 @@ export class AttentionView extends AuthedElement {
     // The header's bell has no budget for these nine requests; it states the
     // counts this page just derived.
     publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
+  }
+
+  private policyDecided(id: string): void {
+    // A previous analytics wave may still hold the pending version of this row.
+    this.resolvedPolicyIds.add(id);
+    this.policyProposals = this.policyProposals?.filter((row) => row.id !== id);
+    publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
+    void this.fetchAll();
   }
 
   private get focusedItemId(): string | undefined {
@@ -920,8 +1030,14 @@ export class AttentionView extends AuthedElement {
       gatewayFailures: this.gatewayFailures,
       budgetPolicies: this.budgetPolicies,
       usageSummary: this.usageSummary,
+      priceAdvice: this.prices,
       priceOverrides: this.priceOverrides,
       mcpFindings: this.mcpFindings,
+      policyProposals:
+        this.permissionsReady &&
+        hasPermission(this.permissions, 'manage_policies')
+          ? this.policyProposals
+          : [],
       policyNotices: this.policyNotices,
       classifierStatus: this.classifierStatus,
       policyBlocks: this.policyBlocks,
@@ -941,9 +1057,10 @@ export class AttentionView extends AuthedElement {
   /**
    * `approval` -> `approvals`, `pricing` -> `pricing`,
    * `spend` -> `spend-outliers` (an id cannot hold a space).
-   * "Policy notices" has a space, which is not valid in an id selector.
    */
   private sectionId(kind: AttentionKind): string {
+    // Keep the existing section anchor when the display label changes.
+    if (kind === 'policy') return 'policy-notices';
     return ATTENTION_KIND_META[kind].plural.toLowerCase().replace(/\s+/g, '-');
   }
 
@@ -1020,6 +1137,15 @@ export class AttentionView extends AuthedElement {
     item: AttentionItem,
     reason: 'expected' | 'snoozed' | 'fixed'
   ): Promise<void> {
+    if (
+      item.id === 'pricing:catalog' &&
+      (!this.canManageNotice(item.id) ||
+        !this.items.some(
+          (current) =>
+            current.id === item.id && current.fingerprint === item.fingerprint
+        ))
+    )
+      return;
     this.busyItemId = item.id;
     this.dismissError = null;
     try {
@@ -1037,6 +1163,12 @@ export class AttentionView extends AuthedElement {
   }
 
   private async restore(itemId: string): Promise<void> {
+    if (
+      itemId === 'pricing:catalog' &&
+      (!this.canManageNotice(itemId) ||
+        !this.derived.dismissed.some(({ item }) => item.id === itemId))
+    )
+      return;
     this.busyItemId = itemId;
     this.dismissError = null;
     try {
@@ -1067,11 +1199,16 @@ export class AttentionView extends AuthedElement {
             (kind !== 'mcp' || this.mcpFindingsEnabled) &&
             (grouped.get(kind)?.length || 0) > 0
         ).map((kind) => {
-          const count = grouped.get(kind)?.length || 0;
+          const session = currentConsoleSession();
+          const count =
+            kind === 'approval' && session?.enabled
+              ? session.waiting
+              : grouped.get(kind)?.length;
+          if (count === 0) return nothing;
           return html`
             <button class="chip" @click=${() => this.scrollToSection(kind)}>
               <sl-icon name=${ATTENTION_KIND_META[kind].icon}></sl-icon>
-              ${attentionKindChipLabel(kind, count)}
+              ${count === undefined ? ATTENTION_KIND_META[kind].plural : attentionKindChipLabel(kind, count)}
             </button>
           `;
         })}
@@ -1144,6 +1281,15 @@ export class AttentionView extends AuthedElement {
     return (
       this.dismissalsSupported &&
       hasPermission(this.permissions, 'manage_agents')
+    );
+  }
+
+  private canManageNotice(id: string): boolean {
+    return (
+      this.canWriteDismissals &&
+      (id !== 'pricing:catalog' ||
+        (this.permissionsReady &&
+          hasPermission(currentConsoleSession()?.permissions, 'manage_agents')))
     );
   }
 
@@ -1547,11 +1693,19 @@ export class AttentionView extends AuthedElement {
     renderRow: (row: T) => unknown,
     key: (row: T) => string
   ) {
+    const session = currentConsoleSession();
+    const preview =
+      lane.key !== 'answered' &&
+      session?.enabled &&
+      (session.waiting === undefined ||
+        session.waiting > this.approvals.length);
     return html`
       <div class="needs-you-lane" data-lane=${lane.key}>
         <div class="lane-title">
           ${lane.title}
-          <span class="lane-count">${lane.total}</span>
+          <span class="lane-count"
+            >${lane.total}${preview ? ' in preview' : ''}</span
+          >
         </div>
         <div class="list">${repeat(lane.rows, key, renderRow)}</div>
         ${
@@ -1569,22 +1723,78 @@ export class AttentionView extends AuthedElement {
    */
   private renderNeedsYou({ open, answered, count }: NeedsYouSection) {
     if (open.length === 0 && !answered) return nothing;
+    const prefix = proposalPrefix(this.proposalSearch);
+    const session = currentConsoleSession();
+    const waiting = session?.enabled ? session.waiting : count;
     return html`
       <sl-card class="content-card needs-you" id=${this.sectionId('approval')}>
         <div slot="header" class="card-header-with-action">
           <div class="section-title">
             <sl-icon name=${ATTENTION_KIND_META.approval.icon}></sl-icon>
             Needs you
-            <sl-badge variant="neutral" pill>${count}</sl-badge>
+            ${waiting ? html`<sl-badge variant="neutral" pill>${waiting}</sl-badge>` : nothing}
           </div>
         </div>
+        ${
+          this.policyProposals?.length &&
+          hasPermission(this.permissions, 'manage_policies')
+            ? html`
+                <sl-input
+                  type="search"
+                  clearable
+                  placeholder="Search proposal ID"
+                  aria-label="Search proposal ID"
+                  .value=${this.proposalSearch}
+                  @sl-input=${(event: Event) => {
+                    this.proposalSearch = (
+                      event.target as HTMLInputElement
+                    ).value;
+                  }}
+                ></sl-input>
+                ${
+                  prefix
+                    ? keyed(
+                        prefix,
+                        html`<policy-proposals
+                          .focusId=${null}
+                          .prefix=${prefix}
+                          @policy-decided=${(
+                            event: CustomEvent<PolicyProposal>
+                          ) => {
+                            this.proposalReceipt = event.detail;
+                            this.proposalSearch = '';
+                            this.policyDecided(event.detail.id);
+                          }}
+                        ></policy-proposals>`
+                      )
+                    : nothing
+                }
+              `
+            : nothing
+        }
         ${open.map((lane) =>
           this.renderLane(
-            lane,
+            prefix
+              ? {
+                  ...lane,
+                  rows: lane.rows.filter((item) => !item.policyProposal),
+                }
+              : lane,
             (item) =>
-              item.approval?.humanItem
-                ? this.renderHumanRow(item)
-                : this.renderRow(item, lane.total),
+              item.policyProposal
+                ? html`<policy-proposals
+                    class="attention-row ${this.highlightedId === item.id ? 'highlighted' : ''}"
+                    .expanded=${this.rowOverrides[item.id] === true}
+                    data-item-id=${item.id}
+                    .proposal=${item.policyProposal}
+                    @policy-decided=${(event: CustomEvent<PolicyProposal>) => {
+                      this.proposalReceipt = event.detail;
+                      this.policyDecided(item.policyProposal!.id);
+                    }}
+                  ></policy-proposals>`
+                : item.approval?.humanItem
+                  ? this.renderHumanRow(item)
+                  : this.renderRow(item, lane.total),
             (item) => item.id
           )
         )}
@@ -1660,7 +1870,7 @@ export class AttentionView extends AuthedElement {
    * controls at all rather than buttons that fail.
    */
   private renderDismiss(item: AttentionItem) {
-    if (!this.canWriteDismissals || !item.dismissable) {
+    if (!this.canManageNotice(item.id) || !item.dismissable) {
       return nothing;
     }
     // Where the answer is only ever "yes, that is expected", a menu is one
@@ -1684,7 +1894,7 @@ export class AttentionView extends AuthedElement {
           size="small"
           caret
           ?loading=${this.busyItemId === item.id}
-          >Dismiss</sl-button
+          >${item.kind === 'pricing' ? 'Dismiss for account' : 'Dismiss'}</sl-button
         >
         <sl-menu
           @sl-select=${(event: CustomEvent<{ item: { value: string } }>) =>
@@ -1934,6 +2144,12 @@ export class AttentionView extends AuthedElement {
       ? zeroPriced
       : item.evidence?.unpricedModels || [];
     const catalogMissing = item.evidence?.catalogMissing === true;
+    const explained = new Set<string>();
+    const firstNotice = (id: string): boolean => {
+      if (explained.has(id)) return false;
+      explained.add(id);
+      return true;
+    };
     // A column of "n/a" is a column of nothing: the gateway summary only
     // carries a last-request time for some breakdowns.
     const anyLastRequest =
@@ -1943,8 +2159,7 @@ export class AttentionView extends AuthedElement {
       ${
         catalogMissing
           ? html`<div class="evidence-line">
-              Load a catalog or add price overrides on the Cost page, and past
-              usage is costed from then on.
+              Open pricing to check the catalog and account price overrides.
             </div>`
           : nothing
       }
@@ -1952,7 +2167,9 @@ export class AttentionView extends AuthedElement {
         zeroPriced.length > 0
           ? html`<div class="evidence-line">
               These requests used tokens and recorded $0 in spend.
-              Subscription-covered requests are excluded.
+              Subscription-covered requests and client cancellations (HTTP 499)
+              are excluded.
+              ${this.canWriteDismissals ? 'Expected dismisses this question for the account.' : nothing}
             </div>`
           : nothing
       }
@@ -2033,16 +2250,31 @@ export class AttentionView extends AuthedElement {
                               : nothing
                           }
                           <td class="price-cell">
-                            <a
-                              href=${
-                                model.aiModelId
-                                  ? `/console/ai-models/${model.aiModelId}?pricing=edit`
-                                  : '/console/cost/spend?panel=pricing'
-                              }
-                              >${zeroPriced.length > 0 ? 'Review price' : 'Set price'}</a
-                            >
+                            ${
+                              zeroPriced.length
+                                ? html`<a
+                                    href="/console/cost/spend?panel=pricing"
+                                    >Review price</a
+                                  >`
+                                : this.prices.editor(model.gap)
+                            }
                           </td>
                         </tr>
+                        ${
+                          model.gap && firstNotice(model.gap.id)
+                            ? html`<tr>
+                                <td
+                                  class="price-advice"
+                                  colspan=${anyLastRequest ? 6 : 5}
+                                >
+                                  ${model.gap.requests.toLocaleString()}
+                                  unpriced in all · latest
+                                  ${formatLocalDateTime(model.gap.last_at)}.
+                                  ${this.prices.advice(model.gap)}
+                                </td>
+                              </tr>`
+                            : nothing
+                        }
                       `
                     )}
                   </tbody>
@@ -2431,11 +2663,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
             ${this.renderAction(item)} ${this.renderDismiss(item)}
           </div>
         </div>
-        ${
-          expanded
-            ? html`<div class="row-evidence">${this.renderEvidence(item)}</div>`
-            : nothing
-        }
+        ${disclose(expanded, () => html`<div class="row-evidence">${this.renderEvidence(item)}</div>`)}
       </div>
     `;
   }
@@ -2602,55 +2830,55 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
             Dismissed (${dismissed.length})
           </button>
         </div>
-        ${
-          this.showDismissed
-            ? html`<div class="list">
-                ${dismissed.map(
-                  ({ item, dismissal }) => html`
-                    <div class="dismissed-row">
-                      <div class="row-body">
-                        <a class="row-title" href=${item.href}>${item.title}</a>
-                        <span class="row-detail">
-                          ${
-                            DISMISS_REASON_LABELS[dismissal.reason] ||
-                            dismissal.reason
-                          }
-                          ${
-                            dismissal.snooze_until
-                              ? ` until ${formatLocalDateTime(
-                                  dismissal.snooze_until
-                                )}`
-                              : ''
-                          }
-                          ${
-                            dismissal.dismissed_by_username
-                              ? ` · by ${dismissal.dismissed_by_username}`
-                              : ''
-                          }
-                          ${
-                            dismissal.created_at
-                              ? ` · ${formatRelativeTime(dismissal.created_at)}`
-                              : ''
-                          }
-                        </span>
-                      </div>
-                      ${
-                        this.canWriteDismissals
-                          ? html`<sl-button
-                              class="row-action"
-                              size="small"
-                              ?loading=${this.busyItemId === item.id}
-                              @click=${() => void this.restore(item.id)}
-                              >Restore</sl-button
-                            >`
-                          : nothing
-                      }
+        ${disclose(
+          this.showDismissed,
+          () =>
+            html`<div class="list">
+              ${dismissed.map(
+                ({ item, dismissal }) => html`
+                  <div class="dismissed-row">
+                    <div class="row-body">
+                      <a class="row-title" href=${item.href}>${item.title}</a>
+                      <span class="row-detail">
+                        ${
+                          DISMISS_REASON_LABELS[dismissal.reason] ||
+                          dismissal.reason
+                        }
+                        ${
+                          dismissal.snooze_until
+                            ? ` until ${formatLocalDateTime(
+                                dismissal.snooze_until
+                              )}`
+                            : ''
+                        }
+                        ${
+                          dismissal.dismissed_by_username
+                            ? ` · by ${dismissal.dismissed_by_username}`
+                            : ''
+                        }
+                        ${
+                          dismissal.created_at
+                            ? ` · ${formatRelativeTime(dismissal.created_at)}`
+                            : ''
+                        }
+                      </span>
                     </div>
-                  `
-                )}
-              </div>`
-            : nothing
-        }
+                    ${
+                      this.canManageNotice(item.id)
+                        ? html`<sl-button
+                            class="row-action"
+                            size="small"
+                            ?loading=${this.busyItemId === item.id}
+                            @click=${() => void this.restore(item.id)}
+                            >${item.kind === 'pricing' ? 'Restore for account' : 'Restore'}</sl-button
+                          >`
+                        : nothing
+                    }
+                  </div>
+                `
+              )}
+            </div>`
+        )}
       </sl-card>
     `;
   }
@@ -2670,35 +2898,63 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                 </div>`
               : nothing
           }
-          <a href="/console">Back to Overview</a>
+          ${
+            isNewConsole()
+              ? html`<a href="/console">Go Home</a>`
+              : html`<a href="/console">Back to Overview</a>`
+          }
         </div>
       </sl-card>
     `;
   }
 
   render() {
+    if (this.unified) {
+      // The unified Inbox owns the page's padding and width.
+      this.style.padding = '0';
+      this.style.maxWidth = 'none';
+      return html`<inbox-view></inbox-view>`;
+    }
+    if (this.choosing) return nothing;
     const { items, dismissed, needsYou } = this.derived;
+    const result =
+      this.permissionsReady &&
+      this.proposalReceipt &&
+      hasPermission(this.permissions, 'manage_policies')
+        ? receipt(this.proposalReceipt, false, this.policyProposals?.[0]?.id)
+        : nothing;
     const grouped = groupAttentionItems(items);
+    const session = currentConsoleSession();
+    const showApprovals =
+      (session?.enabled ?? isNewConsole()) &&
+      this.permissionsReady &&
+      hasPermission(this.permissions, 'view_approvals') &&
+      (!session || hasPermission(session.permissions, 'view_approvals'));
 
-    return html`
+    return html`${result}
       <view-header headerText="Needs attention" width="wide">
         ${
           // The session rule is off until someone sets a threshold, so the
           // settings need an entry point even when no spend card is open.
-          this.canEditSpendSettings
+          this.canEditSpendSettings || showApprovals
             ? html`<div slot="main-column">
-                <sl-button
-                  size="small"
-                  class="spend-settings-button"
-                  @click=${() => (this.showSpendSettings = true)}
-                  >Spend alerts</sl-button
-                >
+                ${showApprovals ? html`<a class="approvals-link" href="/console/inbox/approvals">View all approvals</a>` : nothing}
+                ${
+                  this.canEditSpendSettings
+                    ? html`<sl-button
+                        size="small"
+                        class="spend-settings-button"
+                        @click=${() => (this.showSpendSettings = true)}
+                        >Spend alerts</sl-button
+                      >`
+                    : nothing
+                }
               </div>`
             : nothing
         }
         <div slot="description">
           Everything waiting on you or degraded right now: approvals, agents,
-          flows, models, budgets, spend outliers, and policy notices.
+          flows, models, budgets, spend outliers, and rule notices.
           ${
             this.lastUpdatedAt
               ? html`<span class="updated-at"
@@ -2757,6 +3013,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                             this.renderSection(kind, grouped.get(kind) || [])
                           )
                     }
+                    ${this.prices.recovery()}
                     ${this.renderDismissedSection(dismissed)}
                   </div>
                 `
@@ -2774,8 +3031,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
       <spend-outlier-settings-dialog
         ?open=${this.showSpendSettings}
         @spend-outlier-settings-hide=${() => (this.showSpendSettings = false)}
-      ></spend-outlier-settings-dialog>
-    `;
+      ></spend-outlier-settings-dialog> `;
   }
 }
 

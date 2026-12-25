@@ -113,7 +113,7 @@ jobs:
           SOURCE_HEAD: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          fast=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+          fast=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=20" \
             --jq '.jobs[] | select(.name == "CI Fast") | .conclusion')
           if [ "$fast" != success ]; then
             echo "::notice::Fork review skipped: CI Fast did not pass on this attempt."
@@ -259,7 +259,15 @@ jobs:
               test "$(jq -r .head_sha <<< "$metadata")" = "$head"
               test "$(jq -r .event <<< "$metadata")" = pull_request
               test "$(jq -r .path <<< "$metadata")" = .github/workflows/ci.yml
-              state=$("${GH_BIN:-gh}" api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "CI Fast")] | last | .conclusion // "pending"')
+              # Large job payloads can time out at GitHub. Stop paging as
+              # soon as the current run's CI Fast job is found.
+              page=1
+              while :; do
+                jobs=$("${GH_BIN:-gh}" api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=20&page=$page")
+                state=$(jq -r '.jobs[] | select(.name == "CI Fast") | .conclusion // "pending"' <<< "$jobs")
+                if [ -n "$state" ] || [ "$(jq '.jobs | length' <<< "$jobs")" -lt 20 ]; then break; fi
+                page=$((page + 1))
+              done
               if [ "$state" = success ]; then break; fi
               case "$state" in failure|cancelled|timed_out|skipped) exit 1 ;; esac
             fi

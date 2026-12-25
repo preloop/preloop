@@ -1,5 +1,5 @@
 import { REST_API_PREFIX } from '../api-path';
-import { fetchWithAuth } from '../api';
+import { ApiError, fetchWithAuth } from '../api';
 
 export interface InferenceHookConfig {
   expected_tenant_id: string;
@@ -59,12 +59,13 @@ async function request<T>(
   });
   // A server error may contain secret-bearing request diagnostics. Never echo it.
   if (!response.ok)
-    throw new Error(
+    throw new ApiError(
       response.status === 403
-        ? 'Permission denied. Managing policies is required.'
+        ? 'Permission denied. Managing rules is required.'
         : response.status === 404
           ? 'Integration or feature not found.'
-          : 'The integration request failed. Check the server and retry.'
+          : 'The integration request failed. Check the server and retry.',
+      response.status
     );
   try {
     return (await response.json()) as T;

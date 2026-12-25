@@ -10,11 +10,16 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.plugins.ci_authorization import can_administer_ci, can_authorize_ci
 from preloop.schemas.ci_principal import CiAction, CiGrant
 
 from .api_key import CRUDApiKey
 from .audit_log import CRUDAuditLog
+
+
+class CiProjectMismatchError(ValueError):
+    """The shared flow checkout and trigger lists disagree."""
 
 
 def stored_binding(
@@ -189,6 +194,7 @@ class CRUDCiPrincipal:
             db.query(models.Flow)
             .populate_existing()
             .filter(
+                ordinary_flow(),
                 models.Flow.id == grant.flow_id,
                 models.Flow.account_id == account_id,
                 models.Flow.is_enabled.is_(True),
@@ -221,6 +227,18 @@ class CRUDCiPrincipal:
             read_only_review,
         )
 
+        if (
+            shared
+            and selected
+            and set(projects)
+            != {
+                repo.get("project_id")
+                for repo in repositories
+                if isinstance(repo, dict)
+            }
+        ):
+            raise CiProjectMismatchError("Shared flow project mismatch")
+
         # Read-only review may also run on a named private runner pool with a
         # Codex host profile; every other CI flow is hosted.
         private_review = read_only_review(configuration) and read_only_private_runner(
@@ -241,12 +259,6 @@ class CRUDCiPrincipal:
                     configuration.get("publication_mode") != "read_only"
                     or str(project.id) not in projects
                     or len(projects) != len(set(projects))
-                    or set(projects)
-                    != {
-                        repo.get("project_id")
-                        for repo in repositories
-                        if isinstance(repo, dict)
-                    }
                 )
             )
         ):
@@ -410,6 +422,41 @@ class CRUDCiPrincipal:
         db.flush()
         return key, token
 
+    def _new_identity(
+        self, db: Session, *, actor: models.User, name: str, grant: CiGrant
+    ) -> models.CiPrincipal:
+        """Create the immutable repository binding inside the caller's transaction."""
+        tracker_id, identifier, repository_binding = self._binding(
+            db, account_id=actor.account_id, grant=grant
+        )
+        principal = models.CiPrincipal(
+            name=name,
+            account_id=actor.account_id,
+            administered_by_user_id=actor.id,
+            is_active=True,
+            credential_version=1,
+            project_id=grant.project_id,
+            flow_id=grant.flow_id,
+            tracker_id=tracker_id,
+            repository_identifier=identifier,
+            repository_binding=repository_binding,
+            grant=grant.model_dump(mode="json"),
+        )
+        db.add(principal)
+        db.flush()
+        return principal
+
+    def provision_identity(
+        self, db: Session, *, actor: models.User, name: str, grant: CiGrant
+    ) -> models.CiPrincipal:
+        """Reserve a human-reviewed binding without generating any credentials."""
+        if not name.strip() or len(name) > 100:
+            raise ValueError("Invalid CI identity name")
+        self._authorize(db, actor=actor, operation="provision", grant=grant)
+        principal = self._new_identity(db, actor=actor, name=name, grant=grant)
+        self._audit(db, actor=actor, principal=principal, operation="provision")
+        return principal
+
     def provision(
         self,
         db: Session,
@@ -429,25 +476,8 @@ class CRUDCiPrincipal:
         actions = grant.actions if key_actions is None else key_actions
         if not actions or not set(actions) <= set(grant.actions):
             raise ValueError("Invalid key action ceiling")
-        tracker_id, identifier, repository_binding = self._binding(
-            db, account_id=actor.account_id, grant=grant
-        )
         try:
-            principal = models.CiPrincipal(
-                name=name,
-                account_id=actor.account_id,
-                administered_by_user_id=actor.id,
-                is_active=True,
-                credential_version=1,
-                project_id=grant.project_id,
-                flow_id=grant.flow_id,
-                tracker_id=tracker_id,
-                repository_identifier=identifier,
-                repository_binding=repository_binding,
-                grant=grant.model_dump(mode="json"),
-            )
-            db.add(principal)
-            db.flush()
+            principal = self._new_identity(db, actor=actor, name=name, grant=grant)
             key, token = self._issue_key(
                 db,
                 actor=actor,

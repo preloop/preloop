@@ -30,7 +30,9 @@ Use the Lit.dev framework for frontend code. If you create new web components en
 
 ## Git Workflow
 
-- Push only to the existing source branch of a PR you opened or were asked to finish. Any other push still requires an explicit user request. Do not merge the PR, force-push, rewrite history, or change draft/ready status.
+- Push completed fixes to a topic branch and open a PR without asking for separate permission. For a PR you opened or were asked to finish, push follow-up fixes to its existing source branch.
+- Group related fixes into as few PRs and pushes as practical to reduce CI and review costs. Keep unrelated work independently mergeable.
+- Do not merge the PR, force-push, rewrite history, or change draft/ready status.
 - After making significant changes, consider their impact on README.md and ARCHITECTURE.md and update these files accordingly.
 
 ### Pull request completion contract

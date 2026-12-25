@@ -237,3 +237,83 @@ def test_list_reads_latest_models_in_fixed_statements(
         return sum("api_usage" in statement for statement in statements)
 
     assert usage_reads(1) == usage_reads(5)
+
+
+def test_latest_session_scan_is_batched_by_owner() -> None:
+    """Long-lived agents must not repeat a timestamp scan for each run."""
+    from unittest.mock import Mock
+    from sqlalchemy.dialects import postgresql
+
+    from preloop.models.crud.managed_agent import (
+        _AgentSessionOwnership,
+        _latest_agent_models,
+    )
+    from preloop.models.gateway_usage import AGENT_GATEWAY_INDEX_PREDICATE
+
+    db = Mock(spec=Session)
+    db.execute.return_value = []
+    principal = ("claude_code", "owner")
+    _latest_agent_models(
+        db,
+        account_id=str(uuid4()),
+        principals=[principal],
+        ownership=_AgentSessionOwnership(
+            sessions_by_principal={principal: [uuid4() for _ in range(500)]},
+            known_principals=[principal],
+        ),
+        principal_rows={},
+    )
+    db.execute.assert_called_once()
+
+    sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "api_usage.runtime_session_id = model_owned_sessions.owned_session_id" in sql
+    assert "api_usage.timestamp >= coalesce(model_owned_sessions.cutoff," in sql
+    assert sql.index("OFFSET 0") < sql.index("WITH TIES")
+    assert (
+        "DISTINCT ON (model_owned_sessions.owner_type, model_owned_sessions.owner_id)"
+        in sql
+    )
+    assert AGENT_GATEWAY_INDEX_PREDICATE in sql
+
+
+def test_latest_session_scan_keeps_each_owners_cutoff(
+    db_session: Session, test_user: Any
+) -> None:
+    """One owner has no direct call. Its older session still wins for it alone."""
+    from preloop.models.crud.managed_agent import (
+        _AgentSessionOwnership,
+        _latest_agent_models,
+    )
+
+    first = _agent_with_trailing_summary(db_session, test_user)
+    second = _agent_with_trailing_summary(db_session, test_user, own_calls=False)
+    direct = ("claude_code", first.session_source_id)
+    indirect = ("claude_code", second.session_source_id)
+    for agent in (first, second):
+        session = db_session.get(models.RuntimeSession, agent.runtime_session_id)
+        assert session is not None
+        for minutes, purpose in ((10, None), (6, "session_summary")):
+            _call(
+                db_session,
+                test_user,
+                session=session,
+                principal_id=f"{agent.session_source_id}:run",
+                model_alias="older" if not purpose else "internal",
+                provider="synthetic",
+                minutes_ago=minutes,
+                purpose=purpose,
+            )
+    result = _latest_agent_models(
+        db_session,
+        account_id=str(test_user.account_id),
+        principals=[direct, indirect],
+        ownership=_AgentSessionOwnership(
+            sessions_by_principal={
+                direct: [first.runtime_session_id],
+                indirect: [second.runtime_session_id],
+            },
+            known_principals=[direct, indirect],
+        ),
+    )
+    assert result[direct] == ("anthropic/claude-opus-5-5", "anthropic")
+    assert result[indirect] == ("older", "synthetic")

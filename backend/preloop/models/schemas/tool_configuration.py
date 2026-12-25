@@ -1,4 +1,4 @@
-"""Pydantic schemas for tool configuration and approval workflows."""
+"""Pydantic schemas for tool configuration and approval routes."""
 
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
@@ -6,13 +6,15 @@ from uuid import UUID
 
 from .webhook_urls import workflow_urls
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import ConfigDict, Field, field_serializer, model_validator
+
+from preloop.route_fields import RouteFields
 
 
 # Tool Configuration Schemas
 
 
-class ToolConfigurationBase(BaseModel):
+class ToolConfigurationBase(RouteFields):
     """Base schema for tool configuration."""
 
     tool_name: Optional[str] = Field(None, description="Name of the tool")
@@ -29,7 +31,7 @@ class ToolConfigurationBase(BaseModel):
     is_enabled: Optional[bool] = Field(True, description="Whether the tool is enabled")
     approval_workflow_id: Optional[UUID] = Field(
         None,
-        description="Reference to approval workflow (approval required if set and condition matches)",
+        description="Reference to approval route (approval required if set and condition matches)",
     )
     tool_description: Optional[str] = Field(
         None, description="Description of what the tool does"
@@ -40,9 +42,9 @@ class ToolConfigurationBase(BaseModel):
     custom_config: Optional[Dict[str, Any]] = Field(
         None, description="Additional configuration options"
     )
-    justification_mode: Optional[Literal["optional", "required"]] = Field(
+    justification_mode: Optional[Literal["off", "optional", "required"]] = Field(
         None,
-        description="Justification parameter mode: null (disabled), 'optional', or 'required'",
+        description="Justification parameter mode: null (inherit), 'off', 'optional', or 'required'",
     )
 
 
@@ -50,7 +52,13 @@ class ToolConfigurationCreate(ToolConfigurationBase):
     """Schema for creating tool configuration."""
 
     tool_name: str
-    account_id: str
+    account_id: Optional[str] = Field(
+        None,
+        description=(
+            "Ignored by the API: the configuration always belongs to the "
+            "caller's account"
+        ),
+    )
     upstream_name: Optional[str] = Field(None, description="Stable MCP tool name")
     tool_source: str = "builtin"
     managed_agent_id: Optional[str] = Field(
@@ -102,14 +110,12 @@ class ToolConfigurationResponse(ToolConfigurationBase):
 # Approval workflow Schemas
 
 
-class ApprovalWorkflowBase(BaseModel):
-    """Base schema for approval workflow."""
+class ApprovalWorkflowBase(RouteFields):
+    """Base schema for approval route."""
 
-    name: Optional[str] = Field(
-        None, description="Human-readable name for the workflow"
-    )
+    name: Optional[str] = Field(None, description="Human-readable name for the route")
     description: Optional[str] = Field(
-        None, description="Optional description of what this workflow does"
+        None, description="Optional description of what this route does"
     )
     approval_type: Optional[str] = Field(
         "slack",
@@ -142,14 +148,14 @@ class ApprovalWorkflowBase(BaseModel):
         description="When enabled, tool calls return immediately and agents poll for status",
     )
     is_default: Optional[bool] = Field(
-        False, description="Whether this is the default workflow for the account"
+        False, description="Whether this is the default route for the account"
     )
     workflow_type: Optional[str] = Field(
         "simple",
-        description="Type of approval workflow: 'simple', 'multi_stage', 'consensus'",
+        description="Type of approval route: 'simple', 'multi_stage', 'consensus'",
     )
     workflow_config: Optional[Dict[str, Any]] = Field(
-        None, description="Workflow configuration"
+        None, description="Route configuration"
     )
     # Proprietary fields
     approver_user_ids: Optional[List[UUID]] = Field(
@@ -195,7 +201,7 @@ class ApprovalWorkflowBase(BaseModel):
         description="Behavior when AI confidence is below threshold: 'escalate', 'approve', 'deny'",
     )
     escalation_workflow_id: Optional[UUID] = Field(
-        None, description="workflow to escalate to when fallback_behavior='escalate'"
+        None, description="Route to escalate to when fallback_behavior='escalate'"
     )
 
     @model_validator(mode="after")
@@ -210,20 +216,20 @@ class ApprovalWorkflowBase(BaseModel):
 
 
 class ApprovalWorkflowCreate(ApprovalWorkflowBase):
-    """Schema for creating approval workflow."""
+    """Schema for creating approval route."""
 
     name: str
     approval_type: str = "slack"
 
 
 class ApprovalWorkflowUpdate(ApprovalWorkflowBase):
-    """Schema for updating approval workflow."""
+    """Schema for updating approval route."""
 
     pass
 
 
 class ApprovalWorkflowResponse(ApprovalWorkflowBase):
-    """Schema for approval workflow response."""
+    """Schema for approval route response."""
 
     id: UUID
     account_id: UUID

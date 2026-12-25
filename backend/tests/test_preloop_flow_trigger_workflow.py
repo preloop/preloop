@@ -342,7 +342,7 @@ def test_fork_run_requires_fast_success_and_a_unique_live_pr(
     gh.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
-        "  *'/actions/runs/42/attempts/2/jobs?per_page=100'*) echo \"$FAST\" ;;\n"
+        "  *'/actions/runs/42/attempts/2/jobs?per_page=20'*) echo \"$FAST\" ;;\n"
         "  *'/pulls'*'head=example:feature'*) cat \"$RESPONSE\" ;;\n"
         "  *) exit 1 ;;\n"
         "esac\n",
@@ -436,10 +436,18 @@ def test_explicit_rerun_requests_a_full_review(tmp_path: Path) -> None:
 
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, subprocess, sys
+from urllib.parse import parse_qs, urlsplit
 args = sys.argv[1:]
 path = next(a for a in args if a.startswith("repos/"))
 routes = json.load(open(os.environ["FAKE_ROUTES"]))
 body = next(v for k, v in routes.items() if path.split("?")[0].endswith(k))
+if "/runs/99/jobs" in path:
+    query = parse_qs(urlsplit(path).query)
+    size = int(query.get("per_page", ["30"])[0])
+    if size > 20:
+        sys.exit(1)
+    start = (int(query.get("page", ["1"])[0]) - 1) * size
+    body["jobs"] = body["jobs"][start:start + size]
 data = json.dumps(body)
 if "--jq" in args:
     expr = args[args.index("--jq") + 1]
@@ -458,6 +466,7 @@ def _run_fast_admission(
     action: str = "synchronize",
     label: str = "",
     run_head: str = HEAD_SHA,
+    shards: int = 0,
 ) -> tuple[int, str]:
     """Run the fast-admission step against stubbed API routes."""
     if shutil.which("bash") is None or shutil.which("jq") is None:
@@ -470,7 +479,13 @@ def _run_fast_admission(
     routes = {
         "/pulls/7/reviews": reviews,
         "/pulls/7": {"state": "open", "head": {"sha": HEAD_SHA}},
-        "/runs/99/jobs": {"jobs": [{"name": "CI Fast", "conclusion": fast}]},
+        "/runs/99/jobs": {
+            "total_count": shards + 1,
+            "jobs": [
+                {"name": f"Shard {i}", "conclusion": "success"} for i in range(shards)
+            ]
+            + [{"name": "CI Fast", "conclusion": fast}],
+        },
         "/runs/99": {
             "head_sha": run_head,
             "event": "pull_request",
@@ -515,6 +530,13 @@ def _review(
         "body": body,
         "user": {"type": user_type, "login": login},
     }
+
+
+@pytest.mark.parametrize("fast", ["success", "failure"])
+def test_fast_admission_finds_fast_after_many_shards(tmp_path: Path, fast: str) -> None:
+    """Small API pages must still enforce the actual CI Fast result."""
+    code, _ = _run_fast_admission(tmp_path, fast=fast, reviews=[], shards=105)
+    assert (code == 0) == (fast == "success")
 
 
 def test_fast_admission_admits_green_current_head(tmp_path: Path) -> None:

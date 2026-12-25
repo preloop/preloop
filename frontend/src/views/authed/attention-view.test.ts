@@ -1,6 +1,13 @@
 import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
+import { readAttentionSummary } from '../../utils/attention-summary';
+
 import { invalidateApiCaches } from '../../api';
 import {
   PHONE_WIDTH,
@@ -722,29 +729,32 @@ describe('AttentionView', () => {
     const clock = sinon.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout'],
     });
-    const count = () =>
+    const reads = (part: string) =>
       fetchStub
         .getCalls()
-        .filter((call) =>
-          call.args[0].toString().includes('/gateway-usage/summary')
-        ).length;
+        .filter((call) => call.args[0].toString().includes(part)).length;
+    const count = () => reads('status=pending');
     try {
       for (let i = 0; i < 20; i++) {
-        (el as any).scheduleRefresh();
+        (el as any).activity.prompt();
         await clock.tickAsync(2000);
       }
       expect(count()).to.equal(1);
       const active = (el as any).refreshInFlight;
       release();
       await active;
+      // Real time has barely moved, so the gap since the first read is left.
       expect(count()).to.equal(1);
-      await clock.tickAsync(1499);
+      await clock.tickAsync(3000);
       expect(count()).to.equal(1);
-      await clock.tickAsync(1);
+      await clock.tickAsync(2000);
       if ((el as any).refreshInFlight) await (el as any).refreshInFlight;
       expect(count()).to.equal(2);
       await clock.tickAsync(10_000);
       expect(count()).to.equal(2);
+      // The spend summary is the slowest read and is not renewed each time.
+      expect(reads('/gateway-usage/summary')).to.equal(1);
+      expect((el as any).usageSummary).to.exist;
     } finally {
       release();
       clock.restore();
@@ -761,12 +771,12 @@ describe('AttentionView', () => {
       html`<attention-view></attention-view>`
     );
     const active = (el as any).refreshInFlight;
-    (el as any).scheduleRefresh();
+    (el as any).activity.prompt();
     el.remove();
     release();
     await active;
     expect((el as any).lastUpdatedAt).to.equal(null);
-    expect((el as any).refreshTimer).to.equal(null);
+    expect((el as any).activity.timer).to.equal(undefined);
     expect((el as any).refreshQueued).to.equal(false);
   });
 
@@ -781,6 +791,31 @@ describe('AttentionView', () => {
     await el.updateComplete;
     return el;
   };
+
+  it('keeps approvals live when hidden activity requests are held', async () => {
+    const el = await mount();
+    await (el as any).refreshInFlight;
+    const fetch = sinon.stub(el as any, 'performFetchAll').resolves();
+    const hidden = sinon.stub(document, 'hidden').get(() => true);
+    const clock = sinon.useFakeTimers({ now: Date.now() });
+    const fire = (topic: string) =>
+      subscribeStub
+        .getCalls()
+        .find((call) => call.args[0] === topic)!
+        .args[1]({});
+    try {
+      fire('gateway_activity');
+      await clock.tickAsync(31_000);
+      expect(fetch.called).to.equal(false);
+      fire('approvals');
+      await clock.tickAsync(1500);
+      expect(fetch.calledOnce).to.equal(true);
+    } finally {
+      clock.restore();
+      hidden.restore();
+      fetch.restore();
+    }
+  });
 
   const text = (el: AttentionView) =>
     el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
@@ -1217,7 +1252,7 @@ describe('AttentionView', () => {
     const el = await mount();
 
     const section = el.shadowRoot!.querySelector('#policy-notices')!;
-    expect(section, 'policy notices section').to.exist;
+    expect(section, 'rule notices section').to.exist;
     const rows = section.querySelectorAll('.attention-row');
     expect(rows).to.have.length(1);
     expect(rows[0].textContent).to.contain('Mentions of the codename');
@@ -1600,6 +1635,36 @@ describe('AttentionView', () => {
     expect(el.shadowRoot!.querySelector('#flows')).to.exist;
   });
 
+  describe('approvals link', () => {
+    const link = (el: Element) =>
+      el.shadowRoot!.querySelector<HTMLAnchorElement>('a.approvals-link');
+    afterEach(() => resetConsolePreferencesForTest());
+
+    it('links to the approvals list in the new frame', async () => {
+      setNewConsoleForTest(true);
+      permissions = ['view_flows', 'view_approvals'];
+      const el = await mount();
+      expect(
+        el.shadowRoot!.querySelectorAll('a[href="/console/inbox/approvals"]')
+      ).to.have.length(1);
+      expect(link(el)?.getAttribute('href')).to.equal(
+        '/console/inbox/approvals'
+      );
+    });
+
+    it('omits it without view_approvals', async () => {
+      setNewConsoleForTest(true);
+      permissions = ['view_flows'];
+      expect(link(await mount())).to.equal(null);
+    });
+
+    it("leaves today's frame unchanged", async () => {
+      setNewConsoleForTest(false);
+      permissions = ['view_flows', 'view_approvals'];
+      expect(link(await mount())).to.equal(null);
+    });
+  });
+
   // Every member can read the inbox, but only `manage_agents` may write a
   // dismissal, so a member without it gets no button rather than a 403.
   it('hides the dismiss controls from a member without manage_agents', async () => {
@@ -1724,6 +1789,80 @@ describe('AttentionView', () => {
     expect(agents.querySelector('[data-testid="remove-agent"]')).to.not.exist;
   });
 
+  for (const decision of ['apply', 'decline']) {
+    it(`shows a pending policy diff until the reviewer chooses ${decision}`, async () => {
+      permissions = ['manage_policies'];
+      approvalsResponse = [];
+      executionsResponse = [];
+      policiesResponse = [];
+      const url = '/api/v1/policies/proposals';
+      const review = {
+        id: 'change-1',
+        kind: 'policy_change',
+        status: 'pending',
+        summary: { added: 0, changed: 1, removed: 0, loosens: true },
+        proposer: { user_id: 'member' },
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+        checks: { schema: 'passed', examples: [], warnings: [] },
+        simulation: { days: 7, compared: 1, changed: 1, sampled: 1 },
+        diff: {
+          changes: [{ path: 'example', old_value: 'deny', new_value: 'allow' }],
+        },
+      };
+      const list = fetchStub.withArgs(url + '?offset=0');
+      list.onFirstCall().resolves(json([review]));
+      let release!: (response: Response) => void;
+      list
+        .onSecondCall()
+        .returns(new Promise<Response>((resolve) => (release = resolve)));
+      list.callsFake(async () => json([]));
+      const post = fetchStub
+        .withArgs(url + '/change-1/' + decision)
+        .resolves(json({}));
+      if (decision === 'apply')
+        window.location.hash = '#item-approval:policy:change-1';
+      const el = await mount();
+      const root = el.shadowRoot!;
+      expect(text(el)).not.to.contain('Nothing needs you right now.');
+      const card = root.querySelector(
+        '[data-lane="decisions"] policy-proposals'
+      );
+      expect(card).to.exist;
+      const diff = card!.shadowRoot!;
+      if (decision === 'decline') diff.querySelector('summary')!.click();
+      await waitUntil(() => diff.querySelector('details')!.open);
+      expect(diff.textContent).to.contain('deny');
+      expect(diff.textContent).to.contain('allow');
+      expect(root.querySelector('.row-approve')).not.to.exist;
+      const variant = decision === 'apply' ? 'primary' : 'danger';
+      // The refresh started before confirmation and still contains this item.
+      const stale = el['fetchAll']();
+      await waitUntil(() => list.calledTwice);
+      diff
+        .querySelector<HTMLElement>(`sl-button[variant="${variant}"]`)!
+        .click();
+      await answerConfirmDialog(
+        true,
+        decision === 'decline' ? 'Please revise' : undefined
+      );
+      await waitUntil(() => text(el).includes('Nothing needs you right now.'));
+      expect(readAttentionSummary()?.total).to.equal(0);
+      release(json([review]));
+      await stale;
+      await el.updateComplete;
+      expect(root.querySelector('policy-proposals')).to.be.null;
+      expect(readAttentionSummary()?.total).to.equal(0);
+      expect(post.calledOnce).to.equal(true);
+      expect(post.firstCall.args[1].method).to.equal('POST');
+    });
+  }
+
+  it('does not request policy diffs for readers', async () => {
+    permissions = ['view_policies'];
+    await mount();
+    expect(fetchStub.calledWithMatch('/api/v1/policies/proposals')).to.be.false;
+  });
+
   it('shows an all-clear card when nothing needs attention', async () => {
     approvalsResponse = [];
     executionsResponse = [];
@@ -1734,10 +1873,10 @@ describe('AttentionView', () => {
     expect(el.shadowRoot!.querySelector('sl-card[id]')).to.not.exist;
   });
 
-  // Wave 8: a $0 price is a question with one sensible answer, so the row
-  // offers that answer directly instead of a menu.
-  it('dismisses a zero-priced model in one click', async () => {
-    permissions = ['manage_agents'];
+  const zeroPricedRow = '[data-item-id="pricing:zero-priced"]';
+
+  async function mountZeroPriced(grants: string[]): Promise<AttentionView> {
+    permissions = grants;
     usageByModel = [
       {
         ai_model_id: 'model-2',
@@ -1756,10 +1895,24 @@ describe('AttentionView', () => {
       },
     ];
     const el = await mount();
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('.updated-at'),
+      'initial attention reads finished'
+    );
+    return el;
+  }
 
-    const row = el.shadowRoot!.querySelector(
-      '[data-item-id="pricing:zero-priced"]'
-    ) as HTMLElement;
+  it('hides zero-priced models from managers without cost access', async () => {
+    const el = await mountZeroPriced(['manage_agents']);
+    expect(el.shadowRoot!.querySelector(zeroPricedRow)).to.not.exist;
+    expect(text(el)).not.to.contain(usageByModel[0].model_alias);
+    expect(dismissalWrites).to.be.empty;
+  });
+
+  // Reading costs and dismissing the question require separate permissions.
+  it('dismisses a zero-priced model in one click', async () => {
+    const el = await mountZeroPriced(['view_cost', 'manage_agents']);
+    const row = el.shadowRoot!.querySelector(zeroPricedRow) as HTMLElement;
     expect(row, 'zero-priced row').to.exist;
     expect(row.textContent!.replace(/\s+/g, ' ')).to.contain(
       '1 model with $0 requests'
@@ -1774,10 +1927,19 @@ describe('AttentionView', () => {
     expect(quick.textContent!.trim()).to.equal('Expected');
     quick.click();
     await waitUntil(() => dismissalWrites.length > 0, 'dismissal written');
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('#dismissed'),
+      'refreshed dismissals rendered'
+    );
 
+    expect(el.shadowRoot!.querySelector(zeroPricedRow)).to.not.exist;
+    expect(dismissalWrites).to.have.length(1);
     expect(dismissalWrites[0].method).to.equal('PUT');
     expect(dismissalWrites[0].url).to.contain('pricing%3Azero-priced');
     expect(dismissalWrites[0].body.reason).to.equal('expected');
+    expect(dismissalWrites[0].body.fingerprint).to.equal(
+      `zero:${usageByModel[0].model_alias}`
+    );
   });
 
   /**
@@ -2026,36 +2188,6 @@ describe('AttentionView', () => {
     }
     const last = headers[headers.length - 1].getBoundingClientRect();
     expect(Math.round(last.right)).to.be.at.most(PHONE_WIDTH);
-  });
-
-  it('links a zero-priced model to its pricing editor', async () => {
-    usageByModel = [
-      {
-        ai_model_id: 'model-2',
-        model_alias: 'local/qwen-3-coder',
-        provider_name: 'ollama',
-        request_count: 12,
-        token_usage: {
-          prompt_tokens: 4,
-          completion_tokens: 4,
-          total_tokens: 40,
-        },
-        estimated_cost: 0,
-        unpriced_request_count: 0,
-        zero_priced_request_count: 12,
-        last_request_at: new Date(Date.now() - 60_000).toISOString(),
-      },
-    ];
-    const el = await mount();
-
-    const row = el.shadowRoot!.querySelector(
-      '[data-item-id="pricing:zero-priced"]'
-    ) as HTMLElement;
-    const link = row.querySelector(
-      'a[href="/console/ai-models/model-2?pricing=edit"]'
-    ) as HTMLAnchorElement;
-    expect(link, 'edit price link').to.exist;
-    expect(link.textContent!.trim()).to.equal('Review price');
   });
 
   describe('Needs you', () => {

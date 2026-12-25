@@ -55,7 +55,10 @@ def remaining_approver_label(
     from preloop.models.crud import crud_approval_workflow
 
     workflow = crud_approval_workflow.get(
-        db, id=request.approval_workflow_id, account_id=str(request.account_id)
+        db,
+        id=request.approval_workflow_id,
+        account_id=str(request.account_id),
+        include_member=True,
     )
     if not workflow or workflow.approver_team_ids:
         return None

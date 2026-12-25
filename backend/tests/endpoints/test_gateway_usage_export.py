@@ -101,5 +101,6 @@ def test_csv_formula_cells_and_unknown_metadata_are_not_executable_or_exported()
         ]
     )
     assert "'=1+2" in result
-    assert "private" not in result
+    for sensitive_value in ("private-secret", "private text", "private-override"):
+        assert sensitive_value not in result
     assert "host-a" in result

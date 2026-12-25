@@ -3,6 +3,7 @@ import { customElement, property } from 'lit/decorators.js';
 
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import './budget-policy-editor.ts';
+import { isNewConsole } from '../utils/console-preferences';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
 /**
@@ -16,6 +17,8 @@ export class BudgetLimitsDialog extends LitElement {
   /** Optional scoping, forwarded to the editor (agent/model embeds). */
   @property({ type: String }) subjectType?: string;
   @property({ type: String }) subjectId?: string;
+  /** Open on this limit's form instead of the list. */
+  @property({ type: String }) policyId?: string;
 
   static styles = [
     consoleDialogStyles,
@@ -76,14 +79,14 @@ export class BudgetLimitsDialog extends LitElement {
   render() {
     return html`
       <sl-dialog
-        label="Spending limits"
+        label=${isNewConsole() ? 'Budgets' : 'Spending limits'}
         style="--width: 720px;"
         ?open=${this.open}
         @sl-request-close=${this.handleRequestClose}
         @sl-hide=${this.handleHide}
       >
         <div class="description">
-          Soft limits notify. Hard limits stop model calls through the gateway.
+          ${isNewConsole() ? 'Warnings apply to each period. Priced calls above the limit are refused.' : 'Soft limits notify. Hard limits stop model calls through the gateway.'}
         </div>
         ${
           // The editor loads policies and subject lists on connect; keep it out
@@ -93,6 +96,7 @@ export class BudgetLimitsDialog extends LitElement {
                 .billingEnabled=${this.billingEnabled}
                 .subjectType=${this.subjectType}
                 .subjectId=${this.subjectId}
+                .policyId=${this.policyId}
                 @budget-policies-changed=${this.handlePoliciesChanged}
               ></budget-policy-editor>`
             : nothing

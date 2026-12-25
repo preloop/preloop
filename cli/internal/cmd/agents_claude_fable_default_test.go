@@ -1,11 +1,8 @@
 package cmd
 
 import (
-	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/preloop/preloop/cli/internal/api"
 )
 
 func TestClaudeCodeVersionHasBuiltinFable(t *testing.T) {
@@ -167,76 +164,6 @@ func TestApplyClaudeManagedGatewayDropsSiblingFablePairWhenBuiltinDefault(t *tes
 	}
 }
 
-func TestClaudeAllowlistFamilyAdditions(t *testing.T) {
-	allowed := []string{
-		"anthropic/claude-fable-5-1",
-		"anthropic/claude-opus-5-5",
-	}
-	cases := []struct {
-		name       string
-		allowed    []string
-		candidates []string
-		want       []string
-	}{
-		{"newer fable sibling is added", allowed, []string{"anthropic/claude-fable-5-2"}, []string{"anthropic/claude-fable-5-2"}},
-		{"family not named stays denied", allowed, []string{"anthropic/claude-haiku-5-5"}, nil},
-		{"unrestricted allowlist untouched", nil, []string{"anthropic/claude-fable-5-2"}, nil},
-		{"already covered", allowed, []string{"anthropic/claude-opus-5-5"}, nil},
-		{"older sibling is not added", allowed, []string{"anthropic/claude-fable-5"}, nil},
-		{"non-family alias ignored", allowed, []string{"openai/gpt-5.4"}, nil},
-		{"bare tail entry names family", []string{"claude-fable-5-1"}, []string{"anthropic/claude-fable-5-2"}, []string{"anthropic/claude-fable-5-2"}},
-	}
-	for _, tc := range cases {
-		got := claudeAllowlistFamilyAdditions(tc.allowed, tc.candidates)
-		if len(got) == 0 && len(tc.want) == 0 {
-			continue
-		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: got %#v, want %#v", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestExtendAllowlistWithFamilySiblingsPutsNewerSibling(t *testing.T) {
-	server := newGovernanceTestServer(t, []string{"anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5"})
-	client := api.NewClientWithToken(server.server.URL, "tok")
-
-	added, allowed, err := extendAllowlistWithFamilySiblings(
-		client, "agent-1", []string{"anthropic/claude-fable-5-2", "anthropic/claude-haiku-5-5"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(added, []string{"anthropic/claude-fable-5-2"}) {
-		t.Fatalf("added = %#v", added)
-	}
-	wantAllowed := []string{"anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5", "anthropic/claude-fable-5-2"}
-	if !reflect.DeepEqual(allowed, wantAllowed) {
-		t.Fatalf("allowed = %#v", allowed)
-	}
-	if server.putCount != 1 {
-		t.Fatalf("expected one governance PUT, got %d", server.putCount)
-	}
-	if got := stringSlice(t, server.putBody["allowed_models"]); !reflect.DeepEqual(got, wantAllowed) {
-		t.Fatalf("PUT allowed_models = %#v", got)
-	}
-	if _, ok := server.putBody["model_budgets"]; !ok {
-		t.Fatal("the PUT must round-trip the rest of the governance config")
-	}
-}
-
-func TestExtendAllowlistWithFamilySiblingsLeavesUnrelatedAllowlist(t *testing.T) {
-	server := newGovernanceTestServer(t, []string{"anthropic/claude-opus-5-5"})
-	client := api.NewClientWithToken(server.server.URL, "tok")
-	added, _, err := extendAllowlistWithFamilySiblings(client, "agent-1", []string{"anthropic/claude-fable-5-2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(added) != 0 || server.putCount != 0 {
-		t.Fatalf("an allowlist that does not name Fable must not be widened (added=%#v, puts=%d)", added, server.putCount)
-	}
-}
-
 func fableRefreshDoc() map[string]interface{} {
 	return map[string]interface{}{
 		"model": "fable",
@@ -260,27 +187,6 @@ func fableRefreshModels() []aiModelResponse {
 	}
 }
 
-func TestRefreshClaudeKeepsAllowedFablePinAndWarnsAboutDeniedRelease(t *testing.T) {
-	outcome, err := refreshClaudeManagedModelDocumentWithOptions(
-		AgentConfig{Name: "Claude Code"},
-		fableRefreshDoc(),
-		fableRefreshModels(),
-		nil,
-		claudeRefreshOptions{Allowed: []string{"anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5"}},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := outcome.Doc["env"].(map[string]interface{})
-	if env["ANTHROPIC_DEFAULT_FABLE_MODEL"] != "anthropic/claude-fable-5-1" {
-		t.Fatalf("pin must stay on the allowed release, got %#v", env["ANTHROPIC_DEFAULT_FABLE_MODEL"])
-	}
-	warnings := strings.Join(outcome.Warnings, "\n")
-	if !strings.Contains(warnings, "anthropic/claude-fable-5-2 is not in this agent's allowed models") {
-		t.Fatalf("expected a newer-release warning, got %#v", outcome.Warnings)
-	}
-}
-
 func TestRefreshClaudeMovesFablePinWhenAllowlistAdmitsNewRelease(t *testing.T) {
 	outcome, err := refreshClaudeManagedModelDocumentWithOptions(
 		AgentConfig{Name: "Claude Code"},
@@ -288,7 +194,7 @@ func TestRefreshClaudeMovesFablePinWhenAllowlistAdmitsNewRelease(t *testing.T) {
 		fableRefreshModels(),
 		nil,
 		claudeRefreshOptions{Allowed: []string{
-			"anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5", "anthropic/claude-fable-5-2",
+			"anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5",
 		}},
 	)
 	if err != nil {
@@ -306,7 +212,7 @@ func TestRefreshClaudeMovesFablePinWhenAllowlistAdmitsNewRelease(t *testing.T) {
 	}
 }
 
-func TestRefreshClaudeWarnsWhenLiveListHasUnauthorizedFableRelease(t *testing.T) {
+func TestRefreshClaudeDoesNotCallNewLiveReleaseUnauthorized(t *testing.T) {
 	models := fableRefreshModels()[:1]
 	outcome, err := refreshClaudeManagedModelDocumentWithOptions(
 		AgentConfig{Name: "Claude Code"},
@@ -320,8 +226,8 @@ func TestRefreshClaudeWarnsWhenLiveListHasUnauthorizedFableRelease(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(outcome.Warnings, "\n"), "claude-fable-5-2 is available upstream but not authorized") {
-		t.Fatalf("expected an upstream-release warning, got %#v", outcome.Warnings)
+	if strings.Contains(strings.Join(outcome.Warnings, "\n"), "not authorized") {
+		t.Fatalf("catalog absence does not prove a denial, got %#v", outcome.Warnings)
 	}
 }
 
@@ -414,14 +320,37 @@ func TestApplyClaudeManagedGatewayFableBuiltinNoteOnce(t *testing.T) {
 	}
 }
 
-func TestClaudeOnboardAllowlistNotesSkipsSelectedModel(t *testing.T) {
-	server := newGovernanceTestServer(t, []string{"anthropic/claude-fable-5-1"})
-	client := api.NewClientWithToken(server.server.URL, "tok")
-	if notes := claudeOnboardAllowlistNotes(client, "agent-1", nil); len(notes) != 0 || server.putCount != 0 {
-		t.Fatalf("no sibling candidates must not touch the allowlist (notes=%#v puts=%d)", notes, server.putCount)
+func TestManagedAgentClaudeReleases(t *testing.T) {
+	for _, family := range []string{"opus", "haiku", "sonnet", "fable"} {
+		allowed := []string{"anthropic/claude-" + family + "-5-5-20261101"}
+		if !allowedModelsCoverSelection(allowed, "claude-"+family+"-5-10[1m]", nil) {
+			t.Errorf("new %s release denied", family)
+		}
 	}
-	notes := claudeOnboardAllowlistNotes(client, "agent-1", []string{"anthropic/claude-fable-5-2"})
-	if len(notes) != 1 || server.putCount != 1 {
-		t.Fatalf("sibling release must be added (notes=%#v puts=%d)", notes, server.putCount)
+	allowed := []string{"anthropic/claude-opus-5-5"}
+	for _, id := range []string{"claude-opus-5-4", "claude-opus-5-5-20261101", "claude-sonnet-5-6", "vendor/claude-opus-5-6", "claude-opus-5-6-extra", "gpt-6"} {
+		if allowedModelsCoverSelection(allowed, id, nil) {
+			t.Errorf("unexpected admission of %s", id)
+		}
+	}
+	if allowedModelsCoverSelection(allowed, "claude-opus-5-6", &aiModelResponse{ProviderName: "vendor", ModelIdentifier: "claude-opus-5-6"}) {
+		t.Error("alias cannot change provider")
+	}
+}
+
+func TestClaudeSessionReleasePins(t *testing.T) {
+	managed, doc := fableRefreshDoc(), fableRefreshDoc()
+	managed["model"] = "claude-fable-5-1[1m]"
+	doc["model"] = managed["model"]
+	env, _ := asObjectMap(doc["env"])
+	env["ANTHROPIC_MODEL"] = "claude-opus-5-5"
+	live := claudeLiveModelList{Obtained: true, IDs: []string{"claude-opus-5-6", "claude-fable-5-2"}}
+	if advanceClaudePins(doc, managed, live, func(string) bool { return false }) {
+		t.Fatal("unlisted family or local override changed")
+	}
+	if !advanceClaudePins(doc, managed, live, func(string) bool { return true }) ||
+		doc["model"] != "claude-fable-5-2[1m]" || env["ANTHROPIC_DEFAULT_FABLE_MODEL"] != "anthropic/claude-fable-5-2" ||
+		env["ANTHROPIC_CUSTOM_MODEL_OPTION"] != "anthropic/claude-fable-5-2" || env["ANTHROPIC_MODEL"] != "claude-opus-5-5" {
+		t.Fatal("managed pins did not advance together")
 	}
 }

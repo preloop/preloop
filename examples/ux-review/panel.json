@@ -1,0 +1,32 @@
+{
+  "coordinator": {
+    "agent_type": "codex",
+    "ai_model_id": "00000000-0000-4000-8000-000000000001",
+    "runner_pool": "ux-lab",
+    "agent_config": {}
+  },
+  "evaluators": {
+    "ux-review-a": {
+      "agent_type": "codex",
+      "ai_model_id": "00000000-0000-4000-8000-000000000002",
+      "runner_pool": "server",
+      "agent_config": {}
+    },
+    "ux-review-b": {
+      "agent_type": "claude_code",
+      "runner_pool": "ux-lab",
+      "agent_config": {
+        "harness": "claude_code",
+        "host_exec_profile": "ux-review",
+        "claude_code_model": "local-model-alias",
+        "harness_fallback": "fail"
+      }
+    },
+    "ux-review-c": {
+      "agent_type": "opencode",
+      "ai_model_id": "00000000-0000-4000-8000-000000000003",
+      "runner_pool": "server",
+      "agent_config": {}
+    }
+  }
+}

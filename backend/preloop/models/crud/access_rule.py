@@ -12,12 +12,16 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine, event, func, or_, select
+from sqlalchemy import Engine, and_, event, func, or_, select
 from sqlalchemy.orm import ORMExecuteState, Session
 from sqlalchemy.sql.dml import Delete
 
 from preloop.models import models
-from preloop.models.db.session import get_engine
+from preloop.models.db.session import (
+    get_engine,
+    get_session_factory,
+    in_permission_check_db_scope,
+)
 from preloop.models.models.access_values import SHARE_RESOURCE_TYPES
 from preloop.schemas.access_rule import (
     AccessRuleDefinition,
@@ -342,7 +346,14 @@ class CRUDAccessRule:
 
     @contextmanager
     def session(self) -> Iterator[Session]:
-        with Session(self.engine or get_engine(), expire_on_commit=False) as db:
+        # A decision reads its rules on the connections reserved for permission
+        # checks, so a full request pool cannot hold it up.
+        engine = self.engine or (
+            get_session_factory().kw["bind"]
+            if in_permission_check_db_scope()
+            else get_engine()
+        )
+        with Session(engine, expire_on_commit=False) as db:
             yield db
 
     def rules(self, *, account_id: UUID) -> list[dict[str, Any]]:
@@ -709,6 +720,8 @@ class CRUDAccessRule:
             for row in db.scalars(
                 select(models.ResourceTag).where(
                     models.ResourceTag.account_id.in_(home_ids),
+                    # Home accounts can also own tags on unrelated subaccounts.
+                    models.ResourceTag.resource_id.in_(home_ids),
                     models.ResourceTag.resource_type == "account",
                 )
             ):
@@ -846,15 +859,25 @@ class CRUDAccessRule:
             # Issued consumer-session credentials preserve their agent identity
             # after rescinding; only new targeting depends on live recipients.
             by_id = {agent.id: agent for agent in shared_agents}
-            for key in db.scalars(
-                select(models.ApiKey).where(
+            context = models.ApiKey.context_data
+            shared_owner = context["shared_agent_owner_account_id"].as_string()
+            for bound in db.execute(
+                select(
+                    context["managed_agent_id"].as_string().label("agent_id"),
+                    shared_owner.label("owner_id"),
+                    context["runtime_session_id"].as_string().label("session_id"),
+                ).where(
                     models.ApiKey.account_id == account_id,
-                    models.ApiKey.context_data["shared_agent_owner_account_id"]
-                    .as_string()
-                    .is_not(None),
+                    shared_owner.is_not(None),
                 )
             ):
-                agent = crud_resource_share.bound_agent(db, key=key)
+                agent = crud_resource_share.bound_agent_for(
+                    db,
+                    account_id=account_id,
+                    agent_id=bound.agent_id,
+                    owner_id=bound.owner_id,
+                    session_id=bound.session_id,
+                )
                 if agent is not None:
                     by_id[agent.id] = agent
             shared_agents = list(by_id.values())
@@ -897,29 +920,38 @@ class CRUDAccessRule:
                     )
                 )
             }
-            agents_by_source = {
-                (row.session_source_type, row.session_source_id): str(row.id)
-                for row in db.scalars(
-                    select(models.ManagedAgent).where(
-                        models.ManagedAgent.account_id == account_id
-                    )
-                )
-            }
+            # Only a session that is an agent's own names that agent, and each
+            # (account, source) is unique on both tables, so the database pairs
+            # them. Reading every session of the account and every key's whole
+            # context made a rebuild grow with the account's history.
             runtime_agents = {
-                str(row.id): agents_by_source.get(
-                    (row.session_source_type, row.session_source_id)
-                )
+                str(row.id): str(row.agent_id)
                 for row in db.execute(
                     select(
                         models.RuntimeSession.id,
-                        models.RuntimeSession.session_source_type,
-                        models.RuntimeSession.session_source_id,
-                    ).where(models.RuntimeSession.account_id == account_id)
+                        models.ManagedAgent.id.label("agent_id"),
+                    )
+                    .join(
+                        models.ManagedAgent,
+                        and_(
+                            models.ManagedAgent.account_id
+                            == models.RuntimeSession.account_id,
+                            models.ManagedAgent.session_source_type
+                            == models.RuntimeSession.session_source_type,
+                            models.ManagedAgent.session_source_id
+                            == models.RuntimeSession.session_source_id,
+                        ),
+                    )
+                    .where(models.RuntimeSession.account_id == account_id)
                 )
             }
             for row in db.execute(
                 select(
-                    models.ApiKey.id, models.ApiKey.user_id, models.ApiKey.context_data
+                    models.ApiKey.id,
+                    models.ApiKey.user_id,
+                    context["managed_agent_id"].as_string().label("shared_id"),
+                    shared_owner.label("shared_owner"),
+                    context["runtime_session_id"].as_string().label("runtime"),
                 ).where(models.ApiKey.account_id == account_id)
             ):
                 subject = subjects.get(("api_key", str(row.id)))
@@ -932,18 +964,13 @@ class CRUDAccessRule:
                         "home_account",
                     ):
                         subject[attribute] = owner[attribute]
-                shared_id = str((row.context_data or {}).get("managed_agent_id") or "")
-                shared_owner = str(
-                    (row.context_data or {}).get("shared_agent_owner_account_id") or ""
-                )
-                if shared_agent_ids.get(shared_id) == shared_owner:
+                shared_id = row.shared_id or ""
+                if shared_agent_ids.get(shared_id) == (row.shared_owner or ""):
                     key_agents[str(row.id)] = shared_id
                 if str(row.id) not in key_agents:
-                    runtime = str(
-                        (row.context_data or {}).get("runtime_session_id") or ""
-                    )
-                    if runtime_agents.get(runtime):
-                        key_agents[str(row.id)] = runtime_agents[runtime]
+                    agent_id = runtime_agents.get(row.runtime or "")
+                    if agent_id:
+                        key_agents[str(row.id)] = agent_id
             rules = db.scalars(
                 select(models.AccessRule)
                 .where(

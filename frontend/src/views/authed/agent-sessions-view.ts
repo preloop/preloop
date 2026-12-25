@@ -1,3 +1,7 @@
+import { SessionsRoute } from './sessions-route';
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/view-header';
 /**
  * Sessions: the conversations you can continue, across every agent.
  *
@@ -23,6 +27,7 @@ import {
 } from '../../agent-sessions-api';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { parseUTCDate } from '../../utils/date';
+import { pageTitle } from '../../utils/page-title';
 import { offlineReasonText } from '../../utils/talk-control';
 import { talkRoutePath } from '../../utils/talk-window';
 
@@ -39,6 +44,13 @@ export class AgentSessionsView extends LitElement {
     css`
       :host {
         display: block;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        view-header a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
       }
       h1 {
         font-size: var(--console-text-h1);
@@ -118,9 +130,16 @@ export class AgentSessionsView extends LitElement {
     `,
   ];
 
-  connectedCallback(): void {
-    super.connectedCallback();
-    void this.load();
+  private readonly route = new SessionsRoute(this, () => void this.load());
+
+  onAfterEnter(): void {
+    this.route.enter();
+  }
+
+  protected override updated(): void {
+    // The classic heading doesn't use view-header, including after a switch.
+    if (this.isConnected && !isNewConsole())
+      document.title = pageTitle('Resume conversations');
   }
 
   private async load(cursor: string | null = null): Promise<void> {
@@ -202,12 +221,24 @@ export class AgentSessionsView extends LitElement {
   }
 
   render() {
+    const collection = this.route.render();
+    if (collection !== null) return collection;
     return html`
       <div class="console-page">
-        <div class="header">
-          <h1>Resume conversations</h1>
-          <a href="/console/runtime-sessions">All sessions</a>
-        </div>
+        ${
+          isNewConsole()
+            ? html`<view-header headerText="Can continue"
+                ><a slot="main-column" href="/console/sessions"
+                  >All sessions</a
+                ></view-header
+              >`
+            : html`<div class="header">
+                <h1>Resume conversations</h1>
+                <a href=${consoleHref('/console/runtime-sessions')}
+                  >All sessions</a
+                >
+              </div>`
+        }
         ${
           this.loading
             ? html`<div class="loading-container">

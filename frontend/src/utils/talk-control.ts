@@ -356,16 +356,18 @@ export function approvalScopes(
 export function askedByArgumentRule(request: {
   rule_context?: {
     expression?: string;
+    approval_behavior?: string;
     referenced_args?: string[];
   } | null;
 }): boolean {
   const context = request.rule_context;
   if (!context) return false;
+  if (context.approval_behavior === 'every_call') return true;
   if ((context.referenced_args ?? []).length > 0) return true;
   const expression = (context.expression ?? '').trim().toLowerCase();
-  return (
-    expression !== '' && expression !== 'true' && /\bargs\b/.test(expression)
-  );
+  // Older approvals can lack referenced_args. Keep inspection decisions
+  // single-use even for negated, grouped and indexed expressions.
+  return /\b(?:args|code|sql)\b/.test(expression);
 }
 
 /** Tools the server decides one call at a time (it refuses any scope). */
@@ -392,6 +394,7 @@ export function scopesForRequest(
     runtime_session_id?: string | null;
     rule_context?: {
       expression?: string;
+      approval_behavior?: string;
       referenced_args?: string[];
     } | null;
   },
@@ -404,4 +407,25 @@ export function scopesForRequest(
   return supported.filter(
     (scope) => scope !== 'session' || Boolean(request.runtime_session_id)
   );
+}
+
+/**
+ * A client request id for one prompt, chosen before the first await. The
+ * server answers a retry under the same id with the first receipt.
+ */
+export function newRequestId(): string {
+  const source: Crypto = globalThis.crypto;
+  if (typeof source.randomUUID === 'function') return source.randomUUID();
+  const bytes = new Uint8Array(16);
+  source.getRandomValues(bytes);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
+  return [
+    hex.slice(0, 4).join(''),
+    hex.slice(4, 6).join(''),
+    hex.slice(6, 8).join(''),
+    hex.slice(8, 10).join(''),
+    hex.slice(10).join(''),
+  ].join('-');
 }

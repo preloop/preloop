@@ -1,0 +1,192 @@
+"""Account-scoped review queue and transactional policy decisions."""
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import crud_audit_log
+
+Proposal = models.PolicyProposal
+
+
+def audit(
+    db: Session, row: models.PolicyProposal, event: str, actor: UUID | None = None
+) -> None:
+    """Record both principals without copying policy bodies into the log."""
+    crud_audit_log.log_action(
+        db,
+        account_id=row.account_id,
+        user_id=actor or UUID(row.proposer["user_id"]),
+        action=f"policy_proposal_{event}",
+        resource_type="policy_proposal",
+        resource_id=str(row.id),
+        status="failure"
+        if event in {"apply_failed", "conflict", "denied"}
+        else "success",
+        details={
+            "proposer": row.proposer,
+            "decided_by": str(row.decided_by) if row.decided_by else None,
+            "summary": row.review["summary"],
+            "reason": row.review.get("reason"),
+            "base": row.base_digest,
+        },
+        commit=False,
+    )
+
+
+def record_attempt(db: Session, account: UUID, actor: UUID, pid: UUID) -> None:
+    """Audit blocked machine decisions without disclosing proposal existence."""
+    row = fetch(db, account, pid)
+    if row:
+        audit(db, row, "denied", actor)
+        db.commit()
+
+
+def create(db: Session, **fields: Any) -> models.PolicyProposal:
+    """Publish the immutable document and its audit record together."""
+    row = Proposal(**fields)
+    db.add(row)
+    db.flush()
+    audit(db, row, "proposed")
+    db.commit()
+    return row
+
+
+def expire(db: Session, account: UUID) -> None:
+    """Materialize expired statuses on reads, even without a scheduler."""
+    rows = db.scalars(
+        select(Proposal)
+        .where(
+            Proposal.account_id == account,
+            Proposal.status.in_(("pending", "conflict")),
+            Proposal.expires_at <= datetime.now(UTC),
+        )
+        .with_for_update(skip_locked=True)
+    ).all()
+    for row in rows:
+        row.status = "expired"
+        audit(db, row, row.status)
+    if rows:
+        db.commit()
+
+
+def fetch(
+    db: Session,
+    account: UUID,
+    pid: UUID,
+    *,
+    authors: tuple[str, ...] | None = None,
+    proposer_id: UUID | None = None,
+    lock: bool = False,
+) -> models.PolicyProposal | None:
+    """Lock a single pending decision or read a credential's own proposal."""
+    query = select(Proposal).where(Proposal.account_id == account, Proposal.id == pid)
+    if proposer_id is not None:
+        query = query.where(Proposal.proposer["user_id"].astext == str(proposer_id))
+    if authors is not None:
+        query = query.where(Proposal.author.in_(authors))
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
+def page(
+    db: Session,
+    account: UUID,
+    *,
+    authors: tuple[str, ...] | None = None,
+    proposer_id: UUID | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    prefix: str = "",
+) -> list[models.PolicyProposal]:
+    """List the console queue or the caller's own history."""
+    expire(db, account)
+    query = select(Proposal).where(Proposal.account_id == account)
+    if prefix:
+        # Use the UUID index and allow prefixes with or without separators.
+        query = query.where(
+            Proposal.id.between(
+                UUID(prefix.ljust(32, "0")), UUID(prefix.ljust(32, "f"))
+            )
+        )
+    if proposer_id is not None:
+        query = query.where(Proposal.proposer["user_id"].astext == str(proposer_id))
+    if authors is not None:
+        query = query.where(Proposal.author.in_(authors))
+    else:
+        query = query.where(
+            Proposal.status.in_(("pending", "conflict")),
+            Proposal.expires_at > datetime.now(UTC),
+        )
+    return list(
+        db.scalars(
+            query.order_by(Proposal.created_at.desc(), Proposal.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+
+
+def lock_policy(db: Session, account: UUID) -> None:
+    """Serialize reviews and hold existing policy rows through the final write.
+
+    Parent locks also interlock with foreign-key checks on new child rows.
+    Refresh the identity map before re-exporting the reviewed base.
+    """
+    db.execute(
+        select(models.Account.id)
+        .where(models.Account.id == account)
+        .with_for_update(nowait=True)
+    )
+    for model in (
+        models.MCPServer,
+        models.ApprovalWorkflow,
+        models.ToolConfiguration,
+        models.ToolAccessRule,
+        models.ToolSet,
+        models.AccessRule,
+    ):
+        db.execute(
+            select(model.id)
+            .where(model.account_id == account)
+            .order_by(model.id)
+            .with_for_update(nowait=True)
+        ).all()
+    for share in (models.ResourceShare, models.ResourceShareRecipient):
+        db.execute(
+            select(share.id)
+            .where(share.owner_account_id == account)
+            .order_by(share.id)
+            .with_for_update(nowait=True)
+        ).all()
+    sets = select(models.ToolSet.id).where(models.ToolSet.account_id == account)
+    for child in (models.ToolSetMember, models.ToolSetRule):
+        db.execute(
+            select(child.id)
+            .where(child.tool_set_id.in_(sets))
+            .with_for_update(nowait=True)
+        ).all()
+    db.expire_all()
+
+
+def finish(
+    db: Session, row: models.PolicyProposal, status: str, actor: UUID | None
+) -> None:
+    """Commit a decision atomically with the policy and audit record."""
+    row.status = status
+    row.decided_by = actor
+    row.decided_at = datetime.now(UTC)
+    audit(db, row, status, actor)
+    db.commit()
+
+
+def fail_import(db: Session, row: models.PolicyProposal, actor: UUID) -> None:
+    """Roll back partial writes before auditing a failed human attempt."""
+    db.rollback()
+    audit(db, row, "apply_failed", actor)
+    db.commit()

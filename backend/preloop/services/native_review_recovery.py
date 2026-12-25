@@ -80,6 +80,50 @@ def _recovery_event(
     }
 
 
+def _console_operator(operator: models.User | None) -> bool:
+    """One-off exceptions require an interactive sign-in."""
+    if operator is None:
+        return False
+    flags = vars(operator)
+    return (
+        bool(flags.get("_auth_session_digest"))
+        and flags.get("_auth_api_key") is None
+        and not any(
+            flags.get(key)
+            for key in (
+                "_auth_cli_session",
+                "_auth_bound_channel_action",
+                "_auth_oauth_client_id",
+                "_auth_managed_agent_id",
+            )
+        )
+    )
+
+
+def recovery_options(
+    db: Session, execution: models.FlowExecution, operator: models.User
+) -> tuple[bool, int | None]:
+    """Return whether recovery can be offered and any revision to confirm."""
+    flow = execution.flow
+    binding = native_review_recovery_source(execution, operator_requested=True)
+    if flow is None or flow.runner_pool != "server" or binding is None:
+        return False, None
+    if str(binding.project_id) in (flow.trigger_project_ids or []):
+        return True, None
+    if not _console_operator(operator):
+        return False, None
+    try:
+        authorize_event_review(
+            db,
+            execution,
+            paused_project_revision=flow.config_revision,
+            operator_id=operator.id,
+        )
+    except PlatformReviewError:
+        return False, None
+    return True, flow.config_revision
+
+
 def _reserve_recovery(
     db: Session,
     *,
@@ -89,6 +133,7 @@ def _reserve_recovery(
     binding: EventReviewBinding,
     operator_id: UUID | None,
     event: dict[str, Any],
+    paused_project_revision: int | None,
     attempt_limit: int | None = None,
 ) -> tuple[models.FlowExecution, bool]:
     """Serialize reservation and insert under the flow revision that was checked.
@@ -117,9 +162,20 @@ def _reserve_recovery(
     original = executions.get(
         db, id=original_id, account_id=str(binding.account_id), refresh=True
     )
-    if original is None or native_review_recovery_source(original) != binding:
+    if (
+        original is None
+        or native_review_recovery_source(
+            original, operator_requested=operator_id is not None
+        )
+        != binding
+    ):
         raise EventReviewDeniedError("recovery_source_changed")
-    authorize_event_review(db, original)
+    authorize_event_review(
+        db,
+        original,
+        paused_project_revision=paused_project_revision,
+        operator_id=operator_id,
+    )
     if executions.has_competing_bound_review(
         db,
         flow_id=flow.id,
@@ -135,6 +191,7 @@ def _reserve_recovery(
             "source": "operator_recovery",
             "recovery_requested_by": operator_id,
             "recovery_automatic": operator_id is None,
+            "paused_project_revision": paused_project_revision,
         }
     )
     from preloop.services.flow_review_privacy import (
@@ -172,15 +229,17 @@ async def recover_native_review(
     *,
     original: models.FlowExecution,
     operator: models.User | None,
+    paused_project_revision: int | None = None,
     attempt_limit: int | None = None,
 ) -> tuple[models.FlowExecution, bool]:
     """Verify the original admission and persist an idempotent recovery reservation.
 
     Args:
         db: Database session.
-        original: The failed, resultless App review to run again.
+        original: The failed App review to run again.
         operator: The account user who asked, or None when Preloop recovers
             a runner failure itself.
+        paused_project_revision: Current flow revision explicitly confirmed by its account owner.
         attempt_limit: For an automatic recovery, the most recoveries the
             original may have in total.
 
@@ -192,7 +251,9 @@ async def recover_native_review(
         NativeReviewRecoveryExhaustedError: The latest recovery finished with
             a result and did not succeed.
     """
-    binding = native_review_recovery_source(original)
+    binding = native_review_recovery_source(
+        original, operator_requested=operator is not None
+    )
     if binding is None:
         raise EventReviewDeniedError("original_not_recoverable")
     original_id = original.id
@@ -203,7 +264,14 @@ async def recover_native_review(
     validated_revision = flow.config_revision
     if flow.runner_pool != "server":
         raise EventReviewDeniedError("hosted_review_required")
-    authorize_event_review(db, original)
+    if paused_project_revision is not None and not _console_operator(operator):
+        raise EventReviewDeniedError("owner_confirmation_required")
+    authorize_event_review(
+        db,
+        original,
+        paused_project_revision=paused_project_revision,
+        operator_id=operator_id,
+    )
     try:
         validate_read_only_flow(flow)
         validate_platform_review_flow(flow)
@@ -254,6 +322,7 @@ async def recover_native_review(
         binding=binding,
         operator_id=operator_id,
         event=event,
+        paused_project_revision=paused_project_revision,
         attempt_limit=attempt_limit,
     )
 

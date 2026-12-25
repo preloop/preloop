@@ -100,7 +100,8 @@ from preloop.models import models
 from preloop.models.models.managed_agent_ai_model_binding import (
     AUTOREGISTER_CONFIG_KEY_PREFIX,
 )
-from preloop.services import review_privacy
+from preloop.services import private_review, review_privacy
+from preloop.services.direct_chat_usage import DirectChatUsage
 from preloop.services.model_route import credential_reference, route_host
 from preloop.services.gateway_execution import (
     GatewayModelSnapshot,
@@ -153,6 +154,7 @@ from preloop.services.model_allowlist import (
     MODEL_NOT_ALLOWED_ERROR_CODE,
     format_model_not_allowed_detail,
     is_model_not_allowed_detail,
+    older_claude_family_sibling,
 )
 from preloop.services.model_gateway_budget import (
     BudgetCheckResult,
@@ -217,6 +219,8 @@ from preloop.services.rate_limit_telemetry import (
     parse_rate_limit_headers,
 )
 from preloop.services.model_pricing import (
+    _estimate_cost_from_pricing,
+    _get_configured_pricing,
     _iter_litellm_model_candidates,
     estimate_ai_model_usage_cost_detailed,
 )
@@ -254,6 +258,7 @@ from preloop.services.pricing_overrides import (
     resolve_pricing_override,
 )
 from preloop.services.model_runtime_resolver import (
+    effective_gateway_alias,
     gateway_model_alias_candidates,
     is_agent_managed_model,
     resolve_ai_model_runtime,
@@ -534,10 +539,12 @@ def _claude_family_verification_cache_put(key: Tuple[str, str], outcome: str) ->
             _CLAUDE_FAMILY_VERIFY_CACHE.pop(oldest, None)
 
 
-def _probe_anthropic_model_identifier(*, identifier: str, access_token: str) -> str:
-    """Ask Anthropic whether a subscription serves ``identifier``.
+def _probe_anthropic_model_identifier(
+    *, identifier: str, access_token: str, api_key: bool = False
+) -> str:
+    """Ask Anthropic whether a credential serves ``identifier``.
 
-    Sends only the OAuth credential and the identifier in the URL: no client
+    Sends only the credential and the identifier in the URL: no client
     request body, and the token is never logged.
 
     Returns:
@@ -553,6 +560,11 @@ def _probe_anthropic_model_identifier(*, identifier: str, access_token: str) -> 
         response = httpx.get(
             url,
             headers={
+                "x-api-key": access_token,
+                "anthropic-version": ANTHROPIC_DEFAULT_API_VERSION,
+            }
+            if api_key
+            else {
                 "Authorization": f"Bearer {access_token}",
                 "anthropic-version": ANTHROPIC_DEFAULT_API_VERSION,
                 "anthropic-beta": ANTHROPIC_OAUTH_BETA_FLAG,
@@ -1420,6 +1432,7 @@ class OpenAIGatewayService:
         client_session_id_is_explicit: Optional[bool] = None,
         codex_routing_headers: Optional[Mapping[str, str]] = None,
     ) -> None:
+        self.private_review_pin: str | None = None
         self._owns_db_session = owns_db_session
         # The request dependency supplies a binding only. Every owned Session
         # is created, used and closed by the worker performing that DB phase.
@@ -1558,6 +1571,8 @@ class OpenAIGatewayService:
         # It is deliberately NOT the ApiUsage primary key: the started event is
         # published before the usage row exists.
         self._gateway_request_id: Optional[str] = None
+        self._strict_dispatches: review_privacy.StrictDispatches | None = None
+        self._private_dispatches = 0
         self._first_model_response_at: Optional[str] = None
 
     @property
@@ -1643,6 +1658,14 @@ class OpenAIGatewayService:
         # usage recording. Re-arming here (rather than minting at first use)
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
+        self._agent_reservation: uuid.UUID | None = None
+        self._agent_hosted_id: uuid.UUID | None = None
+        self._agent_reported_tokens: tuple[int, int] | None = None
+        self._agent_converted_response = False
+        self._agent_native_stream_completed = False
+        self._agent_chat: DirectChatUsage | None = None
+        self._strict_dispatches = None
+        self._private_dispatches = 0
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
         self._request_perf_start = time.perf_counter()
@@ -1923,6 +1946,7 @@ class OpenAIGatewayService:
                             self.db,
                             account_id=str(self.auth_context.account_id),
                             session_source_type=session_source_type,
+                            for_execution=runtime_context.get("builtin_agent") is True,
                             session_source_id=session_source_id,
                         )
                     else:
@@ -1951,6 +1975,7 @@ class OpenAIGatewayService:
                             self.db,
                             account_id=str(self.auth_context.account_id),
                             session_source_type=session_source_type,
+                            for_execution=runtime_context.get("builtin_agent") is True,
                             session_source_id=session_source_id,
                             runtime_principal_type=session_source_type,
                             runtime_principal_id=session_source_id,
@@ -1984,6 +2009,8 @@ class OpenAIGatewayService:
                                 self.db,
                                 account_id=str(self.auth_context.account_id),
                                 session_source_type=session_source_type,
+                                for_execution=runtime_context.get("builtin_agent")
+                                is True,
                                 session_source_id=session_source_id,
                                 parent_session_id=parent_session_id,
                             )
@@ -2093,7 +2120,7 @@ class OpenAIGatewayService:
         """
         return self._resolved_runtime_session_id
 
-    def _lookup_client_runtime_session(self) -> Optional[str]:
+    def _lookup_client_runtime_session(self) -> tuple[Optional[str], bool]:
         """Find the session the gateway would use for this client key.
 
         Same keying as :meth:`_resolve_runtime_session` for an explicit
@@ -2102,32 +2129,38 @@ class OpenAIGatewayService:
         looks up ``<principal>:<client id>``; a plain key looks up
         ``<api key id>:<client id>``. Idle generations are keyed without a
         client id and are therefore never matched. Every lookup is scoped
-        to the caller's account.
+        to the caller's account. The second value permits creating a missing row.
         """
         api_key = self.auth_context.api_key
         if api_key is None or self._client_session_id is None:
-            return None
+            return None, False
         context = api_key.context_data or {}
+        account = str(self.auth_context.account_id)
+        principal = context.get("runtime_principal") or {}
+        if context.get("builtin_agent") or not crud_runtime_session.ordinary_source(
+            self.db, account, principal.get("type"), principal.get("id")
+        ):
+            return None, False
         pinned = context.get("runtime_session_id")
         if pinned:
-            return str(pinned)
-        principal = context.get("runtime_principal") or {}
+            try:
+                session_id = uuid.UUID(str(pinned))
+            except ValueError:
+                return None, False
+            visible = crud_runtime_session.ordinary_id(self.db, account, session_id)
+            return (str(session_id) if visible else None), False
         if principal:
             source_type = principal.get("type")
             source_id = principal.get("id")
             if not (source_type and source_id):
-                return None
+                return None, False
             source_id = f"{source_id}:{self._client_session_id}"
         else:
             source_type = "api_key"
             source_id = f"{api_key.id}:{self._client_session_id}"
-        row = crud_runtime_session.get_by_source(
-            self.db,
-            account_id=str(self.auth_context.account_id),
-            session_source_type=source_type,
-            session_source_id=source_id,
+        return crud_runtime_session.client_source(
+            self.db, account_id=account, kind=source_type, identity=source_id
         )
-        return str(row.id) if row is not None else None
 
     def resolve_client_runtime_session(
         self, *, create: bool
@@ -2146,10 +2179,10 @@ class OpenAIGatewayService:
             session exists and ``create`` is false, or when the credential
             cannot own a session.
         """
-        found = self._lookup_client_runtime_session()
+        found, available = self._lookup_client_runtime_session()
         if found is not None or not create:
             return found, False
-        if not self._client_session_id_is_explicit:
+        if not available or not self._client_session_id_is_explicit:
             return None, False
         created_id = self._resolve_runtime_session()
         return created_id, created_id is not None
@@ -2174,6 +2207,10 @@ class OpenAIGatewayService:
 
         Costs one indexed lookup when no note exists, which is almost always.
         """
+        # Private reviews cover only the supplied text. Leave pending notes for
+        # the ordinary conversation, even when both share an agent credential.
+        if self.private_review_pin is not None:
+            return
         key = self.auth_context.api_key
         context = (key.context_data or {}) if key else {}
         principal = context.get("runtime_principal") or {}
@@ -2211,6 +2248,27 @@ class OpenAIGatewayService:
         runtime_session_id = self._resolve_runtime_session()
         managed_agent_id = self._resolve_managed_agent_id()
 
+        # There may be no runtime session or usage row at request start.
+        # Keep the authenticated links for the realtime delivery check.
+        key = self.auth_context.api_key
+        context = (key.context_data or {}) if key else {}
+        if (
+            not isinstance(context, dict)
+            or context.get("builtin_agent")
+            or context.get("conversation_id")
+        ):
+            return
+        principal = context.get("runtime_principal") or {}
+        if not isinstance(principal, dict):
+            return
+        execution = context.get("flow_execution_id")
+        if principal.get("type") == "flow_execution":
+            if not principal.get("id") or (
+                execution and str(execution) != str(principal["id"])
+            ):
+                return
+            execution = principal["id"]
+
         _emit_account_event_nonblocking(
             build_account_event(
                 account_id=str(self.auth_context.account_id),
@@ -2234,9 +2292,10 @@ class OpenAIGatewayService:
                     },
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
-                runtime_session_id=runtime_session_id,
-                execution_id=None,
-                flow_id=None,
+                runtime_session_id=runtime_session_id
+                or context.get("runtime_session_id"),
+                execution_id=execution,
+                flow_id=context.get("flow_id"),
             )
         )
 
@@ -2478,7 +2537,7 @@ class OpenAIGatewayService:
             "last_id": data[-1]["id"] if data else None,
         }
 
-    def _subject_model_allowlists(self) -> List[List[str]]:
+    def _subject_model_allowlists(self) -> List[tuple[List[str], bool]]:
         """Non-empty ``allowed_models`` of every governance scope of this request.
 
         Scopes: the gateway subject on a trusted upstream request, then the
@@ -2490,7 +2549,7 @@ class OpenAIGatewayService:
         return collect_subject_model_allowlists(self.db, self.auth_context)
 
     def _allowlists_permit(
-        self, ai_model: models.AIModel, allowlists: List[List[str]]
+        self, ai_model: models.AIModel, allowlists: List[tuple[List[str], bool]]
     ) -> bool:
         """True when every scope allowlist permits ``ai_model`` (none = all)."""
         if not allowlists:
@@ -2499,8 +2558,13 @@ class OpenAIGatewayService:
 
         spellings = gateway_model_alias_candidates(ai_model)
         return all(
-            allowlist_permits_model(allowed, ai_model, requested_spellings=spellings)
-            for allowed in allowlists
+            allowlist_permits_model(
+                allowed,
+                ai_model,
+                follow_claude=follow_claude,
+                requested_spellings=spellings,
+            )
+            for allowed, follow_claude in allowlists
         )
 
     @gateway_database_scope
@@ -2799,6 +2863,8 @@ class OpenAIGatewayService:
                     model, payload
                 )
             if native_payload is None and response_dict is None:
+                if self.private_review_pin is not None:
+                    raise private_review.denied()
                 response = self._call_litellm(
                     model,
                     messages=messages,
@@ -3330,9 +3396,12 @@ class OpenAIGatewayService:
         spellings = ModelGatewayBudgetService._governed_model_spellings(
             ai_model, payload
         )
-        for allowed in self._subject_model_allowlists():
+        for allowed, follow_claude in self._subject_model_allowlists():
             if not allowlist_permits_model(
-                allowed, ai_model, requested_spellings=spellings
+                allowed,
+                ai_model,
+                follow_claude=follow_claude,
+                requested_spellings=spellings,
             ):
                 raise ModelGatewayAPIError(
                     provider="anthropic",
@@ -3843,6 +3912,50 @@ class OpenAIGatewayService:
             closes=(upstream_stream,),
         )
 
+    def _start_agent_chat(
+        self, model: GatewayModel, budget: BudgetCheckResult | None
+    ) -> DirectChatUsage | None:
+        """Use the existing preflight match to skip unrelated streams entirely."""
+        if (
+            self._agent_reservation is None
+            or self._agent_hosted_id is not None
+            or not self._gateway_request_id
+            or not isinstance(budget, BudgetCheckResult)
+            or not budget.pricing_override_id
+        ):
+            return None
+        try:
+            from preloop.services.built_in_models import is_available_built_in_model
+            from preloop.services.model_gateway_budget_enforcer import (
+                uses_agent_hosted_tariff,
+            )
+
+            if (
+                type(self.upstream_backend) is LiteLLMModelGatewayBackend
+                and isinstance(model, GatewayModelSnapshot)
+                and model.is_default
+                and model.id is not None
+                and model.endpoint_type == "direct"
+                and model.runner_id is None
+                and model.api_endpoint
+                and model.provider_name.lower()
+                in OPENAI_COMPATIBLE_PROVIDERS | {"openai"}
+                and not is_openrouter_model(model)
+                and is_available_built_in_model(model)
+                and not uses_agent_hosted_tariff(model)
+            ):
+                self._agent_chat = DirectChatUsage(
+                    model,
+                    self._agent_reservation,
+                    self.auth_context.account_id,
+                    self._gateway_request_id,
+                    budget.pricing_override_id,
+                )
+        except Exception:
+            # Optional evidence must never prevent dispatch.
+            self._agent_chat = None
+        return self._agent_chat
+
     @gateway_database_scope
     def stream_chat_completion(self, payload: Dict[str, Any]) -> Iterator[str]:
         """Handle streaming OpenAI-compatible chat completions."""
@@ -3916,6 +4029,7 @@ class OpenAIGatewayService:
                     started_at=started_at,
                     budget_result=budget_result,
                 )
+            agent_chat = self._start_agent_chat(model, budget_result)
             upstream_stream = self._open_upstream_stream(
                 model,
                 messages=messages,
@@ -4041,6 +4155,12 @@ class OpenAIGatewayService:
                             continue
                     yield self._sse_event(event_payload)
 
+                if agent_chat is not None:
+                    with agent_chat.observing():
+                        agent_chat.finish(
+                            upstream_stream.raw, response_id, last_finish_reason
+                        )
+
                 # Recover the OpenRouter usage-accounting cost fields litellm
                 # drops from the transcoded chunks (#219).
                 final_usage_details = self._merge_usage_dicts(
@@ -4086,6 +4206,7 @@ class OpenAIGatewayService:
                         **response_payload,
                         "usage": final_usage_details or response_payload.get("usage"),
                     },
+                    agent_chat=agent_chat,
                     endpoint_kind="chat_completions_stream",
                     budget_result=budget_result,
                     request_payload=payload,
@@ -4127,6 +4248,8 @@ class OpenAIGatewayService:
                 yield self._openai_stream_error_event(exc, gateway_error)
                 yield self._sse_done()
             finally:
+                if agent_chat is not None and not terminal_sent:
+                    agent_chat.invalidate()
                 # See stream_message: catch the client-disconnect GeneratorExit
                 # so consumed tokens are still accounted.
                 if not recorded:
@@ -4229,6 +4352,7 @@ class OpenAIGatewayService:
                     started_at=started_at,
                     budget_result=budget_result,
                 )
+            agent_chat = None
             if should_use_responses_passthrough(model):
                 # Native relay: the client gets the upstream's own Responses
                 # SSE sequence, not a re-synthesis of one (#159). ``None``
@@ -4245,6 +4369,9 @@ class OpenAIGatewayService:
                         budget_result=budget_result,
                         started_at=started_at,
                     )
+            else:
+                # A failed native attempt followed by chat is a fallback.
+                agent_chat = self._start_agent_chat(model, budget_result)
             upstream_stream = self._open_upstream_stream(
                 model,
                 messages=messages,
@@ -4509,6 +4636,14 @@ class OpenAIGatewayService:
                             final_usage_details, usage
                         )
 
+                if agent_chat is not None:
+                    with agent_chat.observing():
+                        agent_chat.finish(
+                            upstream_stream.raw,
+                            upstream_response_id,
+                            upstream_finish_reason,
+                        )
+
                 # litellm's transcoded chunks never carry the OpenRouter
                 # usage-accounting cost fields; recover them from the raw
                 # stream so the persisted usage_details price the row (#219).
@@ -4709,6 +4844,7 @@ class OpenAIGatewayService:
                         "choices": [{"finish_reason": upstream_finish_reason}],
                         "usage": final_usage_details or response_payload.get("usage"),
                     },
+                    agent_chat=agent_chat,
                     endpoint_kind="responses_stream",
                     budget_result=budget_result,
                     request_payload=payload,
@@ -4752,6 +4888,8 @@ class OpenAIGatewayService:
                 yield self._responses_stream_error_event(exc, gateway_error)
                 yield self._sse_done()
             finally:
+                if agent_chat is not None and not terminal_sent:
+                    agent_chat.invalidate()
                 # A consumed Responses stream owns the prefetched transport.
                 # Closing it cancels runner work on disconnect or policy denial.
                 self._close_failed_upstream_stream(upstream_stream)
@@ -4813,6 +4951,57 @@ class OpenAIGatewayService:
             )
         return self._authorized_model_ids_cache
 
+    @gateway_database_scope
+    def record_private_review_refusal(self) -> str:
+        """Record authenticated denials that precede normal usage accounting."""
+        request_id = self._gateway_request_id or uuid.uuid4().hex
+        if self.last_usage_id is not None:
+            return request_id
+        auth = self.auth_context
+        principal = getattr(auth.user, "principal_id", None)
+        crud_api_usage.log_gateway_request(
+            self.db,
+            endpoint="/openai/v1/private-review/responses",
+            method="POST",
+            status_code=403,
+            duration=0,
+            account_id=str(auth.account_id),
+            user_id=str(auth.user.id) if auth.user.id else None,
+            managed_agent_id=str(principal) if principal else None,
+            api_key_id=str(auth.api_key_id) if auth.api_key_id else None,
+            error_class="private_review_denied",
+            meta_data={
+                "gateway_request_id": request_id,
+                "route_snapshot": {"private_review": True},
+                "transport_attempts": self._private_dispatches,
+            },
+        )
+        return request_id
+
+    def _private_review_model(self, alias: str | None) -> models.AIModel:
+        """Resolve only an exact authorized alias without implicit registration."""
+        if not alias:
+            raise private_review.denied()
+        inventory = self._get_account_models()
+        allowed = self._authorized_model_ids(inventory)
+        matches = [
+            model
+            for model in inventory
+            if str(model.id) in allowed and effective_gateway_alias(model) == alias
+        ]
+        if len(matches) != 1 or not self._allowlists_permit(
+            matches[0], self._subject_model_allowlists()
+        ):
+            raise private_review.denied()
+        return matches[0]
+
+    @gateway_database_scope
+    def private_review_preflight(self, alias: str) -> dict[str, Any]:
+        """Describe the configured route without making an inference call."""
+        return private_review.describe(
+            self.auth_context, self._private_review_model(alias)
+        )
+
     def _resolve_requested_model(
         self, requested_model: Optional[str], *, provider: GatewayProvider
     ) -> GatewayModel:
@@ -4822,7 +5011,15 @@ class OpenAIGatewayService:
             and provider != "openai"
         ):
             raise review_privacy.blocked()
-        model = self._resolve_requested_model_row(requested_model, provider=provider)
+        if self.private_review_pin is not None:
+            if provider != "openai":
+                raise private_review.denied()
+            model = self._private_review_model(requested_model)
+            private_review.describe(self.auth_context, model, self.private_review_pin)
+        else:
+            model = self._resolve_requested_model_row(
+                requested_model, provider=provider
+            )
         review_privacy.enforce_route(self.auth_context, model)
         if provider == "anthropic" and self._seat_oauth_token() is not None:
             if model.provider_name.strip().lower() != "anthropic":
@@ -5039,6 +5236,8 @@ class OpenAIGatewayService:
                     gateway_enabled_models=gateway_enabled_models,
                 )
                 if rebound is not None:
+                    if provider == "anthropic":
+                        self._check_claude_invoke_policy(rebound)
                     return rebound
             autoregistered = self._maybe_autoregister_claude_family_model(
                 requested_model,
@@ -5046,6 +5245,7 @@ class OpenAIGatewayService:
                 gateway_enabled_models=gateway_enabled_models,
             )
             if autoregistered is not None:
+                self._check_claude_invoke_policy(autoregistered)
                 return autoregistered
             autoregistered = self._maybe_autoregister_codex_family_model(
                 requested_model,
@@ -5377,6 +5577,35 @@ class OpenAIGatewayService:
         self._authorized_model_ids_cache = None
         return candidate
 
+    def _check_claude_invoke_policy(self, model: models.AIModel) -> None:
+        """Check account rules for a row outside the original authorized set.
+
+        Args:
+            model: Newly registered or rebound Claude model.
+
+        Raises:
+            ModelGatewayAPIError: The account disallows invoking this release.
+        """
+        from preloop.plugins.account_hooks import (
+            ACTION_MODEL_INVOKE,
+            AuthorizationContext,
+            authorize,
+        )
+
+        context = AuthorizationContext(
+            account_id=self.auth_context.account_id,
+            db=self.db,
+            user=self.auth_context.user,
+            principal=self.auth_context,
+        )
+        if not authorize(context, ACTION_MODEL_INVOKE, model).allowed:
+            raise ModelGatewayAPIError(
+                provider="anthropic",
+                status_code=403,
+                message="Requested model is not authorized",
+                code="model_not_authorized",
+            )
+
     def _maybe_autoregister_claude_family_model(
         self,
         requested_model: Optional[str],
@@ -5384,7 +5613,7 @@ class OpenAIGatewayService:
         provider: GatewayProvider,
         gateway_enabled_models: List[tuple[models.AIModel, str]],
     ) -> Optional[models.AIModel]:
-        """Auto-register an unknown ``claude-*`` model for subscription OAuth.
+        """Register a new Claude release on a managed agent credential.
 
         Claude Code updates ship new built-in dated model identifiers (and the
         family env pins may reference a family the onboarding import missed).
@@ -5398,6 +5627,9 @@ class OpenAIGatewayService:
         admits it, and serves the request. Mirrors the self-healing price
         lookup pattern: first request pays a small write, every later request
         resolves normally.
+
+        An agent-bound native Anthropic API key can also advance within its
+        family after positive upstream verification and a policy check.
 
         Only the registry check is relaxed. Budget preflight, subject-scoped
         ``allowed_models``, attribution, and usage accounting run unchanged on
@@ -5437,26 +5669,81 @@ class OpenAIGatewayService:
         if not base_requested.lower().startswith("claude-"):
             return None
 
+        # Prefer the bound credential already serving this family. API keys
+        # can only advance an existing binding on the native Anthropic endpoint.
         template: Optional[models.AIModel] = None
+        fallback_oauth = None
+        api_templates = []
         for ai_model, _alias in gateway_enabled_models:
             if (
-                (ai_model.provider_name or "").strip().lower() == "anthropic"
-                and ai_model.credential_type
-                == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
-                and ai_model.credentials_secret_id is not None
+                ai_model.provider_name or ""
+            ).strip().lower() != "anthropic" or ai_model.credentials_secret_id is None:
+                continue
+            sibling = older_claude_family_sibling(
+                base_requested, [ai_model.model_identifier]
+            )
+            if ai_model.credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
+                if sibling:
+                    template = ai_model
+                    break
+                if fallback_oauth is None:
+                    fallback_oauth = ai_model
+            elif (
+                sibling
+                and ai_model.credential_type == "api_key"
+                and str(ai_model.account_id) == str(self.auth_context.account_id)
+                and (ai_model.api_endpoint or "").rstrip("/")
+                in {
+                    "",
+                    ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL,
+                    ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL + "/v1",
+                }
             ):
-                template = ai_model
-                break
+                api_templates.append(ai_model)
+        if template is None and api_templates:
+            agent_id = resolve_managed_agent_id_for_context(self.db, self.auth_context)
+            if agent_id is None:
+                return None
+            bound = {
+                str(binding.ai_model_id)
+                for binding in crud_managed_agent_ai_model_binding.list_for_agent(
+                    self.db,
+                    account_id=str(self.auth_context.account_id),
+                    agent_id=agent_id,
+                )
+            }
+            candidates = [m for m in api_templates if str(m.id) in bound]
+            if len({m.credentials_secret_id for m in candidates}) > 1:
+                return None
+            if candidates:
+                template = candidates[0]
+        if template is None:
+            template = fallback_oauth
         if template is None:
             return None
+        if template.credential_type == "api_key":
+            alias = f"anthropic/{base_requested}"
+            prospective = models.AIModel(
+                account_id=self.auth_context.account_id,
+                name=f"Claude Code {alias}",
+                provider_name="anthropic",
+                model_identifier=base_requested,
+                meta_data={"gateway": {"enabled": True, "model_alias": alias}},
+            )
+            self._raise_if_model_not_allowed(prospective, {"model": requested_model})
 
         verification_outcome: Optional[str] = None
-        if settings.model_gateway_claude_family_autoregister_verify_upstream:
+        if (
+            template.credential_type == "api_key"
+            or settings.model_gateway_claude_family_autoregister_verify_upstream
+        ):
             verification = self._verify_claude_family_model_upstream(
                 identifier=base_requested,
                 template=template,
             )
-            if verification == "rejected":
+            if verification == "rejected" or (
+                template.credential_type == "api_key" and verification != "verified"
+            ):
                 # Anthropic answers 404 for this id: never mint a permanent
                 # catalog row. The caller raises its usual 404, and the
                 # negative answer is cached so a retry does not re-probe.
@@ -5465,7 +5752,7 @@ class OpenAIGatewayService:
                 "verified" if verification == "verified" else "unverified"
             )
 
-        return self._autoregister_subscription_oauth_sibling(
+        return self._autoregister_gateway_sibling(
             identifier=base_requested,
             alias=f"anthropic/{base_requested}",
             template=template,
@@ -5474,8 +5761,7 @@ class OpenAIGatewayService:
             managed_by="model-gateway claude-family autoregister",
             name_prefix="Claude Code",
             description=(
-                "Auto-registered by the model gateway for a Claude "
-                "Code subscription-OAuth request."
+                "Auto-registered by the model gateway for a Claude Code request."
             ),
             log_label="Claude family",
             verification_outcome=verification_outcome,
@@ -5494,14 +5780,14 @@ class OpenAIGatewayService:
 
         Args:
             identifier: The bare (unprefixed) ``claude-*`` identifier.
-            template: An authorized subscription-OAuth model whose credential
+            template: An authorized Anthropic model whose credential
                 secret the new sibling will share.
 
         Returns:
             ``"verified"`` (upstream 200), ``"rejected"`` (upstream 404), or
             ``"unknown"`` (any other status, transport error, or unusable
-            credential). Only ``"rejected"`` blocks registration; the other
-            two preserve the pre-verification behaviour.
+            credential). An API key requires a verified answer. OAuth
+            permits an inconclusive answer.
         """
         secret_id = template.credentials_secret_id
         cache_key = (
@@ -5519,31 +5805,33 @@ class OpenAIGatewayService:
             )
         except Exception:  # noqa: BLE001 - a probe must never fail the request
             logger.warning(
-                "Claude family upstream verification could not resolve credentials for %s; registering without verification",
+                "Claude family upstream verification could not resolve credentials for %s",
                 identifier,
             )
             return "unknown"
         if (
             resolved is None
-            or resolved.credential_type != ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+            or resolved.credential_type != template.credential_type
             or not resolved.value
         ):
             logger.warning(
-                "Claude family upstream verification has no usable OAuth "
-                "credential for %s; registering without verification",
+                "Claude family upstream verification has no usable credential for %s",
                 identifier,
             )
             return "unknown"
-        outcome = _probe_anthropic_model_identifier(
-            identifier=identifier,
-            access_token=str(resolved.value),
-        )
+        if template.credential_type == "api_key":
+            outcome = _probe_anthropic_model_identifier(
+                identifier=identifier, access_token=str(resolved.value), api_key=True
+            )
+        else:
+            outcome = _probe_anthropic_model_identifier(
+                identifier=identifier, access_token=str(resolved.value)
+            )
         if outcome in {"verified", "rejected"}:
             _claude_family_verification_cache_put(cache_key, outcome)
         else:
             logger.warning(
-                "Claude family upstream verification was inconclusive for %s; "
-                "registering without verification",
+                "Claude family upstream verification was inconclusive for %s",
                 identifier,
             )
         return outcome
@@ -5627,6 +5915,9 @@ class OpenAIGatewayService:
         lineage — never a copy), binds it to the requesting managed agent,
         and serves the request.
 
+        An agent-bound native Anthropic API key can also advance within its
+        family after positive upstream verification and a policy check.
+
         Only the registry check is relaxed. Budget preflight, subject-scoped
         ``allowed_models``, attribution, and usage accounting run unchanged.
 
@@ -5653,7 +5944,7 @@ class OpenAIGatewayService:
         if template is None:
             return None
 
-        return self._autoregister_subscription_oauth_sibling(
+        return self._autoregister_gateway_sibling(
             identifier=base_requested,
             alias=f"openai/{base_requested}",
             template=template,
@@ -5668,7 +5959,7 @@ class OpenAIGatewayService:
             log_label="Codex family",
         )
 
-    def _autoregister_subscription_oauth_sibling(
+    def _autoregister_gateway_sibling(
         self,
         *,
         identifier: str,
@@ -5818,7 +6109,7 @@ class OpenAIGatewayService:
         return (ai_model.provider_name or "").strip().lower() == "openai-codex"
 
     def _resolve_openai_codex_credentials(
-        self, ai_model: GatewayModel
+        self, ai_model: GatewayModel, *, rejected_access: Optional[str] = None
     ) -> ResolvedModelCredentials | GatewayCodexCredentials:
         # Reset per request (mirrors _build_completion_kwargs) so an errored
         # resolution never leaves a stale value on the usage row.
@@ -5826,11 +6117,16 @@ class OpenAIGatewayService:
         self._last_alibaba_cache_mode = None
         if self._owns_db_session:
             ai_model = self._model_for_credentials(ai_model)
+        if self.private_review_pin is not None:
+            private_review.describe(
+                self.auth_context, ai_model, self.private_review_pin
+            )
         try:
             resolved = get_secret_service().resolve_ai_model_credentials(
                 ai_model,
                 db=self.db,
                 allow_refresh=True,
+                rejected_access=rejected_access,
             )
         except CredentialRefreshError as exc:
             # A failed subscription-OAuth refresh (e.g. refresh_token_reused
@@ -5854,6 +6150,10 @@ class OpenAIGatewayService:
                 status_code=400,
                 message="OpenAI Codex OAuth credentials are not configured",
             )
+        if self.private_review_pin is not None and str(
+            resolved.secret_reference_id
+        ) != str(ai_model.credentials_secret_id):
+            raise private_review.denied()
         # Codex always authenticates upstream via subscription OAuth: no
         # marginal dollar cost, so savings denominate as rate-limit window.
         self._last_upstream_credential_type = "oauth"
@@ -6341,7 +6641,17 @@ class OpenAIGatewayService:
         self._codex_transport_meta = {"transport": "http"}
         # Resolved while the DB phase is still open (account override).
         self._codex_ws_override_source = None
-        use_websocket = self._codex_upstream_ws_enabled(ai_model)
+        if self.private_review_pin is not None:
+            private_review.validate_request([self.private_review_pin], upstream_payload)
+            if (
+                upstream_payload.get("store") is not False
+                or upstream_payload.get("model") != ai_model.model_identifier
+            ):
+                raise private_review.denied()
+        use_websocket = (
+            self.private_review_pin is None
+            and self._codex_upstream_ws_enabled(ai_model)
+        )
         # Which switch decided the transport (model | account | global).
         override_source = getattr(self, "_codex_ws_override_source", None)
         if override_source:
@@ -6362,19 +6672,46 @@ class OpenAIGatewayService:
             method="POST",
         )
 
+        refreshed = False
+
         def _open_response() -> Any:
-            try:
-                return urllib_request.urlopen(req, timeout=600)
-            except urllib_error.HTTPError as exc:
-                # Keep the real status, body and Retry-After for classification;
-                # normalize and notify only after the retry budget is exhausted.
+            nonlocal refreshed
+            while True:
                 try:
-                    detail = exc.read().decode("utf-8", "ignore")
-                finally:
-                    exc.close()
-                raise self._openai_passthrough_raw_error(
-                    exc.code, detail, httpx.Headers(list((exc.headers or {}).items()))
-                ) from exc
+                    if self.private_review_pin is not None:
+                        self._private_dispatches += 1
+                        return private_review.dispatch(req)
+                    return urllib_request.urlopen(req, timeout=600)
+                except urllib_error.HTTPError as exc:
+                    try:
+                        detail = exc.read().decode("utf-8", "ignore")
+                    finally:
+                        exc.close()
+                    if (
+                        exc.code == 401
+                        and not refreshed
+                        and (
+                            "authentication token has expired" in detail.lower()
+                            or "token_expired" in detail.lower()
+                        )
+                    ):
+                        refreshed = True
+                        try:
+                            current = self._resolve_openai_codex_credentials(
+                                ai_model, rejected_access=credentials.value
+                            )
+                        finally:
+                            self.release_db_for_wait(ai_model)
+                        if current.value != credentials.value and current.payload.get(
+                            "account_id"
+                        ) == credentials.payload.get("account_id"):
+                            req.add_header("Authorization", f"Bearer {current.value}")
+                            continue
+                    raise self._openai_passthrough_raw_error(
+                        exc.code,
+                        detail,
+                        httpx.Headers(list((exc.headers or {}).items())),
+                    ) from exc
 
         # Only the handshake can be replayed safely. Once a body is opened,
         # aggregation stays outside the retry boundary to avoid duplicate turns.
@@ -8610,6 +8947,7 @@ class OpenAIGatewayService:
         def _attempt() -> Any:
             from preloop.plugins import get_plugin_manager
 
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
             call = (
@@ -8624,6 +8962,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, call)
             return (
                 call.invoke(_perform, stream=False) if call is not None else _perform()
             )
@@ -8701,6 +9040,7 @@ class OpenAIGatewayService:
         def _attempt() -> Any:
             from preloop.plugins import get_plugin_manager
 
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
             call = (
@@ -8715,6 +9055,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, call)
             try:
                 response = _perform(call)
                 if response is None and call is not None:
@@ -8777,6 +9118,10 @@ class OpenAIGatewayService:
                 }:
                     response_obj = event.get("response")
                     if isinstance(response_obj, dict):
+                        self._agent_native_stream_completed = (
+                            event_type == "response.completed"
+                            and response_obj.get("status", "completed") == "completed"
+                        )
                         hosted_call = getattr(upstream_response, "hosted_call", None)
                         if hosted_call is not None:
                             hosted_call.observe(response_obj, terminal=True)
@@ -8917,8 +9262,15 @@ class OpenAIGatewayService:
                 yield self._responses_stream_error_event(exc, gateway_error)
                 yield self._sse_done()
             finally:
-                # GeneratorExit (client disconnect) bypasses the except above;
-                # bill already-consumed upstream tokens best-effort.
+                # A close at the terminal yield records immediately. Finish
+                # this hosted attempt before the recorder reads its charge.
+                close_first = (
+                    terminal_sent
+                    and getattr(self, "_agent_hosted_id", None) is not None
+                    and isinstance(sys.exc_info()[1], GeneratorExit)
+                )
+                if close_first:
+                    self._close_failed_upstream_stream(upstream_response)
                 if not recorded:
                     self._finish_stream_generator(
                         recorded=recorded,
@@ -8932,7 +9284,8 @@ class OpenAIGatewayService:
                         accumulated_output_text=_accumulated_text(),
                         stream_completed=terminal_sent,
                     )
-                upstream_response.close()
+                if not close_first:
+                    upstream_response.close()
                 # Shared process-level client: do not close.
 
         # The upstream response is closed in the generator's finally, which
@@ -9445,7 +9798,18 @@ class OpenAIGatewayService:
 
     def _observe_litellm_call(self, details: Dict[str, Any]) -> None:
         """Observe the adapter's wire body without storing or logging content."""
-        if details.get("log_event_type") == "pre_api_call":
+        if (chat := getattr(self, "_agent_chat", None)) is not None:
+            with chat.observing():
+                chat.observe_call(details)
+        event = details.get("log_event_type")
+        observe_tokens = (
+            event == "post_api_call"
+            and getattr(self, "_agent_reservation", None) is not None
+            and self._agent_hosted_id is None
+        )
+        if event == "pre_api_call" or observe_tokens:
+            self._agent_reported_tokens = None
+        if event == "pre_api_call":
             self._last_upstream_provider = None
             self._last_upstream_generation_id = None
             args = details.get("additional_args") or {}
@@ -9463,7 +9827,7 @@ class OpenAIGatewayService:
                         "schema_in_instructions", False
                     ),
                 )
-        elif self._upstream_is_openrouter:
+        elif self._upstream_is_openrouter or observe_tokens:
             response = details.get("original_response")
             if isinstance(response, str):
                 try:
@@ -9471,7 +9835,14 @@ class OpenAIGatewayService:
                 except (ValueError, TypeError):
                     return
             if isinstance(response, dict):
-                self._capture_upstream_identity(response)
+                if self._upstream_is_openrouter:
+                    self._capture_upstream_identity(response)
+                if observe_tokens:
+                    # Preserve only counters before the adapter fills missing
+                    # fields with zeros in its ModelResponse.
+                    self._agent_reported_tokens = self._agent_token_pair(
+                        response.get("usage")
+                    )
 
     def _capture_upstream_identity(self, response: Any) -> None:
         """Remember reported serving identity; never infer it from routing policy."""
@@ -9584,8 +9955,12 @@ class OpenAIGatewayService:
                 return result
             except Exception as exc:
                 last_exc = exc
-                if attempt >= max_attempts - 1 or not is_retryable_upstream_failure(
-                    exc
+                # Retrying inference cannot repair a failed credential refresh.
+                # Preserve the refresh error instead of resending the rejected token.
+                if (
+                    isinstance(exc.__cause__, CredentialRefreshError)
+                    or attempt >= max_attempts - 1
+                    or not is_retryable_upstream_failure(exc)
                 ):
                     self._last_upstream_retry_count += attempt
                     break
@@ -9600,7 +9975,7 @@ class OpenAIGatewayService:
                     attempt + 1,
                     max_attempts,
                     delay,
-                    exc,
+                    type(exc).__name__ if self.private_review_pin else exc,
                 )
                 self.release_db_for_wait(ai_model)
                 _sleep_before_upstream_retry(delay)
@@ -9627,8 +10002,9 @@ class OpenAIGatewayService:
         retry_transient: bool = True,
         purpose: _GatewayCallPurpose = "gateway",
     ):
-        strict = review_privacy.strict_context(self.auth_context) is not None
-        if strict:
+        context = review_privacy.strict_context(self.auth_context)
+        dispatches = None
+        if context is not None:
             if (
                 purpose != "gateway"
                 or provider != "openai"
@@ -9636,6 +10012,11 @@ class OpenAIGatewayService:
             ):
                 raise review_privacy.blocked()
             review_privacy.enforce_route(self.auth_context, ai_model)
+            if self._strict_dispatches is None:
+                self._strict_dispatches = review_privacy.StrictDispatches(
+                    context.get("flow_execution_id"), self._gateway_request_id
+                )
+            dispatches = self._strict_dispatches
         # Capture the ORIGINAL tools before optimization strips any of them so
         # per-tool attribution covers the request as the client sent it.
         original_tools = payload.get("tools")
@@ -9738,16 +10119,21 @@ class OpenAIGatewayService:
             call_kwargs = dict(kwargs)
             if isinstance(self.upstream_backend, LiteLLMModelGatewayBackend):
                 call_kwargs["logger_fn"] = self._observe_litellm_call
-            if strict:
+            if (chat := getattr(self, "_agent_chat", None)) is not None:
+                with chat.observing():
+                    chat.dispatch(call_kwargs)
+            if dispatches is not None:
                 return review_privacy.checked_completion(
                     self.upstream_backend.completion,
                     ai_model,
                     call_kwargs,
                     self._observe_openrouter_stream,
+                    dispatches,
                 )
             return self.upstream_backend.completion(**call_kwargs)
 
         def _invoke() -> Any:
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             from preloop.plugins import get_plugin_manager
 
@@ -9763,6 +10149,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_completion, stream=stream)
             return _completion()
@@ -9920,6 +10307,7 @@ class OpenAIGatewayService:
             return self.upstream_backend.embedding(**call_kwargs)
 
         def _invoke() -> Any:
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             from preloop.plugins import get_plugin_manager
 
@@ -9935,6 +10323,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_embedding, stream=False)
             return _embedding()
@@ -10018,6 +10407,9 @@ class OpenAIGatewayService:
             ModelGatewayAPIError: When the first chunk cannot be obtained.
         """
         try:
+            if (chat := getattr(self, "_agent_chat", None)) is not None:
+                with chat.observing():
+                    chat.attach(upstream_stream)
             iterator = iter(upstream_stream)
             first_chunk = next(iterator)
             self._observe_first_model_response()
@@ -11259,6 +11651,10 @@ class OpenAIGatewayService:
 
     def _response_to_dict(self, response: Any) -> Dict[str, Any]:
         self._capture_upstream_identity(response)
+        if getattr(self, "_agent_reservation", None) is not None and isinstance(
+            response, litellm.ModelResponse
+        ):
+            self._agent_converted_response = True
         if hasattr(response, "model_dump"):
             result = response.model_dump()
         elif isinstance(response, dict):
@@ -12114,6 +12510,7 @@ class OpenAIGatewayService:
         usage_source: Optional[str] = None,
         accumulated_output_text: Optional[str] = None,
         internal_purpose: Optional[str] = None,
+        agent_chat: DirectChatUsage | None = None,
     ) -> None:
         """Persist one usage fact for a gateway request, never fatally.
 
@@ -12163,6 +12560,7 @@ class OpenAIGatewayService:
                     usage_source=usage_source,
                     accumulated_output_text=accumulated_output_text,
                     internal_purpose=internal_purpose,
+                    agent_chat=agent_chat,
                 )
                 return
             except SQLAlchemyTimeoutError as exc:
@@ -12293,6 +12691,7 @@ class OpenAIGatewayService:
         usage_source: Optional[str] = None,
         accumulated_output_text: Optional[str] = None,
         internal_purpose: Optional[str] = None,
+        agent_chat: DirectChatUsage | None = None,
     ) -> None:
         """Persist one usage fact for a gateway request.
 
@@ -12520,8 +12919,13 @@ class OpenAIGatewayService:
             if status_code < 400
             else self._audit_outcome(status_code, error_detail)
         )
-        strict_review = review_privacy.strict_context(self.auth_context) is not None
-        if strict_review:
+        strict_review = (
+            review_privacy.strict_context(self.auth_context) is not None
+            or runtime_context.get("builtin_agent") is True
+        )
+        private_request = self.private_review_pin is not None
+        suppress_content = strict_review or private_request
+        if suppress_content:
             # Provider diagnostics can echo request text. Keep the error class
             # and status for attribution without copying diagnostics to audit.
             error_detail = None
@@ -12605,7 +13009,7 @@ class OpenAIGatewayService:
                 "error_class": error_class,
                 **(
                     {"budget_denied": True}
-                    if strict_review and audit_outcome == "budget_denied"
+                    if suppress_content and audit_outcome == "budget_denied"
                     else {}
                 ),
                 "budget": self._budget_meta_data(budget_result),
@@ -12652,6 +13056,13 @@ class OpenAIGatewayService:
                 # a live surface can pair the start with THIS completion even
                 # while other requests overlap.
                 "gateway_request_id": self._gateway_request_id,
+                **(
+                    {"transport_attempts": self._strict_dispatches.count}
+                    if strict_review and self._strict_dispatches is not None
+                    else {"transport_attempts": self._private_dispatches}
+                    if private_request
+                    else {}
+                ),
                 # Retries the GATEWAY made inside this one request after a
                 # transient upstream failure. Distinct from gateway_attempt /
                 # is_retry, which describe the CLIENT resending a request.
@@ -12665,7 +13076,7 @@ class OpenAIGatewayService:
                     else None
                 ),
                 "tools_meta": None
-                if ingest_degraded or strict_review
+                if ingest_degraded or suppress_content
                 else self._last_tools_meta,
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
@@ -12684,6 +13095,7 @@ class OpenAIGatewayService:
                     ),
                     "managed": getattr(ai_model, "account_id", None) is None,
                     "strict": strict_review,
+                    **({"private_review": True} if private_request else {}),
                 },
             },
             gateway_subject_id=(
@@ -12703,6 +13115,40 @@ class OpenAIGatewayService:
             str(usage_identity[0]) if usage_identity is not None else str(usage_row.id)
         )
         observed_at = usage_row.timestamp
+        if getattr(self, "_agent_reservation", None) is not None:
+            measured = (
+                not usage_estimated
+                and status_code == 200
+                and prompt_tokens
+                and any(
+                    isinstance(data, dict) and data.get(key) is not None
+                    for data in (usage, usage_details)
+                    for key in ("output_tokens", "completion_tokens")
+                )
+            )
+            agent_cost = estimated_cost if measured else None
+            if measured and ai_model.account_id is None and pricing_override:
+                # Only the usage row takes the caller's override. The daily
+                # hold uses the operator price that bounded this request.
+                upstream = upstream_response or {}
+                confirmed = (
+                    usage_source == "provider"
+                    and upstream.get("status", "completed") == "completed"
+                )
+                agent_cost = self._generic_system_agent_cost(
+                    ai_model,
+                    upstream if confirmed else {},
+                    endpoint_kind=endpoint_kind,
+                    agent_chat=agent_chat
+                    if agent_chat is not None
+                    and not upstream_retries
+                    and agent_chat.override_id == pricing_override.get("id")
+                    else None,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens or 0,
+                )
+            self._settle_agent_request(ai_model, agent_cost)
 
         if rate_limit_snapshot is not None and (
             self._last_upstream_credential_type == "oauth"
@@ -12862,9 +13308,13 @@ class OpenAIGatewayService:
         try:
             ModelGatewayEventEmitter(self.db).emit_for_usage(
                 usage=usage_row,
-                suppress_previews=strict_review,
-                request_payload=None if ingest_degraded else request_payload,
-                response_payload=None if ingest_degraded else response_payload,
+                suppress_previews=suppress_content,
+                request_payload=None
+                if ingest_degraded or private_request
+                else request_payload,
+                response_payload=None
+                if ingest_degraded or private_request
+                else response_payload,
             )
         except Exception as exc:
             # Bookkeeping must never turn a successful model call into a 502.
@@ -12874,7 +13324,7 @@ class OpenAIGatewayService:
             # request. Log the exception TYPE only; the payload that triggered
             # this can contain customer content.
             self._rollback_activity_recording(exc, context="gateway activity event")
-        if not ingest_degraded and not strict_review:
+        if not ingest_degraded and not suppress_content:
             try:
                 # Build the bounded document here, write it elsewhere. Building
                 # reads the payloads once and keeps none of them, so the bodies
@@ -12924,7 +13374,7 @@ class OpenAIGatewayService:
                 if runtime_session is not None:
                     if (
                         not ingest_degraded
-                        and not strict_review
+                        and not suppress_content
                         and self._seat_oauth_token() is None
                     ):
                         self._maybe_refresh_runtime_session_summary(
@@ -13032,9 +13482,13 @@ class OpenAIGatewayService:
         context = getattr(
             getattr(self.auth_context, "api_key", None), "context_data", None
         )
-        if review_privacy.strict_context(self.auth_context) is not None or (
-            isinstance(context, dict)
-            and context.get("disable_session_summaries") is True
+        if (
+            self.private_review_pin is not None
+            or review_privacy.strict_context(self.auth_context) is not None
+            or (
+                isinstance(context, dict)
+                and context.get("disable_session_summaries") is True
+            )
         ):
             return
         status_code = getattr(usage, "status_code", None)
@@ -13578,6 +14032,149 @@ class OpenAIGatewayService:
                 cause=exc.first_cause.to_dict() if exc.first_cause else None,
             ) from exc
 
+    def _reserve_agent_retry(
+        self, model: GatewayModel, payload: dict[str, Any]
+    ) -> None:
+        """A retry or native fallback cannot reuse a dispatched daily hold."""
+        if getattr(self, "_agent_hosted_id", None) is None:
+            return
+        from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
+
+        key = reserve_agent_request(self.db, self.auth_context, model, payload)
+        if key is None:
+            raise budget_denial_error("openai", None, "Cannot verify the agent budget.")
+        self._agent_reservation = key
+        self._agent_hosted_id = None
+
+    def _bind_agent_hosted_call(self, model: GatewayModel, call: Any) -> None:
+        """Bind an agent hold only to the meter's own physical reservation."""
+        if getattr(self, "_agent_reservation", None) is None:
+            return
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        if not uses_agent_hosted_tariff(model):
+            return
+        identifier = getattr(call, "identifier", None)
+        if not isinstance(identifier, uuid.UUID):
+            raise ModelGatewayAPIError(
+                provider="openai",
+                status_code=503,
+                message="Cannot verify the hosted agent reservation.",
+                terminal=True,
+            )
+        self._agent_hosted_id = identifier
+
+    @staticmethod
+    def _agent_token_pair(usage: Any) -> tuple[int, int] | None:
+        """Require both counters, distinguishing reported zero from absence."""
+        if not isinstance(usage, dict):
+            return None
+        inputs = usage.get("prompt_tokens", usage.get("input_tokens"))
+        outputs = usage.get("completion_tokens", usage.get("output_tokens"))
+        if (
+            type(inputs) is not int
+            or inputs < 0
+            or type(outputs) is not int
+            or outputs < 0
+        ):
+            return None
+        return inputs, outputs
+
+    def _generic_system_agent_cost(
+        self,
+        model: GatewayModel,
+        upstream: dict[str, Any],
+        *,
+        endpoint_kind: str,
+        agent_chat: DirectChatUsage | None,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+    ) -> float | None:
+        """Price only confirmed counters using the request's configured rates."""
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        if uses_agent_hosted_tariff(model):
+            return None
+        usage = upstream.get("usage")
+        # A rebuilt chunk alone can contain defaults or tokenizer estimates.
+        if agent_chat is not None:
+            confirmed = False
+            with agent_chat.observing():
+                confirmed = (
+                    agent_chat is self._agent_chat
+                    and agent_chat.model is model
+                    and agent_chat.request == self._gateway_request_id
+                    and agent_chat.hold == self._agent_reservation
+                    and agent_chat.account == self.auth_context.account_id
+                    and self._agent_hosted_id is None
+                    and not self._agent_native_stream_completed
+                    and not self._agent_converted_response
+                    and endpoint_kind in ("chat_completions_stream", "responses_stream")
+                    and type(prompt_tokens) is int
+                    and type(completion_tokens) is int
+                    and agent_chat.matches(
+                        upstream, _get_configured_pricing(model) or {}, total_tokens
+                    )
+                )
+            if not confirmed:
+                return None
+        elif (
+            endpoint_kind.endswith("_stream")
+            and not self._agent_native_stream_completed
+        ):
+            return None
+        counters = self._agent_token_pair(usage)
+        if (
+            counters is None
+            or (
+                self._agent_converted_response
+                and counters != self._agent_reported_tokens
+            )
+            or counters[1] != completion_tokens
+            or self._cache_inclusive_input_tokens(usage) != prompt_tokens
+        ):
+            return None
+        return _estimate_cost_from_pricing(
+            _get_configured_pricing(model) or {},
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            usage_details=usage,
+        )
+
+    def _settle_agent_request(
+        self, model: GatewayModel, estimate: float | None
+    ) -> None:
+        """Only a committed hosted charge can replace a verified daily maximum."""
+        from decimal import Decimal
+
+        from preloop.models.crud import agent_reservation
+        from preloop.plugins.account_hooks import billing_account_id
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        if self._agent_reservation is None:
+            return
+        hosted_id = getattr(self, "_agent_hosted_id", None)
+        if hosted_id is not None:
+            actual = agent_reservation.hosted_actual(
+                self.db,
+                account_id=billing_account_id(self.db, self.auth_context.account_id),
+                reservation_id=hosted_id,
+            )
+        elif uses_agent_hosted_tariff(model):
+            return
+        else:
+            actual = Decimal(str(estimate)) if estimate is not None else None
+        if actual is not None:
+            agent_reservation.settle(self.db, self._agent_reservation, actual)
+
     def _check_budget(
         self,
         ai_model: GatewayModel,
@@ -13627,6 +14224,14 @@ class OpenAIGatewayService:
                 logger.debug(
                     "Scheduling price lookup after denial failed", exc_info=True
                 )
+        if not result or not result.hard_limit_exceeded:
+            from preloop.services.model_gateway_budget_enforcer import (
+                reserve_agent_request,
+            )
+
+            self._agent_reservation = reserve_agent_request(
+                self.db, self.auth_context, ai_model, payload
+            )
         return result
 
     def _check_context_failure(

@@ -202,7 +202,7 @@ that agent without model routing. For scripts, `--allow-model-fallback`
 accepts this choice. Agents with usable logins retain model routing.
 The receipt includes the backup and undo command.
 
-For MCP without the Preloop CLI, open **Tools → Connect an agent**, choose the
+For MCP without the Preloop CLI, open **Tools → More → Connect an agent** in the New UI or **Tools → Connect an agent** in Classic, choose the
 product, and follow the sign-in instructions. For unattended clients, use a
 tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-client.md).
 
@@ -212,6 +212,7 @@ tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-c
 | `--level tools`, `--no-model-routing` | MCP entry and remote control, no model routing |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
 | `--no-approvals` | Skip or remove built-in approval hooks while keeping the rest of full or spend setup. |
+| `--no-claude-prompts` | Claude Code only: keep the prompts Claude Code raises itself in the terminal instead of [also asking in Preloop](clients/claude-code.md#prompts-claude-code-raises-itself-permissionrequest-hook). Remembered until set to `false`. On a connected agent, use `preloop agents approvals enable "Claude Code" --no-claude-prompts` instead of a new onboarding. |
 | `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
@@ -230,6 +231,11 @@ With closed or piped stdin, name the agents or pass `--all`, and set `PRELOOP_CO
 A subscription transfer still requires a person to confirm the review. Choosing
 a lower level on an already configured agent adds the requested settings.
 To remove an earlier setup, use `preloop agents offboard "<agent>"`.
+
+To add only missing approval hooks to a connected Claude Code, Codex CLI,
+Cursor, Copilot CLI or Devin, run `preloop agents approvals enable "<agent>"`.
+It asks nothing and keeps the agent's key, model, MCP servers and console
+control. `preloop update` offers the same when hooks are missing.
 
 | Need | Use |
 | --- | --- |
@@ -282,6 +288,12 @@ hook, not an OS security boundary: a machine owner can still explicitly pause
 or offboard it. Flow execution credentials never inherit lifecycle release.
 Unknown or independently revoked credentials and unreachable servers still
 deny; only a server-recorded lifecycle instruction releases a hook.
+
+When the server answers a check with `503` and a `Retry-After` header, it is
+busy for a moment and has decided nothing. The hook waits the time it was given
+(one to five seconds) and asks again, at most twice and never past its own time
+limit. If the server is still busy the call is denied as before. Other errors
+are not repeated.
 
 To recover a Cursor installation that still has its local enrollment backup,
 run these in a normal terminal (also supported by CLI v1.0.2):
@@ -605,7 +617,7 @@ preloop tools list [-f table|json|yaml]
 preloop tools describe <tool-name>
 preloop tools exec <tool-name> --args '{"key": "value"}' [--timeout 60s]
 
-preloop approvals list                 # approval workflows
+preloop approval-routes list                 # approval routes
 preloop approvals pending [-l 20]
 preloop approvals approve <request-id> [-r "reason"]
 preloop approvals deny <request-id> [-r "reason"]
@@ -737,6 +749,8 @@ See [Accounts and profiles](accounts-and-profiles.md).
 
 ```bash
 preloop flow show <flow-id-or-name> [--json]
+preloop flow verification show <flow-id-or-name> [--json]
+preloop flow verification apply <flow-id-or-name> --file <file|-> [--dry-run]
 preloop flow trigger <flow-id-or-name> [--payload '{...}' | --payload -] [--wait] [--timeout 1h] \
   [--runner <id|name|label>] [--no-precheck] [--stop-on-interrupt]
 preloop flow precheck <flow-id-or-name> [--json]   # evaluate the pre-check without starting a run
@@ -748,6 +762,11 @@ preloop flow webhook-secret rotate <flow-id-or-name> [--json]
 preloop flow review-posting show|enable|disable|set-states|set-projects <flow-id-or-name>
 preloop flow review-posting status|publish|refinalize <execution-id>
 ```
+
+Use `flow verification show --json` to export the [publication checks](flows/automated-issue-implementation.md#edit-verification-commands)
+of a saved profile. Edit the command lists and path rules, then use `apply`
+with `--dry-run` to check the file and revision before saving. Applying changes
+requires permission to edit flows.
 
 Sign in as the primary account owner and run `flow executions cleanup`
 without flags to preview a finished execution. Check what will remain.

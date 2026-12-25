@@ -1,16 +1,35 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
+import { onLiveReturn } from '../../utils/live-return';
+import { callLabel } from '../../utils/tool-label';
+import { pageTitle } from '../../utils/page-title';
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/work-case';
+import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
+  invalidateCase,
+  readApprovalCase,
+  type ApprovalCase,
+} from '../../work-case-api';
+import {
+  approvalRuleAction,
   approvalRuleHref,
-  hookRuleUnavailableReason,
+  OWNER_CONSENT_RULE_REASON,
   hookToolsTab,
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
 import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
+import { sqlStatements } from '../../utils/sql-inspection';
 import { approvalDecisionCause } from '../../utils/approvals';
-import { hasExternalDecision } from '../../actions/approval-actions';
+import {
+  denyConfirmation,
+  hasExternalDecision,
+} from '../../actions/approval-actions';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { html, css, nothing, unsafeCSS, type PropertyValues } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
 import { customElement, state, property } from 'lit/decorators.js';
 import {
   AuthedElement,
@@ -36,14 +55,16 @@ import {
   formatApprovalSource,
   getApprovalRepository,
   getApprovalSource,
+  visibleApprovalArguments,
   withoutApprovalMetadata,
 } from '../../utils/approval-identity';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
+  localPromptOutcome,
   formatNextWaitingLabel,
   isExpiringSoon,
   awaitsMyDecision,
@@ -54,6 +75,7 @@ import {
 import { isDecidableRequest } from '../../actions/approval-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
+import { claudePromptSettingLink } from '../../utils/claude-prompts';
 import { formatAnswerValue } from '../../utils/question-form';
 import {
   normalizeScopedToolRules,
@@ -67,12 +89,18 @@ import '../../components/runner-flow-approval-context';
 import '../../components/attribution-line';
 import '../../components/repository-chip';
 import '../../components/args-diff';
+import '../../components/bounded-content';
+import {
+  hiddenLinesText,
+  type BoundedContent,
+  type HiddenLinesDetail,
+} from '../../components/bounded-content';
 import {
   approvalQuestion,
   classifierTiming,
   approvalTarget,
 } from '../../utils/approval-question';
-import '../../components/approval-request-content';
+import { requestOutline } from '../../components/approval-request-content';
 import type { HeldSegment } from '../../components/approval-request-content';
 import { fileEditsFromArgs } from '../../components/args-diff';
 import type { QuestionAnswerDetail } from '../../components/question-answer-panel';
@@ -109,6 +137,14 @@ export interface ApprovalTimelineEntry {
   timestamp: string;
 }
 
+/** How the audit log says an approved call ended. */
+const CALL_END: Record<string, string> = {
+  executed: 'The call ran.',
+  upstream_error: 'The call ran. The server returned an error.',
+  failed: 'The call was let through and failed.',
+  cancelled: 'The call was cancelled by its caller.',
+};
+
 @customElement('approval-view')
 export class ApprovalView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -117,6 +153,13 @@ export class ApprovalView extends AuthedElement {
 
   @state()
   private approvalRequest: ApprovalRequest | null = null;
+
+  /** New console only: the case read (routing, votes, receipt, record). */
+  @state() private caseData: ApprovalCase | null = null;
+  @state() private caseError = false;
+  @state() private caseLoading = false;
+  private caseKey = '';
+  private caseAbort?: AbortController;
 
   @state()
   private history: ApprovalTimelineEntry[] = [];
@@ -151,6 +194,10 @@ export class ApprovalView extends AuthedElement {
 
   @state()
   private comment = '';
+
+  /** Lines of the call the page is not showing; stated beside Approve. */
+  @state()
+  private hiddenCallLines = 0;
 
   @state()
   private submitting = false;
@@ -227,6 +274,121 @@ export class ApprovalView extends AuthedElement {
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      /* New console case (work-case): body parts slotted from this view. */
+      .case-note {
+        margin: 0;
+        font-size: var(--console-text-body);
+        color: var(--console-meta-color);
+      }
+      .case-details {
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        padding: 12px 18px;
+      }
+      .case-details > summary {
+        cursor: pointer;
+        font-weight: 600;
+        min-height: 32px;
+        display: flex;
+        align-items: center;
+      }
+      .case-details-body {
+        margin-top: 12px;
+      }
+      .case-decision {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .case-decision .decision-comment {
+        flex: none;
+      }
+      .case-call,
+      .case-form {
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        box-shadow: var(--console-card-shadow);
+        padding: 16px 18px;
+        min-width: 0;
+      }
+      .case-call .content-section,
+      .case-form .content-section {
+        margin: 0;
+      }
+      .case-call .content-section + .content-section {
+        margin-top: var(--sl-spacing-medium);
+      }
+      .case-call h2,
+      .case-form h2 {
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+        margin: 0 0 var(--sl-spacing-x-small);
+      }
+      .hidden-call {
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-warning-800);
+      }
+      .hidden-call button {
+        font: inherit;
+        background: none;
+        border: 0;
+        padding: 0;
+        min-height: 32px;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      @media (max-width: 767px) {
+        /* In the pinned bar: the notice takes what the buttons leave. */
+        .hidden-call {
+          flex: 1 1 0;
+          min-width: 0;
+        }
+      }
+      .hidden-call button:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
+      }
+      .case-votes {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+        display: grid;
+        gap: 4px;
+      }
+      .case-side-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        padding: 16px 18px;
+      }
+      [data-prompt-setting] {
+        flex-basis: 100%;
+        font-size: var(--console-text-meta);
+        color: var(--console-link-color);
+      }
+      .stroke {
+        display: inline-block;
+        width: 12em;
+        height: 0.8em;
+        border-radius: 4px;
+        background: var(--sl-color-neutral-200);
+      }
+      .mono {
+        font-family: var(--console-font-mono);
+        font-size: 0.8125rem;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .case-details > summary,
+        .hidden-call button,
+        .case-side-actions sl-button {
+          min-height: 44px;
+        }
+      }
       .load-failure-body {
         margin: var(--sl-spacing-2x-small) 0 var(--sl-spacing-small);
       }
@@ -267,8 +429,22 @@ export class ApprovalView extends AuthedElement {
         font-size: 0.875rem;
       }
 
+      .console-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 1.5rem;
+      }
+
       .content-section {
         margin-bottom: 1.5rem;
+      }
+
+      .content-section[slot='intent'] {
+        margin: 0;
+      }
+      [slot='intent'] .reasoning-text {
+        padding: 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
       }
 
       .content-section h2 {
@@ -334,7 +510,8 @@ export class ApprovalView extends AuthedElement {
       }
 
       .reasoning-text {
-        background: var(--sl-color-primary-50);
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
         border-left: 3px solid var(--sl-color-primary-600);
         padding: 1rem;
         border-radius: 4px;
@@ -659,18 +836,24 @@ export class ApprovalView extends AuthedElement {
   protected willUpdate(changed: PropertyValues) {
     super.willUpdate(changed);
     if (changed.has('requestId')) {
+      this.hiddenCallLines = 0;
       void this.loadApprovalRequest();
     }
   }
 
   connectedCallback() {
     super.connectedCallback();
-    // Extract requestId from URL if not set. Both the console route
-    // (/console/approval/:id) and the legacy top-level link (/approval/:id,
+    if (isNewConsole() && !this.publicOnly)
+      document.title = pageTitle('Approval case');
+    // Extract requestId from URL if not set. The console route
+    // (/console/approval/:id), its new navigation path
+    // (/console/approvals/:id) and the legacy top-level link (/approval/:id,
     // which the backend redirects here) must resolve (issue #335).
     if (!this.requestId) {
       const path = window.location.pathname;
-      const match = path.match(/\/(?:console\/)?approval\/([^/?]+)/);
+      const match = path.match(
+        /\/(?:console\/approvals\/|(?:console\/)?approval\/)([^/?]+)/
+      );
       if (match) {
         this.requestId = match[1];
       }
@@ -709,6 +892,8 @@ export class ApprovalView extends AuthedElement {
 
   disconnectedCallback() {
     ++this.requestGeneration;
+    this.caseAbort?.abort();
+    this.caseKey = '';
     this.heldContent = null;
     super.disconnectedCallback();
     // Disconnect from WebSocket when view is destroyed
@@ -748,7 +933,20 @@ export class ApprovalView extends AuthedElement {
    * a question. One rule, from the shared registry, used by the decision bar
    * and by the keyboard shortcuts that stand in for it.
    */
+  private get caseAllowsDecision(): boolean {
+    return (
+      !isNewConsole() ||
+      this.publicOnly ||
+      Boolean(
+        this.approvalRequest &&
+        this.caseData?.id === this.approvalRequest.id &&
+        this.caseData.can_decide
+      )
+    );
+  }
+
   private get canDecide(): boolean {
+    if (!this.caseAllowsDecision) return false;
     return (
       !this.reconciliationRequired &&
       !!this.approvalRequest &&
@@ -778,8 +976,9 @@ export class ApprovalView extends AuthedElement {
       return;
     }
     const key = event.key.toLowerCase();
-    // Founder call: Approve fires immediately; Deny confirms. No undo window.
-    if (key === 'a') {
+    // Founder call: Approve fires immediately; Deny confirms, from the key and
+    // from the button. No undo window.
+    if (key === 'a' && this.caseData?.can_approve !== false) {
       event.preventDefault();
       void this.handleApprove();
     } else if (key === 'd') {
@@ -789,17 +988,47 @@ export class ApprovalView extends AuthedElement {
   };
 
   private connectWebSocket() {
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'approvals',
       (message: any) => this.handleWebSocketMessage(message),
       // Filter to only receive messages for this approval request
       (message: any) => message.approval_request_id === this.requestId
     );
+    const unlisten = onLiveReturn(() => void this.catchUp());
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
+  }
 
-    // Track connection state
-    unifiedWebSocketManager.onStateChange((state) => {
-      debugLog(`Approval view WebSocket state: ${state}`);
-    });
+  /** A catch-up that waits for the read or decision under way. */
+  private missed = false;
+
+  /**
+   * Somebody may have decided while live updates were away. Only the request
+   * is replaced: a typed reason and an open confirmation stay.
+   */
+  private async catchUp(): Promise<void> {
+    // The read or decision under way may be older than the gap: look after it.
+    this.missed = this.submitting || this.loading;
+    const known = this.approvalRequest;
+    if (this.missed || !known || this.publicOnly) return;
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/approval-requests/${known.id}`
+      );
+      if (!response.ok) return;
+      const now = normalizeApprovalRequest(await response.json());
+      if (this.submitting) this.missed = true;
+      if (this.approvalRequest !== known || this.submitting) return;
+      this.approvalRequest = now;
+      if (now.status !== known.status) {
+        if (!this.isLive) this.heldContent = null;
+        void this.loadHistory();
+      }
+    } catch {
+      // What is on screen stays. The server refuses an outdated decision.
+    }
   }
 
   private handleWebSocketMessage(message: any) {
@@ -868,6 +1097,11 @@ export class ApprovalView extends AuthedElement {
     this.alwaysAllow = false;
     this.alwaysAllowFlow = false;
     this.nowMs = Date.now();
+    this.caseAbort?.abort();
+    this.caseData = null;
+    this.caseKey = '';
+    this.caseError = false;
+    this.caseLoading = false;
     this.loading = true;
     this.publicOnly = false;
     this.loadFailure = null;
@@ -898,6 +1132,10 @@ export class ApprovalView extends AuthedElement {
         // in the database long after its expiry. Read the clock here so the
         // page never offers a decision that the backend would reject.
         this.approvalRequest = normalizeApprovalRequest(data);
+        if (isNewConsole()) {
+          this.loadCase();
+          this.loading = false;
+        }
         await Promise.all([this.loadHeldContent(), this.loadHistory()]);
         return;
       }
@@ -993,6 +1231,8 @@ export class ApprovalView extends AuthedElement {
       // render path reads so the card renders without blowing up.
       this.approvalRequest = {
         ...data,
+        // Older token endpoints included arguments in the decision payload.
+        tool_args: {},
         tool_configuration_id: data.tool_configuration_id ?? '',
         approval_workflow_id: data.approval_workflow_id ?? '',
         account_id: data.account_id ?? '',
@@ -1053,7 +1293,14 @@ export class ApprovalView extends AuthedElement {
   private get questionText(): string {
     const request = this.approvalRequest;
     if (!request) return '';
-    return request.question || request.summary || request.tool_name;
+    return request.question || request.summary || callLabel(request);
+  }
+
+  private isPendingQuestionOrCall(): boolean {
+    return this.isQuestion
+      ? !!this.approvalRequest &&
+          isUnexpiredPendingRequest(this.approvalRequest, this.nowMs)
+      : this.canDecide;
   }
 
   private async submitDecision(
@@ -1064,6 +1311,11 @@ export class ApprovalView extends AuthedElement {
     if (
       !this.approvalRequest ||
       hasExternalDecision(this.approvalRequest) ||
+      (isNewConsole() &&
+        !this.publicOnly &&
+        (!this.caseAllowsDecision ||
+          !this.isPendingQuestionOrCall() ||
+          (action === 'approve' && this.caseData?.can_approve === false))) ||
       this.submitting ||
       this.reconciliationRequired
     )
@@ -1131,6 +1383,7 @@ export class ApprovalView extends AuthedElement {
         this.approvalRequest = {
           ...this.approvalRequest!,
           status: updated.status,
+          rule_draft_eligible: updated.rule_draft_eligible,
           execution_notice: updated.execution_notice,
           timeout_decision: updated.timeout_decision,
           timeout_approval_notice: updated.timeout_approval_notice,
@@ -1284,7 +1537,7 @@ export class ApprovalView extends AuthedElement {
         this.nowMs = Date.now();
         this.startTicking();
         this.accessibilityStatus.announce(
-          `Request status: ${approvalStatusLabel(normalizeApprovalRequest(this.approvalRequest!, this.nowMs).status)}.`
+          `Request status: ${approvalOutcomeLabel(normalizeApprovalRequest(this.approvalRequest!, this.nowMs))}.`
         );
         await this.updateComplete;
         if (
@@ -1385,6 +1638,7 @@ export class ApprovalView extends AuthedElement {
       // Approving with an empty required field would record a decision the
       // agent cannot act on, so the click does nothing but point at the gap.
       showToast('Fill in the form before approving.', 'warning');
+      await form.focusFirstError();
       return;
     }
     await this.submitDecision(
@@ -1401,12 +1655,13 @@ export class ApprovalView extends AuthedElement {
     this.confirming = true;
     let confirmed = false;
     try {
-      confirmed = await confirmDialog({
-        title: 'Deny this request?',
-        message: `Record your decline for ${request.tool_name}?`,
-        confirmLabel: 'Deny',
-        variant: 'danger',
-      });
+      confirmed = await confirmDialog(
+        denyConfirmation({
+          tool: request.tool_name,
+          agent: request.managed_agent_name,
+          approvalsRequired: this.caseData?.routing.approvals_required,
+        })
+      );
     } finally {
       this.confirming = false;
     }
@@ -1482,7 +1737,7 @@ export class ApprovalView extends AuthedElement {
     const firstValue = Object.values(args).find(
       (value) => typeof value === 'string' && value.trim().length > 0
     ) as string | undefined;
-    return request.summary?.trim() || firstValue?.trim() || request.tool_name;
+    return request.summary?.trim() || firstValue?.trim() || callLabel(request);
   }
 
   private formatToolArgs(args: Record<string, any>): string {
@@ -1584,13 +1839,15 @@ export class ApprovalView extends AuthedElement {
   private undeliveredNotification(event: ApprovalTimelineEntry): string | null {
     if (event.event_type !== 'notification_sent') return null;
     const match =
-      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|skipped|failed)\)$/.exec(
+      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|not_configured|skipped|failed)\)$/.exec(
         event.detail
       );
     if (!match) return null;
     const channel = match[1] === 'email' ? 'Email' : 'Mobile push';
     const status = match[2];
     if (status === 'failed') return `${channel} notification failed`;
+    if (status === 'not_configured')
+      return `${channel} notification not sent: no mail server is configured`;
     const reason =
       channel === 'Mobile push' && status === 'no_devices'
         ? ' (no registered devices)'
@@ -1638,7 +1895,7 @@ export class ApprovalView extends AuthedElement {
         <strong>${copy.title}</strong>
         <p class="load-failure-body">${copy.body}</p>
         <div class="load-failure-actions">
-          <sl-button size="small" href="/console/approvals">
+          <sl-button size="small" href=${consoleHref('/console/approvals')}>
             <sl-icon slot="prefix" name="arrow-left"></sl-icon>
             Back to approvals
           </sl-button>
@@ -1651,7 +1908,67 @@ export class ApprovalView extends AuthedElement {
     `;
   }
 
+  /** Classic can reuse a stored call after expiry. The case editor cannot. */
+  private caseRuleStatusReason(request: ApprovalRequest): string | null {
+    if (request.status !== 'expired' && request.status !== 'cancelled')
+      return null;
+    const status = request.status === 'expired' ? 'expired' : 'been cancelled';
+    return `This approval has ${status}. Create a rule in Tools instead.`;
+  }
+
+  /** Keep token decisions separate from the console's authenticated reads. */
+  private renderPublicConsoleLinks(
+    request: ApprovalRequest
+  ): ReturnType<typeof html> {
+    const consent = request.tool_name === 'owner_consent';
+    const reason = consent
+      ? OWNER_CONSENT_RULE_REASON
+      : isNewConsole() && request.rule_draft_eligible
+        ? this.caseRuleStatusReason(request)
+        : null;
+    const ruleHref =
+      !reason && request.rule_draft_eligible === true
+        ? approvalRuleHref(request)
+        : null;
+    return html`
+      ${reason ? html`<p>${reason}</p>` : nothing}
+      <p
+        class="console-links"
+        @click=${(event: Event) => event.stopPropagation()}
+      >
+        <a
+          href=${consoleHref(`/console/approval/${encodeURIComponent(request.id)}`)}
+          referrerpolicy="no-referrer"
+          >${consent ? 'View consent in the console' : 'View call in the console'}</a
+        >
+        ${
+          ruleHref
+            ? html`<a href=${ruleHref} referrerpolicy="no-referrer"
+                >Create a rule from this call</a
+              >`
+            : nothing
+        }
+      </p>
+    `;
+  }
+
   render() {
+    if (isNewConsole() && (this.loading || this.loadFailure)) {
+      const failure = this.loadFailure;
+      return html`<work-case
+        kind="approval"
+        crumb="Inbox"
+        crumbHref=${consoleHref('/console/approvals')}
+        ?loading=${this.loading}
+        noAccess=${
+          failure && failure.kind !== 'error'
+            ? 'This request is unavailable to you.'
+            : ''
+        }
+        error=${failure?.kind === 'error' ? 'The latest decision is unavailable.' : ''}
+        .retry=${() => this.loadApprovalRequest()}
+      ></work-case>`;
+    }
     if (this.loading) {
       return html`
         <div class="loading-state">
@@ -1687,7 +2004,7 @@ export class ApprovalView extends AuthedElement {
         ? 'Approved at timeout'
         : request.status === 'approved' && request.auto_approved_reason
           ? 'Auto-approved'
-          : approvalStatusLabel(request.status);
+          : approvalOutcomeLabel(request);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
     // A caller that stopped waiting has no countdown on any surface (#2818).
@@ -1699,20 +2016,22 @@ export class ApprovalView extends AuthedElement {
     const expiringSoon =
       isPending && !stopped && isExpiringSoon(request, this.nowMs);
 
-    const toolArgs = this.formatToolArgs(
-      withoutApprovalMetadata(request.tool_args)
-    );
+    const storedArgs =
+      isNewConsole() && !this.publicOnly
+        ? visibleApprovalArguments(request.tool_args)
+        : withoutApprovalMetadata(request.tool_args);
+    const toolArgs = this.formatToolArgs(storedArgs);
     const source = formatApprovalSource(getApprovalSource(request.tool_args));
     const requester = approvalRequesterName(request);
 
     const isQuestion = this.isQuestion;
-    const ruleHref =
-      !this.publicOnly && !isQuestion ? approvalRuleHref(request) : null;
-
+    const ruleAction =
+      !this.publicOnly && !isNewConsole() && !isQuestion
+        ? approvalRuleAction(request, 'none')
+        : null;
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
     const content = this.isLive ? this.heldContent : null;
-    const storedArgs = withoutApprovalMetadata(request.tool_args);
     const isReference = request.rule_context?.reference_only === true;
     const argumentsToShow =
       content ?? (target || isReference ? undefined : storedArgs);
@@ -1733,15 +2052,28 @@ export class ApprovalView extends AuthedElement {
       !isReference && !request.rule_context?.tool_args_redacted
         ? request.rule_context?.code_inspection
         : undefined;
+    const sql =
+      !isReference &&
+      !request.rule_context?.reference_only &&
+      !request.rule_context?.tool_args_redacted
+        ? request.rule_context?.sql_inspection
+        : undefined;
+    // The new console's case frame bounds the call once, and says so.
+    const full = isNewConsole() && !this.publicOnly;
     const argsSection = html`
+      ${
+        sql
+          ? html`<section class="content-section">
+              <h2>Statements</h2>
+              ${sqlStatements(sql)}
+            </section>`
+          : nothing
+      }
       ${
         inspection
           ? html`<section class="content-section">
               <h2>Requests</h2>
-              <ul>
-                ${inspection.requests.map((r) => html`<li><code>${r.method} ${r.path}</code></li>`)}
-              </ul>
-              ${inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}
+              ${requestOutline(inspection)}
             </section>`
           : nothing
       }
@@ -1750,12 +2082,15 @@ export class ApprovalView extends AuthedElement {
         ${
           isFileDiff
             ? html`<args-diff
+                ?full=${full}
                 .args=${argumentsToShow}
                 .raw=${JSON.stringify(argumentsToShow, null, 2)}
               ></args-diff>`
             : argumentsToShow || segments
               ? html`<approval-request-content
+                  ?full=${full}
                   .args=${segments ? undefined : argumentsToShow}
+                  .inspection=${sql ?? inspection}
                   .segments=${segments}
                   .argumentSpans=${request.rule_context?.held_spans}
                   .flagged=${target === 'tool.args' && Boolean(request.rule_context?.detector_summary?.['classifier.flagged'])}
@@ -1767,7 +2102,7 @@ export class ApprovalView extends AuthedElement {
                       @click=${() =>
                         localStorage.setItem(
                           'loginRedirect',
-                          `/console/approval/${request.id}`
+                          consoleHref(`/console/approval/${request.id}`)
                         )}
                       >Sign in to review the held content.</a
                     >
@@ -1778,7 +2113,7 @@ export class ApprovalView extends AuthedElement {
                         ? 'Original content is unavailable after the decision.'
                         : request.rule_context?.has_held_content
                           ? 'Original content is available to approvers in the signed-in console.'
-                          : 'The policy kept the original content redacted.'
+                          : 'The rule kept the original content redacted.'
                     }
                   </p>`
         }
@@ -1787,19 +2122,288 @@ export class ApprovalView extends AuthedElement {
     const runnerFlow = request.rule_context?.runner_flow ?? null;
     // A runner owner decides on the device, flow and harness; the ids the
     // decision binds to are for support, so they sit collapsed.
-    const argsBlock = runnerFlow
+    const argsBlock =
+      this.publicOnly && !target
+        ? nothing
+        : runnerFlow
+          ? html`
+              <div class="content-section">
+                <details class="runner-flow-ids">
+                  <summary>Request ids</summary>
+                  <args-diff .args=${storedArgs} .raw=${toolArgs}></args-diff>
+                </details>
+              </div>
+            `
+          : argsSection;
+    const questionPanel = html`
+      ${
+        isQuestion &&
+        isPending &&
+        this.caseAllowsDecision &&
+        !hasExternalDecision(request)
+          ? html`
+              <div class="content-section">
+                <question-answer-panel
+                  .question=${this.questionText}
+                  .options=${request.question_options ?? []}
+                  .allowFreeText=${request.allow_free_text === true}
+                  .inputSchema=${request.question_schema ?? null}
+                  .items=${request.question_items ?? []}
+                  .author=${this.decisionAuthor}
+                  .submitting=${this.submitting || this.reconciliationRequired}
+                  @question-answer=${this.handleQuestionAnswer}
+                  @question-dismiss=${this.handleQuestionDismiss}
+                ></question-answer-panel>
+              </div>
+            `
+          : ''
+      }
+    `;
+    const requestSummary =
+      request.summary && !isQuestion
+        ? html`
+            <div class="content-section">
+              <h2>Request</h2>
+              <div class="reasoning-text">${request.summary}</div>
+            </div>
+          `
+        : '';
+    const runnerContext = runnerFlow
       ? html`
           <div class="content-section">
-            <details class="runner-flow-ids">
-              <summary>Request ids</summary>
-              <args-diff
-                .args=${withoutApprovalMetadata(request.tool_args)}
-                .raw=${toolArgs}
-              ></args-diff>
-            </details>
+            <h2>What will run</h2>
+            <runner-flow-approval-context
+              .context=${runnerFlow}
+            ></runner-flow-approval-context>
           </div>
         `
-      : argsSection;
+      : nothing;
+    const form =
+      !isQuestion &&
+      isPending &&
+      !hasExternalDecision(request) &&
+      request.question_schema
+        ? html`
+            <div class="content-section">
+              <h2>What this decision needs</h2>
+              <answer-form
+                class="decision-form"
+                .schema=${request.question_schema}
+                .items=${request.question_items ?? []}
+                .author=${this.decisionAuthor}
+                .disabled=${this.submitting || this.reconciliationRequired}
+              ></answer-form>
+            </div>
+          `
+        : '';
+    // In the case frame the call, the question and the form stand open beside
+    // the decision. What is left here is the history that explains it.
+    const inCase = isNewConsole() && !this.publicOnly;
+    const callOpen = inCase && !isQuestion;
+    const cardBody = html`
+      ${inCase ? nothing : questionPanel}
+      ${
+        isPending && request.timeout_approval_notice
+          ? html`<p role="status">${request.timeout_approval_notice}</p>`
+          : ''
+      }
+      ${
+        request.execution_notice && !isPending
+          ? html`<p role="status">${request.execution_notice}</p>`
+          : ''
+      }
+      ${request.rule_context?.upstream_identity ? html`<p>Upstream identity · ${request.rule_context.upstream_identity.mode} ${request.rule_context.upstream_identity.user_id || (request.rule_context.upstream_identity.mode === 'service' ? request.rule_context.upstream_identity.connection_id : '')}${request.rule_context.upstream_identity.mode === 'service' && request.rule_context.upstream_identity.credential_kind === 'key' ? ' · Dedicated API key' : ''}</p>` : ''}
+      ${
+        request.rule_context?.previous_expired_request_id
+          ? html`<p>
+              <a
+                href=${consoleHref(`/console/approval/${encodeURIComponent(request.rule_context.previous_expired_request_id)}`)}
+              >
+                Previous expired request
+              </a>
+            </p>`
+          : ''
+      }
+      ${callOpen ? nothing : requestSummary}
+      ${
+        isQuestion && !isPending
+          ? html`
+              <div class="content-section">
+                <h2>Question</h2>
+                <div class="reasoning-text">${this.questionText}</div>
+              </div>
+            `
+          : ''
+      }
+      ${callOpen ? nothing : runnerContext}
+      ${this.renderFactStrip(request, source, isPending, countdown)}
+      ${
+        isPending &&
+        !this.publicOnly &&
+        request.managed_agent_id &&
+        !isQuestion &&
+        request.tool_name !== 'desktop_control'
+          ? html`<details
+              class="delivery-details"
+              ?open=${this.readinessIssues > 0}
+              @readiness-loaded=${(
+                e: CustomEvent<{ issues: number; failed?: boolean }>
+              ) =>
+                (this.readinessIssues = e.detail.failed
+                  ? Math.max(1, e.detail.issues)
+                  : e.detail.issues)}
+            >
+              <summary>
+                Who can decide, and
+                where${this.readinessIssues > 0 ? ': needs attention' : ''}
+              </summary>
+              <approval-readiness
+                .requestId=${request.id}
+                .workflowId=${request.approval_workflow_id || ''}
+                .expiresAt=${request.expires_at || ''}
+              ></approval-readiness>
+            </details>`
+          : nothing
+      }
+      ${
+        ruleAction?.href
+          ? html` <a
+              href=${ruleAction.href}
+              @click=${(event: Event) => event.stopPropagation()}
+            >
+              Create a rule from this call
+            </a>`
+          : ruleAction?.reason
+            ? html`<p>
+                ${ruleAction.reason}
+                ${
+                  isUnmatchedHookCall(request)
+                    ? html`<a
+                        href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
+                        >Open Tools</a
+                      >`
+                    : nothing
+                }
+              </p>`
+            : this.publicOnly && !isQuestion && !target
+              ? this.renderPublicConsoleLinks(request)
+              : nothing
+      }
+      ${
+        // The New console's case keeps it beside the other actions.
+        isNewConsole()
+          ? nothing
+          : html`<p>${this.promptSettingLink(request)}</p>`
+      }
+      ${callOpen ? nothing : this.renderPublicationDestinations(request)}
+      ${isFileDiff || callOpen ? nothing : argsBlock}
+      ${
+        request.rule_context
+          ? html`
+              <div class="content-section">
+                <approval-rule-context-block
+                  .ruleContext=${request.rule_context}
+                  .autoApproved=${autoApproved && !isNewConsole()}
+                  .toolName=${request.tool_name}
+                ></approval-rule-context-block>
+              </div>
+            `
+          : ''
+      }
+      ${isFileDiff && !callOpen ? argsBlock : nothing}
+      ${
+        !this.publicOnly && !runnerFlow && !isQuestion
+          ? html`<details class="content-section raw-details">
+              <summary>Raw details</summary>
+              <pre>
+${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, null, 2)}</pre>
+            </details>`
+          : nothing
+      }
+      ${
+        this.history.length
+          ? html`
+              <div class="content-section">
+                <h2>Route history</h2>
+                <ul class="timeline">
+                  ${this.history.map(
+                    (event) => html`
+                      <li>
+                        <sl-icon
+                          class="timeline-icon"
+                          name=${this.timelineIcon(event)}
+                        ></sl-icon>
+                        <div class="timeline-body">
+                          <p class="timeline-detail">
+                            ${this.undeliveredNotification(event) ?? event.detail}
+                          </p>
+                          <p class="timeline-meta">
+                            ${
+                              event.actor_email
+                                ? html`<strong>${event.actor_email}</strong>
+                                    · `
+                                : ''
+                            }
+                            ${this.formatDate(event.timestamp)}
+                          </p>
+                          ${
+                            event.comment
+                              ? html`<div class="timeline-comment">
+                                  ${event.comment}
+                                </div>`
+                              : ''
+                          }
+                        </div>
+                      </li>
+                    `
+                  )}
+                </ul>
+              </div>
+            `
+          : ''
+      }
+      ${inCase ? nothing : form} ${this.renderRecordedAnswer(request)}
+      ${isResolved ? this.renderResolvedHeader(request) : ''}
+      ${
+        // Only true while the agent is still waiting: once a request is
+        // approved, denied or timed out, "requires human review" misleads.
+        isPending &&
+        !this.reconciliationRequired &&
+        request.timeout_decision !== 'approve'
+          ? html`<div class="metadata">
+              <sl-icon name="info-circle"></sl-icon>
+              ${
+                isQuestion
+                  ? 'An automated agent asked this question and is paused until it gets an answer.'
+                  : request.rule_context?.runner_flow
+                    ? 'The flow run is queued and starts on this runner only if you approve.'
+                    : modelHold
+                      ? 'The model content is held until an approver decides.'
+                      : 'The tool call is held until an approver decides.'
+              }
+            </div>`
+          : ''
+      }
+      <div class="records-row">
+        <legal-hold-control
+          resource-type="approval"
+          resource-id=${request.id}
+        ></legal-hold-control>
+      </div>
+    `;
+    if (inCase)
+      return this.renderCase(request, {
+        cardBody,
+        call: isQuestion
+          ? nothing
+          : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
+        question: isQuestion && isPending ? questionPanel : nothing,
+        form: form || null,
+        isPending,
+        countdown,
+        expiringSoon,
+        displayStatus,
+      });
     return html`
       <div class="header">
         <h1>
@@ -1868,12 +2472,20 @@ export class ApprovalView extends AuthedElement {
         }
       </div>
 
+      ${this.renderIntent(request)}
       ${
         this.approvalRequest.status === 'expired'
           ? html`
               <sl-alert variant="warning" open class="expired-banner">
                 <sl-icon slot="icon" name="clock-history"></sl-icon>
-                <strong>Timed out:</strong> no response within the window
+                <strong>${approvalOutcomeLabel(this.approvalRequest)}:</strong>
+                ${
+                  {
+                    ran: 'nobody answered in Preloop, and Claude Code reported that the call ran.',
+                    unknown: 'Claude Code may have asked in its terminal.',
+                    none: 'no response within the window',
+                  }[localPromptOutcome(this.approvalRequest) ?? 'none']
+                }
               </sl-alert>
             `
           : ''
@@ -1896,254 +2508,7 @@ export class ApprovalView extends AuthedElement {
             </sl-alert>`
           : ''
       }
-      <sl-card>
-        ${
-          isQuestion && isPending && !hasExternalDecision(request)
-            ? html`
-                <div class="content-section">
-                  <question-answer-panel
-                    .question=${this.questionText}
-                    .options=${request.question_options ?? []}
-                    .allowFreeText=${request.allow_free_text === true}
-                    .inputSchema=${request.question_schema ?? null}
-                    .items=${request.question_items ?? []}
-                    .author=${this.decisionAuthor}
-                    .submitting=${this.submitting || this.reconciliationRequired}
-                    @question-answer=${this.handleQuestionAnswer}
-                    @question-dismiss=${this.handleQuestionDismiss}
-                  ></question-answer-panel>
-                </div>
-              `
-            : ''
-        }
-        ${
-          isPending && request.timeout_approval_notice
-            ? html`<p role="status">${request.timeout_approval_notice}</p>`
-            : ''
-        }
-        ${
-          request.execution_notice && !isPending
-            ? html`<p role="status">${request.execution_notice}</p>`
-            : ''
-        }
-        ${request.rule_context?.upstream_identity ? html`<p>Upstream identity · ${request.rule_context.upstream_identity.mode} ${request.rule_context.upstream_identity.user_id || (request.rule_context.upstream_identity.mode === 'service' ? request.rule_context.upstream_identity.connection_id : '')}</p>` : ''}
-        ${
-          request.rule_context?.previous_expired_request_id
-            ? html`<p>
-                <a
-                  href=${`/console/approval/${encodeURIComponent(request.rule_context.previous_expired_request_id)}`}
-                >
-                  Previous expired request
-                </a>
-              </p>`
-            : ''
-        }
-        ${
-          request.summary && !isQuestion
-            ? html`
-                <div class="content-section">
-                  <h2>Request</h2>
-                  <div class="reasoning-text">${request.summary}</div>
-                </div>
-              `
-            : ''
-        }
-        ${
-          isQuestion && !isPending
-            ? html`
-                <div class="content-section">
-                  <h2>Question</h2>
-                  <div class="reasoning-text">${this.questionText}</div>
-                </div>
-              `
-            : ''
-        }
-        ${
-          runnerFlow
-            ? html`
-                <div class="content-section">
-                  <h2>What will run</h2>
-                  <runner-flow-approval-context
-                    .context=${runnerFlow}
-                  ></runner-flow-approval-context>
-                </div>
-              `
-            : nothing
-        }
-        ${this.renderFactStrip(request, source, isPending, countdown)}
-        ${
-          isPending &&
-          !this.publicOnly &&
-          request.managed_agent_id &&
-          !isQuestion &&
-          request.tool_name !== 'desktop_control'
-            ? html`<details
-                class="delivery-details"
-                ?open=${this.readinessIssues > 0}
-                @readiness-loaded=${(
-                  e: CustomEvent<{ issues: number; failed?: boolean }>
-                ) =>
-                  (this.readinessIssues = e.detail.failed
-                    ? Math.max(1, e.detail.issues)
-                    : e.detail.issues)}
-              >
-                <summary>
-                  Who can decide, and
-                  where${this.readinessIssues > 0 ? ': needs attention' : ''}
-                </summary>
-                <approval-readiness
-                  .requestId=${request.id}
-                  .workflowId=${request.approval_workflow_id || ''}
-                  .expiresAt=${request.expires_at || ''}
-                ></approval-readiness>
-              </details>`
-            : nothing
-        }
-        ${
-          ruleHref
-            ? html` <a
-                href=${ruleHref}
-                @click=${(event: Event) => event.stopPropagation()}
-              >
-                Create a rule from this call
-              </a>`
-            : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
-              ? html`<p>
-                  ${hookRuleUnavailableReason(request)}
-                  <a href=${`/console/tools?tab=${hookToolsTab(request)}`}
-                    >Open Tools</a
-                  >
-                </p>`
-              : nothing
-        }
-        ${this.renderPublicationDestinations(request)}
-
-        <!-- A short command reads first; a file diff can run to thousands
-             of lines, so the reasoning and rule context sit above it
-             (#1691) and stay in view of the decision. -->
-        ${isFileDiff ? nothing : argsBlock}
-        ${
-          request.agent_reasoning
-            ? html`
-                <div class="content-section">
-                  <h2>Why the agent wants this</h2>
-                  <div class="reasoning-text">${request.agent_reasoning}</div>
-                </div>
-              `
-            : ''
-        }
-        ${
-          request.rule_context
-            ? html`
-                <div class="content-section">
-                  <approval-rule-context-block
-                    .ruleContext=${request.rule_context}
-                    .toolName=${request.tool_name}
-                  ></approval-rule-context-block>
-                </div>
-              `
-            : ''
-        }
-        ${isFileDiff ? argsBlock : nothing}
-        ${
-          !runnerFlow && !isQuestion
-            ? html`<details class="content-section raw-details">
-                <summary>Raw details</summary>
-                <pre>
-${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, null, 2)}</pre>
-              </details>`
-            : nothing
-        }
-        ${
-          this.history.length
-            ? html`
-                <div class="content-section">
-                  <h2>Workflow history</h2>
-                  <ul class="timeline">
-                    ${this.history.map(
-                      (event) => html`
-                        <li>
-                          <sl-icon
-                            class="timeline-icon"
-                            name=${this.timelineIcon(event)}
-                          ></sl-icon>
-                          <div class="timeline-body">
-                            <p class="timeline-detail">
-                              ${this.undeliveredNotification(event) ?? event.detail}
-                            </p>
-                            <p class="timeline-meta">
-                              ${
-                                event.actor_email
-                                  ? html`<strong>${event.actor_email}</strong>
-                                      · `
-                                  : ''
-                              }
-                              ${this.formatDate(event.timestamp)}
-                            </p>
-                            ${
-                              event.comment
-                                ? html`<div class="timeline-comment">
-                                    ${event.comment}
-                                  </div>`
-                                : ''
-                            }
-                          </div>
-                        </li>
-                      `
-                    )}
-                  </ul>
-                </div>
-              `
-            : ''
-        }
-        ${
-          !isQuestion &&
-          isPending &&
-          !hasExternalDecision(request) &&
-          request.question_schema
-            ? html`
-                <div class="content-section">
-                  <h2>What this decision needs</h2>
-                  <answer-form
-                    class="decision-form"
-                    .schema=${request.question_schema}
-                    .items=${request.question_items ?? []}
-                    .author=${this.decisionAuthor}
-                    .disabled=${this.submitting || this.reconciliationRequired}
-                  ></answer-form>
-                </div>
-              `
-            : ''
-        }
-        ${this.renderRecordedAnswer(request)}
-        ${isResolved ? this.renderResolvedHeader(request) : ''}
-        ${
-          // Only true while the agent is still waiting: once a request is
-          // approved, denied or timed out, "requires human review" misleads.
-          isPending &&
-          !this.reconciliationRequired &&
-          request.timeout_decision !== 'approve'
-            ? html`<div class="metadata">
-                <sl-icon name="info-circle"></sl-icon>
-                ${
-                  isQuestion
-                    ? 'An automated agent asked this question and is paused until it gets an answer.'
-                    : request.rule_context?.runner_flow
-                      ? 'The flow run is queued and starts on this runner only if you approve.'
-                      : modelHold
-                        ? 'The model content is held until an approver decides.'
-                        : 'The tool call is held until an approver decides.'
-                }
-              </div>`
-            : ''
-        }
-        <div class="records-row">
-          <legal-hold-control
-            resource-type="approval"
-            resource-id=${request.id}
-          ></legal-hold-control>
-        </div>
-      </sl-card>
+      <sl-card>${cardBody}</sl-card>
 
       ${this.decisionTaken ? this.renderPostDecision() : ''}
       ${
@@ -2169,6 +2534,580 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             : ''
       }
     `;
+  }
+
+  /** New console: read the case beside the request; reuse a cached answer. */
+  private loadCase(force = false): void {
+    const request = this.approvalRequest;
+    if (!isNewConsole() || this.publicOnly || !request) return;
+    const key = `${request.id}:${request.status}:${request.my_decision ?? ''}`;
+    if (!force && key === this.caseKey) return;
+    if (this.caseKey && key !== this.caseKey) invalidateCase('approval');
+    this.caseKey = key;
+    this.caseLoading = true;
+    this.caseError = false;
+    this.caseAbort?.abort();
+    const controller = (this.caseAbort = new AbortController());
+    const id = request.id;
+    let read: ReturnType<typeof readApprovalCase>;
+    try {
+      read = readApprovalCase(id, controller.signal);
+    } catch {
+      this.caseLoading = false;
+      this.caseError = true;
+      return;
+    }
+    if (read.hit && read.hit.value.id === id) this.caseData = read.hit.value;
+    read.refresh.then(
+      (value) => {
+        if (controller.signal.aborted || this.approvalRequest?.id !== id)
+          return;
+        this.caseLoading = false;
+        if (value.id !== id) {
+          this.caseError = true;
+          return;
+        }
+        this.caseData = value;
+        this.caseError = false;
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        this.caseLoading = false;
+        this.caseError = true;
+      }
+    );
+  }
+
+  protected updated(changed: PropertyValues): void {
+    super.updated?.(changed);
+    if (this.missed && !this.submitting && !this.loading) void this.catchUp();
+    if (changed.has('approvalRequest')) {
+      if (!this.approvalRequest) this.caseData = null;
+      else this.loadCase();
+    }
+  }
+
+  /** The decided vote of this person, from the case or the request. */
+  private caseChip(
+    request: ApprovalRequest,
+    displayStatus: string
+  ): {
+    label: string;
+    tone: ChipTone;
+  } {
+    if (this.reconciliationRequired) return { label: displayStatus, tone: '' };
+    switch (request.status) {
+      case 'pending':
+        return { label: 'Held', tone: 'warn' };
+      case 'approved':
+        return {
+          label: displayStatus,
+          tone: request.auto_approved_reason ? '' : 'ok',
+        };
+      case 'declined':
+        return { label: 'Denied', tone: 'bad' };
+      default:
+        return { label: displayStatus, tone: '' };
+    }
+  }
+
+  /** Who asked, with the name the Inbox shows for the same request. */
+  private asker(request: ApprovalRequest, data: ApprovalCase | null): string {
+    return approvalRequesterName(
+      data?.agent_name
+        ? { ...request, agent: { id: null, name: data.agent_name } }
+        : request,
+      'An agent'
+    );
+  }
+
+  private caseSteps(
+    request: ApprovalRequest,
+    data: ApprovalCase | null,
+    countdown: string | null = null
+  ): CaseStep[] {
+    const who = this.asker(request, data);
+    const unknown = 'Cannot tell yet.';
+    const person = data?.requester_hidden
+      ? 'a member you cannot see'
+      : (data?.requester ?? request.requester_name ?? null);
+    const signIn = data?.sign_in ?? request.api_key?.name ?? null;
+    const asked = html`${who}${person ? html` for ${person}` : nothing}${
+      signIn ? html`, signed in as ${signIn}` : nothing
+    }.${
+      request.session?.subject
+        ? html` <span class="meta">Session: ${request.session.subject}</span>`
+        : nothing
+    }`;
+    const rule = data?.rule;
+    const ruleText =
+      rule && rule.source !== 'missing'
+        ? html`${rule.explanation ?? rule.rule_name ?? 'A rule held this call.'}${
+            rule.expression
+              ? html` <code class="mono">${rule.expression}</code>`
+              : nothing
+          }${
+            rule.source === 'current' && request.status !== 'pending'
+              ? html` <span class="meta"
+                  >(current rule; no snapshot was kept)</span
+                >`
+              : nothing
+          }`
+        : data
+          ? data.routing.workflow
+            ? html`Held for approval by
+              ${approvalRouteLabel(data.routing.workflow)}. The rule was not
+              recorded.`
+            : unknown
+          : html`<span class="stroke"></span>`;
+    const routing = data?.routing;
+    const approvers = routing
+      ? [
+          ...routing.approvers,
+          ...(routing.hidden_approvers
+            ? [`${routing.hidden_approvers} more`]
+            : []),
+        ]
+      : [];
+    const votes = routing?.votes ?? [];
+    const quorum =
+      routing && routing.approvals_required > 1
+        ? ` ${routing.approvals_required} approvals are needed.`
+        : '';
+    const timeout =
+      request.timeout_decision === 'approve'
+        ? 'it is approved on timeout'
+        : 'the request expires';
+    const approval =
+      request.status === 'pending'
+        ? html`${
+            approvers.length
+              ? `${approvers.join(' or ')} can decide in Inbox.`
+              : 'Any approver can decide in Inbox.'
+          }${quorum}${
+            countdown
+              ? ` If nobody decides ${countdown.replace(/^(expires|auto-approves) /, '')}, ${timeout}.`
+              : ''
+          }`
+        : html`${approvalOutcomeLabel(request)}${
+            request.resolved_at
+              ? ` ${formatRelativeTime(request.resolved_at)}`
+              : ''
+          }.`;
+    const unasked =
+      request.status === 'approved' && request.auto_approved_reason
+        ? ` ${approvalDecisionCause(request).description}`
+        : '';
+    const voteList = votes.length
+      ? html`<ul class="case-votes" data-testid="case-votes">
+          ${votes.map(
+            (vote) =>
+              html`<li>
+                <span
+                  >${vote.mine ? 'You' : (vote.actor ?? 'A member you cannot see')}</span
+                >
+                · ${vote.decision === 'approved' ? 'Approved' : 'Denied'}
+                ${vote.at ? html`· <span class="meta">${formatRelativeTime(vote.at)}</span>` : nothing}
+                ${vote.channel ? html`· <span class="meta">${vote.channel}</span>` : nothing}
+              </li>`
+          )}
+        </ul>`
+      : nothing;
+    const argCount = Object.keys(
+      visibleApprovalArguments(request.tool_args)
+    ).length;
+    const receipt = data?.receipt;
+    const result =
+      request.status === 'pending'
+        ? 'Waiting for a decision.'
+        : receipt?.state === 'received' && receipt.ran_at
+          ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
+              <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
+          : receipt?.state === 'received'
+            ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
+            : receipt?.state === 'not_run'
+              ? 'The call did not run.'
+              : receipt?.state === 'missing' && localPromptOutcome(request)
+                ? 'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.'
+                : receipt?.state === 'missing'
+                  ? data?.record.can_open
+                    ? 'Cannot tell yet. No result was recorded for this call.'
+                    : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                  : html`<span class="stroke"></span>`;
+    return [
+      { id: 'asked', label: 'Asked by', body: asked },
+      {
+        id: 'rules',
+        label: 'Rules evaluated',
+        body: ruleText,
+        unavailable: rule?.source === 'missing' && !data?.routing.workflow,
+      },
+      {
+        id: 'approval',
+        label: 'Approval',
+        body: html`${approval}${unasked}${voteList}`,
+        tone: request.status === 'pending' ? 'warn' : undefined,
+      },
+      {
+        id: 'calls',
+        label: 'Calls',
+        body: html`<b>${callLabel(request)}</b>${
+            argCount && !this.isQuestion
+              ? ` · ${argCount} argument${argCount === 1 ? '' : 's'}`
+              : nothing
+          }${
+            request.status === 'pending'
+              ? html`<div class="meta">
+                  Approving lets ${who} run this call
+                  once${signIn ? ` with ${signIn}` : ''}.
+                </div>`
+              : nothing
+          }`,
+      },
+      {
+        id: 'result',
+        label: 'Result',
+        body: result,
+        tone:
+          receipt?.state === 'received'
+            ? receipt.ran_at && receipt.status !== 'executed'
+              ? 'warn'
+              : 'ok'
+            : receipt?.state === 'missing'
+              ? 'warn'
+              : undefined,
+      },
+      {
+        id: 'cost',
+        label: 'Cost',
+        body: 'Not metered. Approvals route tool calls only.',
+      },
+    ];
+  }
+
+  /** Comment and standing-allow choices sent with the header decision. */
+  private renderCaseDecision(request: ApprovalRequest) {
+    return html`<div class="case-decision">
+      <sl-input
+        class="decision-comment"
+        size="small"
+        placeholder="Comment (optional), sent with your decision"
+        aria-label="Comment, sent with your decision"
+        .value=${this.comment}
+        @sl-input=${(e: any) => (this.comment = e.target.value)}
+        ?disabled=${this.submitting}
+      ></sl-input>
+      ${
+        this.canWriteAgentRules(request) && !askedByArgumentRule(request)
+          ? html`<sl-checkbox
+              class="always-allow"
+              size="small"
+              ?checked=${this.alwaysAllow}
+              ?disabled=${this.submitting}
+              @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
+            >
+              Always allow ${callLabel(request)} for
+              ${request.managed_agent_name || 'this agent'}
+            </sl-checkbox>`
+          : nothing
+      }
+      ${
+        this.runnerFlowGrantTarget(request)
+          ? html`<sl-checkbox
+              class="always-allow always-allow-flow"
+              size="small"
+              ?checked=${this.alwaysAllowFlow}
+              ?disabled=${this.submitting}
+              @sl-change=${(e: any) => (this.alwaysAllowFlow = e.target.checked)}
+            >
+              Always allow
+              ${request.rule_context?.runner_flow?.flow?.name || 'this flow'} on
+              ${request.rule_context?.runner_flow?.runner?.name || 'this runner'}
+              until revoked
+            </sl-checkbox>`
+          : nothing
+      }
+      ${
+        this.requesterCredentialError
+          ? html`<p class="decision-error" role="alert">
+              This request was raised from your own session. Someone else, or
+              you from another sign-in, has to decide it.
+            </p>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  /** Open the bounded call and put the reader at its start. */
+  private async showWholeCall() {
+    const bounded = this.shadowRoot?.querySelector<BoundedContent>(
+      '.case-call bounded-content'
+    );
+    if (!bounded) return;
+    bounded.open = true;
+    await bounded.updateComplete;
+    this.shadowRoot
+      ?.querySelector<HTMLElement>('.case-call')
+      ?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private renderCase(
+    request: ApprovalRequest,
+    parts: {
+      cardBody: unknown;
+      /** What the agent asked to run, open and bounded once. */
+      call: unknown;
+      question: unknown;
+      /** The data an approval needs, or null when it needs none. */
+      form: unknown;
+      isPending: boolean;
+      countdown: string | null;
+      expiringSoon: boolean;
+      displayStatus: string;
+    }
+  ) {
+    const data =
+      this.caseData && this.caseData.id === request.id ? this.caseData : null;
+    const who = this.asker(request, data);
+    const isQuestion = this.isQuestion;
+    const external = hasExternalDecision(request);
+    const chip = this.caseChip(request, parts.displayStatus);
+    const heading = isQuestion
+      ? `${who} asked a question`
+      : `${who} asked to run ${callLabel(request)}`;
+    const facts = [
+      request.requested_at ? formatRelativeTime(request.requested_at) : '',
+      parts.countdown ?? '',
+      'cost not metered',
+    ].filter(Boolean);
+    const blocked =
+      data && !data.can_decide
+        ? data.cannot_decide_reason
+        : data?.can_approve === false
+          ? 'Another admin must approve desktop control. You can deny it now.'
+          : null;
+    const decidable =
+      parts.isPending &&
+      !isQuestion &&
+      !external &&
+      this.canDecide &&
+      !this.reconciliationRequired &&
+      !(data && !data.can_decide);
+    const voted = request.my_decision ?? data?.my_decision ?? null;
+    const copyLink = () => {
+      void navigator.clipboard
+        ?.writeText(
+          location.origin + consoleHref(`/console/approvals/${request.id}`)
+        )
+        .then(() => showToast('Link copied.', 'success'));
+    };
+    const auditHref = data?.record.can_open ? data.record.href : null;
+    const primary = decidable
+      ? html`${
+            this.hiddenCallLines && !isQuestion
+              ? html`<span
+                  slot="actions"
+                  class="hidden-call"
+                  data-testid="hidden-call"
+                  >${hiddenLinesText(this.hiddenCallLines)}.
+                  <button type="button" @click=${this.showWholeCall}>
+                    Show everything
+                  </button></span
+                >`
+              : nothing
+          }<sl-button
+            slot="actions"
+            size="small"
+            class="deny"
+            ?disabled=${this.submitting}
+            title="Deny (D)"
+            @click=${this.handleDeny}
+            >Deny</sl-button
+          ><sl-button
+            slot="actions"
+            size="small"
+            variant="primary"
+            class="approve"
+            title="Approve (A)"
+            ?loading=${this.submitting}
+            ?disabled=${this.submitting || data?.can_approve === false}
+            @click=${this.handleApprove}
+            >Approve</sl-button
+          >`
+      : data?.own_refusal
+        ? html`<sl-button
+            slot="actions"
+            size="small"
+            variant="primary"
+            href=${consoleHref(`/console/settings/access-grants?request=approval:${request.id}`)}
+            >${data.access_request_state && data.access_request_state !== 'withdrawn' ? 'View access request' : 'Ask for access'}</sl-button
+          >`
+        : auditHref && !parts.isPending
+          ? html`<sl-button
+              slot="actions"
+              size="small"
+              variant="primary"
+              href=${auditHref}
+              >Open in Audit log</sl-button
+            >`
+          : !(parts.isPending && isQuestion)
+            ? html`<sl-button slot="actions" size="small" @click=${copyLink}
+                >Copy link</sl-button
+              >`
+            : nothing;
+    return html`<work-case
+      kind="approval"
+      crumb="Inbox"
+      crumbHref=${consoleHref('/console/approvals')}
+      heading=${heading}
+      chip=${chip.label}
+      chipTone=${chip.tone}
+      .facts=${facts}
+      .steps=${this.caseSteps(request, data, parts.countdown)}
+      .links=${data?.links ?? []}
+      .record=${data?.record}
+      ?recordFailed=${this.caseError}
+      ?loading=${!data && !this.caseError}
+      .actionsAt=${!decidable ? 'header' : parts.form ? 'decision' : 'narrow-decision'}
+      error=${
+        this.caseError
+          ? 'The latest decision is unavailable.'
+          : this.reconciliationRequired
+            ? 'Could not refresh this request after the rejected decision.'
+            : ''
+      }
+      .retry=${
+        this.reconciliationRequired
+          ? () => void this.reconcileDecision()
+          : () => this.loadCase(true)
+      }
+    >
+      ${primary}
+      ${
+        parts.call === nothing
+          ? nothing
+          : html`<section
+              slot="call"
+              class="case-call"
+              data-testid="held-call"
+              aria-label="What the agent asked to run"
+            >
+              ${keyed(
+                request.id,
+                html`<bounded-content
+                  @hidden-lines=${(event: CustomEvent<HiddenLinesDetail>) =>
+                    (this.hiddenCallLines = event.detail.lines)}
+                  >${parts.call}</bounded-content
+                >`
+              )}
+            </section>`
+      }
+      ${
+        parts.question === nothing
+          ? nothing
+          : html`<div slot="decision" class="case-form">${parts.question}</div>`
+      }
+      ${
+        decidable
+          ? html`<div slot="decision" class="case-decision">
+              ${parts.form ? html`<div class="case-form">${parts.form}</div>` : nothing}
+              ${this.renderCaseDecision(request)}
+            </div>`
+          : nothing
+      }
+      ${
+        voted && parts.isPending
+          ? html`<p class="case-note" role="status">
+              Your vote is recorded:
+              ${voted === 'approved' ? 'Approved' : 'Denied'}.
+              ${pendingDeclineMessage(request)}
+            </p>`
+          : blocked && parts.isPending
+            ? html`<p class="case-note" role="status">${blocked}</p>`
+            : nothing
+      }
+      ${
+        parts.isPending && external
+          ? html`<p class="case-note">
+              The decision is made on the external service.
+              ${
+                request.external_url
+                  ? html`<a
+                      href=${request.external_url}
+                      rel="noopener noreferrer"
+                      referrerpolicy="no-referrer"
+                      >Decide on external service</a
+                    >`
+                  : nothing
+              }
+            </p>`
+          : nothing
+      }
+      ${this.renderIntent(request, true)}
+      <details class="case-details">
+        <summary>
+          ${isQuestion ? 'Arguments and history' : 'History and raw details'}
+        </summary>
+        <div class="case-details-body">${parts.cardBody}</div>
+      </details>
+      ${this.decisionTaken ? this.renderPostDecision() : nothing}
+      <div slot="side" class="case-side-actions">
+        ${isQuestion ? nothing : this.renderCaseRuleAction(request, data)}
+        <sl-button
+          size="small"
+          href=${consoleHref(data?.decided_href ?? '/console/inbox?tab=decided')}
+          >Show decided</sl-button
+        >
+        <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
+        ${this.promptSettingLink(request)}
+      </div>
+    </work-case>`;
+  }
+
+  /** From one of Claude Code's own prompts to the setting that answers them. */
+  private promptSettingLink(request: ApprovalRequest): unknown {
+    if (
+      this.publicOnly ||
+      !this.permissionsLoaded ||
+      !request.rule_context?.asked_locally_on_expiry
+    )
+      return nothing;
+    return claudePromptSettingLink(request.managed_agent_id, this.permissions);
+  }
+
+  /** The case editor resolves the tool without copying original arguments. */
+  private renderCaseRuleAction(
+    request: ApprovalRequest,
+    data: ApprovalCase | null
+  ) {
+    if (request.tool_name === 'owner_consent')
+      return html`<p class="case-note">${OWNER_CONSENT_RULE_REASON}</p>`;
+    if (!data)
+      return this.caseError
+        ? html`<p class="case-note">
+            Retry loading the case to check rule access.
+          </p>`
+        : nothing;
+    const reason = this.caseRuleStatusReason(request);
+    if (reason) return html`<p class="case-note">${reason}</p>`;
+    const draft = data.rule_draft;
+    if (!draft)
+      return html`<p class="case-note">
+        No rule draft is available for this approval. Ask a rule manager to
+        review the tool.
+      </p>`;
+    return html`<sl-button size="small" href=${draft.href}
+      >${draft.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button
+    >`;
+  }
+
+  private renderIntent(request: ApprovalRequest, inCase = false) {
+    return request.agent_reasoning
+      ? html`<div class="content-section" slot=${inCase ? 'intent' : nothing}>
+          <h2>Why the agent wants this</h2>
+          <div class="reasoning-text">${request.agent_reasoning}</div>
+        </div>`
+      : nothing;
   }
 
   /**
@@ -2234,7 +3173,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             >${approvalTarget(request)?.startsWith('model.') ? 'Model' : 'Tool'}</span
           >
           <code
-            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : request.tool_name}</code
+            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : callLabel(request)}</code
           >
         </div>
         ${
@@ -2385,7 +3324,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         serializeScopedToolRules(rules)
       );
       showToast(
-        `Rule added. Future ${request.tool_name} calls from ${
+        `Rule added. Future ${callLabel(request)} calls from ${
           request.managed_agent_name || 'this agent'
         } run without asking.`,
         'success',
@@ -2456,7 +3395,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
    * decider comes from the workflow-history timeline, which carries the actor.
    */
   private renderResolvedHeader(request: ApprovalRequest) {
-    const label = approvalStatusLabel(request.status);
+    const label = approvalOutcomeLabel(request);
     const decider = this.decider();
     const elapsed = this.decisionElapsed(request);
     const parts: string[] = [
@@ -2536,10 +3475,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${
-              this.decisionSummary(request).includes(request.tool_name) ||
+              this.decisionSummary(request).includes(callLabel(request)) ||
               request.summary?.trim()
                 ? nothing
-                : html`<code>${request.tool_name}</code> `
+                : html`<code>${callLabel(request)}</code> `
             }${this.decisionSummary(request)}
           </div>
           ${
@@ -2581,7 +3520,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                 ?disabled=${this.submitting}
                 @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
               >
-                Always allow ${request.tool_name} for
+                Always allow ${callLabel(request)} for
                 ${request.managed_agent_name || 'this agent'}
               </sl-checkbox>`
             : ''
@@ -2643,11 +3582,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const waiting = this.waitingNext;
     return html`
       <div class="post-decision">
-        <a href="/console/approvals">Back to approvals</a>
+        <a href=${consoleHref('/console/approvals')}>Back to approvals</a>
         <span class="separator">·</span>
         ${
           waiting.length > 0
-            ? html`<a href="/console/approval/${waiting[0].id}"
+            ? html`<a href=${consoleHref(`/console/approval/${waiting[0].id}`)}
                 >${formatNextWaitingLabel(
                   waiting.length,
                   this.waitingNextFetched

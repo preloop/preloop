@@ -295,6 +295,10 @@ the grant; it is never quietly narrowed. `get_artifact` answers an id outside
 the caller's scope with `artifact_not_found`. Every call, answered or refused,
 is written to the audit log with the agent as the actor.
 
+A direct parent can also [share selected screenshots and documents](flows/flow-delegation.md#share-selected-evidence)
+through `run_flow`. This grants the child individual reads through `get_artifact`
+without expanding search scope.
+
 ## Where artifacts appear
 
 - **Session timeline.** Every deposit writes an `artifact` row on the session

@@ -8,7 +8,7 @@ import smtplib
 
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
+from typing import Literal, Optional
 
 from typing import Dict, Any
 from preloop.services.approval_review import Excerpt, Review
@@ -457,7 +457,7 @@ The {APP_NAME} Team
                 {"<div style='background-color: #f0f8ff; padding: 15px; border-left: 4px solid #4A90E2; margin: 20px 0;'><p style='margin: 0 0 10px 0;'><strong>You will be assigned:</strong></p><ul style='margin: 0;'>" + "".join(f"<li>{line}</li>" for line in assignment_text) + "</ul></div>" if assignment_text else ""}
                 <p>{APP_NAME} helps teams automate and streamline their development workflows with AI-powered agents.</p>
                 <p style="text-align: center;">
-                    <a href="{accept_link}" class="button">Accept Invitation</a>
+                    <a href="{accept_link}" class="button" style="color: #ffffff; text-decoration: none;">Accept Invitation</a>
                 </p>
                 <p style="font-size: 14px; color: #666;">Or copy and paste this link into your browser:</p>
                 <p style="font-size: 12px; word-break: break-all; background-color: #f0f0f0; padding: 10px; border-radius: 3px;">{accept_link}</p>
@@ -620,7 +620,7 @@ async def send_approval_request_email(
     policy_review: Optional[Review] = None,
     excerpt: Optional[Excerpt] = None,
     escalation_notice: Optional[str] = None,
-) -> None:
+) -> Literal["sent", "failed", "not_configured"]:
     """Send an approval request email to an approver.
 
     Args:
@@ -643,9 +643,11 @@ async def send_approval_request_email(
         EmailError: If email sending fails.
     """
     ask_text = (summary or "").strip() or None
-    asker = (agent_name or "").strip() or None
-    if ask_text:
-        subject = ask_text[:80]
+    asker = " ".join((agent_name or "").split()) or None
+    if policy_review:
+        subject = " ".join(policy_review.question.split())[:80]
+    elif ask_text:
+        subject = f"{asker} · {ask_text[:80]}" if asker else ask_text[:80]
     elif asker:
         subject = f"{asker} needs approval: {tool_name}"
     else:
@@ -852,7 +854,7 @@ async def send_approval_request_email(
             if policy_review
             else "      <p>Please review and decide:</p>",
             '      <div style="text-align: center; margin: 20px 0;">',
-            f'        <a href="{esc(approval_url)}" class="button">Review Request</a>',
+            f'        <a href="{esc(approval_url)}" class="button" style="color: #ffffff; text-decoration: none;">Review Request</a>',
             "      </div>",
             *(
                 []
@@ -876,12 +878,15 @@ async def send_approval_request_email(
     try:
         # Run send_email in a separate thread to avoid blocking asyncio event loop
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
+        handed_over = await loop.run_in_executor(
             None, send_email, user_email, subject, body_text, body_html
         )
+        if not handed_over:
+            return "not_configured"
         logger.info(
             f"Approval request email sent to {user_email} for tool '{tool_name}'"
         )
+        return "sent"
     except EmailError as e:
         # Log error but don't raise to avoid breaking the flow in dev/CI environments
         logger.warning(f"Failed to send approval request email: {type(e).__name__}")
@@ -890,6 +895,7 @@ async def send_approval_request_email(
             f"An unexpected error occurred while sending approval request email: {type(e).__name__}"
         )
         # Log unexpected errors but don't raise
+    return "failed"
 
 
 def send_escalation_email(
@@ -898,6 +904,7 @@ def send_escalation_email(
     request_id: str,
     approval_token: str,
     base_url: str,
+    agent_name: Optional[str] = None,
 ) -> None:
     """Send an escalation email when original approvers don't respond.
 
@@ -907,11 +914,16 @@ def send_escalation_email(
         request_id: The approval request ID.
         approval_token: The secure token for the approval link.
         base_url: The base URL for generating approval links.
+        agent_name: Recorded caller label, including the signed-in member.
 
     Raises:
         EmailError: If email sending fails.
     """
+    asker = " ".join((agent_name or "").split())
     subject = f"🚨 ESCALATED: Approval Required for {tool_name}"
+    if asker:
+        subject = f"🚨 ESCALATED: {asker} needs approval for {tool_name}"
+    caller_line = f"Asked by {asker}\n" if asker else ""
 
     # The approval page lives at /console/approval/<id> (SPA route). The
     # token is preserved so the page can fall back to the public token read
@@ -925,7 +937,7 @@ def send_escalation_email(
 
 An approval request has been escalated to you because the original approvers did not respond in time.
 
-Tool: {tool_name}
+{caller_line}Tool: {tool_name}
 Request ID: {request_id}
 
 To approve or decline this request, please visit:
@@ -964,13 +976,13 @@ Best regards,
         This approval request has been escalated to you because the original approvers did not respond in time.
       </div>
 
-      <p>An AI agent is requesting approval to execute:</p>
-      <p class="tool-name">{tool_name}</p>
+      <p>{html.escape(asker or "An AI agent")} is requesting approval to execute:</p>
+      <p class="tool-name">{html.escape(tool_name)}</p>
 
       <p><strong>Request ID:</strong> {request_id}</p>
 
       <div style="text-align: center; margin: 25px 0;">
-        <a href="{approval_url}" class="button">Review & Respond</a>
+        <a href="{approval_url}" class="button" style="color: #ffffff; text-decoration: none;">Review & Respond</a>
       </div>
 
       <p style="color: #ff6b6b;"><strong>Please respond promptly as this request is time-sensitive.</strong></p>

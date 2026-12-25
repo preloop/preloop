@@ -156,19 +156,29 @@ def test_runtime_session_summary_skips_recent_refresh():
 
 
 @pytest.mark.parametrize(
-    "degraded,hosted,status,detail,expected_type",
+    "degraded,hosted,status,detail,expected_type,private",
     [
-        (False, False, 200, None, None),
-        (True, False, 200, None, None),
-        (True, True, 200, None, None),
-        (False, False, 502, "private-marker", "upstream_error"),
-        (False, False, 429, "budget exceeded: private-marker", "budget_limit_exceeded"),
+        (False, False, 200, None, None, False),
+        (True, False, 200, None, None, False),
+        (True, True, 200, None, None, False),
+        (False, False, 502, "private-marker", "upstream_error", False),
+        (
+            False,
+            False,
+            429,
+            "budget exceeded: private-marker",
+            "budget_limit_exceeded",
+            False,
+        ),
+        (False, False, 200, None, None, True),
+        (False, False, 502, "private-marker", "upstream_error", True),
         (
             False,
             False,
             403,
             "private-marker is not in this agent's allowed models",
             "model_not_allowed",
+            False,
         ),
     ],
 )
@@ -179,6 +189,7 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
     status: int,
     detail: str | None,
     expected_type: str | None,
+    private: bool,
     touch_times_out: bool,
 ) -> None:
     """A best-effort runtime-session touch must not fail a logged gateway request."""
@@ -202,7 +213,7 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
             },
         },
     )
-    strict = detail is not None
+    strict = detail is not None and not private
     if strict:
         api_key.context_data["zdr_route"] = "bound"
     usage_row = SimpleNamespace(
@@ -226,6 +237,9 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
             api_key=api_key,
         ),
     )
+    if private:
+        service.private_review_pin = "a" * 64
+        service._private_dispatches = 2
     ai_model = models.AIModel(
         id=uuid4(),
         account_id=account_id,
@@ -328,23 +342,27 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
     assert recorded["status_code"] == status
     denied = status in (403, 429)
     assert log_audit.call_args.kwargs["outcome"] == (
-        "budget_denied" if denied else "failed" if strict else "success"
+        "budget_denied" if denied else "failed" if detail else "success"
     )
     assert log_audit.call_args.kwargs["error_type"] == expected_type
     assert "private-marker" not in repr(recorded["meta_data"])
     assert recorded["meta_data"].get("budget_denied", False) is denied
     assert recorded["meta_data"]["route_snapshot"]["strict"] is strict
+    if private:
+        assert recorded["meta_data"]["transport_attempts"] == 2
     assert recorded["meta_data"]["error_detail"] is None
     assert log_audit.call_args.kwargs["error_detail"] is None
+    assert emitter.return_value.emit_for_usage.call_args.kwargs[
+        "suppress_previews"
+    ] is (strict or private)
     assert (
-        emitter.return_value.emit_for_usage.call_args.kwargs["suppress_previews"]
-        is strict
+        recorded["meta_data"]["route_snapshot"].get("private_review", False) is private
     )
-    if degraded or strict:
+    if degraded or strict or private:
         index_corpus.assert_not_called()
         search.assert_not_called()
         index_queue.assert_not_called()
-        if degraded:
+        if degraded or private:
             event = emitter.return_value.emit_for_usage.call_args.kwargs
             assert event["request_payload"] is None
             assert event["response_payload"] is None
@@ -356,7 +374,7 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
         service.db.rollback.assert_called_once()
     else:
         service.db.rollback.assert_not_called()
-    if degraded or touch_times_out or strict:
+    if degraded or touch_times_out or strict or private:
         refresh_summary.assert_not_called()
     else:
         refresh_summary.assert_called_once()

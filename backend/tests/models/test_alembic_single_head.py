@@ -75,6 +75,22 @@ def test_alembic_head_is_reachable_from_base() -> None:
     )
 
 
+def test_rolling_upgrade_path_is_linear() -> None:
+    """Rolling upgrades follow one parent at a time back to the supported floor."""
+    script = _script_directory()
+    baseline = "20270216_tool_sets"
+    revision = script.get_current_head()
+    assert revision is not None
+    while revision != baseline:
+        step = script.get_revision(revision)
+        assert step is not None, f"Missing rollout revision {revision}"
+        assert not step.dependencies, f"Unexpected dependency at {step.revision}"
+        assert isinstance(step.down_revision, str), (
+            f"Expected a single parent for {step.revision} down to {baseline}"
+        )
+        revision = step.down_revision
+
+
 def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     """Preserve published chains and converge on one migration head."""
     script = _script_directory()
@@ -874,6 +890,125 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
     assert set_rules.down_revision == codex_managed_scope.revision
-    signed_delivery = script.get_revision("20270219_signed_delivery")
-    assert signed_delivery.down_revision == set_rules.revision
-    assert script.get_heads() == [signed_delivery.revision]
+    proposals = script.get_revision("20270218_policy_proposals")
+    assert proposals.down_revision == set_rules.revision
+    set_presets = script.get_revision("20270219_set_presets")
+    assert set_presets.down_revision == proposals.revision
+    # protects=main's browser observations stay on main's published parent;
+    # fails_when=the observation revision is rewritten or re-parented.
+    browser_observation = script.get_revision("20270220_browser_observation")
+    assert browser_observation.down_revision == set_presets.revision
+    sign_in_error = script.get_revision("20270221_sign_in_error")
+    assert sign_in_error.down_revision == browser_observation.revision
+    server_owners = script.get_revision("20270221_server_owners")
+    assert server_owners.down_revision == sign_in_error.revision
+    agent_key_header = script.get_revision("20270222_agent_key_header")
+    assert agent_key_header.down_revision == server_owners.revision
+    zero_status = script.get_revision("20270223_zero_status")
+    assert zero_status.down_revision == agent_key_header.revision
+    # protects=per-person console preferences extend the published chain;
+    # fails_when=the new revision forks the graph or has the wrong parent;
+    # no_claim=revision graph only, PostgreSQL DDL is tested separately.
+    console_preference = script.get_revision("20270218_console_preference")
+    assert console_preference.down_revision == zero_status.revision
+    repair = script.get_revision("20270218_console_policy_repair")
+    assert repair.down_revision == console_preference.revision
+    set_repair = script.get_revision("20270219_console_set_repair")
+    assert set_repair.down_revision == repair.revision
+    # protects=databases already past the console chain gain the observation
+    # table; fails_when=the forward repair is dropped or a second head appears.
+    observation_repair = script.get_revision("20270220_console_obs_repair")
+    assert observation_repair.down_revision == set_repair.revision
+    sign_in_repair = script.get_revision("20270221_console_sign_in_repair")
+    assert sign_in_repair.down_revision == observation_repair.revision
+    flow_index = script.get_revision("20270222_console_flow_index")
+    assert flow_index.down_revision == sign_in_repair.revision
+    owner_repair = script.get_revision("20270222_console_owner_repair")
+    assert owner_repair.down_revision == flow_index.revision
+    key_repair = script.get_revision("20270222_console_key_repair")
+    assert key_repair.down_revision == owner_repair.revision
+    zero_repair = script.get_revision("20270223_console_zero_repair")
+    assert zero_repair.down_revision == key_repair.revision
+    holds = script.get_revision("agent_holds")
+    assert holds.down_revision == zero_repair.revision
+    sessions = script.get_revision("work_16")
+    assert sessions.down_revision == holds.revision
+    console_merge = script.get_revision("20270218_console_merge")
+    assert console_merge.down_revision == sessions.revision
+    reader_revisions = script.get_revision("20270219_reader_revisions")
+    assert reader_revisions.down_revision == console_merge.revision
+    invitation_exact_scope = script.get_revision("20270219_invitation_exact_scope")
+    assert invitation_exact_scope.down_revision == reader_revisions.revision
+    work_07 = script.get_revision("work_07")
+    assert work_07.down_revision == invitation_exact_scope.revision
+    work_28 = script.get_revision("work_28")
+    assert work_28.down_revision == work_07.revision
+    action_receipts = script.get_revision("action_receipts")
+    assert action_receipts.down_revision == work_28.revision
+    evidence_job = script.get_revision("evidence_job")
+    assert evidence_job.down_revision == action_receipts.revision
+    parent = evidence_job.revision
+    for name in (
+        "work_09",
+        "work_36",
+        "work_37",
+        "work_39",
+        "agent_settings",
+        "agent_reservation",
+        "20270219_console_outcome",
+        "20270219_console_plan",
+        "20270220_access_request",
+        "work_13",
+        "work_31",
+        "budget_notice",
+        "compliance_check",
+        "console_views",
+        "briefing_snapshot",
+        "work_08",
+        "account_delete_scope_fks",
+        "message_source",
+        "agent_access_request",
+        "console_proposal_backfill",
+        "extension_load_link",
+        "extension_decision_revision",
+        "flow_creation",
+        "action_plan",
+        "extension_receipt",
+        "discovery_rule",
+        "discovery_review",
+        "contribution",
+        "contribution_quota",
+        "agent_access",
+        # protects=databases already at agent_access gain the observation table.
+        "20270220_console_obs_forward",
+        "delivery_definition",
+        "price_gap_dismissal",
+        # Nullable unpriced counter on stored agent totals; no history scan.
+        "agent_usage_unpriced",
+        "price_gap_item_id_width",
+        "20270221_console_sign_in_forward",
+        "20270222_flow_index_forward",
+        "20270222_console_owner_forward",
+        "20270222_console_key_forward",
+        "20270223_console_zero_forward",
+        "20270224_briefing_traffic",
+        "20270225_session_visibility",
+        "20270226_activity_visibility",
+        "20270227_fleet_principal",
+        "20270228_inbox_sparse",
+        "20270301_fleet_linked",
+        "20270302_case_reads",
+        "20270303_pull_cost",
+        # Constant JSONB default on the per-person preference; no rewrite.
+        "20270303_console_hidden",
+        "20270303_audit_spend_reads",
+        "20270304_builtin_prefix",
+        "20270305_approval_routes",
+        # One new table; no existing row changes.
+        "20270305_server_request",
+        # One new table and a unique index built without blocking writes.
+        "20270219_signed_delivery",
+    ):
+        assert script.get_revision(name).down_revision == parent
+        parent = name
+    assert script.get_heads() == [parent]

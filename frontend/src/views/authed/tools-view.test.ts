@@ -1,17 +1,40 @@
-import type { ToolWithRules } from '../../components/tools-editor-component';
+import { memberToken, renewMember } from '../../test-helpers/member-token';
+import {
+  startTestSession,
+  endTestSession,
+} from '../../test-helpers/console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
+import type {
+  ToolsEditorComponent,
+  ToolWithRules,
+} from '../../components/tools-editor-component';
+import { setViewport } from '@web/test-runner-commands';
 import { Router } from '../../router';
-import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
 import {
   pendingRuleSuggestions,
   rememberRuleSuggestions,
 } from '../../utils/pending-rule-suggestions';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
+import { pageTitle } from '../../utils/page-title';
 
 import './tools-view';
 import type { ToolsView } from './tools-view';
-import { invalidateApiCaches } from '../../api';
+import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
+import { getUserProfile, invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import {
+  beginConsoleSession,
+  currentConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 
 describe('ToolsView (approvals + conditions)', () => {
   let fetchStub: sinon.SinonStub;
@@ -93,7 +116,7 @@ describe('ToolsView (approvals + conditions)', () => {
           });
         }
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify([defaultPolicy, extraPolicy]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -230,8 +253,1040 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
+  it('labels discovery OAuth success separately from personal sign-in', async () => {
+    history.replaceState({}, '', '#setup_mcp=discovery');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Discovery connection saved.'
+    );
+  });
+
+  it('clears personal status from the open setup dialog after inventory refusal', async () => {
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: false, assignments: [] })
+      );
+    fetchStub.withArgs('/api/v1/tools/summary').callsFake(async () =>
+      Response.json([
+        {
+          source: 'mcp',
+          source_id: 'calendar',
+          name: 'read',
+          is_enabled: true,
+        },
+      ])
+    );
+    const inventory = fetchStub.withArgs('/api/v1/mcp-servers');
+    inventory.onFirstCall().resolves(
+      Response.json([
+        {
+          id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          status: 'active',
+          connection_mode: 'per_member',
+          connection_state: 'connected',
+          member_connection_state: 'connected',
+        },
+      ])
+    );
+    inventory.onSecondCall().resolves(new Response(null, { status: 403 }));
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+    await waitUntil(() => !el['toolsContextLoading']);
+    root.querySelector<HTMLElement>('[data-connect-agent]')!.click();
+    await waitUntil(() => dialog.open && dialog.servers.length === 1);
+    await dialog.updateComplete;
+    const summary = () =>
+      dialog.shadowRoot!.querySelector('upstream-connections');
+    expect(summary()!.shadowRoot!.textContent).to.contain('Connected');
+    await (el as any).loadData();
+    await el.updateComplete;
+    await dialog.updateComplete;
+    expect(summary()).to.be.null;
+    expect(root.querySelector('upstream-connections')).to.be.null;
+  });
+
+  it('uses the personal read only for a prior server response missing member state', async () => {
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        Response.json({ id: 'user-1', account_id: 'account' })
+      );
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?setup=mcp&setup_service=calendar'
+    );
+    const server = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+    };
+    const inventory = fetchStub.withArgs('/api/v1/mcp-servers');
+    inventory.onFirstCall().resolves(Response.json([server]));
+    inventory
+      .onSecondCall()
+      .resolves(
+        Response.json([{ ...server, member_connection_state: 'disconnected' }])
+      );
+    inventory
+      .onThirdCall()
+      .resolves(Response.json([{ ...server, member_connection_state: null }]));
+    const personal = fetchStub.withArgs(
+      '/api/v1/upstream-connections?server_id=calendar'
+    );
+    personal.callsFake(async () =>
+      Response.json([{ server_id: 'calendar', state: 'connected' }])
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const guide = () =>
+      el.shadowRoot!.querySelector('mcp-connection-setup')?.shadowRoot
+        ?.textContent;
+    await waitUntil(() => !!guide()?.includes('Your connection'));
+    expect(guide()).to.contain('Your connection · Connected');
+    for (const status of ['Not connected', 'Status unavailable']) {
+      await (el as any).loadData();
+      await el.updateComplete;
+      expect(guide()).to.contain('Your connection · ' + status);
+    }
+    expect(personal.calledOnce).to.be.true;
+  });
+
+  for (const modern of [false, true]) {
+    it(`separates personal and discovery authority in the Tools host (new frame: ${modern})`, async () => {
+      const previous = location.href;
+      history.replaceState({}, '', '/console/tools');
+      setNewConsoleForTest(modern);
+      let manager = true;
+      let denied = false;
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        denied
+          ? new Response(null, { status: 403 })
+          : Response.json({
+              id: 'viewer',
+              account_id: 'workspace',
+              permissions: null,
+            })
+      );
+      fetchStub
+        .withArgs('/api/v1/tool-sets/mine')
+        .callsFake(async () =>
+          Response.json({ can_manage: manager, assignments: [] })
+        );
+      fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+        Response.json([
+          {
+            id: 'calendar',
+            name: 'Calendar',
+            status: 'active',
+            auth_type: 'oauth',
+            connection_mode: 'per_member',
+            connection_state: 'connected',
+            member_connection_state: 'disconnected',
+          },
+        ])
+      );
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const root = el.shadowRoot!;
+        const editor = () =>
+          root.querySelector('tools-editor-component')?.shadowRoot;
+        const personal = () => editor()?.querySelector('upstream-connections');
+        const discovery = () =>
+          editor()?.querySelector('[data-testid=discovery-connect]');
+        await waitUntil(() => !!discovery());
+        manager = false;
+        await (el as any).loadData();
+        await el.updateComplete;
+        expect(discovery()).to.be.null;
+        await el['_handleConnectOAuth']('calendar');
+        await el['_handleDisconnectOAuth']('calendar');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => String(c.args[0]).includes('/calendar/oauth/'))
+        ).to.be.false;
+        expect(personal()?.shadowRoot!.textContent).to.contain('Sign in');
+        denied = true;
+        invalidateApiCaches();
+        await (el as any).loadData();
+        await el.updateComplete;
+        expect(personal()?.shadowRoot!.querySelector('sl-button')).not.to.exist;
+        expect(root.querySelector('upstream-connections')).to.be.null;
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+  }
+
+  for (const result of ['missing', 'denied']) {
+    it(`invalidates a grant on a ${result} personal reread`, async () => {
+      const server = {
+        id: 'calendar',
+        name: 'Calendar',
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+        member_connection_state: 'connected',
+      };
+      fetchStub
+        .withArgs('/api/v1/mcp-servers')
+        .resolves(Response.json([server]));
+      const personal = fetchStub.withArgs(
+        '/api/v1/upstream-connections?server_id=calendar'
+      );
+      personal.callsFake(async () =>
+        result === 'denied'
+          ? new Response(null, { status: 403 })
+          : Response.json([])
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const root = el.shadowRoot!;
+      const summary = () =>
+        root
+          .querySelector('tools-editor-component')
+          ?.shadowRoot?.querySelector('upstream-connections');
+      await waitUntil(
+        () => !!summary()?.shadowRoot!.textContent!.includes('Connected')
+      );
+      // Simulate only the follow-up read, without changing a connection.
+      await (summary() as any).act(async () => undefined);
+      await waitUntil(
+        () =>
+          !!summary()?.shadowRoot!.textContent!.includes('Status unavailable')
+      );
+      expect(summary()!.shadowRoot!.querySelector('sl-button')).to.be.null;
+    });
+  }
+
+  // The fake poll timer does not settle response bodies or Lit updates.
+  async function waitForConnection(ready: () => boolean): Promise<void> {
+    for (let frame = 0; frame < 60; frame++) {
+      if (ready()) return;
+      await nextFrame();
+    }
+    throw new Error('The connection read did not settle.');
+  }
+
+  describe('Classic personal status', () => {
+    const service = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'connecting',
+      grant_revision: 'first',
+    };
+    const expired = {
+      server_id: service.id,
+      name: service.name,
+      auth_type: service.auth_type,
+      state: 'reconnect_required',
+      sign_in_error: 'expired',
+      can_administer: false,
+      assignments: [],
+    };
+    let inventory: sinon.SinonStub;
+    let self: sinon.SinonStub;
+
+    beforeEach(() => {
+      inventory = fetchStub.withArgs('/api/v1/mcp-servers');
+      inventory.callsFake(async () => Response.json([service]));
+      self = fetchStub.withArgs('/api/v1/upstream-connections');
+      self.callsFake(async () => Response.json([expired]));
+    });
+
+    function panel(el: ToolsView): ShadowRoot | undefined {
+      return (
+        el.shadowRoot!.querySelector('upstream-connections')?.shadowRoot ??
+        undefined
+      );
+    }
+
+    function card(el: ToolsView): ShadowRoot | undefined {
+      return (
+        el
+          .shadowRoot!.querySelector('tools-editor-component')
+          ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot ??
+        undefined
+      );
+    }
+
+    function personalRow(el: ToolsView): Promise<void> {
+      return waitForConnection(
+        () => !!panel(el)?.querySelector('[data-server]')
+      );
+    }
+
+    it('reflects the first self read without reloading, losing focus or polling a settled service', async () => {
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=connected'
+      );
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        for (const root of [panel(el), card(el)]) {
+          expect(root?.textContent).to.contain('Request expired');
+          expect(root?.textContent).to.contain('Retry');
+        }
+        expect(panel(el)?.activeElement?.getAttribute('data-server')).to.equal(
+          'calendar'
+        );
+        expect(el['mcpServers'][0].connection_state).to.equal('connected');
+        await clock.tickAsync(60000);
+        expect(self.callCount).to.equal(1);
+        expect(inventory.callCount).to.equal(1);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('keeps the confirmed status while a second service is pending', async () => {
+      const other = { ...service, id: 'notes', name: 'Notes' };
+      const rows = [
+        expired,
+        {
+          ...expired,
+          server_id: other.id,
+          name: other.name,
+          state: 'connecting',
+        },
+      ];
+      inventory.callsFake(async () => Response.json([service, other]));
+      self.onFirstCall().resolves(Response.json(rows));
+      const held = sinon.promise<Response>();
+      self.onSecondCall().returns(held);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        await clock.tickAsync(30000);
+        await waitForConnection(() => self.calledTwice);
+        expect(card(el)?.textContent).to.contain('Request expired');
+        expect(panel(el)?.textContent).to.contain('Request expired');
+        held.resolve(Response.json(rows));
+        await nextFrame();
+        expect(self.callCount).to.equal(2);
+        expect(inventory.callCount).to.equal(2);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('drops the confirmed status on a refused follow-up read', async () => {
+      inventory.callsFake(async () =>
+        Response.json([{ ...service, member_connection_state: 'connected' }])
+      );
+      self
+        .onFirstCall()
+        .resolves(Response.json([{ ...expired, state: 'connecting' }]));
+      self.onSecondCall().resolves(new Response(null, { status: 403 }));
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        await clock.tickAsync(30000);
+        await waitForConnection(
+          () => !!panel(el)?.querySelector('[role=alert]')
+        );
+        expect(self.callCount).to.equal(2);
+        expect(panel(el)?.querySelector('[data-server]')).to.be.null;
+        expect(card(el)?.textContent).to.contain('Status unavailable');
+        expect(card(el)?.querySelector('sl-button')).to.be.null;
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('honors an outstanding directory refusal after the self read settles', async () => {
+      const first = sinon.promise<Response>();
+      const poll = sinon.promise<Response>();
+      self.onFirstCall().returns(first);
+      inventory.onSecondCall().returns(poll);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitForConnection(() => self.calledOnce);
+        await clock.tickAsync(30000);
+        expect(inventory.callCount).to.equal(2);
+        first.resolve(Response.json([expired]));
+        await personalRow(el);
+        poll.resolve(new Response(null, { status: 403 }));
+        await waitForConnection(() => !panel(el));
+        expect(!!card(el)).to.be.false;
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('discards an initial personal read after a viewer change', async () => {
+      const held = sinon.promise<Response>();
+      self.onFirstCall().returns(held);
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => self.calledOnce);
+      localStorage.setItem('accessToken', 'other-viewer');
+      held.resolve(
+        Response.json([
+          {
+            ...expired,
+            state: 'connected',
+            provider_identity: 'Private label',
+          },
+        ])
+      );
+      await nextFrame();
+      expect(panel(el)?.querySelector('[data-server]')).not.to.exist;
+      expect(card(el)?.textContent).not.to.contain('Connected');
+    });
+
+    it('updates only the matching member status and clears its old reason', async () => {
+      inventory.callsFake(async () =>
+        Response.json([
+          {
+            ...service,
+            member_connection_state: 'reconnect_required',
+            member_sign_in_error: 'expired',
+          },
+          { ...service, id: 'other', member_connection_state: null },
+        ])
+      );
+      self.callsFake(async () =>
+        Response.json([
+          {
+            ...expired,
+            state: 'connected',
+            provider_identity: 'Private label',
+          },
+          { ...expired, server_id: 'other' },
+        ])
+      );
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=failed'
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => panel(el)?.textContent?.includes('Private label'));
+      expect(card(el)?.textContent).to.contain('Connected');
+      expect(card(el)?.textContent).not.to.contain('Private label');
+      expect(el['mcpServers'][0].member_sign_in_error).to.be.null;
+      expect(el['mcpServers'][1].member_connection_state).to.be.null;
+      expect(panel(el)?.querySelector('[data-server="other"]')).to.be.null;
+    });
+
+    for (const late of ['success', 'refusal']) {
+      it(`ignores a delayed self ${late} after replacing the grant`, async () => {
+        const held = sinon.promise<Response>();
+        self.onFirstCall().returns(held);
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() => self.calledOnce);
+        inventory.callsFake(async () =>
+          Response.json([{ ...service, grant_revision: 'second' }])
+        );
+        await el['loadData']();
+        await waitUntil(() =>
+          panel(el)?.textContent?.includes('Request expired')
+        );
+        held.resolve(
+          late === 'refusal'
+            ? new Response(null, { status: 403 })
+            : Response.json([
+                { ...expired, state: 'connected', grant_revision: 'first' },
+              ])
+        );
+        await nextFrame();
+        expect(panel(el)?.textContent).to.contain('Request expired');
+        expect(card(el)?.textContent).to.contain('Request expired');
+        expect(self.callCount).to.equal(2);
+      });
+    }
+
+    it('rejects unrelated services and a different grant on the same server', async () => {
+      self.callsFake(async () =>
+        Response.json([
+          { ...expired, server_id: 'other' },
+          { ...expired, grant_revision: 'second' },
+        ])
+      );
+      history.replaceState({}, '', '/console/tools?connect=calendar');
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(
+        () => self.calledOnce && !!panel(el)?.textContent?.trim()
+      );
+      expect(panel(el)?.querySelector('[data-server]')).to.be.null;
+      expect(card(el)?.textContent).not.to.contain('Request expired');
+    });
+
+    for (const outcome of ['failed', 'connected']) {
+      it(`consumes a full-page ${outcome} result without losing the destination`, async () => {
+        history.replaceState(
+          { visit: 1 },
+          '',
+          '/console/tools?connect=calendar&result=' +
+            outcome +
+            '&keep=yes&keep=two#section'
+        );
+        const length = history.length;
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() =>
+          panel(el)?.textContent?.includes('Request expired')
+        );
+        const params = new URLSearchParams(location.search);
+        expect(params.has('result')).to.be.false;
+        expect(params.get('connect')).to.equal('calendar');
+        expect(params.getAll('keep')).to.deep.equal(['yes', 'two']);
+        expect(location.hash).to.equal('#section');
+        expect(history.state).to.deep.equal({ visit: 1 });
+        expect(history.length).to.equal(length);
+      });
+    }
+
+    it('resumes saved personal setup before consuming its result', async () => {
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'personal:calendar');
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=failed'
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const params = new URLSearchParams(location.search);
+      expect(params.get('setup_service')).to.equal('calendar');
+      expect(params.get('connect')).to.equal('calendar');
+      expect(params.has('result')).to.be.false;
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+      expect(panel(el)).to.be.undefined;
+    });
+
+    it('leaves unrelated and ambiguous outcomes alone', async () => {
+      for (const query of [
+        'result=failed',
+        'connect=calendar&result=unknown',
+        'connect=calendar&result=connected&result=failed',
+        'connect=calendar&result=failed&assign=other',
+      ]) {
+        history.replaceState({}, '', '/console/tools?' + query);
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        expect(
+          new URLSearchParams(location.search).getAll('result')
+        ).to.deep.equal(new URLSearchParams(query).getAll('result'));
+        el.remove();
+      }
+    });
+
+    it('leaves the personal result visible to an opener', async () => {
+      const opener = sinon.stub(window, 'opener').value({});
+      try {
+        history.replaceState(
+          {},
+          '',
+          '/console/tools?connect=calendar&result=failed'
+        );
+        await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        expect(new URLSearchParams(location.search).get('result')).to.equal(
+          'failed'
+        );
+      } finally {
+        opener.restore();
+      }
+    });
+  });
+
+  it('updates the directory and Your connections when an open sign-in expires', async () => {
+    const server = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'connecting',
+      member_sign_in_error: null as string | null,
+    };
+    const servers = fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => Response.json([server]));
+    fetchStub.withArgs('/api/v1/upstream-connections').callsFake(async () =>
+      Response.json([
+        {
+          server_id: server.id,
+          name: server.name,
+          auth_type: 'oauth',
+          state: server.member_connection_state,
+          sign_in_error: server.member_sign_in_error,
+        },
+      ])
+    );
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const root = el.shadowRoot!;
+      const summary = () =>
+        root
+          .querySelector('tools-editor-component')
+          ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot;
+      const panel = () =>
+        root.querySelector('upstream-connections')?.shadowRoot;
+      await waitForConnection(() => !!panel()?.querySelector('[data-server]'));
+      expect(summary()?.textContent).to.contain('Sign-in in progress');
+      expect(panel()?.textContent).to.contain('Sign-in in progress');
+      server.member_connection_state = 'reconnect_required';
+      server.member_sign_in_error = 'expired';
+      await clock.tickAsync(30000);
+      await waitForConnection(
+        () => !!panel()?.textContent?.includes('Request expired')
+      );
+      for (const row of [summary(), panel()]) {
+        expect(row?.textContent).to.contain('Request expired');
+        expect(row?.textContent).to.contain('Retry');
+      }
+      const requests = servers.callCount;
+      await clock.tickAsync(60000);
+      expect(servers.callCount).to.equal(requests);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('keeps the active edit and recovers after a temporary status read failure', async () => {
+    const row = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'connecting',
+    };
+    const servers = fetchStub.withArgs('/api/v1/mcp-servers');
+    servers.onFirstCall().resolves(Response.json([row]));
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
+    servers.onSecondCall().resolves(new Response(null, { status: 503 }));
+    servers.onThirdCall().resolves(
+      Response.json([
+        {
+          ...row,
+          member_connection_state: 'reconnect_required',
+          member_sign_in_error: 'expired',
+        },
+      ])
+    );
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await clock.tickAsync(100);
+      (el as any).editingMCPServer = row;
+      await el.updateComplete;
+      const form = el.shadowRoot!.querySelector('mcp-server-form')!;
+      (form as any).serverName = 'Unfinished edit';
+      await clock.tickAsync(30100);
+      expect((el as any).editingMCPServer).to.equal(row);
+      await clock.tickAsync(30100);
+      expect((el as any).editingMCPServer.member_sign_in_error).to.equal(
+        'expired'
+      );
+      expect(el.shadowRoot!.querySelector('mcp-server-form')).to.equal(form);
+      expect((form as any).serverName).to.equal('Unfinished edit');
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('limits a personal return to the requested service without directory access', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?connect=calendar&result=failed'
+    );
+    fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      Response.json({
+        id: 'self',
+        account_id: 'account',
+        permissions: ['view_tools'],
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => new Response(null, { status: 403 }));
+    const path = '/api/v1/upstream-connections';
+    fetchStub.withArgs(path + '?server_id=calendar').callsFake(async () =>
+      Response.json([
+        {
+          server_id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          state: 'reconnect_required',
+          sign_in_error: 'expired',
+          can_administer: false,
+        },
+      ])
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('upstream-connections')
+        ?.shadowRoot?.textContent?.includes('Request expired')
+    );
+    expect(
+      fetchStub
+        .getCalls()
+        .filter(({ args }) => String(args[0]).startsWith(path))
+        .map(({ args }) => args[0])
+    ).to.deep.equal([path + '?server_id=calendar']);
+  });
+
+  it('resumes a scoped personal setup failure only for the matching server', async () => {
+    for (const id of ['other', 'calendar']) {
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'personal:calendar');
+      history.replaceState(
+        {},
+        '',
+        '/console/tools#server=' + id + '&setup_mcp=error&stage=registration'
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      expect(
+        new URLSearchParams(location.search).get('setup_service')
+      ).to.equal(id === 'calendar' ? id : null);
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+      el.remove();
+    }
+  });
+
+  it('prioritizes a personal return over a remembered tab', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?connect=calendar&result=failed'
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    expect((el as any).activeTab).to.equal('mcp');
+    localStorage.removeItem('preloop.tools.tab');
+  });
+
+  for (const result of [
+    'null',
+    'removed',
+    'replaced',
+    'refused',
+    'signed out',
+  ]) {
+    it(`drops an obsolete sign-in after the refresh is ${result}`, async () => {
+      const row = {
+        id: 'calendar',
+        name: 'Calendar',
+        auth_type: 'oauth',
+        connection_mode: 'per_member',
+        status: 'active',
+        member_connection_state: 'connecting',
+      };
+      const servers = fetchStub.withArgs('/api/v1/mcp-servers');
+      servers.onFirstCall().resolves(Response.json([row]));
+      servers
+        .onSecondCall()
+        .resolves(
+          result === 'refused'
+            ? new Response(null, { status: 403 })
+            : Response.json(
+                result === 'removed'
+                  ? []
+                  : result === 'replaced'
+                    ? [{ ...row, grant_revision: 'replacement' }]
+                    : [{ ...row, member_connection_state: null }]
+              )
+        );
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitForConnection(() => !!el['mcpServers'].length);
+        expect(el['mcpServers'][0].member_connection_state).to.equal(
+          'connecting'
+        );
+        if (result === 'signed out') {
+          localStorage.removeItem('accessToken');
+          window.dispatchEvent(new Event('auth-change'));
+        }
+        await clock.tickAsync(30000);
+        await waitForConnection(
+          () => el['mcpServers'][0]?.member_connection_state == null
+        );
+        expect(el['mcpServers'][0]?.member_connection_state ?? null).to.be.null;
+        await clock.tickAsync(60000);
+        expect(servers.callCount).to.equal(result === 'signed out' ? 1 : 2);
+      } finally {
+        clock.restore();
+      }
+    });
+  }
+
+  it('only invalidates represented grants and replaces an equal-state reason', async () => {
+    const row = {
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'reconnect_required',
+      member_sign_in_error: 'expired',
+    };
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () =>
+        Response.json(['one', 'two'].map((id) => ({ ...row, id })))
+      );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).mcpServers.length === 2);
+    const second = (el as any).mcpServers[1];
+    (el as any).editingMCPServer = (el as any).mcpServers[0];
+    const update = (state: string | null) =>
+      el.shadowRoot!.querySelector('.main-column')!.dispatchEvent(
+        new CustomEvent('member-connections-changed', {
+          detail: [{ server_id: 'one', state, sign_in_error: 'invalid_scope' }],
+        })
+      );
+    update('reconnect_required');
+    expect((el as any).editingMCPServer.member_sign_in_error).to.equal(
+      'invalid_scope'
+    );
+    update(null);
+    expect((el as any).mcpServers[0].member_sign_in_error).to.be.null;
+    expect((el as any).editingMCPServer.member_connection_state).to.be.null;
+    expect((el as any).mcpServers[1]).to.equal(second);
+  });
+
+  for (const result of ['changed scope', 'unknown outcome']) {
+    it(`ignores the saved personal target on ${result}`, async () => {
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'personal:calendar');
+      if (result === 'changed scope')
+        sessionStorage.setItem('preloop.tools.mcpSetup.scope', 'other');
+      const outcome = result === 'changed scope' ? 'failed' : 'unknown';
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=' + outcome
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      expect(el.shadowRoot!.querySelector('mcp-connection-setup')).to.be.null;
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+    });
+  }
+
+  it('keeps the directory and Your connections in sync after token changes', async () => {
+    const server = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'bearer',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'disconnected',
+    };
+    const path = '/api/v1/upstream-connections';
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => Response.json([server]));
+    fetchStub
+      .withArgs(
+        sinon.match(
+          /^\/api\/v1\/upstream-connections(?:\?server_id=calendar)?$/
+        )
+      )
+      .callsFake(async () =>
+        Response.json([
+          {
+            server_id: server.id,
+            auth_type: server.auth_type,
+            name: server.name,
+            state: server.member_connection_state,
+            can_administer: false,
+          },
+        ])
+      );
+    fetchStub.withArgs(path + '/calendar/token').callsFake(async () => {
+      server.member_connection_state = 'connected';
+      return new Response(null, { status: 204 });
+    });
+    fetchStub.withArgs(path + '/calendar').callsFake(async () => {
+      server.member_connection_state = 'disconnected';
+      return new Response(null, { status: 204 });
+    });
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    const summary = () =>
+      root
+        .querySelector('tools-editor-component')
+        ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot;
+    await waitUntil(() => !!summary()?.querySelector('sl-button'));
+    const panel = root.querySelector('upstream-connections')!.shadowRoot!;
+    expect(panel.textContent).to.contain('Not connected');
+    summary()!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!summary()!.querySelector('input'));
+    summary()!.querySelector('input')!.value = 'synthetic';
+    summary()!.querySelector('form')!.requestSubmit();
+    await waitUntil(() => panel.textContent!.includes('Disconnect'));
+    expect(summary()!.textContent).to.contain('Connected');
+    [...panel.querySelectorAll('sl-button')]
+      .find((item) => item.textContent?.trim() === 'Disconnect')!
+      .click();
+    await waitUntil(() => summary()!.textContent!.includes('Not connected'));
+    expect(panel.textContent).to.contain('Not connected');
+  });
+
+  it('shows assigned tools and hides unavailable actions for a viewer', async () => {
+    const reply = (path: RegExp, data: unknown) =>
+      fetchStub
+        .withArgs(sinon.match(path))
+        .callsFake(async () => Response.json(data));
+    reply(/users\/me$/, {
+      id: 'viewer',
+      permissions: ['view_tools', 'view_mcp_servers', 'view_approvals'],
+    });
+    reply(/tool-sets\/mine$/, {
+      can_manage: false,
+      assignments: [
+        {
+          name: 'Investigation',
+          slug: 'investigate',
+          source: 'team',
+          label: 'Support',
+          enabled: true,
+        },
+      ],
+    });
+    reply(/mcp-servers$/, [
+      {
+        name: 'Desk',
+        id: 'desk',
+        auth_type: 'oauth',
+        connection_state: 'connected',
+      },
+    ]);
+    reply(
+      /tools\/summary$/,
+      ['lookup', 'write'].map((name) => ({
+        name,
+        upstream_name: name,
+        source: 'mcp',
+        source_id: 'desk',
+        source_name: 'Desk',
+        is_supported: true,
+        is_enabled: true,
+        in_tool_sets: name === 'lookup',
+      }))
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () =>
+        root.querySelector('tools-editor-component') &&
+        !(el as any).toolsContextLoading
+    );
+    const editor = root.querySelector('tools-editor-component') as any;
+    expect(editor.tools.map((t: ToolWithRules) => t.name)).to.deep.equal([
+      'lookup',
+    ]);
+    expect(editor.shadowRoot.querySelector('sl-menu-item')).to.be.null;
+    expect(root.textContent).to.include('Investigation');
+    expect(root.textContent).to.include('Support');
+    expect(root.querySelector('mcp-setup-dialog')).to.have.property(
+      'inheritedSlug',
+      'investigate'
+    );
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    (root.querySelector('[data-catalogue]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(editor.tools.length).to.equal(2);
+    (el as any).activeTab = 'workflows';
+    await el.updateComplete;
+    expect(
+      root.querySelector(
+        '[data-workflow-new],[data-workflow-delete],[data-workflow-edit]'
+      )
+    ).to.be.null;
+    expect(root.textContent).to.include('Security');
+  });
+
+  for (const [path, modern, manager, panel] of [
+    ['tools', false, true, true],
+    ['tools', true, true, false],
+    ['tools/tool-sets', true, true, true],
+    ['tools/tool-sets', true, false, false],
+    ['agents/connections', true, false, false],
+  ] as const) {
+    it(`keeps assignments and gates tool set management on ${path} (new frame ${modern}, manager ${manager})`, async () => {
+      const previous = location.href;
+      history.replaceState({}, '', '/console/' + path);
+      setNewConsoleForTest(modern);
+      fetchStub
+        .withArgs(sinon.match(/users\/me$/))
+        .callsFake(async () =>
+          Response.json({ id: 'member', permissions: ['view_tools'] })
+        );
+      fetchStub.withArgs(sinon.match(/tool-sets\/mine$/)).callsFake(async () =>
+        Response.json({
+          can_manage: manager,
+          assignments: [{ name: 'Reports', slug: 'reports', enabled: true }],
+        })
+      );
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() => !el['toolsContextLoading']);
+        await el.updateComplete;
+        const root = el.shadowRoot!;
+        expect(
+          root.querySelector('[aria-label="Your tool sets"]')?.textContent
+        ).to.include('Reports');
+        expect(!!root.querySelector('tool-sets-panel')).to.equal(panel);
+        if (path === 'agents/connections') {
+          const actions = root.querySelector('[data-connections-actions]')!;
+          expect(actions.querySelector('[value="setup"]')).to.exist;
+          expect(
+            actions.querySelectorAll(
+              '[value="add"],[value="import"],[value="export"]'
+            ).length
+          ).to.equal(0);
+        }
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+  }
+
   it('loads client activity and tool set bindings when the clients tab opens', async () => {
     const origin = location.href;
+    fetchStub
+      .withArgs(sinon.match(/tool-sets\/mine$/))
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
     try {
       fetchStub.withArgs(sinon.match(/connected-mcp-clients$/)).callsFake(
         async () =>
@@ -241,9 +1296,21 @@ describe('ToolsView (approvals + conditions)', () => {
                 client_name: 'Sample client',
                 user_name: 'Test member',
                 client_id: 'sample client',
+                scoped_rules: [
+                  {
+                    id: 'one',
+                    tool: 'search',
+                    action: 'deny',
+                    condition: 'true',
+                    enabled: true,
+                  },
+                ],
                 user_id: 'member',
                 tool_calls: 3,
                 tool_set_id: 'set-1',
+                inherited_tool_sets: [
+                  { source: 'team', label: 'Support', name: 'Investigation' },
+                ],
               },
             ])
           )
@@ -264,6 +1331,12 @@ describe('ToolsView (approvals + conditions)', () => {
         'connected-mcp-clients'
       )!.shadowRoot!;
       expect(location.search).to.include('tab=clients');
+      expect(
+        panel.querySelector('summary')?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain('1 scoped rule');
+      expect(
+        panel.querySelector('details')?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain('Deny · search');
       expect(el.shadowRoot!.querySelector('sl-tab[panel="sets"]')).to.be.null;
       expect(el.shadowRoot!.querySelectorAll('tool-sets-panel')).to.have.length(
         1
@@ -279,6 +1352,8 @@ describe('ToolsView (approvals + conditions)', () => {
         'path',
         '/clients/member/sample%20client'
       );
+      expect(panel.textContent).to.include('Investigation');
+      expect(panel.textContent).to.include('Support');
       expect(panel.querySelector('.count')!.textContent).to.equal('3');
     } finally {
       history.replaceState(null, '', origin);
@@ -392,7 +1467,263 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(notice.textContent).not.to.contain('143');
   });
 
-  it('opens the workflow editor from an approval readiness fix link', async () => {
+  for (const [path, panel] of [
+    ['agents/connections', 'clients'],
+    ['tools/native', 'native'],
+    ['inbox/approval-routes?edit_workflow=policy-2', 'workflows'],
+    ['tools?server=s%2F1', 'mcp'],
+  ] as const) {
+    it(`places the existing ${panel} panel at ${path}`, async () => {
+      const previous = location.href;
+      history.replaceState({}, '', '/console/' + path + '#row');
+      setNewConsoleForTest(true);
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() => !el['loading']);
+        expect(el['activeTab']).to.equal(panel);
+        if (panel === 'workflows') {
+          expect(el['showPolicyDialog']).to.equal(true);
+          expect(el['editingPolicy']?.id).to.equal('policy-2');
+        }
+        if (panel === 'mcp') expect(el['detailId']).to.equal('s/1');
+        expect(location.hash).to.equal('#row');
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+  }
+
+  it('gives Native tools the Servers and Tool sets header, one primary and More', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools/native');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      el['currentUser'] = {
+        ...(el['currentUser'] ?? {}),
+        permissions: ['manage_policies', 'manage_tools', 'view_tools'],
+      } as any;
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      // The old Tools header, its sentence and its counted tabs are gone.
+      const old = root.querySelector('view-header') as HTMLElement;
+      expect(getComputedStyle(old).display).to.equal('none');
+      const head = root.querySelector('tools-page-header')!;
+      await (head as any).updateComplete;
+      const shadow = head.shadowRoot!;
+      expect(shadow.querySelector('h1')!.textContent).to.equal('Native tools');
+      expect(document.title).to.equal(pageTitle('Native tools'));
+      expect(shadow.querySelector('.page-state')!.textContent).to.equal(
+        'See which native calls ask for approval.'
+      );
+      expect(
+        [...shadow.querySelectorAll('nav a')].map((a) => [
+          a.textContent,
+          a.getAttribute('aria-current'),
+        ])
+      ).to.deep.equal([
+        ['Servers', 'false'],
+        ['Tool sets', 'false'],
+        ['Native tools', 'page'],
+      ]);
+      const primaries = head.querySelectorAll('sl-button[variant="primary"]');
+      expect([...primaries].map((b) => b.textContent!.trim())).to.deep.equal([
+        'Change default',
+      ]);
+      expect(
+        [...head.querySelectorAll('sl-menu-item')].map((i) =>
+          i.textContent!.trim()
+        )
+      ).to.deep.equal([
+        'Connect an agent',
+        'Connection setup',
+        'Import configuration',
+        'Export configuration',
+      ]);
+      expect(root.querySelector('sl-tab-group') === null).to.equal(true);
+      expect(root.querySelector('.tab-intro') !== null).to.equal(true);
+      // No empty status band between the tabs and the list.
+      expect(
+        root.querySelector(
+          'div[role=status][aria-live=polite][aria-atomic]'
+        ) === null
+      ).to.equal(true);
+      await waitUntil(() =>
+        root.querySelector('#native-approvals-default-switch')
+      );
+      (primaries[0] as HTMLElement).click();
+      await waitUntil(
+        () =>
+          root.activeElement ===
+          root.querySelector('#native-approvals-default-switch')
+      );
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    // The old frame keeps its header and counted tabs.
+    history.replaceState({}, '', '/console/tools/native');
+    const classic = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !classic['loading']);
+    expect(
+      classic.shadowRoot!.querySelector('tools-page-header') === null
+    ).to.equal(true);
+    expect(classic.shadowRoot!.querySelector('sl-tab-group') !== null).to.equal(
+      true
+    );
+    history.replaceState({}, '', previous);
+  });
+
+  it('keeps counts off the page tabs and points to the moved tabs', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      await el.updateComplete;
+      const header = el.shadowRoot!.querySelector('view-header') as any;
+      // Tab labels carry no counts that could disagree with the Servers page.
+      expect(header.tabCounts).to.deep.equal({});
+      const hrefs = [
+        ...el.shadowRoot!.querySelectorAll('.moved-pointers a'),
+      ].map((a) => a.getAttribute('href'));
+      expect(hrefs).to.deep.equal([
+        '/console/agents/connections',
+        '/console/inbox/approval-routes',
+      ]);
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    const old = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !old['loading']);
+    const oldHeader = old.shadowRoot!.querySelector('view-header') as any;
+    expect(oldHeader.tabCounts).to.deep.equal({});
+    expect(old.shadowRoot!.querySelector('.moved-pointers')).to.equal(null);
+  });
+
+  it('gives Connections its own sentence, one primary and the rest under More', async () => {
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: false, assignments: [] })
+      );
+    const previous = location.href;
+    history.replaceState({}, '', '/console/agents/connections');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const text = root.querySelector('.moved-pointers')!.textContent!;
+      expect(text).to.contain('See how apps reach the gateway');
+      expect(text).not.to.contain('Tools your agents can call');
+      const actions = root.querySelector('[data-connections-actions]')!;
+      const primaries = [
+        ...root.querySelectorAll('sl-button[variant="primary"]'),
+      ].filter((button) => !button.closest('[hidden]'));
+      expect(primaries.map((b) => b.textContent!.trim())).to.deep.equal([
+        'Connect an agent',
+      ]);
+      const items = [...actions.querySelectorAll('sl-menu-item')].map((item) =>
+        item.textContent!.trim()
+      );
+      expect(items).to.include.members([
+        'Set up MCP',
+        'Import configuration',
+        'Export configuration',
+      ]);
+      // Today's server toolbar stays in the DOM, hidden, for Tools.
+      expect(
+        root.querySelector('[data-mcp-setup]')!.closest('[hidden]')
+      ).to.not.equal(null);
+      (primaries[0] as HTMLElement).click();
+      expect(el['showSetupDialog']).to.equal(true);
+      el['showSetupDialog'] = false;
+      const menu = actions.querySelector('sl-menu')!;
+      const opened = sinon.stub(el as any, '_openMcpSetup').resolves();
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: 'setup' } },
+        })
+      );
+      expect(opened.calledOnce).to.equal(true);
+      opened.restore();
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    // Switch off: the clients tab keeps today's header and toolbar.
+    history.replaceState({}, '', '/console/tools?tab=clients');
+    try {
+      const old = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !old['loading']);
+      const root = old.shadowRoot!;
+      expect(root.querySelector('[data-connections-actions]')).to.equal(null);
+      expect(
+        root.querySelector('[data-mcp-setup]')!.closest('[hidden]')
+      ).to.equal(null);
+      const header = root.querySelector('view-header') as any;
+      expect(header.description).to.contain('Tools your agents can call');
+    } finally {
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('opens Tools, not a remembered Connections tab, once the new frame is decided', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools');
+    localStorage.setItem('preloop.tools.tab', 'clients');
+    resetConsolePreferencesForTest();
+    try {
+      // A full load: the view connects before the frame is known.
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      expect(el['activeTab']).to.equal('clients');
+      setNewConsoleForTest(true);
+      await el.updateComplete;
+      expect(el['activeTab']).to.equal('mcp');
+      expect(location.pathname).to.equal('/console/tools');
+      expect(new URLSearchParams(location.search).get('tab')).to.not.equal(
+        'clients'
+      );
+      const header = el.shadowRoot!.querySelector('view-header') as any;
+      expect(header.headerText).to.equal('Tools');
+    } finally {
+      localStorage.removeItem('preloop.tools.tab');
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('preserves a tab explicitly selected after restoring the old Tools tab', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?scope=all#section');
+    localStorage.setItem('preloop.tools.tab', 'clients');
+    resetConsolePreferencesForTest();
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      el['_handleTabShow'](
+        new CustomEvent('sl-tab-show', { detail: { name: 'native' } })
+      );
+      setNewConsoleForTest(true);
+      await el.updateComplete;
+      expect(el['activeTab']).to.equal('native');
+      expect(location.search).to.equal('?scope=all&tab=native');
+      expect(location.hash).to.equal('#section');
+    } finally {
+      localStorage.removeItem('preloop.tools.tab');
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('opens the route editor from an approval readiness fix link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=mcp&edit_workflow=new');
     try {
@@ -483,6 +1814,17 @@ describe('ToolsView (approvals + conditions)', () => {
       '',
       `#server=${id}&api_key=1&setup_mcp=error&stage=callback_rejected`
     );
+    fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+      Response.json([
+        {
+          id,
+          name: 'Example',
+          status: 'error',
+          auth_type: 'oauth',
+          connection_mode: 'shared',
+        },
+      ])
+    );
     fetchStub.withArgs(`/api/v1/mcp-servers/${id}`).resolves(
       new Response(
         JSON.stringify({
@@ -498,12 +1840,19 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(alert.textContent).to.contain(
       'The provider rejected the callback address'
     );
+    await waitUntil(
+      () => !!alert.querySelector('sl-button[variant="primary"]')
+    );
     (
       alert.querySelector('sl-button[variant="primary"]') as HTMLElement
     ).click();
     await waitUntil(() => el.shadowRoot!.querySelector('mcp-server-form'));
     const form = el.shadowRoot!.querySelector('mcp-server-form') as any;
     expect(form.server.id).to.equal(id);
+    expect(alert.textContent).to.contain('Change server to an API key');
+    expect(form.shadowRoot.textContent).to.contain(
+      'changes how everyone connects'
+    );
     expect(form.shadowRoot.querySelector('[name="bearer_token"]')).to.exist;
     expect(form.shadowRoot.querySelector('[name="auth_type"]').value).to.equal(
       'bearer'
@@ -517,6 +1866,72 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(scan.calledOnceWithExactly(id)).to.be.true;
     expect((el as any).oauthAlert).to.equal(null);
   });
+
+  for (const modern of [false, true]) {
+    it(`rechecks own-server authority on edit in the Tools host (new frame: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      const server = {
+        id: 'server',
+        name: 'Reports',
+        url: 'https://example.com/mcp',
+        status: 'active',
+        auth_type: 'oauth',
+        connection_mode: 'shared',
+        owner_user_id: 'viewer',
+      };
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        Response.json({
+          id: 'viewer',
+          account_id: 'account',
+          permissions: [
+            'view_tools',
+            'view_mcp_servers',
+            'manage_own_mcp_servers',
+          ],
+        })
+      );
+      fetchStub
+        .withArgs('/api/v1/mcp-servers')
+        .callsFake(async () => Response.json([server]));
+      let owner: string | null = null;
+      fetchStub
+        .withArgs('/api/v1/mcp-servers/server')
+        .callsFake(async () =>
+          Response.json({ ...server, owner_user_id: owner })
+        );
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const root = el.shadowRoot!;
+        const editor = () =>
+          root.querySelector('tools-editor-component')?.shadowRoot;
+        const edit = () =>
+          editor()?.querySelector<HTMLElement>('[data-action="edit"]');
+        await waitUntil(() => !!edit());
+        edit()!.click();
+        await waitUntil(() =>
+          fetchStub.calledWith('/api/v1/mcp-servers/server')
+        );
+        await el.updateComplete;
+        expect(root.querySelector('mcp-server-form')).to.be.null;
+        owner = 'viewer';
+        edit()!.click();
+        await waitUntil(() => !!root.querySelector('mcp-server-form'));
+        expect(root.querySelector('mcp-server-form')).to.have.property(
+          'canManageDiscovery',
+          false
+        );
+        expect(
+          editor()!.querySelector(
+            '[data-action="add-rule"], .server-access-action'
+          )
+        ).to.be.null;
+        expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'PUT')).to
+          .be.false;
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
 
   it('fetches OAuth edit details on demand and preserves credential markers', async () => {
     const detail = {
@@ -537,6 +1952,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(fetchStub.calledWith('/api/v1/mcp-servers/oauth-server')).to.equal(
       false
     );
+    await waitUntil(() => !!el['currentUser']?.id);
     await (el as any)._handleServerEdit(
       new CustomEvent('edit-server', {
         detail: { ...detail, auth_config: { client_id: 'public-client' } },
@@ -552,6 +1968,7 @@ describe('ToolsView (approvals + conditions)', () => {
       .withArgs('/api/v1/mcp-servers/oauth-server')
       .resolves(new Response('{}', { status: 500 }));
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!el['currentUser']?.id);
     await (el as any)._handleServerEdit(
       new CustomEvent('edit-server', {
         detail: { id: 'oauth-server' },
@@ -559,7 +1976,9 @@ describe('ToolsView (approvals + conditions)', () => {
     );
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('mcp-server-form')).to.equal(null);
-    expect((el as any).error).to.equal('Failed to fetch MCP server');
+    expect((el as any).error).to.equal(
+      'Failed to load MCP server for editing.'
+    );
   });
 
   it('renders summary rows while catalogs are pending and loads schemas only on expansion', async () => {
@@ -727,7 +2146,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect((el as any).toolsSchemasLoading).to.equal(false);
     // Give the new generation its own transport wave rather than the API
     // client's shared GET promise, so stale view cleanup runs while it waits.
-    invalidateApiCaches();
+    invalidateApiCaches('refresh');
     const newLoad = (el as any).loadToolSchemas();
     const activeRequest = (el as any).toolsSchemaRequest;
     try {
@@ -811,6 +2230,12 @@ describe('ToolsView (approvals + conditions)', () => {
           }
         );
       }
+      if (url.endsWith('/api/v1/auth/users/me'))
+        return Response.json({
+          id: 'member',
+          account_id: 'account',
+          permissions: null,
+        });
       if (url.endsWith('/api/v1/features')) {
         return new Response(JSON.stringify({ features: {} }), {
           status: 200,
@@ -950,7 +2375,7 @@ describe('ToolsView (approvals + conditions)', () => {
     ).to.equal('off');
   });
 
-  it('shows the resolved default workflow name in the workflow select', async () => {
+  it('shows the resolved default route name in the route select', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -969,14 +2394,14 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(options.map((option) => option.getAttribute('value'))).to.deep.equal(
       ['', 'policy-2']
     );
-    expect(options[0]?.textContent).to.include('Default workflow (Default)');
+    expect(options[0]?.textContent).to.include('Default route (Default)');
     expect(options[1]?.textContent).to.include('Security');
     for (const option of options) {
       expect(option.textContent).to.not.include('(account default)');
     }
   });
 
-  it('hides the workflow select and shows a notice when approvals are off', async () => {
+  it('hides the route select and shows a notice when approvals are off', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -1118,7 +2543,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect((element as any).error).to.equal(null);
   });
 
-  it('reverts the workflow select when saving fails', async () => {
+  it('reverts the route select when saving fails', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -1328,7 +2753,7 @@ describe('ToolsView – tabs and toolbar', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify(workflows), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -1693,7 +3118,7 @@ describe('ToolsView – tabs and toolbar', () => {
       el.shadowRoot
         ?.querySelector('sl-select.workflow-filter')
         ?.getAttribute('label')
-    ).to.equal('Workflow');
+    ).to.equal('Route');
     toolbar.dispatchEvent(
       new CustomEvent('search-change', {
         detail: { value: 'alpha' },
@@ -1753,6 +3178,133 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(names).to.deep.equal(['secured_tool']);
   });
 
+  for (const connected of ['agent', 'client']) {
+    it(`folds completed setup for a connected ${connected} and remembers the member's choice`, async () => {
+      const previous = location.href;
+      const path = '/console/tools?setup=mcp';
+      const reply = (path: RegExp, data: unknown): void => {
+        fetchStub
+          .withArgs(sinon.match(path))
+          .callsFake(async () => Response.json(data));
+      };
+      reply(/mcp-servers$/, [
+        {
+          id: 'calendar',
+          name: 'Calendar',
+          status: 'active',
+          auth_type: 'none',
+        },
+      ]);
+      reply(/agents[?]/, {
+        items:
+          connected === 'agent'
+            ? [
+                {
+                  id: 'example',
+                  lifecycle_state: 'active',
+                  mcp_proxy_configured: true,
+                },
+              ]
+            : [],
+      });
+      reply(
+        /connected-mcp-clients$/,
+        connected === 'client' ? [{ client_id: 'example' }] : []
+      );
+      const mount = async (id: string, url = path): Promise<ShadowRoot> => {
+        history.replaceState({}, '', url);
+        invalidateApiCaches();
+        reply(/users\/me$/, { id });
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() => !(el as any).toolsContextLoading);
+        return el.shadowRoot!;
+      };
+      try {
+        const first = await mount('first');
+        await waitUntil(() => !!first.querySelector('[data-setup-guide]'));
+        expect(first.querySelector('mcp-connection-setup')).to.be.null;
+        const link = first.querySelector<HTMLElement>('[data-setup-guide]')!;
+        expect(link.textContent?.trim()).to.equal('Setup guide');
+        link.click();
+        await waitUntil(() => !!first.querySelector('mcp-connection-setup'));
+        first.host.remove();
+        const again = await mount('first', '/console/tools');
+        await waitUntil(() => (again.host as any).mcpSetupComplete);
+        const setup = again.querySelector('mcp-connection-setup')!;
+        setup.dispatchEvent(
+          new CustomEvent('setup-select-server', { detail: 'calendar' })
+        );
+        await (again.host as ToolsView).updateComplete;
+        expect(again.querySelector('mcp-connection-setup')).to.have.property(
+          'serverId',
+          'calendar'
+        );
+        again.host.remove();
+        const personal = await mount(
+          'first',
+          '/console/tools?connect=calendar'
+        );
+        await waitUntil(() => (personal.host as any).mcpSetupComplete);
+        expect(personal.querySelector('mcp-connection-setup')).to.be.null;
+        personal.host.remove();
+        const second = await mount('second');
+        await waitUntil(() => !!second.querySelector('[data-setup-guide]'));
+        second.host.remove();
+        const reopened = await mount('first');
+        await waitUntil(() => (reopened.host as any).mcpSetupComplete);
+        reopened
+          .querySelector('mcp-connection-setup')!
+          .dispatchEvent(new CustomEvent('setup-close'));
+        await waitUntil(() => !!reopened.querySelector('[data-setup-guide]'));
+        expect(new URLSearchParams(location.search).has('setup')).to.equal(
+          false
+        );
+        reopened.host.remove();
+        const closed = await mount('first');
+        await waitUntil(() => !!closed.querySelector('[data-setup-guide]'));
+      } finally {
+        history.replaceState({}, '', previous);
+      }
+    });
+  }
+
+  it('keeps setup open without a connected caller or when resuming a selected service', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?setup=mcp');
+    fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+      Response.json([
+        {
+          id: 'example',
+          name: 'Calendar',
+          status: 'active',
+          auth_type: 'none',
+        },
+      ])
+    );
+    const clients = fetchStub
+      .withArgs('/api/v1/connected-mcp-clients')
+      .callsFake(async () => Response.json([]));
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => clients.called);
+      expect(el.shadowRoot!.querySelector('mcp-connection-setup')).to.exist;
+      el.remove();
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?setup=mcp&setup_service=example'
+      );
+      clients.callsFake(async () => Response.json([{ client_id: 'example' }]));
+      const resumed = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => (resumed as any).mcpSetupComplete);
+      expect(
+        resumed.shadowRoot!.querySelector('mcp-connection-setup')
+      ).to.have.property('serverId', 'example');
+    } finally {
+      history.replaceState({}, '', previous);
+    }
+  });
+
   it('opens MCP setup from Tools and keeps the connected clients deep link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=clients');
@@ -1778,6 +3330,11 @@ describe('ToolsView – tabs and toolbar', () => {
   });
 
   it('resumes a saved MCP service when the add dialog closes before provider sign-in', async () => {
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        Response.json({ id: 'user-1', account_id: 'account' })
+      );
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?setup=mcp');
     const saved = {
@@ -1853,6 +3410,17 @@ describe('ToolsView – tabs and toolbar', () => {
       '/console/tools?setup=mcp#setup_mcp=error&stage=discovery&server=' +
         callbackId
     );
+    fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+      Response.json([
+        {
+          id,
+          name: 'Example service',
+          status: 'active',
+          auth_type: 'oauth',
+          connection_mode: 'shared',
+        },
+      ])
+    );
     fetchStub.withArgs('/api/v1/mcp-servers/' + callbackId).callsFake(
       async () =>
         new Response(
@@ -1869,6 +3437,9 @@ describe('ToolsView – tabs and toolbar', () => {
     try {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
       const root = el.shadowRoot!;
+      await waitUntil(() =>
+        root.querySelector('sl-alert[variant="danger"] sl-button')
+      );
       [...root.querySelectorAll('sl-button')]
         .find((button) => button.textContent?.trim() === 'Edit connection')!
         .click();
@@ -1902,7 +3473,205 @@ describe('ToolsView – tabs and toolbar', () => {
     }
   });
 
+  it('keeps guided Classic discovery and managed setup on the verified selection', async () => {
+    const reply = (path: string, value: unknown): void => {
+      fetchStub
+        .withArgs('/api/v1/' + path)
+        .callsFake(async () => Response.json(value));
+    };
+    reply('auth/users/me', {
+      id: 'member',
+      account_id: 'account',
+      permissions: ['view_tools', 'manage_own_agents', 'manage_account'],
+    });
+    reply('tool-sets/mine', { can_manage: true, assignments: [] });
+    reply('mcp-servers', [
+      { id: 'service', name: 'Service', status: 'active' },
+    ]);
+    reply('tools/summary', [
+      {
+        source: 'mcp',
+        source_id: 'service',
+        name: 'list_items',
+        is_enabled: true,
+      },
+    ]);
+    reply('tool-sets', [
+      {
+        id: 'selection',
+        name: 'Documents',
+        slug: 'docs',
+        enabled: true,
+        members: [{ mcp_server_id: 'service', tool_name: 'list_items' }],
+      },
+    ]);
+    reply('tool-sets/callers', []);
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !el['toolsContextLoading']);
+    el.shadowRoot!.querySelector<HTMLElement>('[data-mcp-setup]')!.click();
+    await el.updateComplete;
+    const root = el.shadowRoot!.querySelector(
+      'mcp-connection-setup'
+    )!.shadowRoot!;
+    const pick = async (value: string): Promise<void> => {
+      const selector = 'select:has(option[value="' + value + '"])';
+      await waitUntil(() => root.querySelector(selector));
+      const select = root.querySelector<HTMLSelectElement>(selector)!;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    };
+    await pick('service');
+    await pick('docs');
+    await waitUntil(() => root.querySelector('sl-copy-button'));
+    const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+    expect(toggle).to.exist;
+    expect(toggle.checked).to.be.false;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    const url = location.origin + '/mcp/v1/sets/docs/discovery';
+    await waitUntil(
+      () =>
+        root.querySelector<HTMLInputElement>('sl-copy-button')?.value === url
+    );
+    root.querySelector<HTMLElement>('[data-managed]')!.click();
+    await waitUntil(() =>
+      root
+        .querySelector('preloop-deploy-wizard')
+        ?.shadowRoot?.querySelector('section.notice')
+        ?.textContent?.includes(url)
+    );
+    expect(
+      fetchStub.getCalls().filter((c) => (c.args[1]?.method ?? 'GET') !== 'GET')
+    ).to.be.empty;
+  });
+
+  for (const change of ['denied', 'changed viewer', 'missing set']) {
+    it(
+      'keeps an explicit Classic choice through refresh and removes controls on ' +
+        change,
+      async () => {
+        await setViewport({ width: 390, height: 844 });
+        try {
+          const docs = {
+            id: 'selection',
+            slug: 'docs',
+            name: 'Documents',
+            enabled: true,
+            members: [],
+          };
+          let changed = false;
+          fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+            Response.json({
+              id: changed && change === 'changed viewer' ? 'other' : 'self',
+              account_id: 'account',
+              permissions: ['view_tools'],
+            })
+          );
+          fetchStub
+            .withArgs('/api/v1/tool-sets/mine')
+            .callsFake(async () =>
+              changed && change === 'denied'
+                ? Response.json({}, { status: 403 })
+                : Response.json({ can_manage: true, assignments: [] })
+            );
+          fetchStub
+            .withArgs('/api/v1/tool-sets')
+            .callsFake(async () =>
+              changed && change === 'denied'
+                ? Response.json({}, { status: 403 })
+                : Response.json(
+                    changed && change === 'missing set' ? [] : [docs]
+                  )
+            );
+          const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+          const host = el.shadowRoot!;
+          const choice = () =>
+            host
+              .querySelector('tool-sets-panel')
+              ?.shadowRoot?.querySelector<HTMLSelectElement>(
+                'select:has(option[value=selection])'
+              );
+          await waitUntil(() => choice());
+          choice()!.value = 'selection';
+          choice()!.dispatchEvent(new Event('change'));
+          await waitUntil(() => el['selectedToolSet']?.id === docs.id);
+          host.querySelector<HTMLElement>('[data-mcp-setup]')!.click();
+          const guide = () =>
+            host.querySelector('mcp-connection-setup')?.shadowRoot;
+          await waitUntil(() => guide());
+          const refresh = async (): Promise<void> => {
+            [...guide()!.querySelectorAll('sl-button')]
+              .find((b) => b.textContent?.includes('Refresh setup status'))!
+              .click();
+            await waitUntil(() => !el['refreshing']);
+            await el.updateComplete;
+          };
+          await refresh();
+          const launch = () =>
+            [...host.querySelectorAll('sl-button')]
+              .find((item) => item.textContent?.includes('Connect an agent'))!
+              .click();
+          launch();
+          const dialog = host.querySelector('mcp-setup-dialog')!;
+          await waitUntil(
+            () => dialog.open && dialog.shadowRoot?.querySelector('pre')
+          );
+          expect(
+            dialog.shadowRoot!.querySelector('pre')?.textContent
+          ).to.include('/mcp/v1/sets/docs');
+          expect(
+            dialog.shadowRoot!.querySelector('[data-selection]')?.textContent
+          ).to.include(docs.name);
+          dialog.dispatchEvent(new Event('close'));
+          await el.updateComplete;
+          changed = true;
+          await refresh();
+          const control = host.querySelector('[data-connect-agent]')!;
+          expect(control).to.have.property('disabled', true);
+          launch();
+          await el.updateComplete;
+          await dialog.updateComplete;
+          expect(dialog.open).to.be.false;
+          expect(dialog.setSlug).to.equal('');
+          expect(dialog.setId).to.equal('');
+          expect(host.querySelector('[role=alert]')?.textContent).to.contain(
+            'selected tool set'
+          );
+          expect(
+            dialog.shadowRoot!.querySelector(
+              'pre,sl-copy-button,sl-select,preloop-deploy-wizard'
+            )
+          ).to.be.null;
+          expect(
+            fetchStub
+              .getCalls()
+              .filter((c) => (c.args[1]?.method ?? 'GET') !== 'GET')
+          ).to.be.empty;
+        } finally {
+          await setViewport({ width: 1280, height: 900 });
+        }
+      }
+    );
+  }
+
+  it('withholds Classic commands when assigned access cannot be verified', async () => {
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !el['toolsContextLoading']);
+    el['showSetupDialog'] = true;
+    await el.updateComplete;
+    const root = el.shadowRoot!.querySelector('mcp-setup-dialog')!.shadowRoot!;
+    expect(root.querySelector('[role=alert]')?.textContent).to.include(
+      'Could not verify'
+    );
+    expect(root.querySelector('sl-switch,sl-copy-button,sl-select')).to.be.null;
+  });
+
   it('connect an agent opens the setup dialog', async () => {
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: false, assignments: [] })
+      );
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Still loading');
     await el.updateComplete;
@@ -1919,6 +3688,7 @@ describe('ToolsView – tabs and toolbar', () => {
     const dialog = el.shadowRoot?.querySelector('mcp-setup-dialog');
     expect(dialog).to.exist;
     expect((dialog as any).open).to.equal(true);
+    await waitUntil(() => dialog?.shadowRoot?.querySelector('sl-switch'));
   });
 
   it('add MCP server opens the server form', async () => {
@@ -1938,21 +3708,62 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(el.shadowRoot?.querySelector('mcp-server-form')).to.exist;
   });
 
-  it('Approval workflows tab opens the workflow dialog for edit and for new', async () => {
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Still loading');
-    await el.updateComplete;
+  for (const permissions of [
+    ['view_approvals'],
+    ['view_approvals', 'view_policies'],
+  ]) {
+    it(
+      'loads Classic routes without Tools access for ' + permissions.join(', '),
+      async () => {
+        const previous = location.href;
+        history.replaceState({}, '', '/console/inbox/approval-routes');
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () => Response.json({ id: 'user-1', permissions }));
+        fetchStub
+          .withArgs('/api/v1/tools/summary')
+          .callsFake(async () => Response.json({}, { status: 403 }));
+        try {
+          const view = await fixture<ToolsView>(
+            html`<tools-view></tools-view>`
+          );
+          await waitUntil(() => !view['loading']);
+          await view.updateComplete;
+          const list = view.shadowRoot!.querySelector('.workflows-list');
+          expect(list?.textContent).to.contain('Security');
+          expect(list?.querySelector('[data-workflow-new]')).to.be.null;
+          expect(fetchStub.calledWith('/api/v1/tools/summary')).to.be.false;
+          expect(fetchStub.calledWith('/api/v1/mcp-servers')).to.be.false;
+        } finally {
+          history.replaceState({}, '', previous);
+        }
+      }
+    );
+  }
 
-    expect(
-      el.shadowRoot?.querySelector('sl-tab[panel="workflows"]')?.textContent
-    ).to.contain('Approval workflows');
-    expect(el.shadowRoot?.querySelector('.workflows-list')).to.be.null;
-    el.shadowRoot!.querySelector<HTMLElement>(
-      'sl-tab[panel="workflows"]'
-    )!.click();
-    await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
+  it('links from Tools to the Classic approval route editor', async () => {
+    const tools = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !tools['loading']);
+    const link = tools.shadowRoot!.querySelector(
+      'a[href="/console/inbox/approval-routes"]'
+    );
+    expect(link?.textContent?.trim()).to.equal('Approval routes');
+    expect(tools.shadowRoot!.querySelector('sl-tab[panel="workflows"]')).to.be
+      .null;
+    const previous = location.href;
+    history.replaceState({}, '', '/console/inbox/approval-routes');
+    let el: ToolsView;
+    try {
+      el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
+    } finally {
+      history.replaceState({}, '', previous);
+    }
     const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
+    expect(menu?.querySelector('sl-button[data-workflow-delete]')).to.be.null;
+    expect(menu?.querySelector('sl-menu-item[data-workflow-delete="policy-2"]'))
+      .to.exist;
     const editItem = menu?.querySelector(
       'sl-button[data-workflow-edit="policy-2"]'
     ) as HTMLElement;
@@ -2651,6 +4462,7 @@ describe('ToolsView – tabs and toolbar', () => {
 
 describe('ToolsView – suggested rules', () => {
   let fetchStub: sinon.SinonStub;
+  let initialUrl: string;
   let servers: any[];
   let tools: any[];
   let aiModels: any[];
@@ -2660,6 +4472,7 @@ describe('ToolsView – suggested rules', () => {
   let generatedDiff: any;
 
   beforeEach(() => {
+    initialUrl = location.href;
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
 
@@ -2722,7 +4535,7 @@ describe('ToolsView – suggested rules', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -2837,9 +4650,12 @@ describe('ToolsView – suggested rules', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    sessionStorage.clear();
     fetchStub.restore();
     localStorage.clear();
-    window.history.replaceState({}, '', window.location.pathname);
+    window.history.replaceState({}, '', initialUrl);
     invalidateApiCaches();
   });
 
@@ -2966,7 +4782,7 @@ describe('ToolsView – suggested rules', () => {
       'blocks every call'
     );
     mcpDefault = null;
-    invalidateApiCaches();
+    invalidateApiCaches('refresh');
     await (el as any)._loadGovernanceDefaults();
     expect((el as any)._serverAccessMessages()['srv-1']).to.contain(
       'could not be confirmed'
@@ -3026,7 +4842,7 @@ describe('ToolsView – suggested rules', () => {
     );
     // A concurrent page refresh can report an unrelated error after the scan.
     const reload = sinon.stub(el as any, 'loadData').callsFake(async () => {
-      (el as any).error = 'Approval workflows could not be loaded.';
+      (el as any).error = 'Approval routes could not be loaded.';
     });
     try {
       refresh.click();
@@ -3136,7 +4952,513 @@ describe('ToolsView – suggested rules', () => {
     expect(body.wait_seconds).to.equal(45);
   });
 
-  it('opens inspection presets after connecting a catalog code-mode server', async () => {
+  const member = {
+    id: 'user-1',
+    person_id: 'person-1',
+    account_id: 'account-1',
+    permissions: ['manage_tools', 'manage_policies'],
+  };
+
+  function setMember(
+    account = member.account_id,
+    id = member.id,
+    sid?: string
+  ): void {
+    const claims = btoa(JSON.stringify({ sub: id, account_id: account, sid }));
+    localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
+  }
+
+  function publishSession(scope = 'test', accessRevision = 'initial'): void {
+    setConsoleSession({
+      enabled: false,
+      permissions: member.permissions,
+      cache: new ConsoleReadCache({
+        person: member.person_id,
+        effectivePerson: member.id,
+        account: member.account_id,
+        scope,
+        accessRevision,
+      }),
+    });
+  }
+
+  function startReturn(location = '#setup_mcp=success'): void {
+    servers[0].account_id = member.account_id;
+    setNewConsoleForTest(false);
+    setMember();
+    publishSession();
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => Response.json(member));
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
+    rememberRuleSuggestions('srv-1');
+    history.replaceState({}, '', '/console/tools' + location);
+  }
+
+  describe('scoped OAuth return', () => {
+    beforeEach(() => {
+      servers = [
+        {
+          ...makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records'),
+          connection_state: 'connected',
+          connection_mode: 'shared',
+          last_scan_at: '2026-02-01T00:00:00Z',
+        },
+      ];
+      tools = [
+        { ...makeTool('srv-1', 'list_items'), read_only_hint: true },
+        { ...makeTool('srv-1', 'edit_item'), read_only_hint: false },
+        makeTool('srv-1', 'archive_item'),
+      ];
+    });
+
+    afterEach(() => {
+      settleConsoleSession();
+      expect(
+        fetchStub
+          .getCalls()
+          .filter(
+            ({ args: [input, init] }) =>
+              (init?.method ??
+                (input instanceof Request ? input.method : 'GET')) !== 'GET'
+          )
+          .map(({ args }) => String(args[0]))
+      ).to.deep.equal([]);
+    });
+
+    async function loaded(): Promise<ToolsView> {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      // Session disposal retires the load before its context can resolve.
+      await waitUntil(
+        () =>
+          !(el as any).toolsContextLoading ||
+          (!(el as any).loading && !(el as any).hasLoadedTools)
+      );
+      await el.updateComplete;
+      return el;
+    }
+
+    for (const cold of [false, true]) {
+      it(`offers the exact split once on a ${cold ? 'cold' : 'warm'} successful return`, async () => {
+        startReturn();
+        if (cold) {
+          setConsoleSession(null);
+          resetConsolePreferencesForTest();
+          beginConsoleSession();
+        }
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        if (cold) {
+          expect(accessDialog(el)).to.be.null;
+          setNewConsoleForTest(false);
+          publishSession();
+          settleConsoleSession();
+        }
+        await waitUntil(() => !(el as any).toolsContextLoading);
+        await el.updateComplete;
+        const dialog = accessDialog(el);
+        expect(dialog).to.exist;
+        expect(dialog!.getAttribute('label')).to.equal('Tool access · Records');
+        expect(dialog!.textContent).to.contain('Run without approval (1)');
+        expect(dialog!.textContent).to.contain('Need approval (2)');
+        expect(location.hash).to.equal('');
+        expect(pendingRuleSuggestions()).to.be.null;
+        for (const path of [
+          'mcp-servers',
+          'tools/summary',
+          'approval-routes',
+        ]) {
+          expect(
+            fetchStub.withArgs('/api/v1/' + path).firstCall.args[1].cache
+          ).to.equal('no-store');
+        }
+        dialog!.dispatchEvent(new CustomEvent('sl-request-close'));
+        await (el as any).loadData();
+        await el.updateComplete;
+        expect(accessDialog(el)).to.be.null;
+        el.remove();
+        history.replaceState({}, '', '/console/tools#setup_mcp=success');
+        expect(Boolean(accessDialog(await loaded()))).to.be.false;
+      });
+    }
+
+    it('keeps discovery separate from the personal connection', async () => {
+      startReturn('#setup_mcp=discovery&server=srv-1');
+      Object.assign(servers[0], {
+        connection_mode: 'per_member',
+        member_connection_state: 'disconnected',
+      });
+      const el = await loaded();
+      expect(accessDialog(el)).to.exist;
+      expect((el as any).oauthAlert).to.equal('discovery');
+    });
+
+    for (const [resume, callback] of [
+      ['discovery:', '#setup_mcp=success'],
+      ['personal:srv-1', '?connect=srv-1&result=connected'],
+    ]) {
+      it(`resumes dedicated setup for ${resume} without a separate offer`, async () => {
+        startReturn(callback);
+        sessionStorage.setItem('preloop.tools.mcpSetup', resume);
+        sessionStorage.setItem(
+          'preloop.tools.mcpSetup.scope',
+          JSON.stringify(['test', member.id])
+        );
+        const el = await loaded();
+        expect(
+          new URLSearchParams(location.search).get('setup_service')
+        ).to.equal('srv-1');
+        expect(accessDialog(el)).to.be.null;
+        expect(pendingRuleSuggestions()).to.be.null;
+      });
+    }
+
+    it('forgets a server when its sign-in form is abandoned', async () => {
+      startReturn('');
+      const el = await loaded();
+      rememberRuleSuggestions('srv-1');
+      await (el as any)._closeServerForm(
+        new CustomEvent('close-modal', { detail: { success: false } })
+      );
+      expect(pendingRuleSuggestions()).to.be.null;
+    });
+
+    it('does not use a previous profile if the new read fails', async () => {
+      startReturn();
+      await getUserProfile();
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () => Response.json({}, { status: 403 }));
+      expect(Boolean(accessDialog(await loaded()))).to.be.false;
+      expect(pendingRuleSuggestions()).to.be.null;
+    });
+
+    it('accepts a membership subject without an account claim in the same resolved account', async () => {
+      startReturn();
+      const claims = btoa(JSON.stringify({ sub: member.id }));
+      localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
+      rememberRuleSuggestions('srv-1');
+      expect(accessDialog(await loaded())).to.exist;
+    });
+
+    for (const location of [
+      '',
+      '#setup_mcp=error',
+      '#setup_mcp=unknown',
+      '#setup_mcp=discovery',
+      '#setup_mcp=success&server=other',
+      '#setup_mcp=success&server=srv-1&server=srv-1',
+      '#setup_mcp=success&setup_mcp=error',
+      '#setup_mcp=success&error=refused',
+      '?server=other#setup_mcp=success',
+      '?connect=srv-1&result=connected',
+      '?assign=srv-1#setup_mcp=success',
+      '?connect=srv-1&result=connected#setup_mcp=success',
+    ]) {
+      it(`retires a mismatched or absent callback ${location || '(no hash)'}`, async () => {
+        startReturn(location);
+        const el = await loaded();
+        expect(accessDialog(el)).to.be.null;
+        expect(pendingRuleSuggestions()).to.be.null;
+        await (el as any).loadData();
+        expect(accessDialog(el)).to.be.null;
+      });
+    }
+
+    for (const [reason, change] of [
+      ['another account', () => setMember('other')],
+      [
+        'an unreadable session',
+        () => localStorage.setItem('accessToken', 'opaque'),
+      ],
+      [
+        'a missing marker',
+        () => sessionStorage.removeItem('preloop.pendingRuleSuggestions'),
+      ],
+      ['another member', () => setMember(member.account_id, 'other')],
+      ['another frame scope', () => publishSession('other')],
+      [
+        'a stale wizard',
+        () => sessionStorage.setItem('preloop.tools.mcpSetup.scope', 'other'),
+      ],
+      [
+        'an unscoped marker',
+        () => sessionStorage.setItem('preloop.pendingRuleSuggestions', 'srv-1'),
+      ],
+      [
+        'malformed storage',
+        () => sessionStorage.setItem('preloop.pendingRuleSuggestions', '{'),
+      ],
+      ['a different server', () => (servers[0].id = 'other')],
+      ['a foreign server', () => (servers[0].account_id = 'other')],
+      [
+        'a changed authentication type',
+        () => (servers[0].auth_type = 'bearer'),
+      ],
+      ['an inactive server', () => (servers[0].status = 'disabled')],
+      ['an unscanned server', () => (servers[0].last_scan_at = null)],
+      ['a duplicate server', () => servers.push({ ...servers[0] })],
+      ['a read-only server', () => (servers[0].read_only = true)],
+      ['a shared row', () => (servers[0].is_shared = true)],
+      [
+        'a personal connection only',
+        () =>
+          Object.assign(servers[0], {
+            connection_mode: 'per_member',
+            member_connection_state: 'connected',
+            connection_state: 'disconnected',
+          }),
+      ],
+    ] as const) {
+      it(`discards ${reason} without a delayed offer`, async () => {
+        startReturn();
+        change();
+        const el = await loaded();
+        expect(accessDialog(el)).to.be.null;
+        expect(sessionStorage.getItem('preloop.pendingRuleSuggestions')).to.be
+          .null;
+      });
+    }
+
+    for (const change of [
+      { permissions: ['manage_tools'] },
+      { permissions: ['manage_policies'] },
+      { enroll_only: true },
+      { id: 'other' },
+      { account_id: 'other' },
+      { person_id: 'other' },
+    ]) {
+      it(`checks fresh authority after ${JSON.stringify(change)}`, async () => {
+        startReturn();
+        await getUserProfile();
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () => Response.json({ ...member, ...change }));
+        const el = await loaded();
+        expect(fetchStub.withArgs('/api/v1/auth/users/me').callCount).to.equal(
+          2
+        );
+        expect(accessDialog(el)).to.be.null;
+        expect(pendingRuleSuggestions()).to.be.null;
+      });
+    }
+
+    for (const [label, change] of [
+      ['token switch', () => setMember('other')],
+      ['session disposal', () => setConsoleSession(null)],
+      ['new destination', () => history.replaceState({}, '', '?server=other')],
+      ['newer return', () => rememberRuleSuggestions('other')],
+    ] as const) {
+      it(`ignores the inventory after a ${label}`, async () => {
+        startReturn();
+        fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () => {
+          change();
+          return Response.json(servers);
+        });
+        expect(Boolean(accessDialog(await loaded()))).to.be.false;
+        expect(pendingRuleSuggestions()).to.equal(
+          label === 'newer return' ? 'other' : null
+        );
+      });
+    }
+
+    it('expires the marker after the transaction window', async () => {
+      const earlier = Date.now() - 12 * 60_000;
+      const now = sinon.stub(Date, 'now').returns(earlier);
+      try {
+        startReturn();
+      } finally {
+        now.restore();
+      }
+      expect(Boolean(accessDialog(await loaded()))).to.be.false;
+      expect(pendingRuleSuggestions()).to.be.null;
+    });
+
+    it('retains the same subject and account through token renewal', async () => {
+      startReturn();
+      fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () => {
+        localStorage.setItem(
+          'accessToken',
+          localStorage.getItem('accessToken') + '2'
+        );
+        window.dispatchEvent(
+          new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+        );
+        return Response.json(servers);
+      });
+      expect(accessDialog(await loaded())).to.exist;
+    });
+  });
+
+  it('previews and saves the whole custom OAuth inventory from discovery', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      ...Array.from({ length: 91 }, (_, i) => ({
+        ...makeTool('srv-1', 'records_' + i),
+        read_only_hint: i < 43 ? true : i < 67 ? false : null,
+      })),
+      makeTool('srv-1', 'get_unknown'),
+      { ...makeTool('srv-1', 'disabled'), is_enabled: false },
+      { ...makeTool('srv-1', 'missing'), missing_tool: true },
+      { ...makeTool('srv-1', 'shadowed'), shadowed: true },
+      makeTool('another', 'unrelated'),
+    ];
+    startReturn();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el));
+    const dialog = accessDialog(el)!;
+    expect(dialog.textContent).to.contain('Reads run, writes need approval');
+    const groups = dialog.querySelectorAll('details');
+    expect(groups[0].textContent).to.contain('Run without approval (43)');
+    expect(groups[1].textContent).to.contain('Need approval (49)');
+    const names = (group: Element): string[] =>
+      Array.from(group.querySelectorAll('li'), (item) =>
+        item.textContent!.trim()
+      );
+    expect(names(groups[0])).to.have.members(
+      tools.slice(0, 43).map((tool) => tool.name)
+    );
+    expect(names(groups[1])).to.have.members(
+      tools.slice(43, 92).map((tool) => tool.name)
+    );
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !accessDialog(el));
+    const [save] = suggestionCalls();
+    expect(String(save.args[0])).to.include('/srv-1/rule-suggestions/save');
+    const body = JSON.parse(String(save.args[1].body));
+    expect(body.read_only_preset).to.equal(true);
+    expect(body.rules).to.deep.equal(
+      tools.slice(0, 92).map(({ name }, i) => ({
+        tool: name,
+        action: i < 43 ? 'allow' : 'require_approval',
+      }))
+    );
+    expect(body.expected_rules.get_unknown).to.equal(null);
+  });
+
+  it('warns about a missing workflow in Tool access even with existing rules', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'list_records'),
+        read_only_hint: true,
+        access_rules: [{ id: 'existing', action: 'allow', is_enabled: true }],
+      },
+      makeTool('srv-1', 'update_record'),
+    ];
+    startReturn();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el));
+    const dialog = accessDialog(el)!;
+    expect(dialog.textContent).to.contain('already has tool rules');
+    expect(dialog.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Approval rules block calls until a default approval route is configured.'
+    );
+    expect(accessButton(dialog, 'Apply preset')).to.exist;
+  });
+
+  it('refreshes the server menu preview after a stale hint rejection', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      { ...makeTool('srv-1', 'list_records'), read_only_hint: true },
+      { ...makeTool('srv-1', 'update_record'), read_only_hint: false },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).loading);
+    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+      new CustomEvent('suggest-rules', { detail: 'srv-1' })
+    );
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggest-rules-dialog]'
+    )!;
+    expect(dialog.textContent).to.contain('Reads run, writes need approval');
+    const saveUrl = '/api/v1/mcp-servers/srv-1/rule-suggestions/save';
+    const save = fetchStub.withArgs(saveUrl);
+    save.onFirstCall().callsFake(async () => {
+      // Discovery changes between the final client read and the server check.
+      tools[0].read_only_hint = undefined;
+      return new Response(
+        JSON.stringify({ detail: 'The read-only hints changed.' }),
+        {
+          status: 400,
+        }
+      );
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => dialog.querySelector('[role=alert]') && !(el as any).accessSaving
+    );
+    expect(dialog.textContent).to.contain('read-only hints changed');
+    expect(dialog.textContent).to.contain('Need approval (2)');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !dialog.hasAttribute('open'));
+    expect(
+      JSON.parse(String(save.secondCall.args[1].body)).rules
+    ).to.deep.equal([
+      { tool: 'list_records', action: 'require_approval' },
+      { tool: 'update_record', action: 'require_approval' },
+    ]);
+  });
+
+  it('keeps existing blocks and conditional rules out of a blanket change', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'list_records'),
+        read_only_hint: true,
+        access_rules: [{ id: 'block', action: 'deny', is_enabled: true }],
+      },
+      {
+        ...makeTool('srv-1', 'edit_record'),
+        access_rules: [
+          {
+            id: 'limit',
+            action: 'allow',
+            is_enabled: true,
+            condition_expression: 'args.test',
+          },
+        ],
+      },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).loading);
+    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+      new CustomEvent('suggest-rules', { detail: 'srv-1' })
+    );
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggest-rules-dialog]'
+    )!;
+    expect(dialog.textContent).to.contain('Existing rules to review (2)');
+    expect(accessButton(dialog, 'Apply preset')).to.be.undefined;
+  });
+
+  it('waits for explicit inspection after a code-mode OAuth return', async () => {
     servers = [
       {
         ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
@@ -3147,12 +5469,19 @@ describe('ToolsView – suggested rules', () => {
     fetchStub
       .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
       .resolves(new Response(JSON.stringify({ code_mode: true })));
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).codeModeServerId);
+    await el.updateComplete;
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(accessDialog(el)!, 'Review code inspection').click();
     await waitUntil(() => accessDialog(el)?.querySelector('code-rule-presets'));
     const presets = accessDialog(el)!.querySelector('code-rule-presets') as any;
     expect(presets.toolName).to.equal('execute');
     expect(presets.serverId).to.equal('srv-1');
+    expect(accessDialog(el)!.textContent).not.to.contain(
+      'Reads run, writes need approval'
+    );
   });
 
   it('keeps the OAuth choice open, including when there are no suggestions', async () => {
@@ -3163,7 +5492,7 @@ describe('ToolsView – suggested rules', () => {
       },
     ];
     tools = [makeTool('srv-1')];
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() =>
       accessDialog(el)?.textContent?.includes('allows every call')
@@ -3182,19 +5511,25 @@ describe('ToolsView – suggested rules', () => {
     );
   });
 
-  it('keeps waiting while the OAuth server is not connected', async () => {
+  it('discards the OAuth return while disconnected and keeps manual re-entry', async () => {
     servers = [
       {
         ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
         connection_state: 'disconnected',
       },
     ];
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
     expect((el as any).suggestRulesFor).to.equal(null);
-    expect(pendingRuleSuggestions()).to.equal('srv-1');
-    sessionStorage.clear();
+    expect(pendingRuleSuggestions()).to.be.null;
+    servers[0].connection_state = 'connected';
+    tools = [{ ...makeTool('srv-1'), read_only_hint: true }];
+    await (el as any).loadData();
+    await el.updateComplete;
+    expect(accessDialog(el)).to.be.null;
+    await returnToPreset(el);
+    expect(suggestionCalls()).to.be.empty;
   });
 
   it('refresh scans the server and suggests nothing', async () => {
@@ -3279,11 +5614,13 @@ describe('ToolsView – suggested rules', () => {
       return { el, done };
     }
 
-    afterEach(() => {
+    afterEach(async () => {
       resetConfirmDialogForTests();
-      document
-        .querySelectorAll('sl-alert[variant]')
-        .forEach((alert) => alert.remove());
+      // Shoelace removes each toast itself after the hide animation.
+      for (const alert of document.body.querySelectorAll('sl-alert')) {
+        await waitUntil(() => alert.open || !alert.isConnected);
+        if (alert.isConnected) await alert.hide();
+      }
     });
 
     it('explains the replacement and uploads nothing until confirmed', async () => {
@@ -3293,7 +5630,7 @@ describe('ToolsView – suggested rules', () => {
       const text = dialog.shadowRoot?.textContent ?? '';
       expect(text).to.contain('example-policy.yaml');
       expect(text).to.contain('replaces');
-      expect(text).to.contain('Policies');
+      expect(text).to.contain('Rules');
       expect(uploadCalls()).to.have.length(0);
 
       confirmButton('confirm-dialog-confirm')!.click();
@@ -3384,9 +5721,7 @@ describe('ToolsView – suggested rules', () => {
             ) as HTMLElement
         ).click();
         await done;
-        expect(deleteCalls('/api/v1/approval-workflows/wf-1')).to.have.length(
-          0
-        );
+        expect(deleteCalls('/api/v1/approval-routes/wf-1')).to.have.length(0);
       } finally {
         nativeConfirm.restore();
       }
@@ -3409,8 +5744,1030 @@ describe('ToolsView – suggested rules', () => {
       );
       expect(
         toast?.querySelector('[data-toast-action]')?.textContent
-      ).to.contain('Preview on Policies');
+      ).to.contain('Preview on Rules');
     });
+  });
+
+  function customInventory() {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records'),
+        auth_type: 'none',
+        last_scan_at: '2026-02-01T00:00:00Z',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'update_record'),
+        read_only_hint: true,
+        access_rules: [
+          { id: 'hold', action: 'require_approval', is_enabled: true },
+        ],
+      },
+      { ...makeTool('srv-1', 'list_records'), read_only_hint: false },
+      makeTool('srv-1', 'get_unknown'),
+    ];
+  }
+
+  const presetItem = (el: ToolsView) =>
+    el
+      .shadowRoot!.querySelector('tools-editor-component')
+      ?.shadowRoot!.querySelector<HTMLElement>('[data-action="read-preset"]');
+
+  async function returnToPreset(el: ToolsView) {
+    await waitUntil(() => presetItem(el), 'No direct preset action');
+    presetItem(el)!.click();
+    await waitUntil(() => accessDialog(el)?.querySelector('.read-preset'));
+    return accessDialog(el)!;
+  }
+
+  for (const enabled of [false, true]) {
+    it(`discards a checked preset before the storage signal (new frame ${enabled})`, async () => {
+      const initialUrl = location.href;
+      history.replaceState(history.state, '', '/console/tools?editor=advanced');
+      startTestSession(enabled, 'user-1');
+      try {
+        customInventory();
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () =>
+            Response.json({ id: 'user-1', account_id: 'account' })
+          );
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const dialog = await returnToPreset(el);
+        let finish!: (response: Response) => void;
+        fetchStub
+          .withArgs('/api/v1/approval-routes')
+          .returns(new Promise<Response>((resolve) => (finish = resolve)));
+        accessButton(dialog, 'Apply preset').click();
+        await waitUntil(() => el['checkingPreset']);
+        localStorage.setItem('accessToken', 'other');
+        finish(Response.json([]));
+        await waitUntil(() => !el['checkingPreset']);
+        expect(suggestionCalls().length).to.equal(0);
+        expect(!!accessDialog(el)).to.be.false;
+      } finally {
+        history.replaceState(history.state, '', initialUrl);
+        endTestSession();
+      }
+    });
+  }
+  function reviewedInventory(): void {
+    customInventory();
+    servers[0].account_id = member.account_id;
+    setMember();
+    publishSession();
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => Response.json(member));
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
+  }
+
+  it('restarts an opening preset read after renewal and ignores the earlier refusal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const list = fetchStub.withArgs('/api/v1/approval-routes');
+    let release!: (response: Response) => void;
+    const calls = list.callCount;
+    list
+      .onCall(calls)
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    presetItem(el)!.click();
+    await waitUntil(() => list.callCount > calls);
+    renewMember(memberToken(2, member.id, member.account_id));
+    await waitUntil(() => !!accessDialog(el)?.querySelector('.read-preset'));
+    release(new Response(null, { status: 403 }));
+    await el.updateComplete;
+    expect(accessDialog(el)?.querySelector('.read-preset')).to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const enabled of [false, true]) {
+    it(`rechecks an interrupted preset with the renewed profile (new frame ${enabled})`, async () => {
+      history.replaceState(null, '', '/console/tools?editor=advanced');
+      reviewedInventory();
+      setNewConsoleForTest(enabled);
+      const session = currentConsoleSession()!;
+      setConsoleSession({ ...session, enabled });
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const me = fetchStub.withArgs('/api/v1/auth/users/me');
+      me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+      const renew = fetchStub
+        .withArgs('/api/v1/auth/refresh')
+        .callsFake(async () =>
+          Response.json({
+            access_token: memberToken(2, member.id, member.account_id),
+            refresh_token: 'next',
+          })
+        );
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => !accessDialog(el));
+      expect(renew.calledOnce).to.equal(true);
+      expect(session.cache.disposed).to.equal(false);
+      expect(suggestionCalls()).to.have.length(1);
+    });
+  }
+
+  it('keeps the open preset across membership renewal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    renewMember(memberToken(2, member.id, member.account_id));
+    await el.updateComplete;
+    expect(accessDialog(el) === dialog).to.be.true;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('applies the checked preset once after membership renewal during inventory verification', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list.onCall(list.callCount).callsFake(async () => {
+      renewMember(memberToken(2, member.id, member.account_id));
+      return Response.json(servers);
+    });
+    const apply = accessButton(dialog, 'Apply preset');
+    apply.click();
+    apply.click();
+    await waitUntil(() => !el['checkingPreset']);
+    expect(suggestionCalls()).to.have.length(1);
+    expect(accessDialog(el)).not.to.exist;
+  });
+
+  it('keeps setup and the pending suggestion request on the reviewed server through renewal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    editor.dispatchEvent(new CustomEvent('choose-access', { detail: 'srv-1' }));
+    await el.updateComplete;
+    const dialog = accessDialog(el)!;
+    renewMember(memberToken(2, member.id, member.account_id));
+    await el.updateComplete;
+    expect(accessDialog(el) === dialog).to.be.true;
+    expect(suggestionCalls()).to.be.empty;
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/srv-1/rule-suggestions')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    accessButton(dialog, 'Add rules').click();
+    await waitUntil(() => suggestionCalls().length === 1);
+    const block = el.shadowRoot!.querySelector('server-rule-suggestions')!;
+    renewMember(memberToken(3, member.id, member.account_id));
+    await el.updateComplete;
+    expect(block.isConnected).to.be.true;
+    expect(block.getAttribute('server-id')).to.equal('srv-1');
+    finish(
+      Response.json({
+        server_id: 'srv-1',
+        rules: [],
+        has_tools: true,
+        origin: 'none',
+      })
+    );
+    expect(suggestionCalls()).to.have.length(1);
+  });
+
+  for (const change of [
+    'ownership',
+    'grant revision',
+    'prefix',
+    'access revision',
+    'person',
+    'permission',
+    'read-only',
+  ]) {
+    it(
+      'retires the preset after a changed ' + change + ' during renewal',
+      async () => {
+        reviewedInventory();
+        servers[0].owner_user_id = member.id;
+        servers[0].grant_revision = 'first';
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const dialog = await returnToPreset(el);
+        const apply = accessButton(dialog, 'Apply preset');
+        if (change === 'ownership') servers[0].owner_user_id = null;
+        if (change === 'prefix') servers[0].tool_prefix = 'later';
+        if (change === 'read-only') servers[0].read_only = true;
+        if (change === 'grant revision') servers[0].grant_revision = 'changed';
+        if (change === 'person' || change === 'permission') {
+          fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+            Response.json({
+              ...member,
+              ...(change === 'person'
+                ? { person_id: 'other' }
+                : { permissions: ['manage_tools'] }),
+            })
+          );
+        }
+        renewMember(memberToken(2, member.id, member.account_id));
+        if (change === 'access revision') publishSession('test', 'revised');
+        apply.click();
+        await waitUntil(() => !accessDialog(el) && !el['checkingPreset']);
+        expect(suggestionCalls()).to.be.empty;
+      }
+    );
+  }
+
+  it('finishes a preset save once through renewal and verifies its receipt', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const save = fetchStub.withArgs(
+      '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+    );
+    save.callsFake(async (_, init) => {
+      const { rules } = JSON.parse(init.body);
+      renewMember(memberToken(2, member.id, member.account_id));
+      for (const rule of rules)
+        tools.find((tool) => tool.name === rule.tool).access_rules = [
+          { ...rule, is_enabled: true },
+        ];
+      return Response.json({
+        results: rules.map((rule: object) => ({ ...rule, status: 'created' })),
+      });
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !el['checkingPreset']);
+    expect(save.callCount).to.equal(1);
+    expect(
+      fetchStub
+        .withArgs('/api/v1/tools/summary')
+        .lastCall.calledAfter(save.firstCall)
+    ).to.be.true;
+    expect(accessDialog(el)).not.to.exist;
+  });
+
+  it('does not resubmit a setup choice when its save is refused during renewal', async () => {
+    reviewedInventory();
+    tools[0].access_rules = [];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    editor.dispatchEvent(new CustomEvent('choose-access', { detail: 'srv-1' }));
+    await el.updateComplete;
+    const save = fetchStub.withArgs(
+      '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+    );
+    save.callsFake(async () => {
+      renewMember(memberToken(2, member.id, member.account_id));
+      return new Response('{}', { status: 401 });
+    });
+    const button = accessButton(accessDialog(el)!, 'Require approval for all');
+    button.click();
+    button.click();
+    await waitUntil(() => !!accessDialog(el)?.querySelector('[role=alert]'));
+    expect(save.callCount).to.equal(1);
+    expect(fetchStub.withArgs('/api/v1/auth/refresh').called).to.be.false;
+  });
+
+  it('blocks a setup handoff while renewed authority is being withdrawn', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    editor.dispatchEvent(new CustomEvent('choose-access', { detail: 'srv-1' }));
+    await el.updateComplete;
+    const add = accessButton(accessDialog(el)!, 'Add rules');
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        Response.json({ ...member, permissions: ['manage_tools'] })
+      );
+    renewMember(memberToken(2, member.id, member.account_id));
+    add.click();
+    await waitUntil(() => !accessDialog(el));
+    expect(el.shadowRoot!.querySelector('server-rule-suggestions')).to.be.null;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('discards a checked preset before the storage signal', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/approval-routes')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => el['checkingPreset']);
+    localStorage.setItem('accessToken', 'other');
+    finish(Response.json([]));
+    await waitUntil(() => !el['checkingPreset']);
+    expect(suggestionCalls().length).to.equal(0);
+    expect(!!accessDialog(el)).to.be.false;
+  });
+
+  it('checks the current workflow and inventory again before applying a preset', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    fetchStub.resetHistory();
+    fetchStub
+      .withArgs('/api/v1/approval-routes')
+      .callsFake(async () =>
+        Response.json([{ id: 'changed', is_default: true }])
+      );
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => dialog.querySelector('[role=alert]'));
+    expect(suggestionCalls()).to.be.empty;
+    for (const path of ['tools/summary', 'mcp-servers', 'approval-routes']) {
+      const read = fetchStub
+        .getCalls()
+        .find(({ args }) => args[0] === '/api/v1/' + path);
+      expect(read?.args[1]?.cache, path).to.equal('no-store');
+    }
+  });
+
+  it('returns to the full custom split without mounting suggestions or writing', async () => {
+    customInventory();
+    tools[0].in_tool_sets = true;
+    tools[1].in_tool_sets = false;
+    tools[2].in_tool_sets = false;
+    tools.push({ ...makeTool('srv-1', 'unavailable'), is_supported: false });
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).toolsContextLoading);
+    (el as any).filters = { ...(el as any).filters, query: 'update_record' };
+    await el.updateComplete;
+    fetchStub.resetHistory();
+    const dialog = await returnToPreset(el);
+    const groups = dialog.querySelectorAll('details');
+    expect(groups[0].textContent).to.contain('update_record');
+    expect(groups[1].textContent).to.contain('Need approval (2)');
+    expect(groups[1].textContent).to.contain('list_records');
+    expect(groups[1].textContent).to.contain('get_unknown');
+    expect(groups[2].textContent).to.contain('Existing rules to replace (1)');
+    expect(dialog.textContent).not.to.contain('unavailable');
+    expect(el.shadowRoot!.querySelector('server-rule-suggestions')).to.be.null;
+    accessButton(dialog, 'Cancel').click();
+    await el.updateComplete;
+    expect(accessDialog(el)).not.to.exist;
+    expect(
+      fetchStub
+        .getCalls()
+        .filter(
+          ({ args }) =>
+            args[1]?.method === 'POST' || String(args[0]).includes('ai-models')
+        )
+    ).to.be.empty;
+    const second = await returnToPreset(el);
+    second.dispatchEvent(new CustomEvent('sl-request-close'));
+    await el.updateComplete;
+    expect(accessDialog(el)).not.to.exist;
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    expect(
+      editor.shadowRoot!.activeElement?.getAttribute('data-server-actions')
+    ).to.equal('srv-1');
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('uses only boolean hints on the server detail page and retries a refused save explicitly', async () => {
+    customInventory();
+    window.history.replaceState({}, '', '?tab=mcp&server=srv-1');
+    tools[0].read_only_hint = 'true';
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    expect(dialog.textContent).to.contain('Run without approval (0)');
+    expect(dialog.textContent).to.contain('Need approval (3)');
+    failSave = true;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => dialog.querySelector('[role=alert]') && !(el as any).accessSaving
+    );
+    expect(suggestionCalls()).to.have.length(1);
+    failSave = false;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !accessDialog(el));
+    expect(suggestionCalls()).to.have.length(2);
+    tools[1].read_only_hint = null;
+    await (el as any).loadData();
+    await el.updateComplete;
+    expect(presetItem(el)).not.to.exist;
+  });
+
+  it('hides the preset for shared, unscanned and inactive servers', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const server = servers[0];
+    for (const change of [
+      { is_shared: true },
+      { read_only: true },
+      { status: 'error' },
+      { last_scan_at: null },
+      { auth_type: 'oauth' },
+      { auth_type: 'oauth', connection_state: 'connecting' },
+    ]) {
+      servers = [{ ...server, ...change }];
+      await (el as any).loadData();
+      await el.updateComplete;
+      expect(presetItem(el)).not.to.exist;
+    }
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('checks enabled names and rule identities before one intentional save and readback', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    tools[0].access_rules[0].id = 'replacement';
+    tools.push(makeTool('srv-1', 'late_tool'));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () =>
+        dialog.querySelector('[role=alert]') &&
+        dialog.textContent?.includes('late_tool')
+    );
+    expect(suggestionCalls()).to.be.empty;
+    const apply = accessButton(dialog, 'Apply preset');
+    apply.click();
+    apply.click();
+    await waitUntil(() => !accessDialog(el));
+    expect(suggestionCalls()).to.have.length(1);
+    const [save] = suggestionCalls();
+    expect(JSON.parse(save.args[1].body)).to.deep.equal({
+      read_only_preset: true,
+      expected_rules: {
+        update_record: { id: 'replacement', action: 'require_approval' },
+        list_records: null,
+        get_unknown: null,
+        late_tool: null,
+      },
+      rules: tools.map(({ name }, i) => ({
+        tool: name,
+        action: i ? 'require_approval' : 'allow',
+      })),
+    });
+    expect(
+      fetchStub.withArgs('/api/v1/tools/summary').lastCall.calledAfter(save)
+    ).to.be.true;
+  });
+
+  it('blocks disabled and multiple rules even when the visible rule allows', async () => {
+    customInventory();
+    const blanket = { id: 'rule', action: 'allow', is_enabled: true };
+    tools[1].access_rules = [{ ...blanket, is_enabled: false }];
+    tools[2].access_rules = [blanket, { ...blanket, id: 'another' }];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    expect(dialog.textContent).to.contain('Existing rules to review (2)');
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('withholds the strict split after losing discovery or direct write authority', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    Object.assign(servers[0], {
+      auth_type: 'oauth',
+      connection_state: 'disconnected',
+      member_connection_state: 'connected',
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => !dialog.querySelector('.read-preset') && !(el as any).refreshing
+    );
+    expect(presetItem(el)).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    servers[0].connection_state = 'connected';
+    for (const permissions of [['manage_tools'], ['manage_policies'], []]) {
+      invalidateApiCaches();
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () => Response.json({ id: 'user-1', permissions }));
+      await (el as any).loadData();
+      await el.updateComplete;
+      expect(presetItem(el)).not.to.exist;
+      expect(el.shadowRoot!.querySelector('.read-preset')).not.to.exist;
+    }
+  });
+
+  for (const change of [
+    { id: 'other' },
+    { id: 'user-1', account_id: 'other' },
+    { id: 'user-1', permissions: ['manage_tools'] },
+  ]) {
+    it(`discards the open preset after a profile change ${JSON.stringify(change)}`, async () => {
+      customInventory();
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () => Response.json(change));
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => !accessDialog(el));
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  it('keeps inspection available without requesting suggestions for an annotated discovery', async () => {
+    customInventory();
+    Object.assign(servers[0], {
+      auth_type: 'oauth',
+      connection_state: 'connected',
+    });
+    tools[0].free_form_code = true;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
+      .callsFake(async () => Response.json({ code_mode: true }));
+    startReturn();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).codeModeServerId);
+    await el.updateComplete;
+    const dialog = accessDialog(el)!;
+    expect(dialog.querySelector('.read-preset')).to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(dialog, 'Review code inspection').click();
+    await waitUntil(() => dialog.querySelector('code-rule-presets'));
+    expect(suggestionCalls()).to.have.length(1);
+    expect(JSON.parse(suggestionCalls()[0].args[1].body).code_tool).to.equal(
+      'update_record'
+    );
+  });
+
+  it('allows cancellation and ignores a pending check after the session changes', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    for (const cancel of ['close', 'auth']) {
+      const dialog = await returnToPreset(el);
+      let finish!: (response: Response) => void;
+      fetchStub
+        .withArgs('/api/v1/tools/summary')
+        .onCall(fetchStub.withArgs('/api/v1/tools/summary').callCount)
+        .returns(
+          new Promise<Response>((resolve) => {
+            finish = resolve;
+          })
+        );
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => (el as any).checkingPreset);
+      if (cancel === 'close')
+        dialog.dispatchEvent(new CustomEvent('sl-request-close'));
+      else window.dispatchEvent(new Event('auth-change'));
+      finish(Response.json(tools));
+      await waitUntil(() => !(el as any).checkingPreset);
+      expect(accessDialog(el)).not.to.exist;
+      expect(suggestionCalls()).to.be.empty;
+    }
+  });
+
+  function holdRead(path: string): {
+    started: () => boolean;
+    finish: (response: Response) => void;
+  } {
+    const read = fetchStub.withArgs('/api/v1/' + path);
+    const before = read.callCount;
+    let finish!: (response: Response) => void;
+    read
+      .onCall(before)
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    return { started: () => read.callCount > before, finish };
+  }
+
+  for (const stage of [
+    'opening',
+    'check',
+    'member state',
+    'reload',
+    'renewal',
+  ]) {
+    it(`restores the direct action from fresh inventory after cancelling during ${stage}`, async () => {
+      reviewedInventory();
+      if (stage === 'member state') servers[0].connection_mode = 'per_member';
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!presetItem(el));
+      if (stage !== 'opening') await returnToPreset(el);
+      if (stage === 'reload') {
+        const list = fetchStub.withArgs('/api/v1/mcp-servers');
+        list
+          .onCall(list.callCount)
+          .resolves(new Response(null, { status: 503 }));
+        accessButton(accessDialog(el)!, 'Apply preset').click();
+        await waitUntil(
+          () => !!accessButton(accessDialog(el)!, 'Reload tools')
+        );
+      }
+      const loads = sinon.spy(el as any, 'loadData');
+      const pending = holdRead(
+        stage === 'member state'
+          ? 'upstream-connections?server_id=srv-1'
+          : stage === 'renewal'
+            ? 'auth/users/me'
+            : 'approval-routes'
+      );
+      if (stage === 'opening') presetItem(el)!.click();
+      else {
+        if (stage === 'renewal')
+          renewMember(memberToken(2, member.id, member.account_id));
+        accessButton(
+          accessDialog(el)!,
+          stage === 'reload' ? 'Reload tools' : 'Apply preset'
+        ).click();
+      }
+      await waitUntil(pending.started);
+      const next = holdRead('tools/summary');
+      accessButton(accessDialog(el)!, 'Cancel').click();
+      await waitUntil(() => !accessDialog(el) && !el['checkingPreset']);
+      expect(next.started()).to.be.true;
+      expect(!!presetItem(el)).to.be.false;
+      for (const path of [
+        'auth/users/me',
+        'tools/summary',
+        'mcp-servers',
+        'approval-routes',
+      ]) {
+        expect(
+          fetchStub.withArgs('/api/v1/' + path).lastCall.args[1].cache,
+          path
+        ).to.equal('no-store');
+      }
+      tools.push(makeTool('srv-1', 'fresh_record'));
+      next.finish(Response.json(tools));
+      await waitUntil(() => !!presetItem(el));
+      const dialog = await returnToPreset(el);
+      pending.finish(Response.json(stage === 'renewal' ? member : []));
+      await loads.firstCall.returnValue;
+      await el.updateComplete;
+      expect(accessDialog(el) === dialog).to.be.true;
+      expect(dialog.textContent).to.contain('fresh_record');
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  const failedReads = [
+    'approval-routes',
+    'tools/summary',
+    'mcp-servers',
+    'tool-sets/mine',
+  ];
+  for (const change of [
+    'permission',
+    'person',
+    'account',
+    'grant revision',
+    'server',
+    'partial inventory',
+    'missing server',
+    'duplicate server',
+    'no hints',
+    ...failedReads,
+    'profile error',
+    'access revision',
+    'token before notification',
+    'account switch',
+  ]) {
+    it(`withholds the cancelled preset when rechecking fails (${change})`, async () => {
+      reviewedInventory();
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const loads = sinon.spy(el as any, 'loadData');
+      const pending = holdRead('tools/summary');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(pending.started);
+      const obsolete = Response.json(tools);
+      const profile = { ...member };
+      if (change === 'permission') profile.permissions = ['manage_tools'];
+      if (change === 'person') profile.person_id = 'other';
+      if (change === 'account') profile.account_id = 'other';
+      if (change === 'grant revision') servers[0].grant_revision = 'later';
+      if (change === 'server') servers[0].read_only = true;
+      if (change === 'partial inventory')
+        servers[0].tool_count = tools.length + 1;
+      if (change === 'missing server') servers = [];
+      if (change === 'duplicate server') servers.push({ ...servers[0] });
+      if (change === 'no hints') tools = [makeTool('srv-1')];
+      if (failedReads.includes(change)) {
+        const read = fetchStub.withArgs('/api/v1/' + change);
+        read
+          .onCall(read.callCount)
+          .resolves(new Response(null, { status: 503 }));
+      }
+      const next = holdRead('auth/users/me');
+      accessButton(dialog, 'Cancel').click();
+      await waitUntil(() => !el['checkingPreset']);
+      expect(next.started()).to.be.true;
+      if (change === 'access revision') publishSession('test', 'revised');
+      if (change === 'token before notification') setMember('other');
+      if (change === 'account switch')
+        renewMember(memberToken(2, member.id, 'other'));
+      next.finish(
+        change === 'profile error'
+          ? new Response(null, { status: 403 })
+          : Response.json(profile)
+      );
+      await waitUntil(() => !el['refreshing']);
+      pending.finish(obsolete);
+      await loads.firstCall.returnValue;
+      await el.updateComplete;
+      expect(!!presetItem(el)).to.be.false;
+      expect(!!accessDialog(el)).to.be.false;
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  for (const entry of ['choose-access', 'suggest-rules']) {
+    it(`keeps an unrelated preset available when cancelling from ${entry}`, async () => {
+      reviewedInventory();
+      servers.push({ ...servers[0], id: 'srv-2', name: 'Reports' });
+      tools.push({
+        ...makeTool('srv-2', 'list_reports'),
+        read_only_hint: true,
+      });
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!presetItem(el));
+      const editor = el.shadowRoot!.querySelector<ToolsEditorComponent>(
+        'tools-editor-component'
+      )!;
+      editor.dispatchEvent(new CustomEvent(entry, { detail: 'srv-1' }));
+      await el.updateComplete;
+      const dialog =
+        accessDialog(el) ??
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid=suggest-rules-dialog]'
+        )!;
+      const pending = holdRead('approval-routes');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(pending.started);
+      servers[0].grant_revision = 'later';
+      dialog.dispatchEvent(new CustomEvent('sl-request-close'));
+      await waitUntil(() => !el['checkingPreset'] && !el['refreshing']);
+      pending.finish(Response.json([]));
+      await editor.updateComplete;
+      expect([...editor.readPresetServers]).to.deep.equal(['srv-2']);
+      expect(
+        suggestionCalls().some((call) => String(call.args[0]).endsWith('/save'))
+      ).to.be.false;
+    });
+  }
+
+  it('keeps a newer inventory in charge when a preset check is cancelled', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const loads = sinon.spy(el as any, 'loadData');
+    const pending = holdRead('approval-routes');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(pending.started);
+    const latest = holdRead('mcp-servers');
+    const refresh = el['loadData']();
+    await waitUntil(latest.started);
+    const reads = fetchStub.withArgs('/api/v1/mcp-servers').callCount;
+    accessButton(dialog, 'Cancel').click();
+    await waitUntil(() => !el['checkingPreset']);
+    expect(fetchStub.withArgs('/api/v1/mcp-servers').callCount).to.equal(reads);
+    latest.finish(Response.json([]));
+    await refresh;
+    pending.finish(Response.json([]));
+    await loads.firstCall.returnValue;
+    await el.updateComplete;
+    expect(!!presetItem(el)).to.be.false;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('restores the direct action after closing a receipt reload without another save', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list
+      .onCall(list.callCount + 1)
+      .resolves(new Response(null, { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => !!accessButton(dialog, 'Reload tools') && !el['accessSaving']
+    );
+    const loads = sinon.spy(el as any, 'loadData');
+    const pending = holdRead('mcp-servers');
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(pending.started);
+    accessButton(dialog, 'Close').click();
+    await waitUntil(() => !!presetItem(el));
+    pending.finish(Response.json(servers));
+    await loads.firstCall.returnValue;
+    await el.updateComplete;
+    expect(!!accessDialog(el)).to.be.false;
+    expect(suggestionCalls()).to.have.length(1);
+  });
+
+  it('keeps a late preset renewal from replacing a newer inventory', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const loads = sinon.spy(el as any, 'loadData');
+    const check = holdRead('tools/summary');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(check.started);
+    const recovery = holdRead('approval-routes');
+    accessButton(dialog, 'Cancel').click();
+    await waitUntil(recovery.started);
+    const renewal = holdRead('mcp-servers');
+    renewMember(memberToken(2, member.id, member.account_id));
+    await waitUntil(renewal.started);
+    await el['loadData']();
+    await waitUntil(() => !!presetItem(el));
+    renewal.finish(Response.json([]));
+    recovery.finish(Response.json([]));
+    check.finish(Response.json(tools));
+    await Promise.all(loads.returnValues);
+    await el.updateComplete;
+    expect(!!presetItem(el)).to.be.true;
+    expect(!!accessDialog(el)).to.be.false;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const permitted of [true, false]) {
+    it(`rechecks the cancelled preset on renewal and ignores late success (permitted ${permitted})`, async () => {
+      reviewedInventory();
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const loads = sinon.spy(el as any, 'loadData');
+      const check = holdRead('approval-routes');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(check.started);
+      const recovery = holdRead('tools/summary');
+      accessButton(dialog, 'Cancel').click();
+      await waitUntil(recovery.started);
+      const renewed = holdRead('auth/users/me');
+      renewMember(memberToken(2, member.id, member.account_id));
+      await waitUntil(renewed.started);
+      const next = holdRead('tools/summary');
+      renewed.finish(
+        Response.json(permitted ? member : { ...member, permissions: [] })
+      );
+      if (permitted) {
+        await waitUntil(next.started);
+        expect(!!presetItem(el)).to.be.false;
+        next.finish(Response.json(tools));
+      }
+      await waitUntil(() => !el['review']);
+      recovery.finish(Response.json(tools));
+      check.finish(Response.json([]));
+      await Promise.all(loads.returnValues);
+      await el.updateComplete;
+      expect(next.started()).to.equal(permitted);
+      expect(!!presetItem(el)).to.equal(permitted);
+      expect(!!accessDialog(el)).to.be.false;
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  it('shows a loading status until Classic server details arrive', async () => {
+    customInventory();
+    Object.assign(servers[0], {
+      auth_type: 'oauth',
+      connection_state: 'connected',
+    });
+    const details = holdRead('mcp-servers');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const status = (): string =>
+      el
+        .shadowRoot!.querySelector('tools-editor-component')
+        ?.shadowRoot?.querySelector('.card-status')
+        ?.textContent?.trim() ?? '';
+    await waitUntil(() => !!status());
+    expect(status()).to.equal('Checking status…');
+    details.finish(Response.json(servers));
+    await waitUntil(() => status() === 'Connected');
+  });
+
+  it('waits for fresh preset authority on return from the new Tools directory', async () => {
+    history.replaceState(null, '', '/console/tools');
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const pending = holdRead('tools/summary');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(pending.started);
+    const session = currentConsoleSession()!;
+    setConsoleSession({ ...session, enabled: true });
+    setNewConsoleForTest(true);
+    await waitUntil(() => !!el.shadowRoot!.querySelector('server-inventory'));
+    const next = holdRead('auth/users/me');
+    setConsoleSession(session);
+    setNewConsoleForTest(false);
+    await waitUntil(next.started);
+    pending.finish(Response.json(tools));
+    await waitUntil(() => !el['checkingPreset']);
+    expect(!!presetItem(el)).to.be.false;
+    next.finish(Response.json(member));
+    await waitUntil(() => !!presetItem(el));
+    expect(!!accessDialog(el)).to.be.false;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const change of ['none', 'permission', 'login']) {
+    it(`rechecks the direct action on same-account return and ignores late initialization (${change})`, async () => {
+      reviewedInventory();
+      const initial = holdRead('mcp-servers');
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(initial.started);
+      const parent = el.parentElement!;
+      el.remove();
+      parent.append(el);
+      const dialog = await returnToPreset(el);
+      const pending = holdRead('tools/summary');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(pending.started);
+      el.remove();
+      const next = holdRead('auth/users/me');
+      parent.append(el);
+      await waitUntil(next.started);
+      initial.finish(Response.json([]));
+      pending.finish(Response.json(tools));
+      await waitUntil(() => !el['checkingPreset']);
+      expect(!!presetItem(el)).to.be.false;
+      if (change === 'login')
+        setMember(member.account_id, member.id, 'replacement');
+      next.finish(
+        Response.json(
+          change === 'permission' ? { ...member, permissions: [] } : member
+        )
+      );
+      await waitUntil(() => !el['refreshing'] && !el['loading']);
+      expect(!!presetItem(el)).to.equal(change === 'none');
+      expect(!!accessDialog(el)).to.be.false;
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  it('requires a new review after a failed server load and a missing target', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list.onCall(list.callCount).resolves(new Response('{}', { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => accessButton(dialog, 'Reload tools'));
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(() => accessButton(dialog, 'Apply preset'));
+    servers = [];
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => dialog.textContent?.includes('no longer available'));
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('reloads a failed readback without resubmitting the batch', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list
+      .onCall(list.callCount + 1)
+      .resolves(new Response('{}', { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => accessButton(dialog, 'Reload tools'));
+    expect(dialog.textContent).to.contain('Preset saved');
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(() => !accessDialog(el));
+    expect(suggestionCalls()).to.have.length(1);
+  });
+
+  it('never retries a preset under another session after a 401', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const save = fetchStub.withArgs(
+      '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+    );
+    save.onFirstCall().callsFake(async () => {
+      localStorage.setItem('accessToken', 'other-session');
+      return new Response('{}', { status: 401 });
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => save.called && !(el as any).accessSaving);
+    expect(save.callCount).to.equal(1);
+  });
+
+  it('rejects a partial inventory and a failed workflow lookup', async () => {
+    customInventory();
+    servers[0].tool_count = tools.length;
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const workflows = fetchStub.withArgs('/api/v1/approval-routes');
+    workflows
+      .onCall(workflows.callCount)
+      .resolves(new Response('{}', { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => accessButton(dialog, 'Reload tools'));
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    tools.pop();
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(() => !(el as any).refreshing);
+    await el.updateComplete;
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
   });
 });
 
@@ -3458,6 +6815,7 @@ describe('ToolsView upstream OAuth lifecycle', () => {
       loading: false,
       toolsContextLoading: false,
       toolsSchemasLoading: false,
+      currentUser: { id: 'admin', permissions: ['edit_mcp_servers'] },
       mcpServers: [{ ...server, connection_state: state }],
       activeTab: 'mcp',
     });
@@ -3491,6 +6849,47 @@ describe('ToolsView upstream OAuth lifecycle', () => {
       ).to.equal(state !== 'disconnected');
     });
   }
+
+  it('checks Classic server status against the same shared revision before disabling', async () => {
+    const { el } = await view('connected');
+    const saved = {
+      ...server,
+      connection_mode: 'shared',
+      grant_revision: 'reviewed',
+    };
+    Object.assign(el, { mcpServers: [saved] });
+    const path = '/api/v1/mcp-servers/' + server.id;
+    const read = fetchStub.withArgs(path);
+    read
+      .onFirstCall()
+      .resolves(Response.json({ ...saved, grant_revision: 'other' }));
+    read.onSecondCall().resolves(Response.json(saved));
+    const write = fetchStub.withArgs(path + '/reviewed');
+    write.resolves(
+      Response.json({ ...saved, grant_revision: 'updated', status: 'disabled' })
+    );
+    const disable = () =>
+      el['_handleToggleMCPServer'](
+        new CustomEvent('toggle', { detail: { id: server.id, enabled: false } })
+      );
+    try {
+      await disable();
+      expect(write.called).to.be.false;
+      const change = disable();
+      expect(await answerConfirmDialog(true)).to.contain('Disable server');
+      await change;
+      expect(write.calledOnce).to.be.true;
+      expect(JSON.parse(write.firstCall.args[1].body)).to.deep.equal({
+        status: 'disabled',
+        expected_grant_revision: 'reviewed',
+      });
+      expect(
+        fetchStub.getCalls().filter((call) => call.args[1]?.method === 'PUT')
+      ).to.have.length(1);
+    } finally {
+      resetConfirmDialogForTests();
+    }
+  });
 
   it('disconnects through the API and renders the returned state', async () => {
     const { el, editor } = await view('connected');

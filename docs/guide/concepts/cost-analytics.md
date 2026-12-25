@@ -39,6 +39,37 @@ Because prices change and overrides can be added after the fact, Preloop can rec
 
 ---
 
+## Reading agent costs in an API client
+
+`GET /api/v1/agents` and `GET /api/v1/agents/control` return agent summaries in
+`items`. An agent detail response places the same summary in `agent`. Handle
+shared resources (`is_shared: true`) separately. They have no usage summary.
+
+**Update numeric-only readers before upgrading the server.** Regenerate the
+client from the target server's `/api/v1/openapi.json` or change
+`ManagedAgentSummary.estimated_cost` to accept a number or JSON `null`.
+For example, use `estimated_cost: float | None = None` in Pydantic. An older
+`float = 0.0` field rejects explicit `null` and silently assigns zero if the
+key is missing. Treat either form of missing spend as unavailable.
+
+Check these conditions in order for each summary.
+
+| Condition | How to display spend |
+|---|---|
+| The reader lacks `view_cost` or `cost_withheld` is true | Hide amounts, price coverage and subscription estimates. Discard cached amounts. List rows can still show requests and tokens. |
+| `usage_computed` is false | Usage was skipped. Leave totals unavailable. |
+| `estimated_cost` is null or absent | Show **Unpriced** if `cost_unpriced_requests` is positive. Otherwise the amount is unknown. |
+| `estimated_cost` is numeric and `cost_unpriced_requests` is positive | Show the priced subtotal as a lower bound. For example, `0.25` and `1` mean at least $0.25 with one unpriced request. |
+| `cost_unpriced_requests` is null or missing | Coverage is unknown. Qualify any amount and avoid claiming that a zero proves free usage. Older servers can omit the count. |
+| `cost_unpriced_requests` is zero | Show the amount, including an explicit zero. |
+
+The optional detail `aggregate` covers the requested time window. Its numeric
+`estimated_cost` sums priced requests. Check `aggregate.unpriced_requests`
+before interpreting a zero. A missing aggregate provides no fallback amount.
+
+A request also counts as unpriced when its stored cost is marked as unpriced or
+is not in US dollars. That cost is left out of `estimated_cost`.
+
 ## Preloop compared with Preloop Cloud and Preloop Enterprise
 
 | Question | Preloop | Preloop Cloud and Preloop Enterprise (billing and RBAC plugins) |

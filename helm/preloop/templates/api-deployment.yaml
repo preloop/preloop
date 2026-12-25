@@ -59,6 +59,13 @@ spec:
           env:
             {{- include "preloop.executionEnv" . | nindent 12 }}
             {{- include "preloop.governanceReviewEnv" . | nindent 12 }}
+            {{- with (.Values.browserCorrelation | default dict).existingSecret }}
+            - name: PRELOOP_BROWSER_CORRELATION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: PRELOOP_BROWSER_CORRELATION_SECRET
+            {{- end }}
             {{- if .Values.slackOAuth.enabled }}
             - name: CHAT_SLACK_OAUTH_ENABLED
               value: "true"
@@ -137,6 +144,8 @@ spec:
             - name: PRELOOP_RELEASES_REPO
               value: {{ .Values.environment.releasesRepo | quote }}
             {{- end }}
+            - name: REGISTRATION_ALTCHA_ENABLED
+              value: {{ .Values.api.registrationAltcha.enabled | quote }}
             - name: SECRET_KEY
               valueFrom:
                 secretKeyRef:

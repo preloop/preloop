@@ -3,12 +3,14 @@
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import DEFAULT, patch
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, Request
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import agent_permission
@@ -204,8 +206,33 @@ def test_worker_results(
     assert response.json()["has_more"]
     assert first.ticket not in response.text and "ticket_hash" not in response.text
     assert client.get(path, params={"limit": 51}).status_code == 422
+    # Search, parent and counts share the page's scope.
+    assert len(client.get(path, params={"q": "REV"}).json()["items"]) == 2
+    assert client.get(path, params={"q": "100%"}).json()["items"] == []
+    assert client.get(path, params={"parent": str(uuid4())}).json()["items"] == []
+    by_parent = client.get(path, params={"parent": str(parent_id)}).json()
+    assert len(by_parent["items"]) == 2
+    counts = client.get(path + "/counts").json()["counts"]
+    assert counts["needs_owner"] == 1
+    assert counts["ended_without_outcome"] == 1
+    assert counts["exceptions"] == 2 and counts["all"] == 2
+    assert client.get(path + "/counts", params={"q": "nothing"}).json()["counts"] == {
+        "exceptions": 0,
+        "all": 0,
+    }
+    # One spawn by id, including an unclaimed worker shown through its parent.
+    spawn_path = "/api/v1/runtime-sessions/workers/spawns/"
+    one = client.get(spawn_path + str(first.id))
+    assert one.status_code == 200, one.text
+    assert one.json()["spawn_id"] == str(first.id)
+    assert one.json()["parent_session_id"] == str(parent_id)
+    assert first.ticket not in one.text
+    assert client.get(spawn_path + str(uuid4())).status_code == 404
     monkeypatch.setattr(endpoint, "own_work_user_id", lambda *_: uuid4())
     assert client.get(path).json()["items"] == []
+    assert client.get(path + "/counts").json()["counts"]["all"] == 0
+    # A hidden worker is not found rather than forbidden.
+    assert client.get(spawn_path + str(first.id)).status_code == 404
 
 
 def test_supervised_start_retries_duplicate_source_inside_savepoint(
@@ -237,14 +264,30 @@ def test_supervised_start_retries_duplicate_source_inside_savepoint(
         session_id=external_id, alias="review", spawn_ticket=ticket.ticket
     )
 
-    # Make the registration read and the first upsert read miss the gateway
-    # row. PostgreSQL then rejects the duplicate insert at flush.
+    upsert = crud_runtime_session.upsert_by_source
+    conflicts: list[str] = []
+
+    def observe_upsert(db: Session, **kwargs: Any) -> models.RuntimeSession:
+        """Check the database conflict before the savepoint unwinds."""
+        try:
+            return upsert(db, **kwargs)
+        except IntegrityError as exc:
+            assert db.in_nested_transaction()
+            diagnostic = getattr(exc.orig, "diag", None)
+            assert diagnostic is not None
+            conflicts.append(diagnostic.constraint_name)
+            raise
+
+    # The gateway wins after both initial reads. Resolve the winner through
+    # the real account and visibility checks on retry.
     with (
         patch.object(
             crud_runtime_session,
             "get_by_source",
-            side_effect=[None, None, gateway_row],
+            wraps=crud_runtime_session.get_by_source,
+            side_effect=[None, None, DEFAULT],
         ) as source_lookup,
+        patch.object(crud_runtime_session, "upsert_by_source", observe_upsert),
         patch.object(db_session, "rollback", wraps=db_session.rollback) as rollback,
         patch.object(
             session_supervision, "claim_spawn", wraps=session_supervision.claim_spawn
@@ -252,6 +295,7 @@ def test_supervised_start_retries_duplicate_source_inside_savepoint(
     ):
         result = agent_permission._register_session_start(worker, request)
 
+    assert conflicts == ["uq_runtime_session_account_source"]
     assert source_lookup.call_count == 3
     rollback.assert_not_called()
     claim_spawn.assert_called_once()

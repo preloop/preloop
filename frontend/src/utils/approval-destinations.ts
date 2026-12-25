@@ -1,5 +1,6 @@
+import { approvalRouteLabel } from './approval-route-label';
 /**
- * Who sees an approval request, in words, from an approval workflow.
+ * Who sees an approval request, in words, from an approval route.
  *
  * The rule preview and the save toast both answer "who approves this and
  * where": a rule that asks for approval is only half set up until the
@@ -31,7 +32,7 @@ const CHAT_TYPES = new Set(['slack', 'mattermost', 'teams']);
  * The workflow a rule's approval goes to: the named one, else the default.
  *
  * Args:
- *   workflows: The account's approval workflows.
+ *   workflows: The account's approval routes.
  *   name: The workflow name the rule names, if any.
  *
  * Returns:
@@ -77,14 +78,14 @@ export function joinWords(words: readonly string[]): string {
   return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
 }
 
-/** "Approvals go to Default Approval Workflow: the console and email." */
+/** "Approvals go to Default Approval Route: the console and email." */
 export function approvalDestinationSentence(workflow: WorkflowLike): string {
-  return `Approvals go to ${workflow.name}: ${joinWords(
+  return `Approvals go to ${approvalRouteLabel(workflow.name)}: ${joinWords(
     approvalDestinations(workflow)
   )}.`;
 }
 
 /** Where the workflow is edited: the Tools page opens its dialog. */
 export function workflowEditHref(workflow: WorkflowLike): string {
-  return `/console/tools?edit_workflow=${encodeURIComponent(workflow.id)}`;
+  return `/console/inbox/approval-routes?edit_workflow=${encodeURIComponent(workflow.id)}`;
 }

@@ -1,0 +1,1252 @@
+import type { ApprovalRuleContext } from '../types';
+import {
+  approvalOutcomeLabel,
+  localPromptOutcome,
+  type LocalPromptFacts,
+} from '../utils/approvals';
+import { approvalRouteLabel } from '../utils/approval-route-label';
+import { claudePromptSettingLink } from '../utils/claude-prompts';
+import { inboxToolLabel } from '../utils/tool-label';
+import { hasPermission } from '../permissions';
+import { canReviewToolRule } from '../utils/rule-authority';
+import { currentConsoleSession } from '../console-session';
+import { visibleApprovalArguments } from '../utils/approval-identity';
+import { pressConsoleLink } from '../console-transition';
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
+import { approveRequest, declineRequest } from '../api';
+import {
+  hasDecisionFacts,
+  pendingDecision,
+  type InboxRow,
+} from '../console-inbox-item';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { reducedMotionStyles } from '../styles/reduced-motion';
+import { Router } from '../router';
+import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import type { Inspection } from '../utils/argument-language';
+import './approval-request-content';
+import './question-answer-panel';
+import type { QuestionAnswerDetail } from './question-answer-panel';
+
+interface Vote {
+  user_id?: string | null;
+  username?: string | null;
+  approved?: boolean | null;
+  at?: string | null;
+}
+
+/** The approval evidence the routed read projects for the caller. */
+export interface ApprovalEvidence {
+  request_id: string;
+  agent: string;
+  /** The person whose credential made the call, when one did. */
+  requester?: string | null;
+  tool: string;
+  tool_source?: string | null;
+  server?: string | null;
+  arguments: Record<string, unknown>;
+  reasoning?: string | null;
+  inspection?: Inspection;
+  rule?: string | null;
+  rule_name?: string | null;
+  /** The rule's own explanation of why this call matched. */
+  why?: string | null;
+  compared?: unknown;
+  workflow?: string | null;
+  timeout_decision?: string | null;
+  require_reason?: boolean;
+  approvals_required?: number | null;
+  votes?: Vote[];
+  my_vote?: boolean | null;
+  status: string;
+  /** Approved without a person: "timeout", "bypass" or a setting. */
+  auto_approved_reason?: string | null;
+  item_kind?: string | null;
+  question?: string | null;
+  options?: string[];
+  allow_free_text?: boolean;
+  question_schema?: Record<string, unknown> | null;
+  question_items?: Record<string, unknown>[];
+  has_answer_form?: boolean;
+  comment?: string | null;
+  decided_by_ai?: boolean;
+  runtime_session_id?: string | null;
+  execution_id?: string | null;
+  own?: boolean;
+  can_approve?: boolean;
+  /** The server marks this call as hard to undo. Unknown counts as marked. */
+  high_risk?: boolean;
+  /** Claude Code asked the same question in its terminal. */
+  asked_locally_on_expiry?: boolean;
+  /** The agent whose own prompt this is; set only for such a prompt. */
+  prompt_agent_id?: string | null;
+  local_run?: ApprovalRuleContext['local_run'];
+}
+
+export interface InboxDecidedDetail {
+  id: string;
+  approved: boolean;
+  /** What was recorded, in one sentence, for the place the row leaves. */
+  text: string;
+  /** The case, where the whole record stays. */
+  href: string;
+}
+
+/** A person's own decision, kept on the page as one line. */
+export interface DecidedLine {
+  id: string;
+  text: string;
+  href: string;
+}
+
+/** Longest question or answer a confirmation repeats; the case has it all. */
+const ANSWER_LENGTH = 80;
+
+const clip = (text: string): string =>
+  text.length > ANSWER_LENGTH ? text.slice(0, ANSWER_LENGTH - 1) + '…' : text;
+
+/**
+ * What the server recorded, in the words of the control that was pressed.
+ * An approval permits a call: it never says that the call ran.
+ */
+export function decidedText(
+  evidence: ApprovalEvidence,
+  question: boolean,
+  approved: boolean,
+  answer?: QuestionAnswerDetail,
+  recorded?: string,
+  title = ''
+): string {
+  if (question) {
+    // Several questions can wait at once, so the line says which one.
+    const asked = title.trim() ? ` “${clip(title.trim())}”` : '';
+    if (!approved) return `Dismissed the question${asked}. The agent was told.`;
+    const given = (answer?.answerText ?? answer?.selectedOption ?? '').trim();
+    if (!given) return `Answered${asked}. The form was sent.`;
+    return `Answered${asked}: ${clip(given)}`;
+  }
+  if (recorded === 'pending')
+    return `Your ${approved ? 'approval' : 'denial'} of ${inboxToolLabel(evidence)} is recorded. Waiting on others.`;
+  return `${approved ? 'Approved' : 'Denied'} ${inboxToolLabel(evidence)}.`;
+}
+
+/** An approval nobody gave has its own state on every decided row. */
+export function decidedState(
+  status: string,
+  evidence: { auto_approved_reason?: string | null } | null | undefined
+): string {
+  return status === 'approved' && evidence?.auto_approved_reason
+    ? 'auto_approved'
+    : status;
+}
+
+/** One literal chip per decision state; the chip check reads each variant. */
+export function decisionChip(
+  status: string,
+  question = false,
+  evidence: LocalPromptFacts['rule_context'] = null
+): unknown {
+  // A question is answered or dismissed; nobody approved anything.
+  if (question && status === 'approved')
+    return html`<sl-badge class="chip" variant="success" pill
+      >Answered</sl-badge
+    >`;
+  if (question && status === 'declined')
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Dismissed</sl-badge
+    >`;
+  switch (status) {
+    case 'approved':
+      return html`<sl-badge class="chip" variant="success" pill
+        >Approved</sl-badge
+      >`;
+    case 'auto_approved':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Auto-approved</sl-badge
+      >`;
+    case 'declined':
+      return html`<sl-badge class="chip" variant="danger" pill
+        >Denied</sl-badge
+      >`;
+    case 'expired':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >${
+          localPromptOutcome({ status, rule_context: evidence })
+            ? approvalOutcomeLabel({ status, rule_context: evidence })
+            : 'Expired'
+        }</sl-badge
+      >`;
+    case 'cancelled':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Cancelled</sl-badge
+      >`;
+    case 'pending':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Your vote</sl-badge
+      >`;
+    case 'waiting':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Waiting</sl-badge
+      >`;
+    default:
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >${status}</sl-badge
+      >`;
+  }
+}
+
+/** Minutes or hours left, in the words of the mock. */
+export function timeLeft(deadline: string | null, now = Date.now()): string {
+  if (!deadline) return '';
+  const ms = Date.parse(deadline) - now;
+  if (!Number.isFinite(ms)) return '';
+  if (ms <= 0) return 'Expired';
+  const minutes = Math.ceil(ms / 60_000);
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h left`;
+  return `${Math.round(hours / 24)} days left`;
+}
+
+function inWords(deadline: string | null): string {
+  const left = timeLeft(deadline);
+  return left.endsWith(' left') ? left.replace(/ left$/, '') : '';
+}
+
+/** Short scalar arguments read best on one line, as `key: value`. */
+export function inlineArguments(args: Record<string, unknown>): string | null {
+  const entries = Object.entries(args ?? {});
+  if (!entries.length || entries.length > 8) return null;
+  if (entries.some(([, v]) => v !== null && typeof v === 'object')) return null;
+  const line = entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ');
+  return line.length <= 240 ? line : null;
+}
+
+/** Who asked: the person and the agent they used, or the agent alone. */
+export function askedBy(evidence: ApprovalEvidence): string {
+  const person = evidence.requester?.trim();
+  return person ? `${person} via ${evidence.agent}` : evidence.agent;
+}
+
+/** The rule that held the call and why it applies, in one line. */
+export function whyHeld(evidence: ApprovalEvidence): string {
+  const compared =
+    typeof evidence.compared === 'string'
+      ? evidence.compared
+      : evidence.compared
+        ? JSON.stringify(evidence.compared)
+        : '';
+  const name =
+    evidence.rule_name ||
+    evidence.rule ||
+    approvalRouteLabel(evidence.workflow || '');
+  const why = evidence.why || compared;
+  if (name && why) return `${name}: ${why}`;
+  return name || why;
+}
+
+/** How many arguments Home shows before it summarises the rest. */
+export const HOME_ARGUMENTS = 3;
+/** The longest single value Home shows before it shortens it. */
+const HOME_VALUE_LENGTH = 60;
+// eslint-disable-next-line no-control-regex
+const UNREADABLE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
+/** The longest rule name the closed row shows; the open row has the rest. */
+const RULE_LENGTH = 80;
+
+/**
+ * The first few arguments, each shortened, and how many were left out. Home
+ * uses it so one request with forty arguments does not fill the briefing.
+ */
+export function argumentSummary(
+  args: Record<string, unknown>,
+  limit = HOME_ARGUMENTS
+): { line: string; hidden: number; shortened: boolean } {
+  const entries = Object.entries(args ?? {}).filter(
+    ([, value]) => value !== null && value !== undefined
+  );
+  let shortened = false;
+  const line = entries
+    .slice(0, limit)
+    .map(([key, value]) => {
+      let text =
+        typeof value === 'object'
+          ? JSON.stringify(value)
+          : String(value) || 'empty';
+      // A line break or a text-direction mark would not read as it is.
+      if (UNREADABLE.test(text)) {
+        text = text.replace(new RegExp(UNREADABLE, 'g'), ' ');
+        shortened = true;
+      }
+      if (text.length > HOME_VALUE_LENGTH) {
+        text = text.slice(0, HOME_VALUE_LENGTH - 1) + '…';
+        shortened = true;
+      }
+      return `${key}: ${text}`;
+    })
+    .join(' · ');
+  return { line, hidden: Math.max(0, entries.length - limit), shortened };
+}
+
+/** Who has voted, and how. */
+const voteLine = (votes: Vote[]): string =>
+  votes
+    .map(
+      (v) =>
+        `${v.username || 'An approver'} ${v.approved ? 'approved' : 'denied'}`
+    )
+    .join(', ');
+
+/** The rule that held the call, by the name people gave it. */
+function heldBy(evidence: ApprovalEvidence): string {
+  return (
+    evidence.rule_name ||
+    evidence.rule ||
+    approvalRouteLabel(evidence.workflow || '')
+  );
+}
+
+const shortRule = (rule: string): string =>
+  rule.length > RULE_LENGTH ? rule.slice(0, RULE_LENGTH - 1) + '…' : rule;
+
+/** Whether a text already names something, so the next line need not. */
+const names = (text: string, name: string): boolean =>
+  text.toLowerCase().includes(name.trim().toLowerCase());
+
+/**
+ * Who wants to do what. Only a generated title is reworded: a summary the
+ * agent supplied is its own text.
+ */
+export function requestTitle(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (
+    row.kind !== 'approvals' ||
+    !evidence?.agent ||
+    row.title !== `${evidence.agent} asks to run ${evidence.tool}`
+  )
+    return row.title;
+  return `${askedBy(evidence)} asks to run ${inboxToolLabel(evidence)}`;
+}
+
+/**
+ * The second line of a request, the same on Home and in the Inbox: what the
+ * title leaves out, the arguments, the rule that held it and the time left.
+ */
+export function requestLine(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (!evidence?.agent) return row.detail;
+  const title = requestTitle(row);
+  const who = askedBy(evidence);
+  const parts: string[] = names(title, who) ? [] : [who];
+  if (row.kind === 'approvals') {
+    const tool = inboxToolLabel(evidence);
+    if (!names(title, tool)) parts.push(tool);
+    const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
+    parts.push(
+      (args.line || 'No arguments') +
+        (args.hidden ? ` · ${args.hidden} more` : '')
+    );
+    const rule = heldBy(evidence);
+    if (rule) parts.push(`Held by ${shortRule(rule)}`);
+    const votes = evidence.votes ?? [];
+    if (row.state === 'waiting' && votes.length) parts.push(voteLine(votes));
+    const needed = evidence.approvals_required ?? 1;
+    if (needed > 1)
+      parts.push(
+        `${votes.filter((v) => v.approved).length} of ${needed} approvals`
+      );
+  } else {
+    // A question is asked under a rule or a route, as a call is held by one.
+    const rule = heldBy(evidence) || row.detail;
+    if (rule) parts.push(shortRule(rule));
+  }
+  if (row.state === 'waiting') {
+    const left = timeLeft(row.deadline);
+    if (left) parts.push(left);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Whether the closed row leaves out something a person must see or give
+ * before approving: a call the server marks as hard to undo, arguments that
+ * do not fit, a query to read, or a required reason.
+ */
+export function mustReview(evidence: ApprovalEvidence): boolean {
+  const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
+  return (
+    evidence.high_risk !== false ||
+    !!evidence.inspection ||
+    !!evidence.require_reason ||
+    evidence.can_approve === false ||
+    args.hidden > 0 ||
+    args.shortened
+  );
+}
+
+/** The rule editor link for a call, when this person may draft or propose one. */
+export function ruleLink(
+  evidence: ApprovalEvidence
+): { href: string; label: string } | null {
+  const permissions = currentConsoleSession()?.permissions;
+  const direct = canReviewToolRule(permissions);
+  const suggest =
+    hasPermission(permissions, 'view_approvals') &&
+    hasPermission(permissions, 'decide_approvals');
+  const href = direct || suggest ? ruleFromCallHref(evidence) : null;
+  return href
+    ? {
+        href,
+        label: direct ? 'Rule from this call' : 'Propose a rule from this call',
+      }
+    : null;
+}
+
+/** The server resolves the permitted tool from the id, without original arguments. */
+export function ruleFromCallHref(evidence: ApprovalEvidence): string | null {
+  if (
+    evidence.item_kind ||
+    evidence.question ||
+    evidence.tool === 'owner_consent'
+  )
+    return null;
+  return `/console/rule-editor?from_approval=${encodeURIComponent(evidence.request_id)}`;
+}
+
+function refusal(error: unknown): string {
+  const status = (error as { status?: number })?.status;
+  if (status === 409 || status === 412)
+    return 'This request changed. Review it again.';
+  if (status === 403 || status === 404)
+    return 'This request is no longer assigned to you.';
+  if (status === 401) return 'Sign in again to decide this request.';
+  const message = (error as Error)?.message;
+  return message && !/^Failed to /.test(message)
+    ? message
+    : 'Could not update this request.';
+}
+
+/** A press this soon after rows moved was aimed at what stood there before. */
+const SETTLE_MS = 600;
+
+/** Whether Home shows this row with its actions, and so with a More menu. */
+export function hasMoreMenu(row: InboxRow): boolean {
+  return (
+    row.kind === 'approvals' &&
+    row.state !== 'decided' &&
+    row.eligible &&
+    row.evidence.own !== true &&
+    hasDecisionFacts(row)
+  );
+}
+
+/**
+ * Facts, consequence and one decision for a held call or a question.
+ *
+ * The parent owns the row. This element never removes it: it fires
+ * `inbox-decided` after the server confirms, and `inbox-refused` with the
+ * reason after a refusal, so the list, Home and the badge stay together.
+ */
+@customElement('inbox-decision')
+export class InboxDecision extends LitElement {
+  @property({ attribute: false }) row?: InboxRow;
+  /** Bulk confirmation shows the evidence without independent actions. */
+  @property({ type: Boolean }) reviewOnly = false;
+
+  /** The closed row on Home: its second line, its links and the decision. */
+  @property({ type: Boolean, reflect: true }) compact = false;
+
+  /** The closed row of the Inbox: only its decision, beside the row's text. */
+  @property({ type: Boolean, reflect: true }) bar = false;
+
+  /** When rows last moved, so a press aimed at another row is not a vote. */
+  @property({ attribute: false }) movedAt = -Infinity;
+
+  @state() private reason = '';
+  @state() private reasonOpen = false;
+  @state() private busy: 'approve' | 'deny' | null = null;
+  @state() private message = '';
+  @state() private done: boolean | null = null;
+  /** The confirmation of the decision made here. */
+  private said = '';
+  /** Home: the row was opened in place, with everything it left out. */
+  @state() private reviewed = false;
+
+  private releaseScope?: () => void;
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    const before = changed.get('row') as InboxRow | undefined;
+    if (changed.has('row') && before?.id !== this.row?.id)
+      this.reviewed = false;
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
+      this.row = undefined;
+      this.reason = this.message = this.said = '';
+      this.done = null;
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.releaseScope?.();
+    super.disconnectedCallback();
+  }
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    reducedMotionStyles,
+    css`
+      /* The one decision action reads as a tint, like the mock, not a paint. */
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      sl-button[variant='success']::part(base):hover {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 24%,
+          transparent
+        );
+      }
+      a.pending {
+        background: var(--console-hover-tint);
+        opacity: 0.7;
+      }
+      :host {
+        display: block;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      dl {
+        margin: 0;
+      }
+      .fact {
+        padding: var(--sl-spacing-x-small) 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      dt {
+        font-size: var(--console-text-body);
+        color: var(--sl-color-neutral-900);
+      }
+      dd {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      @media (min-width: 768px) {
+        dl {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: var(--sl-spacing-medium);
+        }
+        .fact.wide {
+          grid-column: 1 / -1;
+        }
+      }
+      .consequence {
+        margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
+      .actions a {
+        color: var(--console-link-color);
+      }
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 3.5em;
+        margin-bottom: var(--sl-spacing-small);
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-x-small);
+      }
+      label {
+        display: block;
+        font-size: var(--console-text-meta);
+        margin-bottom: 4px;
+      }
+      [role='alert'] {
+        margin: var(--sl-spacing-x-small) 0;
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-warning-800);
+      }
+      .link-button {
+        border: 0;
+        background: none;
+        padding: 0;
+        font: inherit;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      .readback {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        align-items: center;
+        margin-top: var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .readback a {
+        color: var(--console-link-color);
+        font-size: var(--console-text-body);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: 44px;
+        }
+        :host(:not([compact])) a,
+        :host(:not([compact])) .link-button,
+        :host([compact]) .actions a,
+        :host([compact]) .actions .link-button,
+        :host([compact]) .readback a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .actions {
+          gap: var(--sl-spacing-small);
+        }
+      }
+      /* Home (compact): one line says what the title does not; the actions
+         line up on the right when there is room and drop below when not. */
+      :host([compact]) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        column-gap: var(--sl-spacing-large);
+        container-type: inline-size;
+      }
+      :host([compact]) > * {
+        grid-column: 1;
+      }
+      .said {
+        margin: 0;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--console-meta-color);
+      }
+      .review {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      :host([bar]) .actions {
+        flex-wrap: nowrap;
+      }
+      :host([bar]) [role='alert'] {
+        margin-bottom: 0;
+      }
+      :host([compact]) .consequence {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--sl-color-neutral-800);
+      }
+      :host([compact]) .actions {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      :host([compact]) .links,
+      :host([compact]) .decide {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+      }
+      :host([compact]) .actions {
+        justify-content: space-between;
+        column-gap: var(--sl-spacing-medium);
+      }
+      :host([compact]) .decide {
+        gap: var(--sl-spacing-small);
+        margin-inline-start: auto;
+      }
+
+      /* Not hoisted: a size container is no longer the containing block of
+         fixed content, and Shoelace's own maths still assumes it is, which
+         puts a hoisted menu far from its button. */
+      sl-dropdown {
+        position: relative;
+      }
+      .more {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--sl-spacing-3x-small);
+      }
+
+      :host([compact]) label {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      @container (min-width: 52rem) {
+        :host([compact]) .actions {
+          grid-column: 2;
+          grid-row: 1;
+          align-self: center;
+          justify-content: flex-end;
+          margin-top: 0;
+          max-width: 22rem;
+        }
+      }
+    `,
+  ];
+
+  private get evidence(): ApprovalEvidence | undefined {
+    return this.row?.evidence as unknown as ApprovalEvidence | undefined;
+  }
+
+  /** Focus the first decision control, for Review next and Home. */
+  focusDecision(options?: FocusOptions): boolean {
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      'sl-button[data-decide], question-answer-panel, a[data-case]'
+    );
+    target?.focus(options);
+    return Boolean(target);
+  }
+
+  /** Record a vote from a button here, or from a key on the row around it. */
+  async decide(
+    approved: boolean,
+    answer?: QuestionAnswerDetail
+  ): Promise<void> {
+    const evidence = this.evidence;
+    if (
+      !this.isConnected ||
+      !evidence ||
+      this.busy ||
+      !this.row?.eligible ||
+      this.reviewOnly ||
+      this.row.state !== 'waiting' ||
+      evidence.own ||
+      this.done !== null ||
+      !hasDecisionFacts(this.row)
+    )
+      return;
+    const id = this.row.id;
+    if (approved && evidence.can_approve === false) return;
+    const question = this.row.kind === 'questions';
+    // Never approve from a summary: the first press shows what it leaves out.
+    // A question shows its text and options in full, and pressing one of
+    // them is the answer.
+    if (approved && !question && this.closed && mustReview(evidence)) {
+      this.review();
+      return;
+    }
+    if (approved && !question && performance.now() - this.movedAt < SETTLE_MS) {
+      this.message = 'Check the call, then approve.';
+      return;
+    }
+    const reason = (answer?.comment ?? this.reason).trim();
+    if (evidence.require_reason && !reason) {
+      this.reasonOpen = true;
+      this.message = 'Add a reason before deciding.';
+      await this.updateComplete;
+      this.renderRoot.querySelector('textarea')?.focus();
+      return;
+    }
+    this.busy = approved ? 'approve' : 'deny';
+    this.message = '';
+    // The place around the row keeps it until the server has answered.
+    this.dispatchEvent(
+      new CustomEvent('inbox-deciding', { bubbles: true, composed: true })
+    );
+    const settle = pendingDecision();
+    const options = {
+      comment: reason || null,
+      selected_option: answer?.selectedOption,
+      answer_text: answer?.answerText,
+      answer: answer?.answer,
+    };
+    try {
+      const result = (await (approved
+        ? approveRequest(evidence.request_id, options)
+        : declineRequest(evidence.request_id, options))) as {
+        status?: string;
+      } | null;
+      if (this.isConnected && this.row?.id === id) {
+        this.done = approved;
+        const text = decidedText(
+          evidence,
+          question,
+          approved,
+          answer,
+          result?.status,
+          this.row?.title
+        );
+        this.said = text;
+        // Before the counts settle: the last row must not leave the page
+        // without the line that says what was decided.
+        this.dispatchEvent(
+          new CustomEvent<InboxDecidedDetail>('inbox-decided', {
+            detail: {
+              id,
+              approved,
+              text,
+              href: `/console/approvals/${encodeURIComponent(evidence.request_id)}`,
+            },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
+      settle(false);
+    } catch (error) {
+      settle(true);
+      if (!this.isConnected || this.row?.id !== id) return;
+      this.message = refusal(error);
+      this.dispatchEvent(
+        new CustomEvent('inbox-refused', {
+          detail: { id: this.row.id, message: this.message },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await this.updateComplete;
+      this.focusDecision();
+    } finally {
+      this.busy = null;
+    }
+  }
+
+  /** The closed row, on Home until it is opened and always in the Inbox. */
+  private get closed(): boolean {
+    return this.bar || (this.compact && !this.reviewed);
+  }
+
+  /** Show what the closed row leaves out: here, or in the row around it. */
+  private review(): void {
+    const open = this.dispatchEvent(
+      new CustomEvent('inbox-review', {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      })
+    );
+    if (!open || this.bar) return;
+    this.reviewed = true;
+    // Approve takes the place of Review: the same double press is no vote.
+    this.movedAt = performance.now();
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>('.review')?.focus()
+    );
+  }
+
+  /** What each answer does, and what happens without one. */
+  private consequence(evidence: ApprovalEvidence): string {
+    if (evidence.can_approve === false)
+      return 'Another admin must approve desktop control. You can deny it now.';
+    const needed = evidence.approvals_required ?? 1;
+    const approving =
+      needed > 1
+        ? `Approve counts as one of the ${needed} approvals it needs.`
+        : 'Approve lets this call run once.';
+    const denying = 'Deny stops it and tells the agent.';
+    const left = inWords(this.row?.deadline ?? null);
+    const fallback = left
+      ? evidence.asked_locally_on_expiry
+        ? ` With no answer in ${left}, Claude Code asks in its terminal.`
+        : evidence.timeout_decision === 'approve'
+          ? ` With no answer in ${left}, it is approved.`
+          : ` With no answer in ${left}, it expires and does not run.`
+      : '';
+    return `${approving} ${denying}${fallback}`;
+  }
+
+  private renderVotes(evidence: ApprovalEvidence): unknown {
+    const votes = evidence.votes ?? [];
+    const required = evidence.approvals_required ?? 1;
+    if (!votes.length && required <= 1) return nothing;
+    const yes = votes.filter((v) => v.approved).length;
+    const named = voteLine(votes);
+    const remaining = Math.max(0, required - yes);
+    return html`<div class="fact">
+      <dt>Votes</dt>
+      <dd>
+        ${named || 'No votes yet'}${
+          remaining && evidence.status === 'pending'
+            ? ` · ${remaining} more approval${remaining === 1 ? '' : 's'} needed`
+            : ''
+        }
+      </dd>
+    </div>`;
+  }
+
+  /**
+   * The facts of a request. The bulk confirmation has no row around it, so
+   * it shows all of them; an open row only what the row itself leaves out.
+   */
+  private renderFacts(evidence: ApprovalEvidence, all = false): unknown {
+    const args = visibleApprovalArguments(evidence.arguments);
+    const summary = argumentSummary(args);
+    const inline = evidence.inspection ? null : inlineArguments(args);
+    const name = heldBy(evidence);
+    const why = whyHeld(evidence);
+    const facts = [
+      all
+        ? html`<div class="fact">
+            <dt>Asked by</dt>
+            <dd>${askedBy(evidence)}</dd>
+          </div>`
+        : nothing,
+      all || evidence.server
+        ? html`<div class="fact">
+            <dt>${all ? 'Tool' : 'Server'}</dt>
+            <dd>
+              ${
+                all
+                  ? [inboxToolLabel(evidence), evidence.server]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : evidence.server
+              }
+            </dd>
+          </div>`
+        : nothing,
+      evidence.reasoning
+        ? html`<div class="fact wide">
+            <dt>Reason given</dt>
+            <dd>${evidence.reasoning}</dd>
+          </div>`
+        : nothing,
+      all || evidence.inspection || summary.hidden || summary.shortened
+        ? html`<div
+            class=${inline && inline.length <= 60 ? 'fact' : 'fact wide'}
+          >
+            <dt>Arguments</dt>
+            <dd>
+              ${
+                inline ??
+                html`<approval-request-content
+                  outline
+                  .inspection=${evidence.inspection}
+                  .args=${args}
+                ></approval-request-content>`
+              }
+            </dd>
+          </div>`
+        : nothing,
+      why && (all || why !== name || name.length > RULE_LENGTH)
+        ? html`<div class="fact">
+            <dt>Why it was held</dt>
+            <dd>${why}</dd>
+          </div>`
+        : nothing,
+      this.renderVotes(evidence),
+    ].filter((fact) => fact !== nothing);
+    return facts.length ? html`<dl>${facts}</dl>` : nothing;
+  }
+
+  /** The quiet link that opens an optional reason, beside the actions. */
+  private renderReasonLink(evidence: ApprovalEvidence): unknown {
+    if (this.reasonOpen || evidence.require_reason) return nothing;
+    return html`<button
+      type="button"
+      class="link-button"
+      @click=${() => void this.openReason()}
+    >
+      Add a reason
+    </button>`;
+  }
+
+  private renderReason(evidence: ApprovalEvidence): unknown {
+    if (!this.reasonOpen && !evidence.require_reason) return nothing;
+    return html`<label for="reason"
+        >Reason${evidence.require_reason ? ' (required)' : ''}</label
+      >
+      <textarea
+        id="reason"
+        .value=${this.reason}
+        maxlength="2000"
+        @input=${(event: Event) => {
+          this.reason = (event.target as HTMLTextAreaElement).value;
+          if (this.reason.trim()) this.message = '';
+        }}
+      ></textarea>`;
+  }
+
+  private renderCaseLinks(evidence: ApprovalEvidence): unknown {
+    const rule = ruleLink(evidence);
+    const id = encodeURIComponent(evidence.request_id);
+    return html`<a
+        data-case
+        @pointerdown=${pressConsoleLink}
+        href=${`/console/approvals/${id}`}
+        >Open case</a
+      >
+      ${rule ? html`<a href=${rule.href}>${rule.label}</a>` : nothing}
+      <a href=${`/console/audit?approval_id=${id}`}>Audit log</a>
+      ${
+        evidence.runtime_session_id
+          ? html`<a
+              href=${`/console/sessions/${encodeURIComponent(evidence.runtime_session_id)}`}
+              >Open session</a
+            >`
+          : nothing
+      }`;
+  }
+
+  private renderReadback(evidence: ApprovalEvidence): unknown {
+    const row = this.row!;
+    const status =
+      this.done === null
+        ? evidence.status
+        : this.done
+          ? 'approved'
+          : 'declined';
+    const mine =
+      status === 'pending' && evidence.my_vote != null
+        ? `You ${evidence.my_vote ? 'approved' : 'denied'}. Waiting on others.`
+        : '';
+    const decider = (evidence.votes ?? [])
+      .map((v) => v.username)
+      .filter(Boolean)
+      .join(', ');
+    const when = row.decided_at;
+    if (this.done !== null && this.said)
+      return html`<div class="readback" role="status">
+        <span>${this.said}</span>${this.renderCaseLinks(evidence)}
+      </div>`;
+    return html`<div class="readback" role="status">
+      ${decisionChip(status === 'pending' ? 'waiting' : decidedState(status, evidence), row.kind === 'questions', evidence)}
+      ${mine ? html`<span>${mine}</span>` : nothing}
+      ${
+        decider || when
+          ? html`<span
+              >${decider || (evidence.decided_by_ai ? 'AI approver' : '')}${
+                when
+                  ? html`${decider ? ' · ' : ''}<time
+                        datetime=${when}
+                        title=${formatLocalDateTime(when)}
+                        >${formatRelativeTime(when)}</time
+                      >`
+                  : nothing
+              }</span
+            >`
+          : nothing
+      }
+      ${evidence.comment ? html`<span>“${evidence.comment}”</span>` : nothing}
+      ${this.renderCaseLinks(evidence)}
+    </div>`;
+  }
+
+  private renderQuestion(evidence: ApprovalEvidence): unknown {
+    return html`<question-answer-panel
+      compact
+      .question=${evidence.question ?? ''}
+      .options=${evidence.options ?? []}
+      .allowFreeText=${evidence.allow_free_text ?? true}
+      .inputSchema=${evidence.question_schema ?? null}
+      .items=${evidence.question_items ?? []}
+      .submitting=${this.busy !== null}
+      @question-answer=${(event: CustomEvent<QuestionAnswerDetail>) =>
+        this.decide(true, event.detail)}
+      @question-dismiss=${() => this.decide(false)}
+    ></question-answer-panel>`;
+  }
+
+  private async openReason(): Promise<void> {
+    // The reason belongs to a decision, so it opens with what it is about.
+    this.reviewed = true;
+    this.reasonOpen = true;
+    await this.updateComplete;
+    this.renderRoot.querySelector('textarea')?.focus();
+  }
+
+  /** Home keeps one link in view; the rest wait behind More. */
+  private renderMore(evidence: ApprovalEvidence): unknown {
+    const rule = ruleLink(evidence);
+    return html`<sl-dropdown placement="bottom-end">
+      <button
+        slot="trigger"
+        type="button"
+        class="link-button more"
+        aria-label=${`More for ${this.row?.title ?? 'this request'}`}
+      >
+        More<sl-icon name="chevron-down" aria-hidden="true"></sl-icon>
+      </button>
+      <sl-menu
+        @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
+          switch (event.detail.item.value) {
+            case 'details':
+              this.review();
+              break;
+            case 'rule':
+              if (rule) Router.go(rule.href);
+              break;
+            case 'reason':
+              void this.openReason();
+              break;
+            case 'hide':
+              this.dispatchEvent(
+                new CustomEvent('inbox-hide', { bubbles: true, composed: true })
+              );
+          }
+        }}
+      >
+        ${this.reviewed ? nothing : html`<sl-menu-item value="details">Show details</sl-menu-item>`}
+        ${rule ? html`<sl-menu-item value="rule">${rule.label}</sl-menu-item>` : nothing}
+        ${
+          this.reasonOpen || evidence.require_reason
+            ? nothing
+            : html`<sl-menu-item value="reason">Add a reason</sl-menu-item>`
+        }
+        <sl-menu-item value="hide">Hide from Home</sl-menu-item>
+      </sl-menu>
+    </sl-dropdown>`;
+  }
+
+  /**
+   * Approve, Deny, Open case and Add a reason. The closed rows of Home and
+   * the Inbox put the decision last at the right edge; the DOM follows, so
+   * focus order matches what is on screen.
+   */
+  private renderActions(evidence: ApprovalEvidence): unknown {
+    // The closed row names the step it takes: a call that must be read
+    // first offers Review here and Approve only once it is open.
+    const review = this.closed && mustReview(evidence);
+    const approve = review
+      ? html`<sl-button data-decide size="small" @click=${() => this.review()}
+          >Review</sl-button
+        >`
+      : html`<sl-button
+          data-decide
+          size="small"
+          variant="success"
+          ?loading=${this.busy === 'approve'}
+          ?disabled=${this.busy !== null || evidence.can_approve === false}
+          @click=${() => this.decide(true)}
+          >Approve</sl-button
+        >`;
+    // A required reason is asked for in the open row, for either answer.
+    const deny =
+      this.closed && evidence.require_reason
+        ? nothing
+        : html`<sl-button
+            ?data-decide=${this.compact || this.bar}
+            size="small"
+            ?loading=${this.busy === 'deny'}
+            ?disabled=${this.busy !== null}
+            @click=${() => this.decide(false)}
+            >Deny</sl-button
+          >`;
+    if (this.bar) return html`${deny}${approve}`;
+    const open = html`<a
+      data-case
+      @pointerdown=${pressConsoleLink}
+      href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
+      >Open case</a
+    >`;
+    const rule = ruleLink(evidence);
+    const draft = rule
+      ? html`<a data-rule href=${rule.href}>${rule.label}</a>`
+      : nothing;
+    return this.compact
+      ? html`<span class="links">${open}${this.renderMore(evidence)}</span
+          ><span class="decide">${deny}${approve}</span>`
+      : html`${approve}${deny}${open}${draft}${this.renderReasonLink(evidence)}`;
+  }
+
+  render(): unknown {
+    const row = this.row;
+    const evidence = this.evidence;
+    if (!row || !evidence) return nothing;
+    const decided = row.state === 'decided' || this.done !== null;
+    const question = row.kind === 'questions';
+    if (this.reviewOnly)
+      return html`${this.renderFacts(evidence, true)}
+        <p class="consequence">${this.consequence(evidence)}</p>`;
+    if (this.bar)
+      return this.done !== null
+        ? html`<span role="status"
+            >${decisionChip(this.done ? 'approved' : 'declined')}</span
+          >`
+        : html`<div
+              class="actions"
+              role="group"
+              aria-label=${`Decide: ${requestTitle(row)}`}
+            >
+              ${this.renderActions(evidence)}
+            </div>
+            ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}`;
+    if (!decided && row.eligible && !evidence.own && !hasDecisionFacts(row))
+      return html`<p class="consequence">
+          The request details are incomplete. Review the case before deciding.
+        </p>
+        ${evidence.request_id ? html`<div class="actions"><a data-case href=${'/console/approvals/' + encodeURIComponent(evidence.request_id)}>Open case</a></div>` : nothing}`;
+    return html`
+      ${
+        question
+          ? nothing
+          : !this.compact
+            ? this.renderFacts(evidence)
+            : html`<div>
+                <slot name="title"></slot>
+                <p class="said">${requestLine(row)}</p>
+                ${
+                  this.closed || decided
+                    ? nothing
+                    : html`<div class="review" tabindex="-1">
+                        ${this.renderFacts(evidence)}
+                        ${row.eligible && !evidence.own ? html`<p class="consequence">${this.consequence(evidence)}</p>` : nothing}
+                      </div>`
+                }
+              </div>`
+      }
+      ${
+        decided
+          ? this.renderReadback(evidence)
+          : evidence.own
+            ? html`<p class="consequence">
+                  You asked for this call.
+                  ${evidence.workflow ? `${approvalRouteLabel(evidence.workflow)} decides it.` : 'Another person decides it.'}
+                </p>
+                <div class="actions">${this.renderCaseLinks(evidence)}</div>`
+            : !row.eligible
+              ? html`<p class="consequence">
+                  This request is no longer assigned to you.
+                </p>`
+              : question
+                ? html`${this.renderQuestion(evidence)}
+                    <div class="actions">
+                      <a
+                        data-case
+                        @pointerdown=${pressConsoleLink}
+                        href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
+                        >Open case</a
+                      >
+                    </div>`
+                : html`${this.compact ? nothing : html`<p class="consequence">${this.consequence(evidence)}</p>`}
+                    ${this.closed ? nothing : this.renderReason(evidence)}
+                    <div class="actions">${this.renderActions(evidence)}</div>`
+      }
+      ${this.closed || !evidence.prompt_agent_id ? nothing : html`<p class="consequence" data-prompt-line>${claudePromptSettingLink(evidence.prompt_agent_id, currentConsoleSession()?.permissions)}</p>`}
+      ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-decision': InboxDecision;
+  }
+}

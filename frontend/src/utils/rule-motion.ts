@@ -1,3 +1,5 @@
+import { consoleHref } from '../console-route-aliases';
+import { rememberIntent, type CallerIntent } from './caller-intent';
 import { Router } from '../router';
 
 type Parts = Record<string, HTMLElement>;
@@ -105,20 +107,33 @@ export function openRuleEditor(
   origin: HTMLElement,
   tool?: { name: string; source: string; source_id: string | null },
   rule?: string,
-  options: { server?: string; model?: string; back?: string } = {}
+  options: {
+    server?: string;
+    model?: string;
+    back?: string;
+    editor?: 'advanced' | 'proposal';
+    operation?: 'delete';
+    caller?: CallerIntent['caller'];
+    intent?: CallerIntent;
+  } = {}
 ): void {
   const params = new URLSearchParams({
     draft: crypto.randomUUID(),
-    step: tool || options.model ? 'when' : 'scope',
+    step: !options.caller && (tool || options.model) ? 'when' : 'scope',
     back: options.back || location.pathname + location.search + location.hash,
   });
   if (tool) {
     params.set('source', tool.source_id || tool.source);
     params.set('tool', tool.name);
   }
+  if (options.caller) params.set('caller', options.caller);
+  if (options.intent) rememberIntent(params.get('draft')!, options.intent);
   if (options.server) params.set('server', options.server);
   if (options.model) params.set('model', options.model);
+  if (options.editor) params.set('editor', 'advanced');
+  if (options.editor === 'proposal') params.set('intent', 'propose');
   if (rule) params.set('rule', rule);
+  if (options.operation) params.set('operation', options.operation);
   void transitionRules(
     { page: origin },
     () =>
@@ -132,7 +147,7 @@ export function openRuleEditor(
         };
         const timer = window.setTimeout(finish, 1000);
         window.addEventListener('rule-page-mounted', finish);
-        if (!Router.go('/console/rule-editor?' + params)) finish();
+        if (!Router.go(consoleHref('/console/rule-editor?' + params))) finish();
       })
   );
 }

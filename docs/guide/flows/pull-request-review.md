@@ -43,6 +43,36 @@ checkbox convention where their PR comment APIs lack editor-attributed body
 revisions. Flows created before this feature need the updated reviewer prompt (sync the
 flow from the preset) to use it.
 
+## GitHub review triggers and progress
+
+### Custom criteria and managed reactions
+
+When the flow requires review publication and allows PR writes, Preloop
+manages progress for the standard reviewer. A saved copy marked as customized
+also qualifies if it still tracks its source preset and keeps the reviewer
+marker and both stock reaction steps. Use **Review instructions** to add
+criteria without changing the prompt template.
+
+Preloop tries to add 👀 after posting the pending status. When the run ends,
+it removes only the reaction it created. Missing reaction permissions do not
+prevent review. The model starts by reading the PR. Its PR update tool accepts
+review fields and a changed description. A progress notice cannot satisfy the
+review gate.
+
+### Title and description edits
+
+If you edit only the PR title or description, Preloop skips another review
+only when the saved prompt is **not marked as customized** and the same flow
+has a successful run with a GitHub review receipt for that PR, head commit
+and base branch.
+
+If the prompt is marked as customized, those edits follow the flow's
+configured triggers even when Preloop manages reactions. New commits, base
+branch changes and ready-for-review events also follow those triggers.
+
+To request another review after an edit, select **Run again** on the
+successful run. This reuses the original trigger and may post another review.
+
 ## Issue coverage
 
 A diff review answers "is this code good". It does not answer "does this do
@@ -364,8 +394,21 @@ Confirm in your deployment system that the running MCP API and every worker
 use the intended image digest or version. Then opt in one canary reviewer
 flow and verify receipt writing before enabling other flows.
 
-Use the flows API with an account API token permitted to view and edit the
-flow; the flow form has no control for this switch. Set `PRELOOP_URL` to your
+In the Pull Request Reviewer editor, choose **Require review delivery on
+save** and save the flow. A managed GitHub reviewer checks for a matching
+approval receipt before posting or editing its Approved summary. If a retry
+skips a duplicate review, Preloop checks that the prior receipt belongs to
+the same flow and that GitHub still shows that approval on the current head.
+
+**Keep a successful GitHub check while retrying the same PR commit** is
+optional and off by default. Enable it only if you want to keep the original
+check visible during a retry. The retry still has to prove delivery. If
+the only failure is a missing receipt, Preloop records the failed retry
+and leaves the GitHub status alone. Other failures still update GitHub.
+Leave the option off if each retry must block merging until verification.
+
+To configure this through the API, use an account API token permitted to
+view and edit the flow. Set `PRELOOP_URL` to your
 instance URL, `PRELOOP_TOKEN` to that token, and `FLOW_ID` to the flow's UUID.
 The example requires `curl` and `jq`:
 
@@ -421,6 +464,24 @@ and Preloop posts only the error status, never a passing verdict. Add
 `head_sha` to your review schema as a required field so every verdict is
 bound to the commit it describes. See
 [Result binding and repository inspection](restricted-ci.md#result-binding-and-repository-inspection).
+
+## Estimating and checking review cost
+
+During setup, select a model to see an estimate per review and the run's
+spending limit. The estimate uses the selected model's rates and recent
+complete attempts on that model when there are at least five. With enough
+history on other models, setup can reprice those attempts instead. The range
+covers the 10th to 90th percentiles. With little history, compare the small,
+typical and large reference changes. Without usable rates the estimate is
+unavailable. The change size affects actual usage, and reviewing updates
+can start a new review on each push.
+
+On the flow, **Cost per review** counts each pull request with a confirmed
+review once in the selected range. Retries on those pull requests count
+toward the cost. Attempts on requests with no confirmed review appear
+separately. Check the coverage beside the mean and open a run to see its
+contribution. [Delivery reports](delivery-report.md#in-the-console) explain
+how review cost fits into the total for a pull request.
 
 ## Current limits
 

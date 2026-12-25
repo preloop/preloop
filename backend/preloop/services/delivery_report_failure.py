@@ -34,8 +34,8 @@ _REASONS = {
     "approval_timeout": "a required approval did not arrive in time",
     "approval_unavailable": "a required approval could not be requested",
     "timeout": "the run reached its time limit",
-    "budget_exceeded": "the run reached its spending limit",
-    "default_limit_reached": "the run reached its execution limit",
+    "budget_exceeded": "the run reached one of its limits",
+    "default_limit_reached": "the run reached a default limit",
 }
 
 

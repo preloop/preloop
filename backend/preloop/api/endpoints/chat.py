@@ -8,7 +8,7 @@ import time
 from urllib.parse import parse_qs, urlencode
 import secrets
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from anyio import from_thread
@@ -128,6 +128,13 @@ def public_connection(
         "provider": connection.provider,
         "workspace_id": connection.workspace_id,
         "slack_app_id": connection.slack_app_id,
+        "open_dm_url": "https://slack.com/app_redirect?"
+        + urlencode({"app": connection.slack_app_id, "team": connection.workspace_id})
+        if connection.provider == "slack" and connection.slack_app_id
+        else None,
+        "external_user_label": (identity.provider_state or {}).get("handle")
+        if identity
+        else None,
         "name": connection.name,
         "enabled": connection.enabled,
         "default_flow_id": str(connection.default_flow_id)
@@ -154,11 +161,32 @@ def public_connection(
 def list_connections(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
+    cursor: UUID | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=50)] = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    visibility: Literal["all", "linked", "notifications"] = "all",
+    count_only: bool = False,
 ) -> dict[str, Any]:
+    """Read the scoped workspace directory or count the same filtered set."""
     require_active_account(db, current_user)
-    connections = crud_chat.connections.get_multi(
-        db, account_id=str(current_user.account_id), limit=100
-    )
+    if visibility == "all" and limit is None and not (count_only or cursor or q):
+        connections = crud_chat.connections.get_multi(
+            db, account_id=str(current_user.account_id), limit=100
+        )
+    else:
+        page = crud_chat.page_connections(
+            db,
+            current_user.account_id,
+            current_user.id,
+            visibility=visibility,
+            search=q,
+            cursor=cursor,
+            limit=limit or 50,
+            count_only=count_only,
+        )
+        if isinstance(page, dict):
+            return page
+        connections = page
     states = crud_chat.connection_states(
         db, [item.id for item in connections], current_user.id
     )
@@ -179,6 +207,9 @@ def list_connections(
             for item in connections
         ],
         "can_manage": can_manage,
+        "providers_connected": crud_chat.connected_providers(
+            db, current_user.account_id
+        ),
     }
 
 
@@ -302,8 +333,8 @@ def slack_channels(
     connection = get_connection(db, connection_id, current_user)
     if not connection.enabled or connection.provider != "slack":
         raise HTTPException(404, "Slack connection unavailable")
-    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
-    if not has_permission(current_user, "manage_approval_workflows", db):
+    ensure_permission_in_oss(db, current_user, "manage_approval_routes")
+    if not has_permission(current_user, "manage_approval_routes", db):
         raise HTTPException(403, "Workflow management permission required")
     params = urlencode(
         {
@@ -347,22 +378,64 @@ class SlackLink(BaseModel):
     proof: str = Field(min_length=40, max_length=64)
 
 
-@router.post("/connections/{connection_id}/slack-link")
-def accept_slack_link(
+class SlackConfirmation(SlackLink):
+    approval_notifications: bool = False
+
+
+@router.post("/connections/{connection_id}/slack-link/preview")
+def preview_slack_link(
     connection_id: UUID,
     payload: SlackLink,
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
-) -> dict[str, bool]:
-    """Consume an ephemeral Slack offer after explicit console confirmation."""
+) -> dict[str, Any]:
+    """Describe the signed offer before the member consents."""
     connection = get_connection(db, connection_id, current_user)
     try:
-        crud_chat.accept_slack_link(
+        offer = crud_chat.slack_offer(
             db, connection, current_user, payload.proof, payload.slack_user_id
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    return {"linked": True}
+    own = crud_chat.identity(db, connection.id, user_id=current_user.id)
+    return {
+        "slack_user_label": offer.payload.get("handle"),
+        "slack_user_id": offer.external_user_id,
+        "workspace_name": connection.name,
+        "workspace_id": connection.workspace_id,
+        "expires_at": offer.next_attempt_at.isoformat() + "Z",
+        "already_linked": (
+            "this" if own.external_user_id == offer.external_user_id else "other"
+        )
+        if own
+        else None,
+    }
+
+
+@router.post("/connections/{connection_id}/slack-link")
+def accept_slack_link(
+    connection_id: UUID,
+    payload: SlackConfirmation,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Consume an ephemeral Slack offer after explicit console confirmation."""
+    connection = get_connection(db, connection_id, current_user)
+    try:
+        identity = crud_chat.accept_slack_link(
+            db,
+            connection,
+            current_user,
+            payload.proof,
+            payload.slack_user_id,
+            payload.approval_notifications,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {
+        "linked": True,
+        "external_user_label": (identity.provider_state or {}).get("handle"),
+    }
 
 
 @router.post("/connections/{connection_id}/link-code")
@@ -488,6 +561,7 @@ def unlink_identity(
             external_user_id=identity.external_user_id,
             owner_user_id=current_user.id,
         )
+        crud_chat.audit_identity(db, connection, identity, linked=False)
         crud_chat.identities.delete(db, id=identity.id)
 
 
@@ -525,6 +599,9 @@ def list_deliveries(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
     delivery_id: UUID | None = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 50,
+    count_only: bool = False,
 ) -> dict[str, Any]:
     """Show this member's delivery history, or poll one specific test."""
     connection = get_connection(db, connection_id, current_user)
@@ -544,10 +621,15 @@ def list_deliveries(
         account_id=current_user.account_id,
         connection_id=connection.id,
         user_id=current_user.id,
+        cursor=cursor,
+        limit=limit,
+        count_only=count_only,
         delivery_id=delivery_id,
         include_channels=can_view_decisions
         and has_permission(current_user, MANAGE_PERMISSION, db),
     )
+    if isinstance(rows, dict):
+        return rows
     request_ids = {
         row.id: UUID(request_id)
         for row in rows
@@ -742,6 +824,13 @@ def _ingest_active(
     except (ChatProviderError, ValueError) as exc:
         raise HTTPException(401, "Invalid provider request") from exc
     crud_chat.record_ingress(db, connection.id, slack_app_id=ingress.slack_app_id)
+    if ingress.interaction and connection.provider == "mattermost":
+        from preloop.services.mattermost_approvals import handle_action
+
+        try:
+            return handle_action(db, connection, ingress.interaction)
+        except ChatProviderError as exc:
+            raise HTTPException(400, "Mattermost action unavailable") from exc
     if ingress.interaction:
         from preloop.services.slack_approvals import handle_interaction
 

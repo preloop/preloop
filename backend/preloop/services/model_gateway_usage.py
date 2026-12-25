@@ -12,14 +12,22 @@ from preloop.models.crud import (
     crud_gateway_usage_search_document,
     crud_managed_agent,
 )
+from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.console_inbox_usage import zero_price_item_id
+from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.models.models.account import Account
 from preloop.models.models.ai_model import AIModel
 from preloop.models.models.flow import Flow
 from preloop.schemas.ai_model import (
     AIModelAliasFailure,
     AIModelGatewayUsageSummaryResponse,
+    AIModelGatewayUsageSearchResponse,
+    AIModelInteraction,
+    AIModelUsageDay,
+    AIModelUsageSession,
 )
 from preloop.schemas.gateway_usage import (
+    AccountUsageByModel,
     AccountGatewayUsageSearchResponse,
     AccountGatewayUsageSummaryResponse,
     AccountRateLimitReportResponse,
@@ -195,6 +203,57 @@ def _str_or_none(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def _model_usage(row: dict[str, Any], allowed: bool) -> dict[str, Any]:
+    """Project one model group without changing the source record."""
+    return {
+        **row,
+        "cost_withheld": not allowed,
+        "estimated_cost": row.get("estimated_cost")
+        if allowed and row.get("cost_is_known") is not False
+        else None,
+    }
+
+
+def _model_interaction_metadata(meta: dict[str, Any]) -> dict[str, Any]:
+    """Keep tariffs, budget decisions and provenance without recorded charges."""
+    filtered: dict[str, Any] = without_model_charges(meta)
+    snapshot = meta.get("pricing_snapshot")
+    if isinstance(snapshot, dict):
+        filtered["pricing_snapshot"] = without_model_charges(snapshot)
+    budget = meta.get("budget")
+    if isinstance(budget, dict):
+        filtered["budget"] = {
+            key: budget[key]
+            for key in (
+                "pricing_available",
+                "soft_limit_exceeded",
+                "hard_limit_exceeded",
+                "enforcement_reason",
+            )
+            if key in budget
+        }
+    return filtered
+
+
+def _model_interaction(item: dict[str, Any], allowed: bool) -> AIModelInteraction:
+    """Retain the same interaction and transport details as the account search."""
+    row = _model_usage(item, allowed)
+    meta = row.get("meta_data") or {}
+    if not allowed:
+        row["meta_data"] = _model_interaction_metadata(meta)
+    return AIModelInteraction(
+        **row,
+        token_usage=GatewayTokenUsage.from_row(row),
+        transport=_str_or_none(meta.get("transport")),
+        ws_mode=_str_or_none(meta.get("ws_mode")),
+        ws_override_source=(
+            meta.get("ws_override_source")
+            if meta.get("ws_override_source") in _WS_OVERRIDE_SOURCES
+            else None
+        ),
+    )
+
+
 class ModelGatewayUsageService:
     """Build product-facing summaries from gateway usage facts."""
 
@@ -213,13 +272,17 @@ class ModelGatewayUsageService:
         breakdowns: Optional[set[str]] = None,
         session_limit: Optional[int] = None,
         session_offset: int = 0,
+        session_scope: ModelSessionScope | None = None,
+        attributed_flows_only: bool = False,
+        defer_agent_estimates: bool = False,
     ) -> AccountGatewayUsageSummaryResponse:
         """Totals and the selected breakdowns of the account's gateway usage.
 
         ``session_limit`` pages the session breakdown by session (every model
         slice of ``session_limit`` sessions from ``session_offset``) and fills
         ``total_sessions`` on the first page. Without it the breakdown keeps
-        its historical 250 most recent slices.
+        its historical 250 most recent slices. Session visibility applies
+        only to this breakdown and its count, leaving ledger totals intact.
         """
         start_date, end_date = self._normalize_period(start_date, end_date)
         start_date, end_date = restrict_history_window(
@@ -270,6 +333,9 @@ class ModelGatewayUsageService:
                 breakdowns=breakdowns,
                 session_limit=session_limit,
                 session_offset=session_offset,
+                session_scope=session_scope,
+                attributed_flows_only=attributed_flows_only,
+                defer_agent_estimates=defer_agent_estimates,
             ),
         )
 
@@ -284,6 +350,9 @@ class ModelGatewayUsageService:
         breakdowns: Optional[set[str]],
         session_limit: Optional[int],
         session_offset: int,
+        session_scope: ModelSessionScope | None = None,
+        attributed_flows_only: bool = False,
+        defer_agent_estimates: bool = False,
     ) -> dict[str, Any]:
         """Read selected groups for an already history-restricted window."""
         # None preserves the historical full response. An explicit selection
@@ -314,50 +383,48 @@ class ModelGatewayUsageService:
                 start_date=start_date,
                 end_date=end_date,
                 runtime_principal_id=runtime_principal_id,
+                attributed_flows_only=attributed_flows_only,
                 # These are full per-flow totals for Cost and Inventory,
                 # including flows outside the recent-session/top-flow lists.
                 limit=None,
             )
         else:
             usage_by_flow = []
-        total_sessions: Optional[int] = None
-        if "sessions" in selected and session_limit is not None:
+        usage_by_session = []
+        first_page = (
+            "sessions" in selected and session_limit is not None and session_offset == 0
+        )
+        total_sessions: Optional[int] = 0 if first_page else None
+        if "sessions" in selected and (session_scope is None or session_scope.allowed):
             session_filters: dict[str, Any] = {
                 "account_id": str(account.id),
                 "start_date": start_date,
                 "end_date": end_date,
                 "runtime_principal_id": runtime_principal_id,
+                "session_scope": session_scope,
             }
+            # Unpaged reads keep the historical cap on recent model slices.
             usage_by_session = crud_api_usage.get_gateway_usage_by_session(
                 self.db,
-                limit=session_limit,
-                session_offset=session_offset,
+                limit=session_limit if session_limit is not None else 250,
+                session_offset=session_offset if session_limit is not None else None,
                 **session_filters,
             )
             # Counted once per filter: later pages keep the first answer.
-            if session_offset == 0:
+            if first_page:
                 total_sessions = crud_api_usage.count_gateway_sessions(
                     self.db, **session_filters
                 )
-        elif "sessions" in selected:
-            usage_by_session = crud_api_usage.get_gateway_usage_by_session(
-                self.db,
-                account_id=str(account.id),
-                start_date=start_date,
-                end_date=end_date,
-                runtime_principal_id=runtime_principal_id,
-                # Recent session detail stays bounded. Flow totals above must
-                # not be reconstructed by summing this truncated activity list.
-                limit=250,
-            )
-        else:
-            usage_by_session = []
         tool_invocations_truncated = None
         if "tools" in selected:
+            # A named invocation can identify a session's execution principal.
+            # Keep account-wide totals independent of that detail.
             usage_by_tool = ToolUsageStatsService(self.db).get_account_usage_by_tool(
                 account_id=str(account.id),
                 start_date=start_date,
                 end_date=end_date,
+                include_agents=session_scope is None or session_scope.allowed,
+                owner_user_id=session_scope.owner_user_id if session_scope else None,
             )
         elif "tool_invocations" in selected:
             usage_by_tool, tool_invocations_truncated = ToolUsageStatsService(
@@ -382,6 +449,9 @@ class ModelGatewayUsageService:
                     estimated_cost=row["estimated_cost"],
                     last_request_at=row["last_request_at"],
                     subscription_usage=row["subscription_usage"],
+                    deferred_subscription_requests=row.get(
+                        "deferred_subscription_requests"
+                    ),
                 )
                 for row in crud_managed_agent.get_usage_by_agent_for_account(
                     self.db,
@@ -389,6 +459,7 @@ class ModelGatewayUsageService:
                     start_date=start_date,
                     end_date=end_date,
                     include_latest_model=False,
+                    defer_agent_estimates=defer_agent_estimates,
                 )
             ]
         else:
@@ -406,7 +477,9 @@ class ModelGatewayUsageService:
 
         return dict(
             requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
-            usage_by_model=[self._model_row_to_schema(row) for row in usage_by_model],
+            usage_by_model=[
+                self._account_model_row_to_schema(row) for row in usage_by_model
+            ],
             usage_by_flow=[self._flow_row_to_schema(row) for row in usage_by_flow],
             usage_by_session=[
                 self._session_row_to_schema(row) for row in usage_by_session
@@ -495,6 +568,8 @@ class ModelGatewayUsageService:
         self,
         *,
         ai_model: AIModel,
+        can_view_cost: bool,
+        session_scope: ModelSessionScope | None = None,
         account_id: Optional[UUID | str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
@@ -504,6 +579,8 @@ class ModelGatewayUsageService:
 
         Args:
             ai_model: The model to report on.
+            can_view_cost: Effective permission for this membership and account.
+            session_scope: Which linked sessions may contribute detail rows.
             account_id: Requesting account for usage of a shared built-in.
             start_date: Inclusive lower bound, naive values read as UTC.
             end_date: Exclusive upper bound, naive values read as UTC.
@@ -528,20 +605,26 @@ class ModelGatewayUsageService:
             self.db,
             account_id=str(account_id),
             ai_model_id=str(ai_model.id),
+            require_complete_cost=True,
             start_date=start_date,
             end_date=end_date,
         )
-        usage_by_session = crud_api_usage.get_gateway_usage_by_session(
-            self.db,
-            account_id=str(account_id),
-            ai_model_id=str(ai_model.id),
-            start_date=start_date,
-            end_date=end_date,
-        )
+        usage_by_session = []
+        if session_scope is None or session_scope.allowed:
+            usage_by_session = crud_api_usage.get_gateway_usage_by_session(
+                self.db,
+                account_id=str(account_id),
+                ai_model_id=str(ai_model.id),
+                require_complete_cost=True,
+                start_date=start_date,
+                end_date=end_date,
+                session_scope=session_scope,
+            )
         requests_by_day = crud_api_usage.get_gateway_usage_timeseries(
             self.db,
             account_id=str(account_id),
             ai_model_id=str(ai_model.id),
+            require_complete_cost=True,
             start_date=start_date,
             end_date=end_date,
         )
@@ -581,10 +664,20 @@ class ModelGatewayUsageService:
                 failure_groups, asked_since=failed_since is not None
             ),
             token_usage=GatewayTokenUsage.from_row(totals),
-            estimated_cost=totals["estimated_cost"],
-            requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
+            unpriced_requests=totals.get("unpriced_requests", 0),
+            cost_withheld=not can_view_cost,
+            estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
+            unpriced_request_count=totals.get("unpriced_requests", 0),
+            requests_by_day=[
+                AIModelUsageDay.model_validate(_model_usage(row, can_view_cost))
+                for row in requests_by_day
+            ],
             usage_by_session=[
-                self._session_row_to_schema(row) for row in usage_by_session
+                AIModelUsageSession(
+                    **_model_usage(row, can_view_cost),
+                    token_usage=GatewayTokenUsage.from_row(row),
+                )
+                for row in usage_by_session
             ],
         )
 
@@ -668,6 +761,9 @@ class ModelGatewayUsageService:
         limit: int = 20,
         offset: int = 0,
         include_total: bool = True,
+        result: Optional[str] = None,
+        model_cost_visible: bool | None = None,
+        session_scope: ModelSessionScope | None = None,
     ) -> AccountGatewayUsageSearchResponse:
         """Search or list indexed gateway interactions for one account."""
         start_date, end_date = self._normalize_period(start_date, end_date)
@@ -677,22 +773,29 @@ class ModelGatewayUsageService:
         # A model page with no text query only needs the newest page. Counting
         # every indexed document in the window hash-joins the search corpus
         # (#1688).
-        bounded_model_page = bool(ai_model_id) and not any(
-            (
-                query,
-                runtime_session_id,
-                session_source_type,
-                provider_name,
-                model_alias,
-                flow_id,
-                runtime_principal_id,
-                api_key_id,
+        bounded_model_page = (
+            limit > 0
+            and bool(ai_model_id)
+            and not any(
+                (
+                    query,
+                    result,
+                    runtime_session_id,
+                    session_source_type,
+                    provider_name,
+                    model_alias,
+                    flow_id,
+                    runtime_principal_id,
+                    api_key_id,
+                )
             )
         )
         if bounded_model_page:
             results = crud_gateway_usage_search_document.list_model_interaction_page(
                 self.db,
                 account_id=str(account.id),
+                withhold_cost=model_cost_visible is False,
+                session_scope=session_scope,
                 ai_model_id=str(ai_model_id),
                 start_date=start_date,
                 end_date=end_date,
@@ -703,6 +806,8 @@ class ModelGatewayUsageService:
             results = crud_gateway_usage_search_document.search_account_documents(
                 self.db,
                 account_id=str(account.id),
+                withhold_cost=model_cost_visible is False,
+                session_scope=session_scope,
                 start_date=start_date,
                 end_date=end_date,
                 query=query,
@@ -717,8 +822,9 @@ class ModelGatewayUsageService:
                 limit=limit,
                 offset=offset,
                 include_total=include_total,
+                result=result,
             )
-        return AccountGatewayUsageSearchResponse(
+        page = dict(
             period_start=start_date,
             period_end=end_date,
             query=query,
@@ -726,6 +832,18 @@ class ModelGatewayUsageService:
             has_more=results.get("has_more", False),
             limit=limit,
             offset=offset,
+        )
+        if model_cost_visible is not None:
+            return AIModelGatewayUsageSearchResponse(
+                **page,
+                cost_withheld=not model_cost_visible,
+                items=[
+                    _model_interaction(item, model_cost_visible)
+                    for item in results["items"]
+                ],
+            )
+        return AccountGatewayUsageSearchResponse(
+            **page,
             items=[self._search_row_to_schema(item) for item in results["items"]],
         )
 
@@ -736,6 +854,7 @@ class ModelGatewayUsageService:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         runtime_principal_id: Optional[str] = None,
+        include_breakdown: bool = True,
     ) -> AccountRateLimitReportResponse:
         """Build the account rate-limit telemetry and headroom report (#136).
 
@@ -752,6 +871,7 @@ class ModelGatewayUsageService:
             end_date: Exclusive window end; defaults to now.
             runtime_principal_id: Restrict the 429 aggregation to one
                 principal (snapshots stay account-wide).
+            include_breakdown: Include model, session and headroom details.
 
         Returns:
             The report response.
@@ -766,10 +886,14 @@ class ModelGatewayUsageService:
             start_date=start_date,
             end_date=end_date,
             runtime_principal_id=runtime_principal_id,
+            breakdown_limit=25 if include_breakdown else 0,
         )
-        snapshots = crud_api_usage.get_latest_rate_limit_snapshots(
-            self.db,
-            account_id=str(account.id),
+        snapshots = (
+            crud_api_usage.get_latest_rate_limit_snapshots(
+                self.db, account_id=str(account.id)
+            )
+            if include_breakdown
+            else []
         )
         return AccountRateLimitReportResponse(
             period_start=start_date,
@@ -815,8 +939,21 @@ class ModelGatewayUsageService:
             estimated_cost=row["estimated_cost"],
             unpriced_request_count=row.get("unpriced_request_count") or 0,
             zero_priced_request_count=row.get("zero_priced_request_count") or 0,
+            subscription_request_count=row.get("subscription_request_count"),
             failed_request_count=row.get("failed_request_count") or 0,
             last_request_at=row.get("last_request_at"),
+        )
+
+    @classmethod
+    def _account_model_row_to_schema(cls, row) -> AccountUsageByModel:
+        """Add the item that stores whether a $0 model is free."""
+        usage = cls._model_row_to_schema(row)
+        asked = usage.zero_priced_request_count and usage.model_alias
+        last = row.get("zero_priced_last_at")
+        return AccountUsageByModel(
+            **vars(usage),
+            zero_priced_last_at=last.replace(tzinfo=timezone.utc) if last else None,
+            zero_price_item_id=zero_price_item_id(usage.model_alias) if asked else None,
         )
 
     @staticmethod
@@ -894,6 +1031,8 @@ class ModelGatewayUsageService:
                 if meta.get("ws_override_source") in _WS_OVERRIDE_SOURCES
                 else None
             ),
+            rate_source=item.get("rate_source"),
+            unpriced=bool(item.get("unpriced")),
             excerpt=item["excerpt"],
             meta_data=item["meta_data"],
         )

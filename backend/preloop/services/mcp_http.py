@@ -8,6 +8,8 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
+from functools import partial
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Request, HTTPException
@@ -20,10 +22,14 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.jwt import get_user_from_token_if_valid
 from preloop.api.auth.key_scopes import is_single_purpose_api_key
 from preloop.models import models
-from preloop.services.mcp_client_usage import record_client_use
+from preloop.services.mcp_client_usage import (
+    record_agent_connection,
+    record_client_use,
+)
 from preloop.services.dynamic_mcp_server import (
     DynamicMCPServer,
     has_tracker,
@@ -60,10 +66,19 @@ class MCPPathRewriteMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        selected = re.fullmatch(r"/mcp(?:/v1)?/sets/([a-z0-9]+(?:-[a-z0-9]+)*)/?", path)
-        if scope["type"] == "http" and (path == "/mcp" or selected):
+        selected = re.fullmatch(
+            r"/mcp(?:/v1)?(?:/sets/([a-z0-9]+(?:-[a-z0-9]+)*))?(/discovery)?/?",
+            path,
+        )
+        if (
+            scope["type"] == "http"
+            and selected
+            and (path == "/mcp" or selected[1] or selected[2])
+        ):
             scope = dict(scope)
-            if selected:
+            if selected[2]:
+                scope["preloop.discovery_mode"] = True
+            if selected[1]:
                 scope["preloop.tool_set_slug"] = selected[1]
             scope[MCP_ORIGINAL_PATH_KEY] = scope["path"]
             scope["path"] = "/mcp/v1"
@@ -137,48 +152,89 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
                 allow_restricted_runtime=getattr(conn, "scope", {}).get("type")
                 == "http",
             )
-
-            if current_user:
-                # Try to load the API key if this is an API key token (for flow context)
-                api_key_obj = None
-                if token and "." not in token:  # API keys don't have dots (JWTs do)
-                    from preloop.models.crud import crud_api_key
-
-                    api_key_obj = getattr(
-                        current_user, "_auth_api_key", None
-                    ) or crud_api_key.get_by_key(db, key=token)
-
-                return self._build_auth_result(token, current_user, api_key_obj)
-
-            if "." not in token:
-                from preloop.models.crud import crud_api_key
-
-                # Inspect markers only. A refused machine key cannot fall
-                # through to another credential namespace or owner identity.
-                refused_key = crud_api_key.get_by_key(
-                    db, key=token, include_restricted=True
-                )
-                if (
-                    refused_key is not None
-                    and refused_key.requires_machine_authorization is True
-                ):
-                    return None
-
-            # Fallback: check OAuth MCP opaque access tokens
-            result = self._check_oauth_token(db, token)
-            if result is None:
-                return None
-            access = result[1].access_token
-            observed = (
-                str(access.user.account_id),
-                str(access.user.id),
-                access.oauth_client_id,
+            # The key and OAuth lookups are queries too, on every request.
+            result, record_use = await run_db_off_loop(
+                lambda: self._resolve_principal(db, token, current_user), session=db
             )
         finally:
-            db.close()
+            # Closing the auth transaction can issue a deferred API key update.
+            await run_db_off_loop(db.close, releasing_connection=True)
 
-        await asyncio.to_thread(record_client_use, *observed)
+        if record_use is not None:
+            await asyncio.to_thread(record_use)
         return result
+
+    def _resolve_principal(
+        self,
+        db: Session,
+        token: str,
+        current_user: models.User | ManagedAgentPrincipal | None,
+    ) -> tuple[
+        tuple[AuthCredentials, AuthenticatedUser] | None, Callable[[], object] | None
+    ]:
+        """Resolve what the token stands for, in a worker.
+
+        Args:
+            db: The request's authentication session.
+            token: The bearer token.
+            current_user: Who the token authenticated as, if anybody.
+
+        Returns:
+            The authentication result, None when refused, and how to record the
+            use once the authentication session has closed.
+        """
+        if current_user:
+            # Try to load the API key if this is an API key token (for flow context)
+            api_key_obj = None
+            if token and "." not in token:  # API keys don't have dots (JWTs do)
+                from preloop.models.crud import crud_api_key
+
+                api_key_obj = getattr(
+                    current_user, "_auth_api_key", None
+                ) or crud_api_key.get_by_key(db, key=token)
+
+            built = self._build_auth_result(token, current_user, api_key_obj)
+            context = getattr(api_key_obj, "context_data", None)
+            if built is None or not (
+                api_key_obj is not None
+                and isinstance(current_user, ManagedAgentPrincipal)
+                and isinstance(context, dict)
+                and "agent_access" in context
+            ):
+                return built, None
+            # This session closes without a commit; record the use on its
+            # own, after closing, so the add-agent check shows Connected.
+            return built, partial(
+                record_agent_connection,
+                str(api_key_obj.account_id),
+                str(api_key_obj.id),
+            )
+
+        if "." not in token:
+            from preloop.models.crud import crud_api_key
+
+            # Inspect markers only. A refused machine key cannot fall
+            # through to another credential namespace or owner identity.
+            refused_key = crud_api_key.get_by_key(
+                db, key=token, include_restricted=True
+            )
+            if (
+                refused_key is not None
+                and refused_key.requires_machine_authorization is True
+            ):
+                return None, None
+
+        # Fallback: check OAuth MCP opaque access tokens
+        result = self._check_oauth_token(db, token)
+        if result is None:
+            return None, None
+        access = result[1].access_token
+        return result, partial(
+            record_client_use,
+            str(access.user.account_id),
+            str(access.user.id),
+            access.oauth_client_id,
+        )
 
     def _check_oauth_token(
         self, db: Session, token: str
@@ -358,8 +414,11 @@ async def get_user_context_for_mcp(
     # Check if user has tracker(s)
     from preloop.models.crud import crud_account
 
-    account = crud_account.get(db, id=current_user.account_id)
-    user_has_tracker = has_tracker(account, db) if account is not None else False
+    def check_tracker() -> bool:
+        account = crud_account.get(db, id=current_user.account_id)
+        return has_tracker(account, db) if account is not None else False
+
+    user_has_tracker = await run_db_off_loop(check_tracker, session=db)
 
     # For Phase 1A: Return all default tools if user has tracker
     # Phase 1B will implement granular tool configuration from database
@@ -697,6 +756,7 @@ def setup_mcp_routes(app: FastAPI):
     # Initialize DynamicFastMCP with all tools registered
     mcp = initialize_mcp_with_tools()
     _dynamic_fastmcp_instance = mcp
+    app.state.dynamic_mcp = mcp
     logger.info("DynamicFastMCP initialized with tools")
 
     # Set up StreamableHTTP transport with authentication

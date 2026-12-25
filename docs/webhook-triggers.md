@@ -38,7 +38,7 @@ preloop flow webhook-secret rotate <flow-id-or-name> --json
 
 The API action is `POST /api/v1/flows/{flow_id}/webhook-secret/rotate` and
 requires `edit_flows` permission. It returns the flow with a top-level
-`webhook_secret` once, following the approval workflow rotation convention.
+`webhook_secret` once, following the approval route rotation convention.
 Save it and update the sender URL. The old secret is rejected immediately;
 other flow settings stay unchanged. Each rotation records the actor, time
 and flow in the audit trail without the secret.
@@ -145,6 +145,8 @@ user agent, and `details` holding only `reason` (`missing_signature`,
 `scheme` and `header`. The body, the signature and the secret are never
 recorded. A wrong URL token is still `403` and is checked first; a disabled
 flow is still `400` before the signature is read.
+The body is parsed only after its signature is accepted: a signed body that is
+not valid JSON gets `400` and creates no execution.
 
 Flow reads never return `signing_secret`. They return `signing_secret_set`
 and `signing_secret_hint` (last four characters), and the console's webhook

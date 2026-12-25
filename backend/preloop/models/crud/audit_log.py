@@ -19,7 +19,21 @@ from typing import (
 )
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, false, func, or_, select, text
+from sqlalchemy import (
+    ARRAY,
+    String,
+    and_,
+    bindparam,
+    column,
+    case,
+    false,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    true,
+)
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
 
@@ -92,7 +106,9 @@ def _audit_event_estimated_cost(details: Optional[Dict[str, Any]]) -> float:
         return 0.0
 
 
-def _narrow_audit_rows(query: Any) -> List[_GroupingRow]:
+def _narrow_audit_rows(
+    query: Any, *, link_ids: list[str] | None = None, by_approval: bool = False
+) -> List[_GroupingRow]:
     """Run ``query`` for the grouping fields only, not the full row.
 
     Grouping and outcome evaluation read four keys of ``details``. Tool call
@@ -102,13 +118,36 @@ def _narrow_audit_rows(query: Any) -> List[_GroupingRow]:
     ``details`` trimmed to those keys; :func:`_hydrate_groups` swaps in the
     full rows for the page that is returned.
     """
-    rows = query.with_entities(
+    projected_query = query.with_entities(
         AuditLog.id,
         AuditLog.action,
         AuditLog.status,
         AuditLog.timestamp,
         *(AuditLog.details[key].label(key) for key in _GROUPING_DETAIL_KEYS),
-    ).all()
+    )
+    if link_ids is None:
+        rows = projected_query.all()
+    else:
+        # A long IN list can make PostgreSQL scan every JSON document for
+        # this account. Probe one unique link at a time in the same statement.
+        # Literal JSON keys let generic plans use the partial expression indexes.
+        links = (
+            func.unnest(bindparam(None, value=link_ids, type_=ARRAY(String)))
+            .table_valued(column("link_id", String))
+            .render_derived(name="links")
+        )
+        key = literal_column("'approval_id'" if by_approval else "'correlation_id'")
+        probe = (
+            projected_query.filter(
+                AuditLog.details.op("->>", return_type=String())(key) == links.c.link_id
+            )
+            .correlate(links)
+            .offset(0)
+            .statement.lateral()
+        )
+        rows = query.session.execute(
+            select(probe).select_from(links.join(probe, true()))
+        ).all()
     projected: List[_GroupingRow] = []
     for row in rows:
         projected.append(
@@ -301,6 +340,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
+        conversation_id: UUID | None = None,
+        acting_agent_id: str | None = None,
         commit: bool = True,
     ) -> AuditLog:
         """Log a security-sensitive action.
@@ -316,6 +357,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             ip_address: The IP address of the request
             user_agent: The user agent string
             details: Additional context as JSON
+            conversation_id: Verified originating conversation.
+            acting_agent_id: Server-bound agent identifier.
 
         Returns:
             Created audit log record
@@ -334,6 +377,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             ip_address=_audit_ip_address(ip_address),
             user_agent=user_agent,
             details=details,
+            conversation_id=conversation_id,
+            acting_agent_id=acting_agent_id,
             timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
         )
 
@@ -500,6 +545,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         resource_type: Optional[str] = None,
         resource_id: Optional[str] = None,
         decision: str | None = None,
+        matched_rule: str | None = None,
+        tool: str | None = None,
         caller: str | None = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
@@ -533,6 +580,27 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         account_id_str = str(account_id) if isinstance(account_id, UUID) else account_id
         query = db.query(AuditLog).filter(AuditLog.account_id == account_id_str)
 
+        if tool:
+            query = query.filter(
+                AuditLog.resource_id == tool,
+                AuditLog.resource_type.in_(("tool", "policy")),
+            )
+        if matched_rule:
+            query = query.filter(
+                or_(
+                    *(
+                        AuditLog.details[key].astext == matched_rule
+                        for key in (
+                            "rule_matched",
+                            "rule_description",
+                            "rule_id",
+                            "matched_rule_id",
+                            "tool_set_rule",
+                            "condition_matched",
+                        )
+                    )
+                )
+            )
         if decision:
             query = query.filter(
                 or_(
@@ -605,18 +673,29 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         Returns:
             The correlation id, or ``None`` when no such row exists.
         """
-        row = (
-            db.query(AuditLog.details["correlation_id"].astext)
-            .filter(
+        # Keep the JSON keys constant so even a generic prepared plan can
+        # use ix_audit_log_account_approval. Sort only the matching rows,
+        # avoiding an ordered walk over the entire account for a missing ID.
+        approval = AuditLog.details.op("->>", return_type=String())(
+            literal_column("'approval_id'")
+        )
+        correlation = AuditLog.details.op("->>", return_type=String())(
+            literal_column("'correlation_id'")
+        )
+        hits = (
+            select(AuditLog.timestamp, correlation.label("correlation"))
+            .where(
                 AuditLog.account_id == str(account_id),
                 AuditLog.action == "approval_created",
-                AuditLog.details["approval_id"].astext == str(approval_id),
-                AuditLog.details["correlation_id"].astext.isnot(None),
+                approval == str(approval_id),
+                correlation.isnot(None),
             )
-            .order_by(AuditLog.timestamp.asc())
-            .first()
+            .offset(0)
+            .subquery()
         )
-        return row[0] if row else None
+        return db.scalar(
+            select(hits.c.correlation).order_by(hits.c.timestamp.asc()).limit(1)
+        )
 
     def get_by_user(
         self,
@@ -1153,11 +1232,9 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                     sub
                     for sub in _narrow_audit_rows(
                         db.query(AuditLog).filter(
-                            AuditLog.account_id == account_id_str,
-                            AuditLog.details["correlation_id"].astext.in_(
-                                list(correlation_ids)
-                            ),
-                        )
+                            AuditLog.account_id == account_id_str
+                        ),
+                        link_ids=list(correlation_ids),
                     )
                     if sub.action in sub_actions
                 ),
@@ -1195,11 +1272,10 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                         sub
                         for sub in _narrow_audit_rows(
                             db.query(AuditLog).filter(
-                                AuditLog.account_id == account_id_str,
-                                AuditLog.details["approval_id"].astext.in_(
-                                    list(approval_chains)
-                                ),
-                            )
+                                AuditLog.account_id == account_id_str
+                            ),
+                            link_ids=list(approval_chains),
+                            by_approval=True,
                         )
                         if sub.action in GROUP_CHILD_ACTIONS
                     ),

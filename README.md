@@ -24,15 +24,16 @@ Apache 2.0. Self-host it with Docker Compose or Helm, or start on [Preloop Cloud
 </p>
 
 <p align="center">
-  <a href="frontend/public/assets/screenshots/quickstart/dark/dashboard.png"><img alt="The Preloop console: gateway traffic, agents with their token use and spend, a monthly budget and the calls that need attention" src="frontend/public/assets/screenshots/quickstart/dark/dashboard-1600.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" /></a>
+  <a href="frontend/public/assets/screenshots/quickstart/dark/overview.webp"><img alt="The Preloop console on our own account: gateway and tool traffic, agents with their token use and spend, and a monthly budget" src="frontend/public/assets/screenshots/quickstart/dark/overview.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" /></a>
 </p>
 
 ## What you get
 
 - **See every agent.** One command finds the agents already on a machine and routes them through Preloop. Each session becomes one timeline of tool calls, model calls, policy decisions, approvals and spend.
 - **Know what they cost, and cap it.** An OpenAI-, Anthropic- and Gemini-compatible gateway attributes every model call to an agent, session, API key or flow. Budgets warn at a soft limit and stop at a hard one.
-- **Choose which tools an agent sees.** Group servers and individual tools under a named MCP endpoint. Add read-only or per-tool rules and assign the tool set to a member, team, agent, key or signed-in client. [Tool sets](docs/guide/tools/tool-sets.md)
-- **Set what agents may do.** Allow, deny or hold any tool call. Rules are YAML with CEL conditions that read the arguments, not only the tool name. They cover MCP tools and, for agents with hooks, built-in tools such as `Bash` and `Edit`.
+- **Choose which tools an agent sees.** Group servers and individual tools under a named MCP endpoint. Add read-only or per-tool rules and assign the tool set to a member, team, agent, key or signed-in client. [Tool sets](docs/guide/tools/tool-sets.md) · [Search tools on demand](docs/guide/tools/external-mcp.md#discovery-mode-for-agents) · [Prefix built-in tools](docs/guide/tools/external-mcp.md#prefix-built-in-tools)
+- **Choose the upstream identity.** Use OAuth for members and a restricted key or dedicated account for each agent on the same MCP server. An agent can also use a member’s connection with consent. [Upstream connections](docs/guide/tools/upstream-connection-modes.md)
+- **Set what agents may do.** Allow, deny or hold any tool call. [Scope a restriction to one member, agent or signed-in MCP client](docs/guide/tools/external-mcp.md#choose-who-a-rule-applies-to). Rules are YAML with CEL conditions that read the arguments, not only the tool name. They cover MCP tools and, for agents with hooks, built-in tools such as `Bash` and `Edit`.
 - **Decide from wherever you are.** A held call reaches you on your phone, watch, Slack, Mattermost, Teams, email, a webhook or the CLI, with its arguments and the rule that stopped it.
 - **Put agents to work.** Flows start an agent when an issue, pull request, webhook, schedule or CI job fires. The work comes back as a pull request you review, and every step is governed and on the same timeline.
 
@@ -60,7 +61,8 @@ curl -fsSL https://preloop.ai/install/oss | sh
 curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=http://localhost:3000 sh
 ```
 
-The console is at `http://localhost:3000`. For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
+The console is at `http://localhost:3000`. Each person can try the new console frame from the person menu; see [Frontend](docs/architecture/frontend.md#new-console-frame-opt-in-srcviewsauthedconsole-shellts-srcutilsconsole-preferencests). For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
+Public password signups can require [self-hosted ALTCHA proof of work](helm/preloop/README.md#registration-proof-of-work).
 
 More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and unattended onboarding](docs/guide/cli.md#agents) · [Claude Code on a subscription login](docs/guide/clients/claude-code.md) · [Claude organization settings](docs/guide/clients/claude-code.md#deliver-through-claude-organization-managed-settings) · [rollout through MDM](docs/operations/mdm-recipes.md)
 
@@ -68,14 +70,16 @@ More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and un
 
 **1. Look at what your agents spend.** After onboarding, open the console. The Overview shows tokens and estimated spend per agent, and **Cost** breaks it down by model, session, API key and flow. Set a monthly budget there. [Cost and budgets](docs/guide/concepts/cost-analytics.md)
 
-**2. Hold a risky command for approval.** This policy pauses any shell command that deploys to production and makes the agent say why it wants to run it:
+**2. Hold a risky command for approval.** Rules decide what agents can do. [Approval routes](docs/guide/concepts/safety-layer.md#approval-routes) decide who reviews a request and what happens if nobody answers. Flows are automations Preloop runs.
+
+In **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**), create a route and select it under **Who decides?** in the rule editor. You can also use a policy file. This example holds deployment commands for review and asks the agent to explain why it needs to run them.
 
 ```yaml
 version: "1.0"
 metadata:
   name: "Production safeguards"
 
-approval_workflows:
+approval_routes:
   - name: "deploy-approval"
     timeout_seconds: 600
     approvals_required: 1
@@ -83,7 +87,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: builtin
-    approval_workflow: "deploy-approval"
+    approval_route: "deploy-approval"
     justification: required
     conditions:
       - expression: "args.command.contains('deploy') && args.command.contains('production')"
@@ -95,10 +99,10 @@ tools:
 preloop policy apply production-safeguards.yaml
 ```
 
-The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
+Use [Ask agents why](docs/guide/approvals/justification.md) to set an account default and override it for individual tools. The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Propose policy changes over MCP](docs/guide/tools/management.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
 
 <p align="center">
-  <img alt="An approval request on a phone, with the tool arguments, Approve and Decline, next to the agent session that is waiting for the decision" src="frontend/public/assets/screenshots/quickstart/mobile_approval.png" style="width: 100%; max-width: 720px; border-radius: 12px;" />
+  <img alt="An approval request on a phone: the payment and its arguments, how long it waits, a comment field, Approve and Deny" src="frontend/public/assets/screenshots/quickstart/dark/approval-phone.webp" style="width: 100%; max-width: 390px; border-radius: 12px;" />
 </p>
 
 **3. Put a reviewer on every pull request.** Connect a repository, create a flow from the Pull Request Reviewer preset and pick a model. Each pull request then gets one summary comment and inline comments, which are resolved as the findings are fixed. [Pull Request Reviewer](docs/guide/flows/pull-request-review.md) · [Create a flow](docs/guide/flows/creating-flows.md)
@@ -134,7 +138,7 @@ One Apache 2.0 stack for jobs that teams otherwise buy from several vendors.
 
 | | What it does | Instead of |
 |---|---|---|
-| **[MCP firewall](docs/guide/concepts/safety-layer.md)** | Allow, deny, hold for approval or require a justification on any tool call. Ordered rules in YAML and CEL. Apply approval rules across a server’s tools and review or revoke signed-in MCP clients. | MCP gateways |
+| **[MCP firewall](docs/guide/concepts/safety-layer.md)** | Allow, deny, hold for approval or require a justification on any tool call. Ordered rules in YAML and CEL. [Let read-only SQL queries run](docs/guide/tools/sql-inspection.md) and hold writes for approval. Apply approval rules across a server’s tools and review or revoke signed-in MCP clients. | MCP gateways |
 | **[AI model gateway](docs/guide/concepts/model-gateway.md)** | OpenAI-, Anthropic- and Gemini-compatible endpoints. Allowed-model lists, token accounting, attribution. | LiteLLM, Kong AI |
 | **[Cost and budgets](docs/guide/concepts/cost-analytics.md)** | Spend by model, agent, session, API key and flow. Budgets on the account, a flow, an API key or an agent. A [session optimizer](docs/guide/cost/session-optimization.md) that checks each saving with a replay. | FinOps dashboards, vendor billing exports |
 | **[Human approvals](docs/guide/approvals/notifications.md)** | Phone, watch, Slack, Mattermost, Teams, email, webhook or `preloop approvals`. Agents can also ask you a question with `ask_user`, or with opt-in human items file a question with a kind and a due date and pick the answer up in a later session. | Custom Slack bots |
@@ -179,7 +183,7 @@ Governance itself is open source: the firewall, the gateway, every model provide
 |---|:---:|:---:|
 | Firewall, gateway, flows, runners, approvals, budgets, audit trail | Yes | Yes |
 | Several users, invitations and teams on one account | Yes | Yes |
-| Roles, RBAC/ABAC and resource access rules | No | Yes |
+| Custom roles, RBAC/ABAC and resource access rules | No | Yes |
 | Single sign-on (OIDC, SAML) with IdP group mapping | No | Yes |
 | Budgets per user or team; multi-approver routing, quorum and escalations | No | Yes |
 | Subaccounts, pooled billing, governance reviews, advanced reporting | No | Yes |

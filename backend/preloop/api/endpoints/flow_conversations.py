@@ -20,6 +20,7 @@ from preloop.plugins.account_hooks import (
     AuthorizationContext,
     VISIBLE_FLOW,
     filter_viewable,
+    get_authorizer,
 )
 from preloop.schemas.flow_conversation import (
     ConversationStart,
@@ -28,11 +29,16 @@ from preloop.schemas.flow_conversation import (
     ConversationMessage,
     RuntimeTurnUpdate,
 )
+from preloop.schemas.session_reader import TurnWindow
+from preloop.services import session_reader, builtin_conversation as agent
+from preloop.services.agent_cancellation import cancel_owner
+from preloop.models.crud import agent_settings
 from preloop.services.flow_conversations import (
     admission_notice,
     budget_notice,
     interactive_settings,
     reconcile,
+    reconcile_page,
     resume_checkpoint,
 )
 from preloop.services.flow_trigger_service import FlowDispatchError, FlowTriggerService
@@ -45,8 +51,18 @@ router = APIRouter()
 
 def visible_flow(db: Session, user: models.User, flow_id: UUID) -> models.Flow:
     """Enforce account and resource visibility for reads and writes."""
-    flow = crud_flow.get(db, id=flow_id, account_id=user.account_id)
+    flow = crud_flow.get(
+        db, id=flow_id, account_id=user.account_id, include_builtin=True
+    )
     if not flow or not filter_viewable(db, user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(404, "Flow not found")
+    if flow.builtin_agent and (
+        not agent.instance_enabled()
+        or not agent.new_console(db, user)
+        or not agent.rollout(db, user)
+        or not agent.personal(user)
+        or not agent.user_holds_permission(db, user, "view_runtime_sessions")
+    ):
         raise HTTPException(404, "Flow not found")
     return flow
 
@@ -58,7 +74,12 @@ def conversation(
     row = crud.get(db, conversation_id, user.account_id, lock=write)
     if row is None:
         raise HTTPException(404, "Conversation not found")
-    visible_flow(db, user, row.flow_id)
+    flow = visible_flow(db, user, row.flow_id)
+    if flow.builtin_agent is True and (
+        row.owner_user_id != user.id
+        or (not write and agent.history_flow_id(db, user) != flow.id)
+    ):
+        raise HTTPException(404, "Conversation not found")
     if write:
         ensure_permission_in_oss(db, user, "execute_flows")
         if row.owner_user_id != user.id:
@@ -82,7 +103,16 @@ def response(
     """Return an ordered page; after_turn lets clients load long threads."""
     result = ConversationResponse.model_validate(row)
     result.can_write = user is not None and row.owner_user_id == user.id
-    flow = crud_flow.get(db, id=row.flow_id, account_id=row.account_id)
+    flow = crud_flow.get(
+        db, id=row.flow_id, account_id=row.account_id, include_builtin=True
+    )
+    result.builtin_agent = flow is not None and flow.builtin_agent is True
+    if result.builtin_agent and user:
+        result.can_write = (
+            result.can_write
+            and agent.eligibility(db, user)["available"]
+            and not row.end_requested
+        )
     result.flow_name = flow.name if flow else "Flow conversation"
     result.messages = [
         ConversationMessage.model_validate(item)
@@ -92,9 +122,16 @@ def response(
 
 
 def audit(
-    db: Session, user: models.User, row: models.FlowConversation, action: str
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation,
+    action: str,
+    input_source: str | None = None,
 ) -> None:
-    """Record the human initiator without copying conversation text into audit."""
+    """Record the human initiator without copying conversation text into audit.
+
+    A dictated turn is recorded with its voice origin; no audio is stored.
+    """
     log_config_change(
         db,
         user=user,
@@ -107,6 +144,7 @@ def audit(
             "turn": row.turns,
             "owner_user_id": str(row.owner_user_id),
             "origin": row.origin,
+            **({"input_source": input_source} if input_source else {}),
         },
     )
 
@@ -166,12 +204,20 @@ async def dispatch(
 def start_conversation(
     flow_id: UUID,
     body: ConversationStart,
+    authorization: str = Header(default=""),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> ConversationResponse:
     """Start a hosted conversation; the first request ID is its stable identity."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
     flow = visible_flow(db, current_user, flow_id)
+    session = None
+    if flow.builtin_agent:
+        session = agent.human(current_user, authorization)
+        if body.origin != "console" or not body.message.strip():
+            raise HTTPException(422, "Enter a message in the console.")
+        agent_settings.get(db, current_user.account_id, lock=True)
+        agent.require_admission(db, current_user, flow_id)
     try:
         policy = interactive_settings(flow.agent_type, flow.agent_config)
     except ValueError as exc:
@@ -190,7 +236,9 @@ def start_conversation(
                 409, "This request ID already belongs to another conversation."
             )
         first = crud.find_request(db, existing.id, body.request_id)
-        if first and first.text != body.message:
+        if first and (
+            first.text != body.message or first.input_source != body.input_source
+        ):
             raise HTTPException(
                 409, "This request ID was already used for a different first message."
             )
@@ -208,15 +256,24 @@ def start_conversation(
         raise HTTPException(409, str(exc)) from exc
     first = crud.find_request(db, row.id, body.request_id)
     if first:
-        if first.text != body.message:
+        if first.text != body.message or first.input_source != body.input_source:
             raise HTTPException(
                 409, "This request ID was already used for a different first message."
             )
         return response(db, row, user=current_user)
-    crud.admit(db, row, text=body.message, request_id=body.request_id, starting=True)
+    crud.admit(
+        db,
+        row,
+        text=body.message,
+        request_id=body.request_id,
+        starting=True,
+        input_source=body.input_source,
+        intent=agent.turn_intent(db, current_user, body.message) if session else None,
+        broker_session=session,
+    )
     # Keep orchestration on the application loop so local execution tasks survive.
     from_thread.run(dispatch, db, row, current_user)
-    audit(db, current_user, row, "started")
+    audit(db, current_user, row, "started", body.input_source)
     return response(db, row, user=current_user)
 
 
@@ -228,19 +285,33 @@ def list_conversations(
     current_user: models.User = Depends(get_current_active_user),
 ) -> list[ConversationResponse]:
     """List visible conversation identities for console, mobile and chat clients."""
+
+    def viewable(flows: list[models.Flow]) -> list[models.Flow]:
+        """Check candidate flows once per resource, before paging."""
+        return filter_viewable(db, current_user, VISIBLE_FLOW, flows)
+
     rows = crud.list_conversations(
-        db, current_user.account_id, flow_id=flow_id, offset=offset
+        db,
+        current_user.account_id,
+        flow_id=flow_id,
+        owner_id=current_user.id,
+        builtin_flow_id=agent.history_flow_id(db, current_user),
+        viewable=viewable if get_authorizer() is not None else None,
+        offset=offset,
+    )
+    reconcile_page(db, [row for row, _, _ in rows])
+    writable = (
+        any(builtin for _, _, builtin in rows)
+        and agent.eligibility(db, current_user)["available"]
     )
     result = []
-    for row in rows:
-        try:
-            visible_flow(db, current_user, row.flow_id)
-        except HTTPException:
-            continue
-        reconcile(db, row)
+    for row, name, builtin in rows:
         item = ConversationResponse.model_validate(row)
-        item.can_write = row.owner_user_id == current_user.id
-        item.flow_name = visible_flow(db, current_user, row.flow_id).name
+        item.can_write = row.owner_user_id == current_user.id and (
+            not builtin or (writable and not row.end_requested)
+        )
+        item.flow_name = name
+        item.builtin_agent = builtin
         result.append(item)
     return result
 
@@ -271,14 +342,25 @@ def get_conversation(
 def send_message(
     conversation_id: UUID,
     body: ConversationSend,
+    authorization: str = Header(default=""),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> ConversationResponse:
     """Admit one input or explicitly refuse it; stopped threads resume natively."""
     row = conversation(db, current_user, conversation_id, write=True)
+    flow = visible_flow(db, current_user, row.flow_id)
+    session = None
+    if flow.builtin_agent:
+        session = agent.human(current_user, authorization)
+        agent.require_admission(db, current_user, row.flow_id)
+        if not body.message.strip():
+            raise HTTPException(422, "Enter a message in the console.")
     duplicate = crud.find_request(db, row.id, body.request_id)
     if duplicate:
-        if duplicate.text != body.message:
+        if (
+            duplicate.text != body.message
+            or duplicate.input_source != body.input_source
+        ):
             raise HTTPException(
                 409, "This request ID was already used for a different message."
             )
@@ -286,7 +368,6 @@ def send_message(
     notice = admission_notice(row)
     if notice:
         raise HTTPException(409, notice)
-    flow = visible_flow(db, current_user, row.flow_id)
     try:
         from_thread.run(
             FlowTriggerService(db)._authorize_flow_run,
@@ -321,12 +402,15 @@ def send_message(
         text=body.message,
         request_id=body.request_id,
         starting=native is not None,
+        input_source=body.input_source,
+        intent=agent.turn_intent(db, current_user, body.message) if session else None,
+        broker_session=session,
     )
     if native:
         from_thread.run(dispatch, db, row, current_user, native)
     else:
         db.commit()
-    audit(db, current_user, row, "message_sent")
+    audit(db, current_user, row, "message_sent", body.input_source)
     return response(db, row, user=current_user)
 
 
@@ -341,6 +425,10 @@ def end_conversation(
 ) -> ConversationResponse:
     """End a conversation; the runtime saves its checkpoint before shutdown."""
     row = conversation(db, current_user, conversation_id, write=True)
+    if visible_flow(db, current_user, row.flow_id).builtin_agent:
+        agent_settings.cancel(
+            db, row.account_id, "You ended this conversation.", thread_id=row.id
+        )
     crud.save(
         db,
         row,
@@ -388,6 +476,21 @@ def runtime_conversation(
                 409,
                 "This execution has stopped. Its runtime can no longer update the conversation.",
             )
+        flow = crud_flow.get(db, id=row.flow_id)
+        if flow and flow.builtin_agent is True:
+            if not claims.get("builtin_attempt"):
+                raise ValueError("Missing runtime attempt")
+            attempt = UUID(claims["builtin_attempt"])
+            if execution.runtime_attempt_id != attempt:
+                raise HTTPException(409, "This runtime was replaced.")
+            if row.end_requested and row.stop_reason == "turn_limit":
+                return row
+            try:
+                agent.live_owner(db, row, attempt_id=attempt)
+            except HTTPException:
+                if not row.end_requested:
+                    cancel_owner(db, row.account_id, row.owner_user_id)
+                raise
         return row
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise HTTPException(
@@ -434,3 +537,45 @@ def runtime_update(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"stop": row.end_requested}
+
+
+@router.get("/flow-conversations/{conversation_id}/turns")
+@require_permission("view_runtime_sessions")
+def conversation_turns(
+    conversation_id: UUID,
+    limit: int = Query(50, ge=1, le=50),
+    before: int | None = Query(None, ge=1),
+    after: int | None = Query(None, ge=0),
+    around: int | None = Query(None, ge=1),
+    changed_since: int | None = Query(None, ge=0),
+    count_only: bool = False,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> TurnWindow:
+    """Read the tail or seek by turn without replaying a whole conversation."""
+    if sum(value is not None for value in (before, after, around, changed_since)) > 1:
+        raise HTTPException(422, "Choose one turn position")
+    scope = session_reader.reader_scope(db, current_user)
+    summary = session_reader.resolve(
+        db, current_user, f"thread-{conversation_id}", scope=scope
+    )
+    row = crud.get(db, conversation_id, current_user.account_id)
+    if not row:
+        raise HTTPException(404, "Conversation not found")
+    try:
+        page = crud.turn_window(
+            db,
+            row,
+            limit=limit,
+            before=before,
+            after=after,
+            around=around,
+            changed_since=changed_since,
+            count_only=count_only,
+            costs=scope.costs,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Turn not found") from exc
+    return TurnWindow.model_validate(
+        {**page, "control": summary.control, "cost_withheld": not scope.costs}
+    )

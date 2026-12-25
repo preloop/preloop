@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { cleanSessionSubject } from '../utils/session-subject';
 import { randomUuid } from '../utils/random-uuid';
 import { formatUsd, formatUsdExact } from '../utils/money';
@@ -427,9 +428,11 @@ export class SessionHistoryWidget extends LitElement {
                           <sl-button
                             size="small"
                             variant="default"
-                            href="/console/runtime-sessions?sessionId=${encodeURIComponent(
-                              this.activeSessionId
-                            )}"
+                            href=${consoleHref(
+                              `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                this.activeSessionId
+                              )}`
+                            )}
                           >
                             View full session
                           </sl-button>

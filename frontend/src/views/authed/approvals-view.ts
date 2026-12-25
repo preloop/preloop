@@ -1,16 +1,33 @@
-import { approvalRuleHref } from '../../utils/approval-question';
+import { callLabel } from '../../utils/tool-label';
+import '../../components/conversation-activity';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
+import { consoleHref } from '../../console-route-aliases';
+import { currentConsoleSession } from '../../console-session';
+import { hasPermission } from '../../permissions';
+import { argumentInspection } from '../../utils/argument-language';
+import { approvalRuleAction } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
+import '../../components/approval-request-content';
+import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { replaceListFilters } from '../../utils/list-filter-url';
+import {
+  approvalStatusParam,
+  replaceListFilters,
+} from '../../utils/list-filter-url';
 import { html, css, nothing, unsafeCSS } from 'lit';
+import {
+  unifiedInboxChosen,
+  unifiedInboxKnownOff,
+} from '../../console-inbox-item';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { Router } from '../../router';
+import { LOCATION_CHANGED, Router } from '../../router';
+import { isNewConsole } from '../../utils/console-preferences';
 import {
   AuthedElement,
   fetchWithAuth,
@@ -34,7 +51,7 @@ import { approvalRequesterName } from '../../utils/approval-identity';
 import '../../components/repository-chip';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
@@ -48,6 +65,7 @@ import {
 import {
   approvalActions,
   approvalDetailUrl,
+  denyConfirmation,
   isApprovalQuestion,
   isDecidableRequest,
   requestNeedsForm,
@@ -86,6 +104,7 @@ import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { debugLog } from '../../utils/debug';
 import '../../components/view-header';
+import '../../components/policy-proposals';
 import '../../table/table-pagination';
 
 /**
@@ -172,6 +191,7 @@ export class ApprovalsView extends AuthedElement {
   @state()
   private historyRequests: ApprovalRequest[] = [];
 
+  @state() private previewId = '';
   /** Id of the request whose row decision is in flight, if any. */
   @state()
   private decidingId: string | null = null;
@@ -370,6 +390,7 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-list {
+        container-type: inline-size;
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-small);
@@ -488,7 +509,15 @@ export class ApprovalsView extends AuthedElement {
         border-left: 3px solid var(--sl-color-neutral-400);
       }
 
+      .approval-info .reason {
+        white-space: pre-wrap;
+      }
+      summary.arguments {
+        cursor: pointer;
+        color: var(--console-link-color);
+      }
       .approval-info {
+        overflow-wrap: anywhere;
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-2x-small);
@@ -497,11 +526,33 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-tool {
+        flex-wrap: wrap;
         font-weight: 600;
         color: var(--sl-color-neutral-900);
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-small);
+      }
+
+      .approval-tool > *,
+      .approval-meta > *,
+      .approval-info sl-badge::part(base) {
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+
+      .approval-info sl-badge::part(base) {
+        white-space: normal;
+        text-align: start;
+      }
+
+      .approval-header-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+      }
+      .request-title {
+        font-weight: 500;
       }
 
       .approval-tool code {
@@ -562,11 +613,42 @@ export class ApprovalsView extends AuthedElement {
         text-decoration: underline;
       }
 
+      /* A sidebar can leave a narrow list even on a wide viewport. */
+      @container (max-width: 38rem) {
+        .approval-row {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          column-gap: var(--sl-spacing-small);
+          align-items: start;
+        }
+
+        .approval-info,
+        .approval-actions {
+          grid-column: 1 / -1;
+        }
+
+        .row-select + .approval-info {
+          grid-column: 2;
+        }
+
+        .approval-actions {
+          row-gap: var(--sl-spacing-large);
+        }
+
+        .approval-actions sl-button::part(base),
+        .approval-actions .row-details {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+      }
+
       .approval-group {
         margin-bottom: var(--sl-spacing-large);
       }
 
       .group-header {
+        flex-wrap: wrap;
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-small);
@@ -616,10 +698,36 @@ export class ApprovalsView extends AuthedElement {
   private readonly onKeyDown = (event: KeyboardEvent) =>
     this.handleKeyDown(event);
 
+  /** True once the new console hands this address to the unified Inbox. */
+  @state() private unified = false;
+  @state() private choosing = false;
+
+  onAfterEnter(): void {
+    this.requestUpdate();
+  }
+
   async connectedCallback() {
     super.connectedCallback();
+    if (!unifiedInboxKnownOff()) {
+      // Cold load in the new frame: wait for the frame before any read.
+      this.choosing = true;
+      const unified = await unifiedInboxChosen();
+      if (!this.isConnected) return;
+      // A private decision link has its own reader and no Inbox dependency.
+      if (
+        unified &&
+        !new URLSearchParams(location.search).has('conversation_id')
+      ) {
+        await consoleRouteLoaders['inbox-view']();
+        if (!this.isConnected) return;
+      }
+      this.choosing = false;
+      this.unified = unified;
+      if (unified) return;
+    }
     this.readFilterLocation();
-    window.addEventListener('popstate', this.onFilterPopState);
+    window.addEventListener('popstate', this.onFilterNavigation);
+    window.addEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     this.addEventListener('keydown', this.onKeyDown);
     void this.loadFlowGrants();
     this.connectWebSocket();
@@ -689,7 +797,8 @@ export class ApprovalsView extends AuthedElement {
     if (this.causeRefreshTimer !== null)
       window.clearTimeout(this.causeRefreshTimer);
     this.causeRefreshTimer = null;
-    window.removeEventListener('popstate', this.onFilterPopState);
+    window.removeEventListener('popstate', this.onFilterNavigation);
+    window.removeEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     if (this.filterSearchTimer !== null)
       window.clearTimeout(this.filterSearchTimer);
     this.removeEventListener('keydown', this.onKeyDown);
@@ -836,7 +945,7 @@ export class ApprovalsView extends AuthedElement {
 
     if (key === 'Enter') {
       event.preventDefault();
-      Router.go(`/console/approval/${focused.id}`);
+      Router.go(consoleHref(`/console/approval/${focused.id}`));
       return;
     }
     if (key === 'a' || key === 'A') {
@@ -1330,7 +1439,11 @@ export class ApprovalsView extends AuthedElement {
     let filtered = [...this.approvalRequests];
 
     // Status filter
-    if (this.statusFilter !== 'all') {
+    if (this.statusFilter === 'decided') {
+      filtered = filtered.filter(
+        (r) => isResolvedStatus(r.status) || !!r.my_decision
+      );
+    } else if (this.statusFilter !== 'all') {
       filtered = filtered.filter(
         (r) =>
           r.status === this.statusFilter &&
@@ -1412,6 +1525,7 @@ export class ApprovalsView extends AuthedElement {
   static readonly STATUS_VALUES = new Set([
     'all',
     'pending',
+    'decided',
     'approved',
     'declined',
     'expired',
@@ -1443,17 +1557,33 @@ export class ApprovalsView extends AuthedElement {
   private filterSearchTimer: number | null = null;
   private readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
-    this.statusFilter = ApprovalsView.normalizeStatus(params.get('status'));
+    this.statusFilter = ApprovalsView.normalizeStatus(
+      approvalStatusParam(params)
+    );
     this.toolFilter = params.get('tool') ?? 'all';
     this.searchQuery = params.get('q') ?? '';
   }
-  private onFilterPopState = (): void => {
+  private onFilterNavigation = (): void => {
+    // A query-only navigation reuses this view. Back may also announce
+    // the same filters a second time when the router finishes.
+    const { statusFilter, toolFilter, searchQuery } = this;
     this.readFilterLocation();
+    if (
+      statusFilter === this.statusFilter &&
+      toolFilter === this.toolFilter &&
+      searchQuery === this.searchQuery
+    )
+      return;
     this.applyFilters();
     this.reloadFromFirstPage();
   };
   private syncFilterLocation(): void {
+    const params = new URLSearchParams(location.search);
+    const tabs = ['decided', 'waiting'];
     replaceListFilters({
+      // A new choice on the classic page supersedes the original Inbox tab.
+      ...(tabs.includes(params.get('state') ?? '') && { state: null }),
+      ...(tabs.includes(params.get('tab') ?? '') && { tab: null }),
       // The default is left out of the URL; "all" has to be spelled out.
       status:
         this.statusFilter === ApprovalsView.DEFAULT_STATUS
@@ -1511,7 +1641,7 @@ export class ApprovalsView extends AuthedElement {
   }
 
   private questionText(request: ApprovalRequest): string {
-    return request.question || request.summary || request.tool_name;
+    return request.question || request.summary || callLabel(request);
   }
 
   private applyResolution(
@@ -1566,8 +1696,8 @@ export class ApprovalsView extends AuthedElement {
       this.applyResolution(request.id, outcome);
       showToast(
         outcome.status === 'pending'
-          ? `Vote recorded for ${request.tool_name}. Waiting for the other approvers.`
-          : `Approved ${request.tool_name}.`,
+          ? `Vote recorded for ${callLabel(request)}. Waiting for the other approvers.`
+          : `Approved ${callLabel(request)}.`,
         'success'
       );
     } catch (error: any) {
@@ -1582,12 +1712,13 @@ export class ApprovalsView extends AuthedElement {
   private async handleRowDeny(request: ApprovalRequest) {
     if (!this.ensureStillWaiting(request)) return;
     this.confirming = true;
-    const confirmed = await confirmDialog({
-      title: 'Deny this request?',
-      message: `Record your decline for ${request.tool_name}?`,
-      confirmLabel: 'Deny',
-      variant: 'danger',
-    });
+    const confirmed = await confirmDialog(
+      denyConfirmation({
+        tool: request.tool_name,
+        agent: request.managed_agent_name,
+        // The list does not carry how many approvals a request needs.
+      })
+    );
     this.confirming = false;
     if (!confirmed) return;
     if (!this.ensureStillWaiting(request)) return;
@@ -1598,7 +1729,7 @@ export class ApprovalsView extends AuthedElement {
       showToast(
         updated?.status === 'pending'
           ? pendingDeclineMessage(updated)
-          : `Denied ${request.tool_name}.`,
+          : `Denied ${callLabel(request)}.`,
         'neutral'
       );
     } catch (error: any) {
@@ -1637,7 +1768,7 @@ export class ApprovalsView extends AuthedElement {
   private bulkItems(): Array<BulkItem & { request: ApprovalRequest }> {
     return this.selection.selectedItems.map((request) => ({
       id: request.id,
-      name: request.summary?.trim() || request.tool_name,
+      name: request.summary?.trim() || callLabel(request),
       request,
     }));
   }
@@ -1801,6 +1932,19 @@ export class ApprovalsView extends AuthedElement {
   }
 
   render() {
+    if (this.unified) {
+      // The unified Inbox owns the page's padding and width.
+      this.style.padding = '0';
+      this.style.maxWidth = 'none';
+      const params = new URLSearchParams(location.search);
+      if (params.has('conversation_id'))
+        return html`<conversation-activity
+          section="decisions"
+          .conversation=${params.get('conversation_id')}
+        ></conversation-activity>`;
+      return html`<inbox-view></inbox-view>`;
+    }
+    if (this.choosing) return nothing;
     if (this.loading) {
       return html`
         <view-header headerText="Approval requests" width="wide"></view-header>
@@ -1813,44 +1957,59 @@ export class ApprovalsView extends AuthedElement {
     return html`
       <view-header
         headerText="Approval requests"
-        description="Tool calls that waited for a human decision, and what happened to them. Approval rules live in Tools; per-agent overrides live on each agent's detail page."
+        description="Review requests and their outcomes. Approval routes determine who decides each request."
         width="wide"
       >
-        <sl-dropdown>
-          <sl-button slot="trigger" size="small" caret>
-            <sl-icon slot="prefix" name="gear"></sl-icon>
-            Configure approvals
-          </sl-button>
-          <sl-menu>
-            <!-- The tools view honours ?tab=, so each item lands on the
+        <div slot="main-column" class="approval-header-actions">
+          ${
+            hasPermission(
+              currentConsoleSession()?.permissions,
+              'view_approvals'
+            )
+              ? html`<sl-button
+                  size="small"
+                  href="/console/inbox/approval-routes"
+                  >Approval routes</sl-button
+                >`
+              : nothing
+          }
+          <sl-dropdown>
+            <sl-button slot="trigger" size="small" caret>
+              <sl-icon slot="prefix" name="gear"></sl-icon>
+              Configure approvals
+            </sl-button>
+            <sl-menu>
+              <!-- The tools view honours ?tab=, so each item lands on the
                  tab it names instead of on whichever one was open last.
                  The destination lives on the item so it can be read. -->
-            <sl-menu-item
-              data-href="/console/tools?tab=mcp"
-              @click=${this.openConfigLink}
-            >
-              <sl-icon slot="prefix" name="tools"></sl-icon>
-              MCP tool access rules
-            </sl-menu-item>
-            <sl-menu-item
-              data-href="/console/tools?tab=native"
-              @click=${this.openConfigLink}
-            >
-              <sl-icon slot="prefix" name="shield-lock"></sl-icon>
-              Native tool approvals (account default)
-            </sl-menu-item>
-            <sl-menu-item
-              data-href="/console/agents"
-              @click=${this.openConfigLink}
-            >
-              <sl-icon slot="prefix" name="robot"></sl-icon>
-              Per-agent overrides
-            </sl-menu-item>
-          </sl-menu>
-        </sl-dropdown>
+              <sl-menu-item
+                data-href=${consoleHref('/console/tools?tab=mcp')}
+                @click=${this.openConfigLink}
+              >
+                <sl-icon slot="prefix" name="tools"></sl-icon>
+                MCP tool access rules
+              </sl-menu-item>
+              <sl-menu-item
+                data-href=${consoleHref('/console/tools?tab=native')}
+                @click=${this.openConfigLink}
+              >
+                <sl-icon slot="prefix" name="shield-lock"></sl-icon>
+                Native tool approvals (account default)
+              </sl-menu-item>
+              <sl-menu-item
+                data-href="/console/agents"
+                @click=${this.openConfigLink}
+              >
+                <sl-icon slot="prefix" name="robot"></sl-icon>
+                Per-agent overrides
+              </sl-menu-item>
+            </sl-menu>
+          </sl-dropdown>
+        </div>
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          <policy-proposals></policy-proposals>
           ${this.renderChatDeliveryFailures()}
           ${
             this.serverStats?.has_native_delivery_warning ||
@@ -1869,7 +2028,8 @@ export class ApprovalsView extends AuthedElement {
                     A native tool approval had no mobile or chat destination.
                     Email alone may leave an agent waiting. Review pending
                     requests here, configure
-                    <a href="/console/settings/notification-preferences"
+                    <a
+                      href=${consoleHref('/console/settings/notification-preferences')}
                       >notifications</a
                     >, or run <code>preloop agents pause</code> on the agent's
                     machine to temporarily turn off the local gate.
@@ -1888,6 +2048,11 @@ export class ApprovalsView extends AuthedElement {
             >
               <sl-option value="all">All statuses</sl-option>
               <sl-option value="pending">Pending</sl-option>
+              ${
+                isNewConsole() || this.statusFilter === 'decided'
+                  ? html`<sl-option value="decided">Decided</sl-option>`
+                  : nothing
+              }
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
               <sl-option value="expired">Timed out</sl-option>
@@ -1926,7 +2091,7 @@ export class ApprovalsView extends AuthedElement {
                   ? html`${this.historyTotal.toLocaleString()}
                     ${this.historyTotal === 1 ? 'request matches' : 'requests match'}`
                   : html`Showing ${this.filteredRequests.length} requests`
-                : html`${this.waitingRequests.length} waiting`
+                : html`${this.waitingRequests.length} waiting in this view`
             }
           </div>
 
@@ -2036,7 +2201,9 @@ export class ApprovalsView extends AuthedElement {
       )}
       ${failures.length === 1 && failures[0].count === 1 ? 'This request is' : 'These requests are'}
       waiting for a decision.
-      <a href="/console/settings/chat">Review chat connections</a>
+      <a href=${consoleHref('/console/settings/chat')}
+        >Review chat connections</a
+      >
     </sl-alert>`;
   }
 
@@ -2093,13 +2260,13 @@ export class ApprovalsView extends AuthedElement {
       capped
         ? html`Last ${count(loaded)} requests`
         : html`${count(loaded)} requests`,
-      html`${count(this.waitingRequests.length)} waiting`,
+      html`${count(this.waitingRequests.length)} waiting in this view`,
       html`${count(
         Math.max(0, stats.approved - (stats.autoApprovedByBypass || 0))
       )}
       approved`,
       html`${count(stats.declined)} denied`,
-      html`${count(stats.expired)} timed out`,
+      html`${count(stats.expired)} not answered`,
     ];
     // Auto-approved calls never waited for anyone, so they are not counted
     // under a page about calls that waited for a human decision.
@@ -2243,10 +2410,21 @@ export class ApprovalsView extends AuthedElement {
     // bar has nothing to offer for the others.
     const selectable = waiting && offersAction(actions, 'approve');
     const selected = this.selection.isSelected(request.id);
+    const context = request.rule_context;
+    const args =
+      !this.isQuestion(request) &&
+      !context?.reference_only &&
+      !context?.target &&
+      !context?.tool_args_redacted &&
+      withoutApprovalMetadata(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
-    const ruleHref = !this.isQuestion(request)
-      ? approvalRuleHref(request)
-      : null;
+    // Only the case response knows whether this viewer can create or propose.
+    const checkCase = isNewConsole() && request.tool_name !== 'owner_consent';
+    const ruleAction = this.isQuestion(request)
+      ? null
+      : checkCase
+        ? { href: approvalDetailUrl(request), reason: null }
+        : approvalRuleAction(request, 'none');
     return html`
       <div
         class="approval-item ${request.status} ${
@@ -2268,7 +2446,7 @@ export class ApprovalsView extends AuthedElement {
               ? html`<list-select-checkbox
                   class="row-select"
                   item-id=${request.id}
-                  label=${`Select ${request.summary?.trim() || request.tool_name}`}
+                  label=${`Select ${request.summary?.trim() || callLabel(request)}`}
                   ?checked=${selected}
                   ?disabled=${this.selection.busy}
                   @selection-toggle=${this.selection.handleToggleEvent}
@@ -2292,18 +2470,15 @@ export class ApprovalsView extends AuthedElement {
               ${
                 this.isQuestion(request)
                   ? html`<span
-                      style="font-weight: 500; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                      class="request-title"
                       title=${this.questionText(request)}
                       >${this.questionText(request)}</span
                     >`
                   : request.summary
-                    ? html`<span
-                        class="request-title"
-                        style="font-weight: 500; max-width: 640px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;"
-                        title=${request.summary}
+                    ? html`<span class="request-title" title=${request.summary}
                         >${request.summary}</span
                       >`
-                    : html`<code>${request.tool_name}</code>`
+                    : html`<code>${callLabel(request)}</code>`
               }
               <sl-badge
                 pill
@@ -2315,7 +2490,7 @@ export class ApprovalsView extends AuthedElement {
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
                     ? 'Decline recorded'
-                    : approvalStatusLabel(request.status)
+                    : approvalOutcomeLabel(request)
                 }
               </sl-badge>
               <sl-badge pill class="tag-chip" variant="neutral">
@@ -2323,16 +2498,19 @@ export class ApprovalsView extends AuthedElement {
                 ${approvalRequesterName(request)}
               </sl-badge>
               ${
-                ruleHref
+                ruleAction?.href
                   ? html` <a
-                      href=${ruleHref}
+                      href=${ruleAction.href}
                       @click=${(event: Event) => event.stopPropagation()}
                     >
-                      Create a rule from this call
+                      ${checkCase ? 'View rule options' : 'Create a rule from this call'}
                     </a>`
                   : nothing
               }
-              <repository-chip .toolArgs=${request.tool_args}></repository-chip>
+              <repository-chip
+                wrap
+                .toolArgs=${request.tool_args}
+              ></repository-chip>
               ${
                 ['approved', 'declined'].includes(request.status)
                   ? html`<sl-tooltip
@@ -2350,6 +2528,7 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
+            ${ruleAction?.reason ? html`<small>${ruleAction.reason}</small>` : nothing}
             ${
               request.execution_notice
                 ? html`<p>${request.execution_notice}</p>`
@@ -2361,7 +2540,7 @@ export class ApprovalsView extends AuthedElement {
                     <div class="approval-meta" style="margin-top: 2px;">
                       <span class="approval-meta-item">
                         <code style="font-size: 0.8em;"
-                          >${request.tool_name}</code
+                          >${callLabel(request)}</code
                         >
                       </span>
                     </div>
@@ -2376,10 +2555,31 @@ export class ApprovalsView extends AuthedElement {
                 : nothing
             }
             <attribution-line
+              wrap
               class="row-attribution"
               .source=${request}
             ></attribution-line>
+            ${request.agent_reasoning ? html`<div class="reason"><strong>Why the agent wants this</strong> · ${request.agent_reasoning}</div>` : nothing}
             ${this._renderTestedArguments(request)}
+            ${
+              args && Object.keys(args).length
+                ? html`<details
+                    @keydown=${(event: KeyboardEvent) => event.stopPropagation()}
+                    @toggle=${(event: Event) => {
+                      const details = event.currentTarget as HTMLDetailsElement;
+                      this.previewId = details.open
+                        ? request.id
+                        : this.previewId === request.id
+                          ? ''
+                          : this.previewId;
+                    }}
+                    .open=${this.previewId === request.id}
+                  >
+                    <summary class="arguments">Arguments</summary>
+                    ${this.previewId === request.id ? html`<approval-request-content outline .args=${args} .inspection=${argumentInspection(context)}></approval-request-content>` : nothing}
+                  </details>`
+                : nothing
+            }
             ${
               request.rule_context
                 ? html`
@@ -2450,19 +2650,6 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
-            ${
-              !request.summary && request.agent_reasoning
-                ? html`
-                    <div
-                      style="font-size: var(--sl-font-size-small); color: var(--sl-color-neutral-700); margin-top: var(--sl-spacing-2x-small); font-style: italic; max-width: 600px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
-                    >
-                      "${request.agent_reasoning.substring(0, 100)}${
-                        request.agent_reasoning.length > 100 ? '...' : ''
-                      }"
-                    </div>
-                  `
-                : ''
-            }
           </div>
           <div class="approval-actions">
             ${actions

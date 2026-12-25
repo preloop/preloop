@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 /**
  * What a runtime session offers, by whether it has ended.
  *
@@ -62,9 +63,11 @@ export function runtimeSessionActions(
         label: 'View flow run',
         icon: 'diagram-3',
         available: (item) => Boolean(item.flow_execution_id),
-        href: `/console/flows/executions/${encodeURIComponent(
-          session.flow_execution_id || ''
-        )}`,
+        href: consoleHref(
+          `/console/flows/executions/${encodeURIComponent(
+            session.flow_execution_id || ''
+          )}`
+        ),
       },
       // Ending a session cuts the agent off mid-conversation, so it is
       // destructive: outlined, last, and confirmed by the caller.

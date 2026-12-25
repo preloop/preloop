@@ -39,6 +39,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -228,6 +229,8 @@ def similar_sessions(
     max_matches_per_session: int = DEFAULT_SIMILAR_MATCHES_PER_SESSION,
     window_days: Optional[int] = None,
     include_match_text: bool = True,
+    owner_user_id: UUID | None = None,
+    withhold_gateway_cost: bool = False,
     now: Optional[datetime] = None,
 ) -> SimilarSessionsResponse:
     """Rank other sessions of this account by similarity to this one.
@@ -247,6 +250,8 @@ def similar_sessions(
             avoid. A window that is applied is named in the degraded block.
         include_match_text: When false no chunk text is read at all, so a
             caller that only needs the ranking never moves captured content.
+        owner_user_id: Restrict candidates to the current work owner before ranking.
+        withhold_gateway_cost: Hide generated gateway prices before clipping previews.
         now: Clock override for the window.
 
     Returns:
@@ -337,6 +342,7 @@ def similar_sessions(
         account_id=account_id,
         probes=probes,
         exclude_session_id=runtime_session_id,
+        owner_user_id=owner_user_id,
         neighbours_per_probe=SIMILAR_NEIGHBOURS_PER_PROBE,
         min_similarity=MIN_SIMILAR_SIMILARITY,
         start_date=start_date,
@@ -377,6 +383,7 @@ def similar_sessions(
             db,
             account_id=account_id,
             document_ids=[hit.document_id for rows in chosen.values() for hit in rows],
+            withhold_gateway_cost=withhold_gateway_cost,
         )
 
     identities = crud_session_search_document.session_identities(

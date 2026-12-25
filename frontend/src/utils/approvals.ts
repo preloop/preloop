@@ -1,4 +1,4 @@
-import type { ApprovalRequest } from '../types';
+import type { ApprovalRequest, ApprovalRuleContext } from '../types';
 import { parseUTCDate } from './date';
 
 /**
@@ -225,6 +225,38 @@ export function approvalStatusLabel(status: string): string {
   }
 }
 
+/**
+ * What an expired request says when Claude Code also asked it in its terminal:
+ * the call ran, or nobody can tell. Null for every other request.
+ */
+export function localPromptOutcome(
+  request: LocalPromptFacts
+): 'ran' | 'unknown' | null {
+  if (
+    request.status !== 'expired' ||
+    !request.rule_context?.asked_locally_on_expiry
+  )
+    return null;
+  return request.rule_context.local_run ? 'ran' : 'unknown';
+}
+
+export interface LocalPromptFacts {
+  status: string;
+  rule_context?: Partial<
+    Pick<ApprovalRuleContext, 'asked_locally_on_expiry' | 'local_run'>
+  > | null;
+}
+
+/** The status label, except where "Timed out" would claim too much. */
+export function approvalOutcomeLabel(request: LocalPromptFacts): string {
+  const local = localPromptOutcome(request);
+  if (local)
+    return local === 'ran'
+      ? 'Allowed in the terminal'
+      : 'Not answered in Preloop';
+  return approvalStatusLabel(request.status);
+}
+
 /** Attribute decisions only to affirmative evidence stored on the request. */
 export function approvalDecisionCause(request: ApprovalRequest): {
   label: string;
@@ -244,10 +276,14 @@ export function approvalDecisionCause(request: ApprovalRequest): {
       label: 'Native approvals off',
       decider: 'the native tool approvals setting (Off)',
     },
+    claude_code_prompts_auto: {
+      label: 'Approved automatically',
+      decider: "the setting for Claude Code's own prompts",
+    },
     bypass: { label: 'Time-boxed bypass', decider: 'a time-boxed bypass' },
     flow_approval_policy: {
-      label: 'Policy rule',
-      decider: "the flow's approval policy",
+      label: 'Rule',
+      decider: "the flow's auto-approval rule",
     },
   };
   if (request.auto_approved_reason) {

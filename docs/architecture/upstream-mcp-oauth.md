@@ -16,16 +16,34 @@ still govern calls. [Upstream connection modes](../guide/tools/upstream-connecti
 
 ## Discovery and authorization
 
-An unauthenticated GET reads the MCP endpoint's `WWW-Authenticate`
-`resource_metadata` challenge. Without an advertised location, discovery tries
-the path-aware and origin `/.well-known/oauth-protected-resource` locations.
-The metadata's resource must match the configured URL. A transport URL with
-a query may explicitly advertise the same resource without the query. In
-that case OAuth uses the advertised audience and MCP requests keep the query. Its selected
-`authorization_servers` issuer is resolved through RFC 8414 or OIDC metadata,
-whose issuer must match exactly. Several advertised issuers require an explicit
-`auth_config.issuer`; explicit metadata never falls back to contradictory
-legacy metadata. Legacy servers may advertise authorization-server metadata
+Preloop checks the MCP endpoint for a 401 challenge with an unauthenticated
+GET. If GET returns 405, it sends one empty POST. For a non-root path ending in
+`/` that redirects or returns no challenge, Preloop tries once without the
+last slash, keeping the query. If that URL challenges, a successful account
+sign-in saves it for tool calls. Discovery never follows cross-origin redirects.
+
+An explicit `resource_metadata` challenge selects the metadata location.
+Otherwise Preloop tries the path-specific `/.well-known/oauth-protected-resource`
+location, then the origin location. Either location can advertise the exact
+MCP endpoint. For example, root metadata can identify
+`https://api.example.com/mcp` for that transport. The normalized scheme,
+host and port must match, as must the path and query. A trailing slash on
+a non-root path matters. The metadata URL can omit the transport query.
+If it includes a query, it must match the transport query.
+
+For compatibility, the final metadata URL can also identify the origin or
+a parent resource covering the endpoint at a complete path boundary.
+Root metadata can therefore identify `https://api.example.com` for the
+same transport. An empty path and `/` are equivalent at the origin. A
+parent audience with a query requires that query on both the transport and
+metadata URLs. Parent matching is an exception to the exact request URL
+match in RFC 9728 section 3.3. Authorization and token requests use the
+advertised spelling. MCP calls keep the transport path and query.
+
+Preloop resolves the selected `authorization_servers` issuer through RFC 8414
+or OIDC metadata, whose issuer must match exactly. Several advertised issuers
+require an explicit `auth_config.issuer`. Explicit metadata never falls back to
+contradictory legacy metadata. Legacy servers may advertise authorization-server metadata
 at their MCP path or origin when protected-resource metadata is absent.
 One explicit compatibility mapping applies before discovery: Google's
 remote MCP servers advertise `https://accounts.google.com/` while Google's
@@ -42,14 +60,46 @@ parameters for the authorization request, such as
 `code_challenge_method`, `resource` or `scope`. When the issuer is
 `https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
 sent by default so Google returns a refresh token; `authorization_params`
-overrides either value. Without a configured client ID, setup prefers a verified public client ID
+overrides either value.
+
+When neither `scope` nor `scopes` is configured, Preloop uses the Bearer
+challenge's `scope` for the verified protected resource. If the resource lists
+supported scopes, every requested scope must appear there. Preloop never
+requests the entire supported list just because it is advertised. For example,
+Inngest rejects a missing scope with `invalid_scope`. Its challenge includes
+write permissions. Configure a narrower scope to restrict the request.
+
+Without a configured client ID, setup prefers a verified public client ID
 metadata document when the issuer advertises support for one. It falls back to
 advertised RFC 7591 dynamic registration when the document is unavailable.
-Configure
-the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
+If the issuer rejects the automatically selected document with
+`invalid_client`, `invalid_client_metadata` or `unauthorized_client` on a
+verified callback or during code exchange, Preloop tries registration once.
+The browser starts a new authorization with fresh state, cookie and PKCE.
+User denials, scope errors and provider pages that never return to the
+callback do not trigger this retry.
+
+Preloop keeps an automatically selected document URL with the grant for
+refresh. A reconnect or a new member sign-in selects the client again.
+Existing saved `client_id` values remain pinned because older grants did
+not record how the ID was chosen. Clear the client ID in Advanced settings
+to enable automatic selection for those connections.
+
+Configure the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
 `/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
 must be able to fetch that URL. Preloop checks that it serves the matching
 client document and exact callback before redirecting the browser.
+
+The client home page is the configured public site (`PRELOOP_URL`). The
+frontend serves the brand mark at `/images/mcp-client.png` on that same site.
+For white-label builds, set `branding.mcp_client_logo` in `brands.yaml` to a
+path under the frontend public directory. Use a square PNG of at least 256
+pixels per side and under 100,000 bytes. The default is `/images/favicon.png`.
+
+Vercel MCP uses the public document. Its dynamic registration endpoint
+requires approved redirect URIs. Leave `response_mode` unset for a browser
+redirect and keep S256 PKCE enabled.
+
 A dynamic registration succeeds when its returned `redirect_uris` includes the
 callback and the client uses a compatible `token_endpoint_auth_method` (`none`,
 `client_secret_post`, or `client_secret_basic`). Confidential registration
@@ -93,13 +143,19 @@ version. A stale completion cannot overwrite a new version or disconnect.
 Configured introspection checks the resolved token again before a session.
 
 A refresh POST has a 15-second deadline and is never retried automatically.
+Once started, a refresh is stored even if the request that needed it ends first.
 Invalid grants, malformed responses, timeouts, and expired abandoned leases
 require reconnecting because the token might already have been consumed. An
 explicit rate limit releases the lease with a cooldown. At most one recovery
 refresh is allowed for an explicit authentication rejection during session
-setup, before dispatch. A dispatched tool call is never replayed; connection
-loss or timeout returns an **unknown outcome**, instructing the caller to check
-the remote result before deciding to invoke the tool again.
+setup, before dispatch. A lost response to a read-only call permits one retry
+in a fresh session with the current credential and another authorization check.
+For other calls, connection loss or timeout returns an **unknown outcome**.
+Check the remote result before deciding to invoke the tool again.
+
+Immediately before dispatch, Preloop records the member connection's last use.
+This also updates its modification time. A recent modification time alone
+does not establish that the credential rotated.
 
 ## Network and privacy boundaries
 
@@ -113,7 +169,12 @@ and credentials are disabled. Token/registration POST redirects are refused.
 HTTPS public addresses are the default. Explicit local development can allow
 private or loopback CIDRs through `MCP_OAUTH_ALLOWED_CIDRS`; HTTP requires this
 operator opt-in. Link-local, unspecified, multicast, and reserved addresses stay
-blocked. This setting is independent of model-gateway network exceptions.
+blocked. When a private address is refused, the check answers 422 with
+`detail.code: private_address` and sends nothing to it. The console then names
+this setting and offers to connect without the check, through the same create
+call and permission as any other client. Every other blocked address gets the
+general refusal without a code. This setting is independent of model-gateway
+network exceptions.
 
 Metadata and registration never receive the MCP bearer. Errors omit provider
 bodies. Application access logs redact OAuth callback/authorize queries and error
@@ -122,8 +183,14 @@ query strings for these routes too.
 
 ## Console and disconnect
 
-The Lit tools setup shows disconnected, connecting, connected, and reconnect
-required. Connect/reconnect opens provider consent; cancel/disconnect clears
+Before redirecting the browser, Preloop records **Sign-in not completed**
+and the registration method on the saved server. A personal sign-in leaves
+the discovery connection unchanged. **Retry** replaces the pending transaction
+immediately. A successful callback clears the diagnostic. When the provider
+returns an error, the initiating browser can read its description and follow
+the link back to Tools. Provider text stays out of the server record.
+
+Cancel or disconnect clears
 local access/refresh grants and pending transactions and invalidates pooled
 credentials. Encrypted client registration remains available for reconnect.
 Disconnect intentionally makes no upstream revocation request; revocation is

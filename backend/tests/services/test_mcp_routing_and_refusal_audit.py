@@ -135,7 +135,7 @@ def _proxied_setup(monkeypatch, user_context, proxied_rows):
         input_schema={"properties": {"scope": {"type": "string"}}},
     )
     internal = f"account_{user_context.account_id.replace('-', '_')}_read_scope"
-    mcp.tool()(wrapper)
+    mcp._proxied_provider.tool()(wrapper)
     mcp._registered_proxied_tools.add(internal)
     mcp._proxied_tool_servers["read_scope"] = "old"
     return mcp, pool, wrapper
@@ -300,15 +300,14 @@ def test_resolver_includes_servers_shared_with_the_account(
 async def test_unregister_proxied_tools_removes_wrapper(monkeypatch, user_context):
     mcp, _, _ = _proxied_setup(monkeypatch, user_context, lambda: [])
     internal = f"account_{user_context.account_id.replace('-', '_')}_read_scope"
+    assert await mcp.get_tool(internal) is not None
     removed = mcp.unregister_proxied_tools(
         user_context.account_id, "old", ["read_scope", "never_registered"]
     )
     assert removed == 1
     assert internal not in mcp._registered_proxied_tools
     assert "read_scope" not in mcp._proxied_tool_servers
-    assert internal not in {
-        t.name for t in await DynamicFastMCP.__mro__[1].list_tools(mcp)
-    }
+    assert await mcp.get_tool(internal) is None
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +386,7 @@ async def test_halted_builtin_collision_does_not_audit_under_proxy_scope(
     assert result.is_error
     kwargs = _assert_declined(audit, persist, "get_issue")
     if catalogue_loaded:
+        assert kwargs["tool_source"] == "builtin"
         assert redact.call_args.kwargs["scope"].server_name == "preloop-mcp"
         assert kwargs["tool_args"] == {"issue": "redacted"}
         assert persist.call_args.kwargs["server_name"] == "preloop-mcp"
@@ -396,6 +396,7 @@ async def test_halted_builtin_collision_does_not_audit_under_proxy_scope(
             "arguments_withheld": True,
             "arg_keys": ["issue"],
         }
+        assert "tool_source" not in kwargs
         assert persist.call_args.kwargs["server_name"] is None
 
 
@@ -443,7 +444,11 @@ async def test_missing_justification_refusal_is_audited(monkeypatch, user_contex
     user_context.mcp_proxy_server_names = {"safe_tool": "Remote"}
     monkeypatch.setattr(
         f"{MOD}._resolve_proxied_tool_server",
-        MagicMock(return_value=SimpleNamespace(connection_mode="shared")),
+        MagicMock(
+            return_value=SimpleNamespace(
+                id="server", name="Remote", connection_mode="shared"
+            )
+        ),
     )
     result = await mcp.call_tool("safe_tool", {"scope": "daily"})
     assert result.is_error
@@ -585,3 +590,23 @@ async def test_usage_row_drops_hash_under_reference_rule(monkeypatch, user_conte
     metadata = _usage_metadata(monkeypatch, user_context, config)
     assert metadata["arguments_hash"] is None
     assert metadata["correlation_id"] == "c-1"
+
+
+async def test_proxy_keeps_intent_on_approval_only(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext
+) -> None:
+    """The proxy hands the reason to the gate and only tool inputs upstream."""
+    mcp, pool, _ = _proxied_setup(
+        monkeypatch,
+        user_context,
+        lambda: [(_server("example-id"), SimpleNamespace(name="read_scope"))],
+    )
+    gate = AsyncMock(return_value=(True, None))
+    monkeypatch.setattr("preloop.services.approval_helper.require_approval", gate)
+    arguments = {"scope": "daily", "justification": "Check the daily report"}
+    result = await mcp.call_tool("read_scope", arguments)
+    assert not result.is_error
+    assert gate.await_args.kwargs["justification"] == "Check the daily report"
+    assert gate.await_args.kwargs["arguments"] == {"scope": "daily"}
+    client = pool.get_client.return_value
+    assert client.call_tool.await_args.args[1] == {"scope": "daily"}

@@ -23,6 +23,8 @@ The default private-runner job is still `docker run` of the flow image (or a cus
 
 A pull request review flow can require that its review was delivered: `git_clone_config.review_publication.required: true` on the flow itself (the Pull Request Reviewer preset carries the block for flows created from it; an existing flow without the block is never gated, whatever its source preset says). The MCP `update_pull_request` tool writes a `review_publication_receipt` row only after the code host accepted a review (`approve`, `request_changes` or `comment`), bound to the account, the execution named by the calling credential, provider, repository, PR number, the reviewed head SHA when the provider reports one (GitHub `commit_id`), action and provider review id. Reactions and metadata edits write nothing. At the end of the run `FlowExecutionOrchestrator._apply_review_publication_gate` looks for a receipt for this execution and the triggering PR and head, and stores the outcome in `result.review_publication` (`published`, `already_reviewed`, `unverified` (see version skew below) or `not_published` with a reason). A SUCCEEDED run with `not_published` becomes FAILED with `review_publication_incomplete: <reason>` and the `publication_missing` category; the agent's report and blocker stay in the result. The agent's `review_posted` claim, the success sentinel and a zero exit code never satisfy the gate. A deliberate no-post run (`review_action: null`, no `blocker`) passes as `already_reviewed` only when an earlier run of the account holds a receipt for the same PR and head. A receipt that fails to persist is logged at error level and the run fails for want of it, unless the same execution's tool activity shows the delivered review; the gate cannot tell a failed write from version skew, so that case also passes as `unverified` (see version skew below), never as `published`.
 
+For GitHub review retries, `git_clone_config.review_publication.preserve_success_on_retry` defaults to false. With this and `required` enabled, a retry of a successful run defers the pending status when the original run recorded a posted success for the same flow, repository, PR, SHA and status context. A retry failing only for `no_receipt` without reported findings or blockers leaves the existing status untouched. A pending status already posted by the retry must still settle. This option changes neither execution outcomes nor receipt validation.
+
 `scripts/init_db.py` refreshes the global preset catalog after migrations on
 native, Compose and Helm deployments, without propagating prompt or tool
 changes to account flows. The requirement is a per-flow opt-in: a catalog
@@ -304,6 +306,23 @@ One flow definition can drive an agent-harness × model evaluation grid without 
 *   **Observation:** `GET /api/v1/flows/batches/{batch_id}/executions` lists a batch (account-scoped, sorted by matrix index) with a rollup of status counts, tokens, tool calls, and estimated cost, so an eval matrix can be observed as a unit.
 *   **Response shape:** non-matrix triggers are wire-identical to before; matrix triggers return `batch_id` plus per-cell execution references.
 
+## Execution cost visibility
+
+The console API checks `view_cost` once per read, whether the run list covers
+one flow or the whole account. Readers without it still see run status, tool
+counts, retry links and `resume_of`. Cost, pricing time, token totals, token
+breakdowns and `resume_totals` are null. The partial-price flag stays false.
+The same permission covers flow statistics, groups, batch and tree rollups,
+case attempts, premium requests billed to a host seat, and review and repair
+estimates. A recorded zero remains zero for readers with access.
+
+Execution metrics, flow gateway usage summaries, review cost and sorting by
+cost or token volume require `view_cost` and return HTTP 403 without it.
+Stored and live gateway events omit structured usage for these readers.
+Stopped trees retain child outcomes, and resumed parents retain child results
+without the generated cost table. Live subscriptions check access when the
+connection authenticates.
+
 ## Execution lineage
 
 Executions expose `parent_execution_id`, `root_execution_id`, and
@@ -476,7 +495,14 @@ publication must use a separate controller/runner-host verifier that observes
 command completion outside that sandbox on an immutable commit artifact. Never
 promote `PRELOOP_VERIFICATION` JSON directly to trusted publication authorization.
 
-Controller-owned native continuations cannot use the generic execution retry endpoint: it returns 409 before creating a run, and the console omits that retry action. Open the original publishing execution's **Manage PR follow-up** preview instead. After the flow is enabled, an explicitly confirmed recovery can wake an existing native thread stopped specifically because the flow was disabled. Recovery requires current provider head confirmation, valid unexpired saved state, the same account/flow/source/PR/branch, remaining limits, and no running repair. A failed active attempt can be released only when it has no runtime reference, native session, tokens, tools, or cost. A runtime reference fails closed even if logs suggest initialization failed; zero counters alone cannot prove that no agent work occurred. It retains the thread's identity, expiry, usage and limits. The scheduler then reads current provider feedback and atomically reserves a repair only if work remains; recovery itself does not create an execution.
+The execution retry endpoint routes the latest failed or timed-out repair of
+a thread stopped for a runtime failure or exhausted turn budget through the
+feedback controller. It verifies the open PR, branch, head, current actionable
+feedback and remaining limits. A locked reservation binds the retry to the
+same thread without consuming or granting automatic turns. A failed manual
+launch stops again with feedback pending.
+
+For a disabled flow, use the publishing execution's **Manage PR follow-up** preview. After the flow is enabled, an explicitly confirmed recovery can wake an existing native thread stopped specifically because the flow was disabled. Recovery requires current provider head confirmation, valid unexpired saved state, the same account/flow/source/PR/branch, remaining limits, and no running repair. A failed active attempt can be released only when it has no runtime reference, native session, tokens, tools, or cost. A runtime reference fails closed even if logs suggest initialization failed; zero counters alone cannot prove that no agent work occurred. It retains the thread's identity, expiry, usage and limits. The scheduler then reads current provider feedback and atomically reserves a repair only if work remains; recovery itself does not create an execution.
 
 Bitbucket preview and feedback reconciliation resolve abbreviated PR hashes through the bound repository's commit API before comparing full hashes. Adoption still requires exact full-SHA confirmation and detects a head change during preflight.
 
@@ -985,6 +1011,41 @@ transport and lifecycle helpers; DeepSeek archives only native session event log
 slot. After shutdown, a new execution restores the explicit native session and
 workspace artifacts. Gateway usage and active runtime are charged across all
 executions bound to the conversation. See the [API and lifecycle guide](../guide/flows/interactive-conversations.md).
+
+### Private console agent
+
+The built-in agent uses a server-marked OpenCode flow. It starts disabled.
+The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
+`internal` (the default, superusers), `opt-in` (administrators in the comma-separated
+`PRELOOP_AGENT_ACCOUNTS` list), or `admins`. Account enablement and the person's
+new-console choice are separate checks. The account needs one visible, priced
+default language model on the gateway, hosted checkpoint storage, and a positive
+daily USD cap. `PRELOOP_AGENT_DAILY_USD` can supply the initial cap.
+
+The account's own default model always wins, even when the person cannot see
+it. Only when the account has no default of its own, and the deployment provides
+hosted models, the agent uses the single enabled, non-retired built-in default
+the gateway can price and bound. Two candidates are ambiguous and nothing is
+guessed. A built-in whose gateway alias one of the account's own models also uses
+is not offered: the gateway routes that alias to the own model first, so the
+agent would never book the built-in. Built-in requests pass the gateway's hosted
+allowance reservation as well as the per-person daily reservation. Admission does
+not read the account allowance: the metering service offers no such read, and the
+gateway's metered reservation decides each request (402 when neither the allowance
+nor any prepaid credit can cover it, 429 while it is held by calls in progress).
+Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
+before a send whether a turn uses the built-in model or the account's own
+provider. The panel names the account allowance only after the hosted catalog
+returns a known balance for that model; a deployment default alone is not proof
+of a metered balance.
+
+Each turn binds the authenticated owner, thread, worker attempt and permitted
+effects before retrieval. The broker keeps the owner's encrypted session outside
+the harness until the turn finishes. A held request requires a fresh human
+session and revalidation of the original request. The gateway reserves a maximum
+per request against the owner's UTC day and releases unused credit only on
+measured usage. Emergency stop, disabling the agent and loss of access invalidate
+pending work. Recovery requires a new request.
 
 ## Explicit Azure review requests
 

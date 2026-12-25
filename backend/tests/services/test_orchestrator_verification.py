@@ -316,3 +316,27 @@ async def test_launch_prompt_includes_effective_repository_profile() -> None:
     assert "[git-diff-check]: git diff --check main...HEAD" in prompt
     assert "Automatic whitespace repair is disabled" in prompt
     assert "For paths without a matching rule, also run:" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "required,customized", [(False, False), (True, False), (True, True)]
+)
+async def test_saved_reviewer_gets_tool_rules_only_when_gated(
+    required: bool, customized: bool
+) -> None:
+    from types import SimpleNamespace
+
+    orchestrator = _orchestrator()
+    template = "<!-- preloop-review:flow-id:pr-reviewer --> Review this PR."
+    orchestrator.flow = SimpleNamespace(
+        prompt_template=template,
+        prompt_customized=customized,
+        git_clone_config={"review_publication": {"required": required}},
+    )
+    prompt = await orchestrator._resolve_prompt()
+    assert ('add_reaction="eyes"' in prompt) is (required and not customized)
+    assert ("do not repeat identical arguments" in prompt) is (
+        required and not customized
+    )
+    assert orchestrator.flow.prompt_template == template

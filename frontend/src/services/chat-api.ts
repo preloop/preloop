@@ -1,5 +1,5 @@
 import { REST_API_PREFIX } from '../api-path';
-import { fetchWithAuth } from '../api';
+import { ApiError, fetchWithAuth } from '../api';
 
 export type ChatProvider = 'slack' | 'mattermost' | 'discord' | 'teams';
 
@@ -7,6 +7,8 @@ export interface ChatConnection {
   id: string;
   provider: ChatProvider;
   workspace_id: string;
+  open_dm_url?: string | null;
+  external_user_label?: string | null;
   slack_app_id?: string | null;
   name: string;
   enabled: boolean;
@@ -84,19 +86,27 @@ async function chatRequest<T>(
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    throw new Error(
+    throw new ApiError(
       typeof detail?.detail === 'string'
         ? detail.detail
-        : `Chat connection request failed (${response.status})`
+        : `Chat connection request failed (${response.status})`,
+      response.status
     );
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
-export const listChatConnections = () =>
-  chatRequest<{ connections: ChatConnection[]; can_manage: boolean }>(
-    '/connections'
+export const countLinkedChatConnections = () =>
+  chatRequest<{ matched: number; total: number }>(
+    '/connections?visibility=linked&count_only=true'
   );
+
+export const listChatConnections = () =>
+  chatRequest<{
+    connections: ChatConnection[];
+    providers_connected?: ChatProvider[];
+    can_manage: boolean;
+  }>('/connections');
 
 export function linkCommand(
   connection: ChatConnection,
@@ -162,13 +172,33 @@ export const setChatDefaultFlow = (
     { default_flow_id }
   );
 
-export const confirmSlackLink = (
+export interface SlackPreview {
+  slack_user_label: string | null;
+  slack_user_id: string;
+  workspace_name: string;
+  workspace_id: string;
+  expires_at: string;
+  already_linked: 'this' | 'other' | null;
+}
+export const previewSlackLink = (
   id: string,
   slack_user_id: string,
   proof: string
 ) =>
+  chatRequest<SlackPreview>(
+    `/connections/${encodeURIComponent(id)}/slack-link/preview`,
+    'POST',
+    { proof, slack_user_id }
+  );
+export const confirmSlackLink = (
+  id: string,
+  slack_user_id: string,
+  proof: string,
+  approval_notifications = false
+) =>
   chatRequest(`/connections/${encodeURIComponent(id)}/slack-link`, 'POST', {
     proof,
+    approval_notifications,
     slack_user_id,
   });
 

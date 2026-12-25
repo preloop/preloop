@@ -2,7 +2,8 @@
 
 from typing import Any, List, Optional, Sequence
 
-from sqlalchemy import delete, select
+from sqlalchemy import Row, Text, cast, delete, func, literal_column, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -45,6 +46,69 @@ class CRUDMCPTool(CRUDBase[models.MCPTool]):
             List of MCP tool objects.
         """
         return db.query(self.model).filter(self.model.mcp_server_id == server_id).all()
+
+    def get_inventory_versions(
+        self, db: Session, *, server_ids: Sequence[UUID]
+    ) -> dict[UUID, str]:
+        """Return an opaque version of each server's stored tools.
+
+        The version covers every column of every row: PostgreSQL gives a row a
+        new ``xmin`` or ``ctid`` on each write, including bulk and raw SQL
+        writes that skip ``updated_at``. No schema is read.
+
+        Args:
+            db: The database session.
+            server_ids: Servers already resolved as visible to the caller.
+
+        Returns:
+            Versions by server id. A server without tools is absent.
+        """
+        if not server_ids:
+            return {}
+        table = self.model.__tablename__
+        row = func.concat_ws(
+            ":",
+            cast(self.model.id, Text),
+            literal_column(f"{table}.xmin::text"),
+            literal_column(f"{table}.ctid::text"),
+        )
+        versions = db.execute(
+            select(
+                self.model.mcp_server_id,
+                func.md5(
+                    func.string_agg(
+                        row, aggregate_order_by(literal_column("','"), self.model.id)
+                    )
+                ),
+            )
+            .where(self.model.mcp_server_id.in_(server_ids))
+            .group_by(self.model.mcp_server_id)
+        )
+        return {server_id: version for server_id, version in versions}
+
+    def get_definitions(
+        self, db: Session, *, server_ids: Sequence[UUID]
+    ) -> Sequence[Row[Any]]:
+        """Read the stored definitions of several servers' tools at once.
+
+        Args:
+            db: The database session.
+            server_ids: Servers already resolved as visible to the caller.
+
+        Returns:
+            Rows of server id, name, description, input schema, annotations.
+        """
+        if not server_ids:
+            return []
+        return db.execute(
+            select(
+                self.model.mcp_server_id,
+                self.model.name,
+                self.model.description,
+                self.model.input_schema,
+                self.model.annotations,
+            ).where(self.model.mcp_server_id.in_(server_ids))
+        ).all()
 
     def replace_inventory(
         self, db: Session, *, server_id: UUID, tools: list[dict[str, Any]]

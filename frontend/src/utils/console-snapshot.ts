@@ -1,4 +1,14 @@
-import { getUserProfile } from '../api';
+import {
+  ApiError,
+  currentUserProfile,
+  getUserProfile,
+  type UserProfile,
+} from '../api';
+import {
+  currentConsoleSession,
+  hasCurrentConsoleLogin,
+  matchesConsoleReader,
+} from '../console-session';
 import { hasPermission } from '../permissions';
 
 const PREFIX = 'preloop:console-snapshot:v1:';
@@ -7,6 +17,22 @@ const ENTRY_PREFIX = PREFIX + 'entry:';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 32;
 const MAX_ENTRY_LENGTH = 32 * 1024;
+
+// A reader expecting a price would display a counter-only entry as zero.
+export const LEGACY_FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
+export const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v2:';
+export const MODEL_CATALOGUE_KEY = 'models:v1:catalogue';
+export const LEGACY_MODEL_USAGE_KEY = 'models:v1:usage:30d';
+export const MODEL_USAGE_KEY = 'models:v2:usage:30d';
+
+/** A refused list read invalidates every range, including older formats. */
+export function removeFlowSnapshots(scope: ConsoleSnapshotScope | null): void {
+  if (isCurrent(scope)) removeListSnapshots(scope.owner, 'flows');
+}
+
+export function removeModelSnapshots(scope: ConsoleSnapshotScope | null): void {
+  if (isCurrent(scope)) removeListSnapshots(scope.owner, 'models');
+}
 
 export interface ConsoleSnapshotScope {
   readonly owner: string;
@@ -58,6 +84,22 @@ export function resetConsoleSnapshotScopes(): void {
   }
 }
 
+function snapshotOwner(
+  profile: Pick<
+    UserProfile,
+    'account_id' | 'id' | 'is_superuser' | 'permissions'
+  >
+): string {
+  return JSON.stringify([
+    profile.account_id,
+    profile.id,
+    profile.is_superuser === true,
+    Array.isArray(profile.permissions)
+      ? [...new Set(profile.permissions)].sort()
+      : null,
+  ]);
+}
+
 /** Resolve through the authenticated profile, which the API coalesces. */
 export async function getConsoleSnapshotScope(
   requiredPermissions: readonly string[] = []
@@ -76,14 +118,7 @@ export async function getConsoleSnapshotScope(
     ) {
       return null;
     }
-    const identity = JSON.stringify([
-      profile.account_id,
-      profile.id,
-      profile.is_superuser === true,
-      Array.isArray(profile.permissions)
-        ? [...new Set(profile.permissions)].sort()
-        : null,
-    ]);
+    const identity = snapshotOwner(profile);
     if (owner !== identity) {
       memory.clear();
       owner = identity;
@@ -133,10 +168,10 @@ function isRecent(snapshot: Snapshot, scope: ConsoleSnapshotScope): boolean {
   );
 }
 
-export function readConsoleSnapshot<T>(
+function readSnapshot(
   scope: ConsoleSnapshotScope | null,
   key: string
-): T | null {
+): Snapshot | null {
   if (!isCurrent(scope)) return null;
   const storageKey = ENTRY_PREFIX + key;
   const cached = memory.get(storageKey);
@@ -150,15 +185,43 @@ export function readConsoleSnapshot<T>(
         return cached &&
           isRecent(cached, scope) &&
           cached.savedAt > snapshot.savedAt
-          ? (cached.value as T)
-          : (snapshot.value as T);
+          ? cached
+          : snapshot;
       }
       localStorage.removeItem(storageKey);
     }
   } catch {
     // Malformed entries and unavailable storage are cache misses.
   }
-  return cached && isRecent(cached, scope) ? (cached.value as T) : null;
+  return cached && isRecent(cached, scope) ? cached : null;
+}
+
+export function readConsoleSnapshot<T>(
+  scope: ConsoleSnapshotScope | null,
+  key: string
+): T | null {
+  return (readSnapshot(scope, key)?.value as T | undefined) ?? null;
+}
+
+/**
+ * Prefer the current format even if an older tab has written more recently.
+ * Project before display or storage and preserve the original expiry on import.
+ */
+export function readMigratedSnapshot<T>(
+  scope: ConsoleSnapshotScope | null,
+  key: string,
+  legacyKey: string,
+  project: (value: T) => T | null
+): T | null {
+  const current = readSnapshot(scope, key);
+  const legacy = readSnapshot(scope, legacyKey);
+  if (legacy) removeConsoleSnapshot(scope, legacyKey);
+  const snapshot = current ?? legacy;
+  if (!snapshot) return null;
+  const value = project(snapshot.value as T);
+  if (!current && value !== null)
+    saveSnapshot(scope, key, value, snapshot.savedAt);
+  return value;
 }
 
 export function writeConsoleSnapshot<T>(
@@ -166,9 +229,18 @@ export function writeConsoleSnapshot<T>(
   key: string,
   value: T
 ): void {
+  saveSnapshot(scope, key, value, Date.now());
+}
+
+function saveSnapshot(
+  scope: ConsoleSnapshotScope | null,
+  key: string,
+  value: unknown,
+  savedAt: number
+): void {
   if (!isCurrent(scope)) return;
   const storageKey = ENTRY_PREFIX + key;
-  const snapshot = { owner: scope.owner, savedAt: Date.now(), value };
+  const snapshot = { owner: scope.owner, savedAt, value };
   let raw: string;
   try {
     raw = JSON.stringify(snapshot);
@@ -226,17 +298,87 @@ function removeMatchingSnapshots(
   scope: ConsoleSnapshotScope | null,
   matches: (entry: string) => boolean
 ): void {
-  if (!isCurrent(scope)) return;
-  for (const key of memory.keys()) {
-    if (matches(key)) memory.delete(key);
+  if (isCurrent(scope)) removeOwnedSnapshots(scope.owner, matches);
+}
+
+function removeOwnedSnapshots(
+  identity: string,
+  matches: (entry: string) => boolean
+): void {
+  for (const [key, snapshot] of memory) {
+    if (snapshot.owner === identity && matches(key)) memory.delete(key);
   }
   try {
-    if (localStorage.getItem(OWNER_KEY) === scope.owner) {
+    if (localStorage.getItem(OWNER_KEY) === identity) {
       for (const key of storedEntries()) {
         if (matches(key)) localStorage.removeItem(key);
       }
     }
   } catch {
     // Ignore storage errors.
+  }
+}
+
+type SavedList = 'flows' | 'models';
+
+function removeListSnapshots(identity: string, list: SavedList): void {
+  removeOwnedSnapshots(identity, (entry) =>
+    list === 'flows'
+      ? entry.startsWith(ENTRY_PREFIX + LEGACY_FLOW_SNAPSHOT_PREFIX) ||
+        entry.startsWith(ENTRY_PREFIX + FLOW_SNAPSHOT_PREFIX)
+      : entry === ENTRY_PREFIX + MODEL_CATALOGUE_KEY ||
+        entry === ENTRY_PREFIX + LEGACY_MODEL_USAGE_KEY ||
+        entry === ENTRY_PREFIX + MODEL_USAGE_KEY
+  );
+}
+
+/**
+ * Handle a terminal list refusal before the pager disposes its cache and
+ * aborts the read. Optional sorts have already handled their own refusals.
+ * A paged reader must never claim another reader's Classic storage.
+ */
+export async function readPagedList<T>(
+  list: SavedList,
+  signal: AbortSignal,
+  load: () => Promise<T>
+): Promise<T> {
+  const started = generation;
+  const credential = accessToken();
+  const session = currentConsoleSession();
+  try {
+    return await load();
+  } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      ![401, 403].includes(error.status) ||
+      signal.aborted ||
+      started !== generation ||
+      !credential ||
+      credential !== accessToken() ||
+      session?.cache !== currentConsoleSession()?.cache
+    )
+      throw error;
+
+    const reader = currentUserProfile();
+    if (reader) {
+      if (matchesConsoleReader(reader))
+        removeListSnapshots(snapshotOwner(reader), list);
+    } else if (session && hasCurrentConsoleLogin()) {
+      // The profile can expire while the verified frame is still mounted.
+      // Do not wait on another request to handle a denial. The frame knows
+      // the membership and grants, but does not store the superuser flag.
+      const { account, effectivePerson } = session.cache.scope;
+      const member = {
+        account_id: account,
+        id: effectivePerson,
+        permissions: session.permissions,
+      };
+      removeListSnapshots(snapshotOwner(member), list);
+      removeListSnapshots(
+        snapshotOwner({ ...member, is_superuser: true }),
+        list
+      );
+    }
+    throw error;
   }
 }

@@ -78,7 +78,9 @@ def get_user_permissions(user: User, db: Session) -> List[str]:
     if not user.is_active:
         return []
 
-    return user_permission_names(db, user)
+    from preloop.models.crud.permission import public_permission_names
+
+    return public_permission_names(user_permission_names(db, user))
 
 
 def require_permission(permission_name: str):

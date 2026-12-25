@@ -453,7 +453,7 @@
         <section class="card" aria-labelledby="page-title">
             <div class="header">
                 <h1 id="page-title"><span aria-hidden="true">✉️</span> You're invited!</h1>
-                <p>Create your account to join the organization</p>
+                <p id="invite-instructions"></p>
             </div>
 
             <div id="loading" class="loading" role="status" aria-live="polite">
@@ -617,6 +617,7 @@
         let invitationData = null;
         const urlParams = new URLSearchParams(window.location.search);
         const token = urlParams.get('token');
+        history.replaceState(null, '', window.location.pathname);
 
         // Inline icons for the notices built in script (constant markup only).
         const ICON_PATHS = {
@@ -692,7 +693,7 @@
             }
 
             try {
-                const response = await fetch(`/api/v1/invitations/public/${encodeURIComponent(token)}`);
+                const response = await fetch(`/api/v1/invitations/public/${encodeURIComponent(token)}`, { cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error' });
 
                 if (!response.ok) {
                     throw new Error('Failed to load invitation');
@@ -705,9 +706,17 @@
                     return;
                 }
 
+                if (invitationData.existing_account) {
+                    // Carry the invitation through sign-in in this tab only.
+                    sessionStorage.setItem('pendingInvitation', token);
+                    window.location.replace('/join-invitation');
+                    return;
+                }
+                document.getElementById('invite-instructions').textContent =
+                    'Create your account to join the organization';
                 displayInvitation();
             } catch (error) {
-                showError('Error', error.message);
+                showError('Error', 'Could not load the invitation. Reopen the link in your email.');
             }
         }
 
@@ -739,6 +748,17 @@
             }, 3000);
         }
 
+        async function acceptanceError(response) {
+            const body = await response.json().catch(() => null);
+            const detail = body?.detail;
+            if (response.status === 409 && detail?.code === 'invitation_scope_stale') {
+                return 'Invitation access changed. Please ask for a new invitation.';
+            }
+            const message = typeof detail === 'string' ? detail : detail?.message;
+            return typeof message === 'string' && message.trim() && !message.includes(token)
+                ? message : 'Could not accept this invitation. Reload and try again.';
+        }
+
         const ssoButton = document.getElementById('accept-sso');
         const passwordButton = document.getElementById('accept-button');
 
@@ -750,6 +770,7 @@
                 // Discover first so a missing provider leaves the invite usable.
                 const discovery = await fetch('/api/v1/auth/sso/discover', {
                     method: 'POST',
+                    redirect: 'error',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email: invitationData.email }),
                     cache: 'no-store',
@@ -762,10 +783,11 @@
                 }
                 const accepted = await fetch('/api/v1/invitations/accept/sso', {
                     method: 'POST',
+                    redirect: 'error',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ token }),
                 });
-                if (!accepted.ok) throw new Error('Could not accept this invitation. Reload and try again.');
+                if (!accepted.ok) throw new Error(await acceptanceError(accepted));
                 window.location.assign(url.href);
             } catch (error) {
                 showToast('danger', 'exclamation-octagon', [document.createTextNode(error.message)], 5000);
@@ -801,6 +823,7 @@
             try {
                 const response = await fetch('/api/v1/invitations/accept', {
                     method: 'POST',
+                    redirect: 'error',
                     headers: {
                         'Content-Type': 'application/json',
                     },
@@ -812,10 +835,7 @@
                     }),
                 });
 
-                if (!response.ok) {
-                    const errorData = await response.json();
-                    throw new Error(errorData.detail || 'Failed to accept invitation');
-                }
+                if (!response.ok) throw new Error(await acceptanceError(response));
 
                 showSuccess();
             } catch (error) {

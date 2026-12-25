@@ -5,6 +5,34 @@ import './code-rule-presets';
 import { type CodeRulePresets } from './code-rule-presets';
 
 describe('execute tool rule presets', () => {
+  it('explains how the two SQL presets treat custom functions', async () => {
+    const presets: CodePreset[] = ['sql.read_only', 'sql.strict_read_only'].map(
+      (expression) => ({
+        name: expression,
+        tool: 'execute_sql',
+        rules: [
+          {
+            id: 'read',
+            tool: 'execute_sql',
+            expression,
+            action: 'allow',
+            sentence: '',
+            ticked: true,
+          },
+        ],
+        checks: [],
+      })
+    );
+    const el = await fixture<CodeRulePresets>(
+      html`<code-rule-presets .presets=${presets}></code-rule-presets>`
+    );
+    const content = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(content).to.contain('user-defined functions');
+    expect(content).to.contain('known-pure list');
+    expect(content).not.to.contain('JavaScript');
+    expect(el.shadowRoot!.querySelectorAll('sl-button')).to.have.length(2);
+  });
+
   it('displays the evaluated examples and saves the ordered rules together', async () => {
     localStorage.setItem('accessToken', 'example');
     const request = sinon

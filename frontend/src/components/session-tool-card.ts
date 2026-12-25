@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { parseUTCDate } from '../utils/date';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -39,7 +40,7 @@ const NATIVE_DECISION_LABELS: Record<
  */
 function capturedStateLabel(captured: SessionTool): string {
   if (captured.decision)
-    return `Policy decision: ${NATIVE_DECISION_LABELS[captured.decision]}`;
+    return `Rule decision: ${NATIVE_DECISION_LABELS[captured.decision]}`;
   return captured.phase === 'requested' ? 'Tool requested' : captured.phase;
 }
 
@@ -498,14 +499,14 @@ ${text}</pre>`
           : nothing
       }
       ${this.renderEditDiff(row.name, row.argumentsText, row.redacted)}
-      ${
-        this.expanded
-          ? html`<div class="body">
-              ${this.renderPayload('Arguments', row.argumentsText ? readablePayload(row.argumentsText) : null, row.redacted)}
-              ${this.renderPayload('Result', row.resultText, row.redacted)}
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        this.expanded,
+        () =>
+          html`<div class="body">
+            ${this.renderPayload('Arguments', row.argumentsText ? readablePayload(row.argumentsText) : null, row.redacted)}
+            ${this.renderPayload('Result', row.resultText, row.redacted)}
+          </div>`
+      )}
     </div>`;
   }
 
@@ -650,18 +651,18 @@ ${text}</pre>`
           }
         </div>
         ${this.renderEditDiff(call.name, call.argumentsText, call.redacted)}
-        ${
-          this.expanded && expandable
-            ? html`<div class="body">
-                ${this.renderPayload(
-                  'Arguments',
-                  call.argumentsText,
-                  call.redacted
-                )}
-                ${this.renderPayload('Result', call.resultText, call.redacted)}
-              </div>`
-            : nothing
-        }
+        ${disclose(
+          this.expanded && expandable,
+          () =>
+            html`<div class="body">
+              ${this.renderPayload(
+                'Arguments',
+                call.argumentsText,
+                call.redacted
+              )}
+              ${this.renderPayload('Result', call.resultText, call.redacted)}
+            </div>`
+        )}
       </div>
     `;
   }

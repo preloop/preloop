@@ -429,9 +429,6 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 						modelBindings = append(modelBindings, familyBindings...)
 						familyAliases = familyAliasList
 						plan.Notes = append(plan.Notes, familyNotes...)
-						plan.Notes = append(plan.Notes, claudeOnboardAllowlistNotes(
-							client, managedAgent.ID, familyAliasList,
-						)...)
 					}
 				}
 			}
@@ -632,6 +629,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if err := installApprovalHooks(agent, baseURL, credentialResp.Token, detail); err != nil {
 			return err
 		}
+		printClaudePromptNotice(output, agent, client, baseURL, managedAgent.ID)
 		if isClaudeCodeAgent(agent) {
 			if err := onboardHumanItems(client, opts.HumanItems, output); err != nil {
 				return err

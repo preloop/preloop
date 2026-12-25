@@ -333,6 +333,28 @@ function missingPublicAssetPaths(
   });
 }
 
+/** Publish only a local, provider-compatible PNG at the fixed client logo URL. */
+function readClientLogo(publicDir: string, asset: string): Buffer {
+  const root = fs.realpathSync(publicDir);
+  const file = fs.realpathSync(path.join(root, asset));
+  if (!file.startsWith(root + path.sep) || fs.statSync(file).size >= 100_000) {
+    throw new Error('branding.mcp_client_logo must be under 100 KB in public/');
+  }
+  const png = fs.readFileSync(file);
+  if (
+    png.length < 33 ||
+    png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+    png.toString('ascii', 12, 16) !== 'IHDR' ||
+    png.readUInt32BE(16) < 256 ||
+    png.readUInt32BE(16) !== png.readUInt32BE(20)
+  ) {
+    throw new Error(
+      'branding.mcp_client_logo must be a square PNG of at least 256 px'
+    );
+  }
+  return png;
+}
+
 /**
  * Vite plugin to inject brand-specific content and configuration
  *
@@ -350,6 +372,8 @@ export function brandPlugin(
   options: BrandPluginOptions = {}
 ): Plugin {
   let brandConfig: BrandConfig;
+  let clientLogo: Buffer | undefined;
+  const clientLogoPath = 'images/mcp-client.png';
 
   // Blog posts are read once per build and shared by `generateBundle`,
   // `closeBundle`, and `transformIndexHtml` so the sitemap, llms.txt, feed,
@@ -464,6 +488,10 @@ export function brandPlugin(
 
       const publicDir = config.publicDir;
       if (publicDir) {
+        clientLogo = readClientLogo(
+          publicDir,
+          brandConfig.branding?.mcp_client_logo || '/images/favicon.png'
+        );
         const missing = missingPublicAssetPaths(
           collectLandingPublicAssetPaths(brandConfig),
           publicDir
@@ -482,7 +510,22 @@ export function brandPlugin(
       );
     },
 
+    configureServer(server) {
+      server.middlewares.use('/' + clientLogoPath, (_req, res, next) => {
+        if (!clientLogo) return next();
+        res.setHeader('Content-Type', 'image/png');
+        res.end(clientLogo);
+      });
+    },
+
     async generateBundle(options, bundle) {
+      if (clientLogo) {
+        this.emitFile({
+          type: 'asset',
+          fileName: clientLogoPath,
+          source: clientLogo,
+        });
+      }
       // Generate landing content JSON file with safe defaults
       const landingContent = {
         hero: brandConfig.landing.hero || {},
@@ -1125,7 +1168,7 @@ export async function generateSlottedContentForRoute(
     ${faqs
       .map(
         (faq, idx) => `
-    <div slot="faq-${idx}" data-q="${escapeAttr(faq.q || '')}" data-a="${escapeAttr(faq.a || '')}">
+    <div slot="faq-${idx}" data-q="${escapeAttr(faq.q || '')}" data-a="${escapeAttr(faq.a || '')}"${faq.group ? ` data-group="${escapeAttr(faq.group)}"` : ''}>
       <h3>${escapeHtml(faq.q || '')}</h3>
       <p>${escapeHtml(faq.a || '')}</p>
     </div>`

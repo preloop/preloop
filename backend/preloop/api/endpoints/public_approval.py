@@ -1,7 +1,8 @@
 """Public approval endpoints (token-based authentication, no login required)."""
 
-import uuid
+import json
 import logging
+import uuid
 from datetime import datetime
 from typing import Literal, List, Optional, Sequence
 
@@ -22,19 +23,24 @@ from preloop.api.auth.approval_credentials import (
     require_decision_credential,
 )
 from preloop.api.auth.jwt import get_current_user
+from preloop.models import models
 from preloop.models.crud import crud_approval_event, crud_approval_request
 from preloop.models.db.session import get_async_db_session, get_db_session
-from preloop.models.models.approval_event import ApprovalEvent
-from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.schemas.external_approval import ExternalApprovalResult
 from preloop.models.schemas.approval_request import ApprovalEventPublic
 from preloop.services.approval_service import ApprovalService
+from preloop.services.approval_window import (
+    ASKED_LOCALLY_ON_EXPIRY,
+    asked_locally_on_expiry,
+)
+from preloop.services.local_prompt_run import LOCAL_RUN, local_run
 from preloop.services.question_schema import (
     AnswerValidationError,
     prepare_answer,
     question_form,
 )
-from preloop.utils.redaction import redact_dict
+from preloop.services import approval_rule_context as rule
+from preloop.utils.redaction import REDACTED_STRING
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +82,10 @@ class ApprovalRequestPublic(BaseModel):
 
     id: str
     tool_name: str
+    # Keep the response shape for older clients. Only the authenticated read
+    # supplies the call arguments.
     tool_args: dict
+    rule_draft_eligible: bool = False
     agent_reasoning: Optional[str]
     external_url: Optional[str] = None
     external_reference: Optional[str] = None
@@ -106,11 +115,65 @@ class ApprovalRequestPublic(BaseModel):
     rule_context: Optional[dict] = None
 
 
-def _public_rule_context(approval_request: ApprovalRequest) -> Optional[dict]:
-    """Return only the runner flow snapshot of an approval's rule context."""
+def _rule_draft_eligible(request: models.ApprovalRequest) -> bool:
+    """Mirror approvalRuleHref before stripping private arguments and rule context.
+
+    Eligibility only controls navigation. The console checks access to the call
+    and permission to edit rules.
+    """
+    args = request.tool_args
+    if request.tool_name == "owner_consent" or not isinstance(args, dict):
+        return False
+    snapshot = getattr(request, "rule_context", None)
+    context = snapshot if isinstance(snapshot, dict) else {}
+    source = context.get("source")
+    if source and source not in (
+        rule.SOURCE_TOOL_ACCESS_RULE,
+        rule.SOURCE_TOOL_DEFAULT_WORKFLOW,
+        rule.SOURCE_AGENT_PERMISSION_HOOK,
+        rule.SOURCE_UNKNOWN_TOOLS_DEFAULT,
+        rule.SOURCE_RULE_EVALUATION_ERROR,
+    ):
+        return False
+    if source == rule.SOURCE_RULE_EVALUATION_ERROR and not context.get("rule_id"):
+        return False
+    legacy_hook = snapshot is None and any(
+        args.get(key)
+        for key in ("_preloop_tool_origin", "_preloop_source", "_preloop_origin")
+    )
+    if source == rule.SOURCE_AGENT_PERMISSION_HOOK or legacy_hook:
+        if (
+            not request.tool_configuration_id
+            or args.get("_preloop_tool_origin") == "mcp"
+            or request.tool_name.startswith("mcp__")
+        ):
+            return False
+    if (
+        context.get("reference_only")
+        or context.get("tool_args_redacted")
+        or context.get("has_held_content")
+        or args.get("_preloop_reference") is True
+        or "_preloop_sealed_args" in args
+        or "_preloop_policy_held_args" in args
+    ):
+        return False
+    stored = json.dumps(args)
+    return "[REDACTED:" not in stored and REDACTED_STRING not in stored
+
+
+def _public_rule_context(approval_request: models.ApprovalRequest) -> Optional[dict]:
+    """Return the runner flow and terminal outcome, but nothing of the rule."""
     context = getattr(approval_request, "rule_context", None)
-    runner_flow = context.get("runner_flow") if isinstance(context, dict) else None
-    return {"runner_flow": runner_flow} if isinstance(runner_flow, dict) else None
+    if not isinstance(context, dict):
+        return None
+    public: dict = {}
+    if isinstance(context.get("runner_flow"), dict):
+        public["runner_flow"] = context["runner_flow"]
+    if asked_locally_on_expiry(context):
+        public[ASKED_LOCALLY_ON_EXPIRY] = True
+        if run := local_run(context):
+            public[LOCAL_RUN] = {"at": run["at"].isoformat(), "status": run["status"]}
+    return public or None
 
 
 def _text_or_none(value: object) -> Optional[str]:
@@ -134,13 +197,20 @@ def _iso_or_none(value: object) -> Optional[str]:
 
 
 def _to_public_request(
-    approval_request: ApprovalRequest, events: Sequence[ApprovalEvent]
+    approval_request: models.ApprovalRequest, events: Sequence[models.ApprovalEvent]
 ) -> ApprovalRequestPublic:
     """Build the token-page payload, redacting secrets and identities."""
     from preloop.services.approval_review import policy_review
 
     review = policy_review(approval_request)
-    tool_args = {} if review else approval_request.tool_args or {}
+    args = approval_request.tool_args
+    args = args if isinstance(args, dict) else {}
+    is_question = review is None and (
+        approval_request.tool_name == "ask_user" or bool(args.get("is_question"))
+    )
+    # Only questions need form fields. Ordinary tools can also have arguments
+    # named "items", "options" or "question".
+    question_args = args if is_question else {}
     context = _public_rule_context(approval_request)
     if review:
         context = {
@@ -148,12 +218,13 @@ def _to_public_request(
             "rule_name": review.rule,
             "explanation": review.reason,
         }
-    schema, items = question_form(tool_args)
-    options = tool_args.get("options") if isinstance(tool_args, dict) else None
+    schema, items = question_form(question_args)
+    options = question_args.get("options")
     return ApprovalRequestPublic(
         id=str(approval_request.id),
         tool_name=approval_request.tool_name,
-        tool_args=redact_dict(tool_args),
+        tool_args={},
+        rule_draft_eligible=not is_question and _rule_draft_eligible(approval_request),
         agent_reasoning=None if review else approval_request.agent_reasoning,
         execution_notice=_text_or_none(
             getattr(approval_request, "execution_notice", None)
@@ -173,16 +244,10 @@ def _to_public_request(
         if review
         else _text_or_none(getattr(approval_request, "summary", None)),
         rule_context=context,
-        is_question=bool(isinstance(tool_args, dict) and tool_args.get("is_question")),
-        question=_text_or_none(
-            tool_args.get("question") if isinstance(tool_args, dict) else None
-        ),
+        is_question=is_question,
+        question=_text_or_none(question_args.get("question")),
         question_options=[str(option) for option in options or []],
-        allow_free_text=(
-            bool(tool_args.get("allow_free_text", True))
-            if isinstance(tool_args, dict)
-            else True
-        ),
+        allow_free_text=bool(question_args.get("allow_free_text", True)),
         question_items=items,
         question_schema=schema,
         status=approval_request.status,
@@ -358,9 +423,15 @@ async def _decide_with_token(
             status_code=404, detail="Approval request not found or invalid token"
         )
 
+    token_bearer_id = None
     if request is not None and "authorization" in request.headers:
 
-        def check_bearer() -> None:
+        def check_bearer() -> uuid.UUID:
+            """The optional bearer must independently authorize this decision."""
+            from preloop.api.endpoints.approval_requests import (
+                check_global_approval_permission,
+            )
+
             scheme, _, bearer = request.headers["authorization"].partition(" ")
             if scheme.lower() != "bearer" or not bearer:
                 raise HTTPException(401, "Expected a bearer credential")
@@ -368,8 +439,12 @@ async def _decide_with_token(
             if user.account_id != approval_request.account_id:
                 raise HTTPException(403, "Credential belongs to a different account")
             require_decision_credential(db_sync, user, approval_request)
+            check_global_approval_permission(
+                "decide_approvals", current_user=user, db=db_sync, request=request
+            )
+            return user.id
 
-        await run_db_off_loop(check_bearer)
+        token_bearer_id = await run_db_off_loop(check_bearer)
 
     # Check if already resolved
     if approval_request.status in ["approved", "declined", "cancelled", "expired"]:
@@ -396,7 +471,7 @@ async def _decide_with_token(
     # Process decision using approval service (async)
     async with get_async_db_session() as db_async:
         approval_service = ApprovalService(
-            db_async, ""
+            db_async, "", token_bearer_id=token_bearer_id
         )  # base_url not needed for this operation
 
         try:
@@ -486,7 +561,7 @@ async def _decide_with_token(
 
         # Re-query the timeline so the token page keeps Workflow History
         # after a decision instead of replacing it with the default [].
-        def _history() -> List[ApprovalEvent]:
+        def _history() -> List[models.ApprovalEvent]:
             db_sync.expire_all()
             return crud_approval_event.get_by_request(
                 db_sync, approval_request_id=updated_request.id

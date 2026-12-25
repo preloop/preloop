@@ -25,7 +25,7 @@ Verified on main `5b592ece`.
 
 Routing needs no change. A child's question already reaches the same humans a
 parent's question reaches, because both run as the same account principal and
-resolve the same account scoped approval workflow, and because an approval
+resolve the same account scoped approval route, and because an approval
 always carries an `expires_at` bounded by the account cap, an unanswered
 question always ends. A child that asks is therefore an interrupted child, not
 a terminal one, and a parent may keep waiting for it until the parent's own
@@ -47,9 +47,9 @@ Two things still have to be got right, and neither is approval routing:
 
 1. The agent inside a child calls `ask_user` or `request_approval` over MCP
    (`backend/preloop/services/initialize_mcp.py:647` for `ask_user`).
-2. `ask_user` resolves the approval workflow from the account: the workflow
-   named in the tool call's `approval_workflow` argument, else the account's
-   default workflow (`initialize_mcp.py:683` and
+2. `ask_user` resolves the approval route from the account: the route
+   named in the tool call's `approval_route` argument, else the account's
+   default route (`initialize_mcp.py:683` and
    `backend/preloop/models/crud/approval_workflow.py:43` / `:91`). Nothing in
    that resolution reads the calling execution, its flow or its ancestry.
 3. `require_approval` (`backend/preloop/services/approval_helper.py:308`)
@@ -63,13 +63,13 @@ Two things still have to be got right, and neither is approval routing:
    (`approval_helper.py:676` calling
    `backend/preloop/services/approval_window.py:95`): the tool call's
    `timeout_seconds`, else the child's own flow's `approval_window_seconds`,
-   else the workflow timeout, else the deployment default, always clamped by
+   else the route timeout, else the deployment default, always clamped by
    the account cap (`approval_window.py:79`, 30 days by default).
 5. `create_and_notify` (`backend/preloop/services/approval_service.py:1991`)
    writes the `approval_request` row and notifies. Recipients are the
-   workflow's `approver_user_ids` plus the members of its `approver_team_ids`
+   route's `approver_user_ids` plus the members of its `approver_team_ids`
    (`approval_service.py:2699`), through each user's own notification
-   preferences, plus whatever webhook channel the workflow configures
+   preferences, plus whatever webhook channel the route configures
    (`approval_service.py:2266`). The console and the approval link page serve
    the same request to anyone in the account who may act on it.
 6. If the window is longer than the short in-process wait, the child parks:
@@ -113,24 +113,26 @@ of this drifts before then.
 
 ## The three decisions
 
-### 1. Does a child inherit the parent's resolved approval workflow and requesting subject?
+<a id="1-does-a-child-inherit-the-parents-resolved-approval-workflow-and-requesting-subject"></a>
+
+### 1. Does a child inherit the parent's resolved approval route and requesting subject?
 
 **No, and nothing needs building.**
 
 There is no requesting subject to inherit: both executions authenticate as the
-account's primary user. A child resolves its workflow the way every caller
+account's primary user. A child resolves its route the way every caller
 does, by name or by account default, and the account default is the same
-workflow the parent would have used.
+route the parent would have used.
 
-Inheriting the parent's *named* workflow would be actively wrong. The
-`approval_workflow` argument on `ask_user` is a per call choice made by the
+Inheriting the parent's *named* route would be actively wrong. The
+`approval_route` argument on `ask_user` is a per call choice made by the
 agent for one question. Copying it onto a child would route the child's
 unrelated question to the channel the parent happened to name for a different
 decision, and would do so invisibly.
 
 If a deployment ever wants a delegated subtree to route somewhere specific,
 the knob that already exists is the child flow's own configuration: the child
-flow can name its workflow, and `flow.approval_window_seconds` already gives
+flow can name its route, and `flow.approval_window_seconds` already gives
 it its own window. That is a per flow decision an operator can see, not a per
 call inheritance rule nobody can see.
 
@@ -251,7 +253,7 @@ Filed and fixed as [#707](https://github.com/preloop/preloop/issues/707).
 `backend/tests/a2a/test_child_approval_routing.py` pins what this note asserts,
 so the recommendations cannot quietly stop being true:
 
-- workflow and approver resolution read the account, never the caller's
+- route and approver resolution read the account, never the caller's
   lineage, and `approval_request` carries no lineage columns
 - the window resolver takes no parent argument and every resolved window is
   bounded by the account cap

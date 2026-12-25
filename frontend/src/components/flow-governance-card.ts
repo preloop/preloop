@@ -369,7 +369,7 @@ export class FlowGovernanceCard extends LitElement {
         <div>
           <div class="label">Native tool approvals</div>
           <div class="meta">
-            Human approval for the agent's native tool calls, and which workflow
+            Human approval for the agent's native tool calls, and which route
             decides.
           </div>
         </div>
@@ -397,7 +397,7 @@ export class FlowGovernanceCard extends LitElement {
             <sl-option value="off">Off: auto-approve (recorded)</sl-option>
           </sl-select>
           <sl-select
-            aria-label="Approval workflow"
+            aria-label="Approval route"
             id="flow-approval-workflow"
             size="small"
             hoist

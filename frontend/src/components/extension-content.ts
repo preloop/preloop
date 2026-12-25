@@ -189,6 +189,8 @@ export class ExtensionContentViewer extends LitElement {
   /** Hashes pinned for this extension. The diff compares against these. */
   @property({ attribute: false }) pinnedHashes: string[] = [];
   @property({ type: Boolean }) canManage = false;
+  @property({ type: Boolean }) inspectOnly = false;
+  @property({ attribute: false }) comparisonHashes: string[] = [];
   @property({ type: Boolean }) busy = false;
   @property({ attribute: false }) loader = getExtensionContent;
   @state() private content: ExtensionContent | null = null;
@@ -890,7 +892,9 @@ export class ExtensionContentViewer extends LitElement {
         extension.
       </p>
       ${
-        this.canManage && !this.pinnedHashes.includes(this.contentHash)
+        !this.inspectOnly &&
+        this.canManage &&
+        !this.pinnedHashes.includes(this.contentHash)
           ? html`<div class="actions">
               ${this.approveButton(true, 'Approve this exact content unread')}
             </div>`
@@ -915,9 +919,9 @@ export class ExtensionContentViewer extends LitElement {
     const content = this.content;
     if (!content) return nothing;
     const pinned = this.pinnedHashes.includes(content.content_hash);
-    const others = this.pinnedHashes.filter(
-      (hash) => hash !== content.content_hash
-    );
+    const others = [
+      ...new Set([...this.pinnedHashes, ...this.comparisonHashes]),
+    ].filter((hash) => hash !== content.content_hash);
     return html`
       <div class="head">
         <h4>Content of <code>${shortHash(content.content_hash)}</code></h4>
@@ -971,7 +975,7 @@ export class ExtensionContentViewer extends LitElement {
       ${!pinned && !content.withheld ? this.coverageNote(content) : nothing}
       <div class="actions">
         ${
-          this.canManage && !pinned
+          !this.inspectOnly && this.canManage && !pinned
             ? content.withheld
               ? this.approveButton(true, 'Approve this exact content unread')
               : this.approveButton(contentCoverage(content).partial)
@@ -984,7 +988,8 @@ export class ExtensionContentViewer extends LitElement {
               class="compare"
               ?loading=${this.compareStatus === 'loading' && this.compareHash === hash}
               @click=${() => this.compare(hash)}
-              >Compare with pinned ${shortHash(hash)}</sl-button
+              >Compare with
+              ${this.pinnedHashes.includes(hash) ? 'pinned ' : ''}${shortHash(hash)}</sl-button
             >`
         )}
       </div>

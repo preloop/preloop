@@ -240,6 +240,16 @@ describe('Execution tree', () => {
     expect(ids()).to.not.contain('grandchild-fix');
   });
 
+  it('keeps delegated outcomes without inventing restricted totals', async () => {
+    answer.rollup.total_tokens = null;
+    answer.rollup.total_estimated_cost = null;
+    const element = await mount();
+    expect(text(element, 'execution-tree-launched')).to.equal('4 launched');
+    expect(rows(element)).to.have.length(3);
+    for (const id of ['subtree-cost', 'subtree-tokens', 'own-cost', 'row-cost'])
+      expect(find(element, 'execution-tree-' + id)).to.equal(null);
+  });
+
   it('totals the subtree cost from the same fixture the backend rollup uses', async () => {
     const element = await mount();
 
@@ -267,6 +277,107 @@ describe('Execution tree', () => {
     expect(find(element, 'execution-tree')!.textContent).to.not.contain(
       '$0.19'
     );
+  });
+
+  for (const total of [undefined, null, 0, 432]) {
+    for (const withheld of [false, true]) {
+      it(`renders a reported child count only (total=${total}, withheld=${withheld})`, async () => {
+        answer.execution.cost_withheld = withheld;
+        // Exercise the JSON boundary, including servers that omit this field.
+        Object.assign(answer.rollup, { total_tokens: total });
+        const element = await mount();
+        const tokens = 'execution-tree-subtree-tokens';
+        if (withheld || total == null)
+          expect(find(element, tokens)).not.to.exist;
+        else expect(text(element, tokens)).to.equal(`${total} tokens`);
+        expect(text(element, 'execution-tree-failed')).to.equal('1 failed');
+        expect(rows(element)[0].querySelector('a')?.href).to.include(
+          'child-lint'
+        );
+        expect(text(element, 'execution-tree-own-cost')).to.equal(
+          withheld || total == null ? '' : '$0.11 this run'
+        );
+      });
+    }
+  }
+
+  it('keeps expansion but rejects a delayed tree across usage revisions', async () => {
+    const element = await mount();
+    const toggle = find(element, 'execution-tree-toggle') as HTMLElement;
+    toggle.click();
+    await element.updateComplete;
+    const stale = Response.json(answer);
+    let release!: (response: Response) => void;
+    fetchStub.callsFake(async (url) => {
+      if (!String(url).endsWith('/tree')) return Response.json({});
+      return new Promise<Response>((resolve) => (release = resolve));
+    });
+    const pending = element.load();
+    await waitUntil(() => !!release);
+    const previous = release;
+    element.usageRevision++;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree')).not.to.match(/\$|tokens/);
+    expect(rows(element)).to.have.length(4);
+    // P2 sends an abort signal. A stalled read must not hold up its replacement.
+    await waitUntil(() => previous !== release);
+    previous(stale);
+    await pending;
+    expect(text(element, 'execution-tree')).not.to.match(/\$|tokens/);
+    answer.execution.estimated_cost = 0.27;
+    answer.rollup.total_tokens = 234;
+    release(Response.json(answer));
+    await waitUntil(() => text(element, 'execution-tree').includes('$0.27'));
+    expect(text(element, 'execution-tree')).to.include('234 tokens');
+    expect(rows(element)).to.have.length(4);
+  });
+
+  it('uses the parent measurement only for its own matching zero', async () => {
+    answer.execution.estimated_cost = 0;
+    answer.rollup.total_estimated_cost = 0;
+    for (const child of answer.executions) child.estimated_cost = 0;
+    const element = await mount();
+    expect(text(element, 'execution-tree')).not.to.include('$0.00');
+    element.measuredZeroTokens = 3999;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree')).not.to.include('$0.00');
+    element.measuredZeroTokens = 4000;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree-own-cost')).to.equal('$0.00 this run');
+    expect(text(element, 'execution-tree-subtree-cost')).not.to.include('$');
+    for (const child of rows(element))
+      expect(child.textContent).not.to.include('$');
+    element.hideCost = true;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree')).not.to.include('$');
+  });
+
+  it('retires old totals on a restricted reread and a failed read', async () => {
+    const element = await mount();
+    expect(text(element, 'execution-tree-subtree-tokens')).to.equal(
+      '1.6K tokens'
+    );
+    answer.execution.cost_withheld = true;
+    Object.assign(answer.rollup, { total_tokens: undefined });
+    await element.load();
+    await element.updateComplete;
+    expect(find(element, 'execution-tree-subtree-tokens')).not.to.exist;
+    expect(text(element, 'execution-tree')).not.to.include('$');
+    expect(text(element, 'execution-tree-launched')).to.equal('4 launched');
+    fetchStub.resolves(new Response(null, { status: 503 }));
+    await element.load();
+    await element.updateComplete;
+    expect(find(element, 'execution-tree')).not.to.exist;
+    expect(find(element, 'execution-tree-error')).to.exist;
+  });
+
+  it('uses the existing error state when a replacement has no rollup', async () => {
+    const element = await mount();
+    Object.assign(answer, { rollup: undefined });
+    await element.load();
+    await element.updateComplete;
+    expect(find(element, 'execution-tree')).not.to.exist;
+    expect(find(element, 'execution-tree-error')).to.exist;
   });
 
   it('shows the failure category of a failed child', async () => {

@@ -215,7 +215,7 @@ func TestCIShareFlowSendsAllowlistAndPrintsSafeMetadata(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		got = append(got, struct{ method, path, body string }{r.Method, r.URL.Path, string(raw)})
-		_, _ = w.Write([]byte(`{"flow_id":"synthetic-flow","name":"Review","binding_mode":"shared","read_only":true,"projects":[{"project_id":"synthetic-project","name":"One","repository_slug":"example/one","identities":1,"hidden":"x"}],"git_clone_config":{"hidden":"x"}}`))
+		_, _ = w.Write([]byte(`{"flow_id":"synthetic-flow","name":"Review","binding_mode":"shared","read_only":true,"projects":[{"project_id":"synthetic-project","name":"One","repository_slug":"example/one","identities":1,"trigger_selected":false,"hidden":"x"}],"git_clone_config":{"hidden":"x"}}`))
 	}))
 	defer server.Close()
 	pointCLIAt(t, server.URL)
@@ -234,6 +234,10 @@ func TestCIShareFlowSendsAllowlistAndPrintsSafeMetadata(t *testing.T) {
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(output.String(), "hidden") {
+		t.Fatal("share-flow leaked an unknown field")
+	}
+	output.Reset()
 	command = newCICommand("shared-flow")
 	command.SetOut(&output)
 	command.SetArgs([]string{flow})
@@ -245,7 +249,7 @@ func TestCIShareFlowSendsAllowlistAndPrintsSafeMetadata(t *testing.T) {
 		t.Fatalf("unexpected requests: %v", got)
 	}
 	text := output.String()
-	for _, want := range []string{`"binding_mode":"shared"`, `"read_only":true`, `"identities":1`, `"repository_slug":"example/one"`} {
+	for _, want := range []string{`"binding_mode":"shared"`, `"read_only":true`, `"identities":1`, `"trigger_selected":false`, `"repository_slug":"example/one"`} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("stdout misses %s: %s", want, text)
 		}

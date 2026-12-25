@@ -469,4 +469,80 @@ describe('SecurityView passkey-only switch', () => {
     expect(localStorage.getItem('accessToken')).to.equal('new-access');
     expect(localStorage.getItem('refreshToken')).to.equal('new-refresh');
   });
+
+  it('keeps Manage passkeys the only filled button in the new console', async () => {
+    const { setNewConsoleForTest, resetConsolePreferencesForTest } =
+      await import('../../../utils/console-preferences');
+    setNewConsoleForTest(true);
+    localStorage.setItem('accessToken', 'test-token');
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/features'))
+          return Response.json({
+            features: {
+              passkeys: true,
+              mfa_totp: true,
+              strong_sign_in_policy: true,
+            },
+          });
+        if (url.includes('/auth/users/me'))
+          return Response.json({ id: 'u1', account_id: 'a1' });
+        if (url.includes('/auth/mfa/status'))
+          return Response.json({
+            totp_enabled: false,
+            recovery_codes_remaining: 0,
+          });
+        if (url.includes('/sign-in-policy'))
+          return Response.json({
+            policy: 'off',
+            step_up_window_minutes: 0,
+            members_total: 1,
+            members_pending_total: 0,
+            members_offset: 0,
+            members_limit: 50,
+            members_with_factor: 0,
+            members_with_totp: 0,
+            members_sso: 0,
+            members_pending: [],
+            members: [],
+          });
+        if (url.endsWith('/auth/webauthn/credentials'))
+          return Response.json([]);
+        if (url.includes('/auth/webauthn/passkey-only'))
+          return Response.json({ enabled: false, passkey_count: 0 });
+        return Response.json([]);
+      });
+    try {
+      const element = (await fixture(
+        html`<security-view></security-view>`
+      )) as SecurityView;
+      const primaries = (root: ShadowRoot): Element[] => [
+        ...root.querySelectorAll('sl-button[variant="primary"]'),
+        ...[...root.querySelectorAll('*')].flatMap((el) =>
+          el.shadowRoot && !el.localName.startsWith('sl-')
+            ? primaries(el.shadowRoot)
+            : []
+        ),
+      ];
+      const text = (root: ShadowRoot): string =>
+        [...root.querySelectorAll('*')]
+          .map((el) => (el.shadowRoot ? text(el.shadowRoot) : ''))
+          .join(' ') + (root.textContent ?? '');
+      await waitUntil(
+        () =>
+          text(element.shadowRoot!).includes('Set up authenticator app') &&
+          text(element.shadowRoot!).includes('Save policy') &&
+          text(element.shadowRoot!).includes('Add passkey'),
+        'security sections rendered'
+      );
+      const filled = primaries(element.shadowRoot!).map((b) =>
+        b.textContent!.trim()
+      );
+      expect(filled).to.deep.equal(['Manage passkeys']);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
 });

@@ -13,12 +13,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import ColumnElement, exists, func, insert, or_, select, text
+from sqlalchemy import ColumnElement, case, exists, func, insert, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import sqltypes
 
 from preloop.models import models
+from preloop.models.crud.report_visibility import ordinary_flow_ids
 from preloop.models.models.issue_cost import (
     PULL_REQUEST_ORIGINS,
     PULL_REQUEST_STATES,
@@ -473,11 +474,18 @@ class CRUDIssueCost:
         Returns:
             The persisted fact.
         """
+        from preloop.models.crud.pull_request_cost import measures
+
+        execution_id = values["execution_id"]
+        values.update(measures(db, [execution_id]).get(execution_id, {}))
         statement = pg_insert(models.IssueCostExecution).values(
             id=uuid.uuid4(), **values
         )
         updatable = {key: statement.excluded[key] for key in values if key != "id"}
         updatable["updated_at"] = func.now()
+        updatable["is_review"] = func.coalesce(
+            models.IssueCostExecution.is_review, statement.excluded.is_review
+        )
         db.execute(
             statement.on_conflict_do_update(
                 index_elements=[models.IssueCostExecution.execution_id],
@@ -537,7 +545,12 @@ class CRUDIssueCost:
         fact = self.get_fact(db, execution_id=execution_id)
         if fact is None:
             return None
+        from preloop.models.crud.pull_request_cost import measures
+
         fact.estimated_cost = estimated_cost
+        for field, value in measures(db, [execution_id]).get(execution_id, {}).items():
+            if field != "is_review" or fact.is_review is None:
+                setattr(fact, field, value)
         db.flush()
         return fact.rollup_id
 
@@ -805,8 +818,13 @@ class CRUDIssueCost:
         return {row[0]: row[1] for row in rows}
 
     def fact_totals_by_rollup_and_flow(
-        self, db: Session, *, rollup_ids: Sequence[uuid.UUID]
-    ) -> list[tuple[uuid.UUID, uuid.UUID, int, Decimal, int, int, int, int]]:
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        rollup_ids: Sequence[uuid.UUID],
+        flow_id: uuid.UUID | None = None,
+    ) -> list[tuple[uuid.UUID, uuid.UUID | None, int, Decimal, int, int, int, int]]:
         """Per (issue, flow) sums over the facts of the given issues.
 
         The last two columns count the facts whose ``estimated_cost`` is known
@@ -820,11 +838,22 @@ class CRUDIssueCost:
         """
         if not rollup_ids:
             return []
-        fact = models.IssueCostExecution
+        fact, run = models.IssueCostExecution, models.FlowExecution
+        # A non-identifying bucket preserves every cost and coverage count.
+        named_flow = case(
+            (
+                (run.flow_id == fact.flow_id)
+                & fact.flow_id.in_(ordinary_flow_ids(account_id)),
+                fact.flow_id,
+            )
+        )
+        filters = [fact.account_id == account_id, fact.rollup_id.in_(list(rollup_ids))]
+        if flow_id is not None:
+            filters.append(fact.flow_id == flow_id)
         rows = db.execute(
             select(
                 fact.rollup_id,
-                fact.flow_id,
+                named_flow,
                 func.coalesce(func.sum(fact.total_tokens), 0),
                 func.coalesce(func.sum(fact.estimated_cost), 0),
                 func.count(fact.id),
@@ -834,8 +863,9 @@ class CRUDIssueCost:
                 _cost_known_count(fact),
                 _cost_unknown_count(fact),
             )
-            .where(fact.rollup_id.in_(list(rollup_ids)))
-            .group_by(fact.rollup_id, fact.flow_id)
+            .outerjoin(run, run.id == fact.execution_id)
+            .where(*filters)
+            .group_by(fact.rollup_id, named_flow)
         ).all()
         return [
             (
@@ -849,6 +879,7 @@ class CRUDIssueCost:
                 int(row[7]),
             )
             for row in rows
+            if row[0] is not None
         ]
 
     def unassigned_totals(
@@ -863,7 +894,7 @@ class CRUDIssueCost:
     ) -> tuple[int, Decimal, int, int, int, int]:
         """Sums over the facts attributed to no issue, uncapped.
 
-        Uses the same filters as ``list_facts(unassigned=True)``.
+        Includes costs of executions omitted from the identifying drill-down.
 
         Args:
             db: Database session.
@@ -910,6 +941,39 @@ class CRUDIssueCost:
             int(row[5]),
         )
 
+    def failure_categories(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        rollup_ids: Sequence[uuid.UUID],
+        flow_id: uuid.UUID | None,
+        limit: int,
+    ) -> dict[uuid.UUID, dict[str, int]]:
+        """Count export categories over the original bounded accounting window."""
+        if not rollup_ids:
+            return {}
+        fact = models.IssueCostExecution
+        query = select(fact.rollup_id, fact.status, fact.failure_category).where(
+            fact.account_id == account_id, fact.rollup_id.in_(list(rollup_ids))
+        )
+        if flow_id is not None:
+            query = query.where(fact.flow_id == flow_id)
+        window = query.order_by(fact.start_time, fact.id).limit(limit).subquery()
+        categories = db.execute(
+            select(window.c.rollup_id, window.c.failure_category, func.count())
+            .where(
+                window.c.status.in_(FAILED_EXECUTION_STATUSES),
+                window.c.failure_category.is_not(None),
+            )
+            .group_by(window.c.rollup_id, window.c.failure_category)
+        )
+        result: dict[uuid.UUID, dict[str, int]] = {}
+        for rollup_id, category, count in categories:
+            if category:
+                result.setdefault(rollup_id, {})[category] = count
+        return result
+
     def list_facts(
         self,
         db: Session,
@@ -943,7 +1007,12 @@ class CRUDIssueCost:
         query = (
             select(fact, models.Flow.name)
             .join(models.Flow, models.Flow.id == fact.flow_id)
-            .where(fact.account_id == account_id)
+            .join(models.FlowExecution, models.FlowExecution.id == fact.execution_id)
+            .where(
+                fact.account_id == account_id,
+                models.FlowExecution.flow_id == fact.flow_id,
+                fact.flow_id.in_(ordinary_flow_ids(account_id)),
+            )
         )
         if unassigned:
             query = query.where(fact.rollup_id.is_(None))
@@ -967,6 +1036,7 @@ class CRUDIssueCost:
         db: Session,
         *,
         tracker_ids: Iterable[uuid.UUID],
+        account_id: uuid.UUID,
         project_ids: Iterable[uuid.UUID],
         flow_ids: Iterable[uuid.UUID],
     ) -> tuple[
@@ -1007,7 +1077,8 @@ class CRUDIssueCost:
                 row[0]: str(row[1] or "")
                 for row in db.execute(
                     select(models.Flow.id, models.Flow.name).where(
-                        models.Flow.id.in_(flow_list)
+                        models.Flow.id.in_(flow_list),
+                        models.Flow.id.in_(ordinary_flow_ids(account_id)),
                     )
                 ).all()
             }

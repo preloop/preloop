@@ -182,6 +182,29 @@ class TestCreateApprovalRequest:
         assert mock_db.commit.called
         assert mock_db.refresh.called
 
+    async def test_builtin_approval_audit_without_configuration(
+        self,
+        approval_service: ApprovalService,
+        mock_db: AsyncMock,
+        sample_approval_workflow: MagicMock,
+    ) -> None:
+        """A tool-set approval retains its origin without a per-tool config."""
+        self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
+        with (
+            patch.object(approval_service, "_enqueue_lifecycle") as audit,
+            patch("preloop.services.approval_service.get_task_publisher"),
+        ):
+            await approval_service.create_approval_request(
+                account_id="test_account",
+                tool_configuration_id=None,
+                approval_workflow_id=sample_approval_workflow.id,
+                tool_name="get_issue",
+                tool_args={},
+                rule_context={"source": "tool_set", "tool_source": "builtin"},
+            )
+        assert audit.await_args.kwargs["tool_name"] == "get_issue"
+        assert audit.await_args.kwargs["extra_details"]["tool_source"] == "builtin"
+
     @pytest.mark.parametrize("withheld", ["source", "computed_path", "neither"])
     async def test_inspection_respects_storage_visibility(
         self,
@@ -194,6 +217,8 @@ class TestCreateApprovalRequest:
         self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
         source = {"code": 'fetch("/zones/" + "demo", {method:"PUT"})'}
         reading = {
+            "language": "javascript",
+            "argument": "code",
             "complete": True,
             "requests": [{"method": "PUT", "path": "/zones/demo", "resolved": True}],
         }
@@ -209,6 +234,7 @@ class TestCreateApprovalRequest:
             patch.object(
                 approval_service, "_storage_redacted_tool_args", side_effect=stored
             ),
+            patch.object(approval_service, "_enqueue_lifecycle"),
             patch("preloop.services.approval_service.get_task_publisher"),
         ):
             approval = await approval_service.create_approval_request(
@@ -221,6 +247,51 @@ class TestCreateApprovalRequest:
             )
         assert "code_profile" not in approval.rule_context
         assert approval.rule_context.get("code_inspection") == (
+            reading if withheld == "neither" else None
+        )
+
+    @pytest.mark.parametrize("withheld", ["source", "relation", "neither"])
+    async def test_sql_inspection_respects_storage_visibility(
+        self,
+        approval_service: ApprovalService,
+        mock_db: AsyncMock,
+        sample_approval_workflow: MagicMock,
+        withheld: str,
+    ) -> None:
+        """Both the original source and the derived table name must be visible."""
+        self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
+        source = {"query": "DELETE FROM sales.orders"}
+        reading = {
+            "language": "sql",
+            "argument": "query",
+            "complete": True,
+            "statements": [{"kind": "DELETE", "relations": ["sales.orders"]}],
+        }
+        stored = (
+            [{"query": "[redacted]"}]
+            if withheld == "source"
+            else [
+                source,
+                {} if withheld == "relation" else reading,
+            ]
+        )
+        with (
+            patch.object(
+                approval_service, "_storage_redacted_tool_args", side_effect=stored
+            ),
+            patch.object(approval_service, "_enqueue_lifecycle"),
+            patch("preloop.services.approval_service.get_task_publisher"),
+        ):
+            approval = await approval_service.create_approval_request(
+                account_id="test_account",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow_id=sample_approval_workflow.id,
+                tool_name="execute_sql",
+                tool_args=source,
+                rule_context={"sql_profile": {"argument": "query"}},
+            )
+        assert "sql_profile" not in approval.rule_context
+        assert approval.rule_context.get("sql_inspection") == (
             reading if withheld == "neither" else None
         )
 
@@ -364,6 +435,14 @@ class TestGetApprovalRequestForUpdate:
 class TestBroadcastApprovalUpdate:
     """Test _broadcast_approval_update method."""
 
+    @pytest.fixture(autouse=True)
+    def ordinary_route(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Supply the stored routing projection for these synthetic approvals."""
+        monkeypatch.setattr(
+            "preloop.services.realtime_visibility.run_db_async",
+            AsyncMock(return_value=True),
+        )
+
     def _make_serializable_approval_request(self):
         """Create approval request with all JSON-serializable attributes."""
         req = MagicMock(spec=ApprovalRequest)
@@ -372,6 +451,7 @@ class TestBroadcastApprovalUpdate:
         req.tool_configuration_id = uuid.uuid4()
         req.approval_workflow_id = uuid.uuid4()
         req.execution_id = None
+        req.runtime_session_id = None
         req.tool_name = "test_tool"
         req.tool_args = {"arg1": "value1"}
         req.agent_reasoning = "Test reasoning"
@@ -1121,7 +1201,7 @@ class TestPostWebhookNotification:
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Mattermost uses the same attachment shape as Slack."""
+        """Mattermost has no link buttons, so the attachment title opens the case."""
         sample_approval_workflow.approval_type = "mattermost"
         captured = self._queue(monkeypatch)
 
@@ -1130,7 +1210,10 @@ class TestPostWebhookNotification:
         )
 
         assert result is True
-        assert "attachments" in captured["payload"]
+        (attachment,) = captured["payload"]["attachments"]
+        assert "actions" not in attachment
+        assert attachment["title"] == "Review this request"
+        assert str(sample_approval_request.id) in attachment["title_link"]
 
     async def test_post_webhook_teams_success(
         self,
@@ -1150,6 +1233,7 @@ class TestPostWebhookNotification:
         card = captured["payload"]["attachments"][0]["content"]
         assert card["body"][0]["text"] == "Review agent wants to run test_tool"
         assert card["body"][1]["facts"] == [
+            {"title": "Agent reason", "value": "This is why I need approval"},
             {"title": "Agent", "value": "Review agent"},
             {"title": "Tool", "value": "test_tool"},
             {"title": "Server", "value": "Records"},
@@ -1355,14 +1439,14 @@ class TestPostWebhookNotification:
             assert parts.path == f"/approval/{sample_approval_request.id}/{route}"
             assert parts.query == f"token={sample_approval_request.approval_token}"
 
-    async def test_post_webhook_omits_agent_reasoning(
+    async def test_post_webhook_includes_agent_reasoning(
         self,
         monkeypatch,
         approval_service,
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Keep free-form agent reasoning out of chat approval previews."""
+        """Show the agent's stated reason as a separate plain-text section."""
         sample_approval_request.agent_reasoning = "Need to update critical issue"
         captured = self._queue(monkeypatch)
 
@@ -1372,7 +1456,7 @@ class TestPostWebhookNotification:
 
         assert result is True
         message = captured["payload"]
-        assert "Need to update critical issue" not in str(message)
+        assert "Agent reason: Need to update critical issue" in str(message)
 
     async def test_send_notifications_request_too_old_skipped(
         self, approval_service, sample_approval_request, sample_approval_workflow
@@ -1627,6 +1711,49 @@ class TestSendEmailNotification:
 
             assert result["success"] is False
             assert "No approvers" in result["error"]
+
+    @pytest.mark.parametrize(
+        ("outcome", "status"),
+        [
+            ("sent", "sent"),
+            ("failed", "failed"),
+            ("not_configured", "not_configured"),
+        ],
+    )
+    async def test_audit_records_what_the_mail_sender_returned(
+        self,
+        approval_service,
+        mock_db,
+        sample_approval_request,
+        sample_approval_workflow,
+        outcome,
+        status,
+    ):
+        """Without a mail server the audit log must not claim "1 sent"."""
+        user_id = uuid.uuid4()
+        sample_approval_request.approval_token = "token123"
+        mock_db.run_sync = AsyncMock(return_value=("approver@example.com", None))
+        audit = AsyncMock()
+        with (
+            patch(
+                "preloop.utils.email.send_approval_request_email",
+                AsyncMock(return_value=outcome),
+            ),
+            patch(
+                "preloop.services.approval_service.run_db_off_loop",
+                AsyncMock(return_value=set()),
+            ),
+            patch("preloop.services.approval_service.enqueue_approval_audit", audit),
+        ):
+            result = await approval_service._send_email_notification(
+                sample_approval_request, sample_approval_workflow, user_ids=[user_id]
+            )
+            await approval_service._audit_notification_result(
+                sample_approval_request, "email", result, [user_id], None
+            )
+        recorded = audit.call_args.kwargs
+        assert recorded["status"] == status
+        assert recorded["sent_count"] == (1 if outcome == "sent" else 0)
 
     @patch("preloop.utils.email.send_approval_request_email")
     @patch("preloop.models.crud.notification_preferences")
@@ -3216,6 +3343,110 @@ class TestAIDrivenApprovalFlow:
             # Should send human notifications using original policy
             mock_notify.assert_called_once_with(refreshed_request, ai_driven_policy)
 
+    @pytest.mark.parametrize(
+        ("decision", "confidence", "fallback", "may_approve"),
+        [
+            ("deny", 0.99, "escalate", False),
+            ("approve", 0.99, "escalate", False),
+            ("uncertain", 0.4, "deny", False),
+            ("uncertain", 0.4, "approve", False),
+            # Where rules answer these prompts, only a sure approval does.
+            ("deny", 0.99, "deny", True),
+            ("approve", 0.4, "approve", True),
+            ("uncertain", 0.99, "approve", True),
+        ],
+    )
+    async def test_ai_review_never_decides_claude_codes_own_prompt(
+        self,
+        approval_service,
+        mock_db,
+        ai_driven_policy,
+        decision,
+        confidence,
+        fallback,
+        may_approve,
+    ):
+        """Such a question stays pending for a person, with the AI's view on it."""
+        ai_driven_policy.ai_fallback_behavior = fallback
+        ai_driven_policy.escalation_workflow_id = None
+        pending = MagicMock(spec=ApprovalRequest, id=uuid.uuid4())
+        ai_service = AsyncMock()
+        ai_service.evaluate.return_value = self._mock_ai_result(
+            decision=decision, confidence=confidence, reasoning="My view"
+        )
+        mocks = {
+            "create_approval_request": AsyncMock(return_value=pending),
+            "update_approval_request": AsyncMock(return_value=pending),
+            "get_approval_request": AsyncMock(return_value=pending),
+            "send_notifications": AsyncMock(),
+            "_auto_approve_request": AsyncMock(),
+            "_auto_deny_request": AsyncMock(),
+        }
+        with (
+            patch.multiple(approval_service, **mocks),
+            patch(
+                "preloop.services.approval_service.get_ai_approval_service",
+                return_value=ai_service,
+            ),
+        ):
+            result = await approval_service.create_and_notify(
+                account_id="acct-1",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow=ai_driven_policy,
+                tool_name="Bash",
+                tool_args={},
+                rule_context={
+                    "approval_behavior": "every_call",
+                    "asked_locally_on_expiry": True,
+                    **({"ai_review_may_approve": True} if may_approve else {}),
+                },
+            )
+        assert result is pending
+        mocks["_auto_approve_request"].assert_not_awaited()
+        mocks["_auto_deny_request"].assert_not_awaited()
+        mocks["send_notifications"].assert_awaited_once_with(pending, ai_driven_policy)
+        update = mocks["update_approval_request"].await_args.args[1]
+        assert "My view" in update.ai_reasoning
+
+    async def test_a_sure_ai_approval_answers_where_rules_may(
+        self, approval_service, mock_db, ai_driven_policy
+    ):
+        """The setting lets the AI review approve Claude Code's own prompt."""
+        pending = MagicMock(spec=ApprovalRequest, id=uuid.uuid4())
+        approved = MagicMock(spec=ApprovalRequest, id=pending.id)
+        ai_service = AsyncMock()
+        ai_service.evaluate.return_value = self._mock_ai_result(
+            decision="approve", confidence=0.99, reasoning="Build output only"
+        )
+        mocks = {
+            "create_approval_request": AsyncMock(return_value=pending),
+            "update_approval_request": AsyncMock(return_value=pending),
+            "send_notifications": AsyncMock(),
+            "_auto_approve_request": AsyncMock(return_value=approved),
+        }
+        with (
+            patch.multiple(approval_service, **mocks),
+            patch(
+                "preloop.services.approval_service.get_ai_approval_service",
+                return_value=ai_service,
+            ),
+        ):
+            result = await approval_service.create_and_notify(
+                account_id="acct-1",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow=ai_driven_policy,
+                tool_name="Bash",
+                tool_args={},
+                rule_context={
+                    "approval_behavior": "every_call",
+                    "asked_locally_on_expiry": True,
+                    "ai_review_may_approve": True,
+                },
+            )
+        assert result is approved
+        assert mocks["_auto_approve_request"].await_args.kwargs["decided_by_ai"] is True
+        mocks["send_notifications"].assert_not_awaited()
+
     async def test_escalation_with_escalation_workflow(
         self, approval_service, mock_db, ai_driven_policy
     ):
@@ -3467,6 +3698,8 @@ class TestSendEscalationNotifications:
         mock_is_fcm.return_value = True
         mock_is_proxy.return_value = False
         mock_send_fcm.return_value = {"success": False, "error": "boom"}
+        caller = "Example client, signed in as Member A"
+        sample_approval_request.managed_agent_name = caller
 
         sample_approval_workflow.escalation_user_ids = ["user-1"]
         sample_approval_workflow.escalation_team_ids = None
@@ -3487,6 +3720,8 @@ class TestSendEscalationNotifications:
         assert "token" in mock_send_fcm.await_args.kwargs
         assert "device_token" not in mock_send_fcm.await_args.kwargs
         assert mock_send_fcm.await_args.kwargs["token"] == "fcm-token-abc"
+        assert "Example client" in mock_send_fcm.await_args.kwargs["title"]
+        assert "Member A" not in str(mock_send_fcm.await_args.kwargs)
 
         # A failed send must count as failed, not delivered.
         assert result["push_sent"] == 0

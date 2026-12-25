@@ -15,7 +15,7 @@ The review shows the counts before setup. Skip with `--no-report-extensions`,
 or turn collection off for the account in **Console → Agents → Extensions**.
 See [agent discovery reporting](agent-discovery-reporting.md).
 
-For MCP access without installing Preloop, open **Tools → Connect an agent** in the console, choose your agent, create a tool-scoped key and run its command.
+For MCP access without installing Preloop, open **Tools → More → Connect an agent** in the New UI or **Tools → Connect an agent** in Classic, choose your agent, create a tool-scoped key and run its command.
 
 !!! tip "60 second flow"
     1. Run the install command.
@@ -132,6 +132,7 @@ preloop agents discover        # Detect local agents, then offer the onboarding 
 preloop agents onboard --all --yes  # Explicitly select all runnable agents
 preloop agents onboard <name>  # Explicitly onboard a known agent
 preloop agents control enable <name> # Send prompts to a connected agent from the console
+preloop agents approvals enable <name> # Add missing approval hooks, nothing else
 preloop agents validate <name> # Verify MCP, gateway, and Agent Control readiness
 
 preloop policy list            # List policy versions, newest first
@@ -160,7 +161,7 @@ To undo setup, run the offboard command printed in the receipt (`preloop agents 
 
     ---
 
-    Trigger your prelooped tools from event-driven workflows.
+    Trigger your prelooped tools from event-driven Flows.
 
     [**Continue to Part 2: Flows**](quickstart-flows.md)
 

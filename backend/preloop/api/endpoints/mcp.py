@@ -42,6 +42,7 @@ from preloop.api.endpoints.issues import (
     create_issue as api_create_issue,
     extract_label_strings,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.endpoints.search import (
     perform_search,
     SearchResponse as ApiSearchResponse,
@@ -1053,7 +1054,10 @@ async def _find_or_sync_issue(db: Session, identifier: str, current_user: Any) -
     from preloop.sync.exceptions import TrackerIssueIsPullRequestError
 
     try:
-        return _find_issue_by_identifier(db, identifier, current_user.account_id)
+        return await run_db_off_loop(
+            lambda: _find_issue_by_identifier(db, identifier, current_user.account_id),
+            session=db,
+        )
     except (IssueAmbiguousError, IssueIsPullRequestError):
         raise
     except IssueNotFoundError as missing:
@@ -1288,6 +1292,82 @@ def _review_receipt_repository(
     if given.isdigit() or (identifier is not None and given == str(identifier)):
         return slug or given
     return given or (f"{owner}/{repo}" if owner and repo else None) or slug
+
+
+async def _check_github_approval_summary(
+    db: Session,
+    user: Any,
+    body: str | None,
+    repository: str,
+    number: Any,
+    tracker: Any,
+) -> None:
+    """Require a fresh approval or verify this flow's prior approval on GitHub."""
+    if (
+        not body
+        or "<!-- preloop-review:" not in body
+        or not re.search(
+            r"(?im)^\s*\*\*Review Status\*\*:\s*(?:✅\s*)?Approved\b", body
+        )
+    ):
+        return
+    execution_id = _review_receipt_execution_id(db, user)
+    if not execution_id:
+        return
+
+    from preloop.models.crud import crud_flow, crud_review_publication_receipt
+    from preloop.services.review_publication import (
+        managed_github_reviewer,
+        normalize_repository,
+    )
+
+    execution = crud_flow_execution.get_without_workspace(
+        db, id=execution_id, account_id=user.account_id
+    )
+    if execution is None:
+        return
+    flow = crud_flow.get(db, id=execution.flow_id, account_id=user.account_id)
+    if not managed_github_reviewer(flow, execution.trigger_event_details):
+        return
+
+    marker = re.search(r"preloop-review:reviewed-sha:([a-fA-F0-9]{40})\s*-->", body)
+    receipts = crud_review_publication_receipt.list_for_execution(
+        db, account_id=user.account_id, execution_id=execution_id
+    )
+    if marker and any(
+        row.provider == "github"
+        and row.repository == normalize_repository(repository)
+        and str(row.pull_request) == str(number)
+        and row.head_sha == marker[1].lower()
+        and row.review_action.lower() == "approve"
+        for row in receipts
+    ):
+        return
+    # A deliberate skip can reuse only this flow's still-standing approval.
+    # A differing receipt on this run must not fall back to an older review.
+    if marker and not receipts:
+        sha = marker[1].lower()
+        prior = crud_review_publication_receipt.find_for_target(
+            db,
+            account_id=user.account_id,
+            repository=repository,
+            pull_request=number,
+            head_sha=sha,
+            github_approval_flow_id=execution.flow_id,
+        )
+        if prior is not None and prior.provider_review_id:
+            review_id = str(prior.provider_review_id)
+            db.close()
+            if await tracker.approval_still_stands(str(number), sha, review_id):
+                return
+    raise HTTPException(
+        status_code=409,
+        detail="No confirmed GitHub approval for this flow, PR and reviewed SHA. "
+        "Check the current head and existing reviews. If your instructions permit approval, you omitted the review "
+        "and the head is unchanged, submit it with update_pull_request and "
+        "review_action='approve' before retrying the summary. Never duplicate "
+        "a submitted review. If delivery is uncertain, report a blocker.",
+    )
 
 
 def _record_review_receipt(
@@ -1531,19 +1611,6 @@ async def get_issue(
     except IssueNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-    project_name = issue_obj.project.name
-    organization_name = issue_obj.project.organization.name
-    project_identifier = issue_obj.project.identifier or issue_obj.project.slug
-
-    # Get compliance results using CRUD layer
-    compliance_results = crud_issue_compliance_result.get_for_issue(
-        db, issue_id=issue_obj.id, account_id=str(current_user.account_id)
-    )
-    settings = get_settings()
-    meta_data = issue_obj.meta_data or {}
-    labels_list = extract_label_strings(meta_data.get("labels", []))
-    assignee = _extract_assignee_name(meta_data.get("assignee"))
-
     triage: Dict[str, Any] = {}
     if requested:
         context = await _read_triage_context(db, current_user, issue)
@@ -1558,27 +1625,43 @@ async def get_issue(
             triage["expected_revision"] = context.expected_revision
             triage["provider_issue"] = context.issue
 
-    return GetIssueResponse(
-        id=str(issue_obj.id),
-        external_id=issue_obj.external_id,
-        key=issue_obj.key,
-        title=issue_obj.title,
-        description=issue_obj.description,
-        status=issue_obj.status,
-        priority=issue_obj.priority,
-        organization=organization_name,
-        project=project_name,
-        project_id=str(issue_obj.project_id),
-        project_identifier=project_identifier,
-        url=_issue_web_url(issue_obj, settings.preloop_url),
-        created_at=issue_obj.created_at,
-        updated_at=issue_obj.updated_at,
-        meta_data=meta_data,
-        labels=labels_list,
-        assignee=assignee,
-        compliance_results=_enrich_compliance_results(compliance_results),
-        **triage,
-    )
+    def build_response() -> GetIssueResponse:
+        project_name = issue_obj.project.name
+        organization_name = issue_obj.project.organization.name
+        project_identifier = issue_obj.project.identifier or issue_obj.project.slug
+
+        # Get compliance results using CRUD layer
+        compliance_results = crud_issue_compliance_result.get_for_issue(
+            db, issue_id=issue_obj.id, account_id=str(current_user.account_id)
+        )
+        settings = get_settings()
+        meta_data = issue_obj.meta_data or {}
+        labels_list = extract_label_strings(meta_data.get("labels", []))
+        assignee = _extract_assignee_name(meta_data.get("assignee"))
+
+        return GetIssueResponse(
+            id=str(issue_obj.id),
+            external_id=issue_obj.external_id,
+            key=issue_obj.key,
+            title=issue_obj.title,
+            description=issue_obj.description,
+            status=issue_obj.status,
+            priority=issue_obj.priority,
+            organization=organization_name,
+            project=project_name,
+            project_id=str(issue_obj.project_id),
+            project_identifier=project_identifier,
+            url=_issue_web_url(issue_obj, settings.preloop_url),
+            created_at=issue_obj.created_at,
+            updated_at=issue_obj.updated_at,
+            meta_data=meta_data,
+            labels=labels_list,
+            assignee=assignee,
+            compliance_results=_enrich_compliance_results(compliance_results),
+            **triage,
+        )
+
+    return await run_db_off_loop(build_response, session=db)
 
 
 @_with_tool_db
@@ -2052,8 +2135,11 @@ async def search_issues(
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    project_obj = crud_project.get_by_slug_or_identifier(
-        db, slug_or_identifier=project, account_id=str(current_user.account_id)
+    project_obj = await run_db_off_loop(
+        lambda: crud_project.get_by_slug_or_identifier(
+            db, slug_or_identifier=project, account_id=str(current_user.account_id)
+        ),
+        session=db,
     )
     if project_obj:
         project = project_obj.slug or project_obj.identifier
@@ -2592,6 +2678,10 @@ async def add_comment(
         tracker_client = await get_tracker_client(
             project_obj.organization_id, project_obj.id, db, current_user
         )
+        if (tracker_client.tracker_type or "").lower() == "github":
+            await _check_github_approval_summary(
+                db, current_user, comment, project_path, pr_mr_number, tracker_client
+            )
         # Release the read transaction before the external tracker request.
         db.close()
 
@@ -2925,12 +3015,15 @@ async def get_pull_request(
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
-    project_obj, pr_info = _resolve_pull_request_target(
-        db,
-        current_user,
-        pull_request,
-        project=project,
-        trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+    project_obj, pr_info = await run_db_off_loop(
+        lambda: _resolve_pull_request_target(
+            db,
+            current_user,
+            pull_request,
+            project=project,
+            trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+        ),
+        session=db,
     )
     pr_number = pr_info["pr_number"]
     project_path = _resolved_project_path(pr_info["project_path"], project_obj)
@@ -3050,6 +3143,37 @@ async def get_pull_request(
         )
 
 
+class GitLabApprovalDenied(HTTPException):
+    """The upstream integration cannot apply this approval change."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=403,
+            detail=(
+                "GitLab denied the approval change. Check the connected account's "
+                "API permissions, approval eligibility and any reauthentication "
+                "requirement before retrying."
+            ),
+        )
+
+
+async def _change_gitlab_approval(
+    tracker: Any, pr_number: str, *, approve: bool
+) -> dict[str, Any]:
+    """Stop the review before publishing comments or a receipt on denial."""
+    from preloop.sync.exceptions import (
+        TrackerAuthenticationError,
+        TrackerPermissionError,
+    )
+
+    try:
+        if approve:
+            return await tracker.approve_merge_request(pr_number)
+        return await tracker.unapprove_merge_request(pr_number)
+    except (TrackerAuthenticationError, TrackerPermissionError):
+        raise GitLabApprovalDenied() from None
+
+
 @_with_tool_db
 async def update_pull_request(
     pull_request: Union[str, int],
@@ -3103,15 +3227,19 @@ async def update_pull_request(
         UpdatePullRequestResponse with update status.
     """
     from preloop.schemas.mcp import UpdatePullRequestResponse
+    from preloop.services.review_publication import is_review_start_notice
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
-    project_obj, pr_info = _resolve_pull_request_target(
-        db,
-        current_user,
-        pull_request,
-        project=project,
-        trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+    project_obj, pr_info = await run_db_off_loop(
+        lambda: _resolve_pull_request_target(
+            db,
+            current_user,
+            pull_request,
+            project=project,
+            trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+        ),
+        session=db,
     )
     pr_number = pr_info["pr_number"]
     project_path = _resolved_project_path(pr_info["project_path"], project_obj)
@@ -3125,14 +3253,78 @@ async def update_pull_request(
     tracker_client = await _pull_request_client(
         db, current_user, project_obj, pull_request
     )
-    receipt_execution_id = (
-        _review_receipt_execution_id(db, current_user) if review_action else None
-    )
+    receipt_execution_id = _review_receipt_execution_id(db, current_user)
+    # Some agents serialize an omitted optional field as the literal "null".
+    # Never rename the PR to that placeholder during a flow. Preserve any
+    # actual review, reaction or other field in the same call.
+    if (
+        receipt_execution_id
+        and title is not None
+        and title.strip().casefold() in {"", "null"}
+    ):
+        title = None
     receipt_repository = _review_receipt_repository(
         project_path, owner, repo, project_obj
     )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()
+
+    def unchanged() -> UpdatePullRequestResponse:
+        return UpdatePullRequestResponse(
+            pull_request_id=pr_number,
+            status="unchanged",
+            message="No change needed. Do not repeat this call. No review was submitted. "
+            "Read with get_pull_request and use review_action only for the final review. "
+            "On GitHub and GitLab, use add_reaction or remove_reaction without metadata.",
+        )
+
+    # GitHub and GitLab already load current metadata when updating.
+    # Bitbucket and Azure write directly, so compare only for flow edits.
+    provider = (tracker_client.tracker_type or "").lower()
+    requested_state = (state or "").strip().lower()
+    if (
+        receipt_execution_id
+        and provider in {"bitbucket", "azure_devops"}
+        and (
+            title is not None
+            or description is not None
+            or requested_state in {"open", "active"}
+        )
+    ):
+        current = await _run_bitbucket(
+            f"read pull request {pr_number}",
+            tracker_client.get_pull_request(pr_number),
+            "Azure DevOps" if provider == "azure_devops" else "Bitbucket",
+        )
+        if title == current.get("title"):
+            title = None
+        if description == (current.get("description") or ""):
+            description = None
+        # Never suppress a refused close, merge or abandon operation.
+        current_state = current.get("status" if provider == "azure_devops" else "state")
+        if requested_state in {"open", "active"} and str(current_state).lower() in {
+            "open",
+            "active",
+        }:
+            state = None
+
+    if (
+        receipt_execution_id
+        and not (review_action or review_comments or add_reaction or remove_reaction)
+        and all(
+            value is None
+            for value in (
+                title,
+                description,
+                state,
+                labels,
+                assignees,
+                reviewers,
+                draft,
+            )
+        )
+    ):
+        return unchanged()
 
     def record_receipt(provider: str, head_sha: Any, review_id: Any) -> None:
         if not review_action:
@@ -3149,7 +3341,7 @@ async def update_pull_request(
             provider_review_id=review_id,
         )
 
-    if (tracker_client.tracker_type or "").lower() == "azure_devops":
+    if provider == "azure_devops":
         azure_result = await _run_bitbucket(
             f"update pull request {pr_number}",
             mcp_azure_devops.update_pull_request(
@@ -3179,7 +3371,7 @@ async def update_pull_request(
             )
         return azure_result
 
-    if (tracker_client.tracker_type or "").lower() == "bitbucket":
+    if provider == "bitbucket":
         bitbucket_result = await _run_bitbucket(
             f"update pull request {pr_number}",
             mcp_bitbucket.update_pull_request(
@@ -3212,9 +3404,7 @@ async def update_pull_request(
 
     # Determine platform from tracker if not yet known
     if platform is None:
-        platform = (
-            "github" if tracker_client.tracker_type.lower() == "github" else "gitlab"
-        )
+        platform = "github" if provider == "github" else "gitlab"
 
     try:
         result_url = None
@@ -3249,6 +3439,20 @@ async def update_pull_request(
                         status_code=400,
                         detail=f"Invalid review_action: {review_action}. "
                         "Must be 'approve', 'request_changes', or 'comment'.",
+                    )
+
+                # A progress message must never create a publication receipt or
+                # wake a second flow. Reject the entire write before any mutation.
+                if (
+                    receipt_execution_id
+                    and event == "COMMENT"
+                    and not review_comments
+                    and is_review_start_notice(review_body)
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Do not submit a progress review. Skip the announcement "
+                        "and continue with get_pull_request. Submit findings only after review.",
                     )
 
                 # Validate that comment reviews have content
@@ -3307,8 +3511,8 @@ async def update_pull_request(
             else:  # GitLab
                 if review_action_lower == "approve":
                     logger.info(f"Approving GitLab MR {pr_number}")
-                    approval_result = await tracker_client.approve_merge_request(
-                        pr_number
+                    approval_result = await _change_gitlab_approval(
+                        tracker_client, pr_number, approve=True
                     )
                     result_id = approval_result.get("id")
                     if review_body:
@@ -3320,7 +3524,9 @@ async def update_pull_request(
                 elif review_action_lower == "request_changes":
                     # GitLab doesn't have request_changes, so unapprove and add note
                     logger.info(f"Unapproving GitLab MR {pr_number} (request changes)")
-                    await tracker_client.unapprove_merge_request(pr_number)
+                    await _change_gitlab_approval(
+                        tracker_client, pr_number, approve=False
+                    )
 
                     # Add a comment explaining the change request
                     if review_body:
@@ -3416,9 +3622,9 @@ async def update_pull_request(
                     labels=labels,
                     draft=draft,
                 )
+                metadata_unchanged = pr_data.get("metadata_unchanged") is True
                 result_id = result_id or pr_data.get("id")
                 result_url = result_url or pr_data.get("url")
-                logger.info(f"Successfully updated pull request {pr_number}")
 
             else:  # GitLab
                 logger.info(f"Updating GitLab merge request {pr_number}")
@@ -3503,9 +3709,19 @@ async def update_pull_request(
                     labels=labels,
                     draft=draft,
                 )
+                metadata_unchanged = mr_data.get("metadata_unchanged") is True
                 result_id = result_id or mr_data.get("id")
                 result_url = result_url or mr_data.get("url")
-                logger.info(f"Successfully updated merge request {pr_number}")
+
+            logger.info(
+                "PR %s metadata %s",
+                pr_number,
+                "unchanged" if metadata_unchanged else "updated",
+            )
+            if receipt_execution_id and metadata_unchanged:
+                has_updates = False
+                if not (review_action or add_reaction or remove_reaction):
+                    return unchanged()
 
         # Handle reactions
         reaction_added = False
@@ -4172,6 +4388,10 @@ async def update_comment(
     tracker_client = await get_tracker_client(
         project_obj.organization_id, project_obj.id, db, current_user
     )
+    if (tracker_client.tracker_type or "").lower() == "github":
+        await _check_github_approval_summary(
+            db, current_user, body, project_path, pr_mr_number, tracker_client
+        )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()
 

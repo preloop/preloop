@@ -14,6 +14,17 @@ while streaming, so an oversized upload is refused without buffering it.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
+from typing import Annotated
+from fastapi import Response
+from preloop.models import models
+from preloop.models.crud import crud_audit_log, runtime_session_artifact as files
+from preloop.api.auth import get_current_active_user
+from preloop.api.common import get_account_for_user
+from preloop.services.analytics_history import history_cutoff
+from preloop.services.member_scope import own_work_user_id, ensure_session_visible
+from preloop.services.record_expiry import require_console
+from preloop.services.evidence_job import verified_bytes
 from uuid import UUID
 from typing import Any, Optional
 
@@ -368,3 +379,58 @@ def get_session_media_sync(
         return session_media_sync(db, account_id=auth.account_id, session_id=session.id)
     except ArtifactDepositError as exc:
         raise HTTPException(exc.status_code, exc.code) from None
+
+
+@router.post(
+    "/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}/download",
+    response_class=Response,
+    dependencies=[Depends(require_console)],
+)
+@require_permission("view_runtime_sessions")
+def download_record_file(
+    runtime_session_id: UUID,
+    artifact_id: UUID,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """Check the parent, access, availability and digest at the time of download."""
+    ensure_session_visible(db, current_user, runtime_session_id)
+    rows = files.evidence_files(
+        db,
+        account_id=account.id,
+        owner_id=own_work_user_id(db, current_user),
+        now=datetime.now(UTC),
+        ids=[artifact_id],
+        filters=dict(
+            runtime_session_id=runtime_session_id,
+            session_cutoff=history_cutoff(db, account=account),
+        ),
+    )
+    if not rows:
+        raise HTTPException(404, "File not found.")
+    row = rows[0]
+    if row[4] != "available":
+        raise HTTPException(410, "File expired. Open its record.")
+    file = row[0]
+    body = verified_bytes(db, file)
+    receipt = crud_audit_log.log_action(
+        db,
+        account_id=account.id,
+        user_id=current_user.id,
+        action="artifact_download",
+        resource_type="session_artifact",
+        resource_id=str(artifact_id),
+        status="success",
+        details={"runtime_session_id": str(runtime_session_id), "sha256": file.sha256},
+    )
+    return Response(
+        content=body,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Preloop-Receipt": str(receipt.id),
+            "X-Preloop-File-Sha256": file.sha256,
+            "Content-Disposition": "attachment",
+        },
+    )

@@ -1,3 +1,5 @@
+import { disclose } from '../../console-motion';
+import { consoleHref } from '../../console-route-aliases';
 import {
   html,
   css,
@@ -418,14 +420,14 @@ export class WorkItemCostView extends AuthedElement {
           ${formatWorkItemCost(group.estimated_cost)}${group.partial ? '*' : ''}
         </td>
       </tr>
-      ${
-        open
-          ? html`<tr class="detail-row">
-              <td></td>
-              <td colspan="6">${this.renderDetail(group)}</td>
-            </tr>`
-          : nothing
-      }`;
+      ${disclose(
+        open,
+        () =>
+          html`<tr class="detail-row">
+            <td></td>
+            <td colspan="6">${this.renderDetail(group)}</td>
+          </tr>`
+      )}`;
   }
 
   private renderTable(report: WorkItemCostReport): TemplateResult {
@@ -500,8 +502,10 @@ export class WorkItemCostView extends AuthedElement {
                 ></time-range-select>
                 ${this.loading ? html`<sl-spinner></sl-spinner>` : nothing}
                 <span class="spacer"></span>
-                <a href="/console/cost/spend">Spend</a>
-                <a href="/console/cost/spend?tab=issues">Cost per issue</a>
+                <a href=${consoleHref('/console/cost/spend')}>Spend</a>
+                <a href=${consoleHref('/console/cost/spend?tab=issues')}
+                  >Cost per issue</a
+                >
               </div>`
       }
       ${
