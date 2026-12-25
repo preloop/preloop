@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
+- Budgets on estimated usage. A budget on a person or a team can count
+  **Estimated usage**, all usage at API prices, so an alert can fire for
+  subscription seats and Cursor. It only alerts and never refuses a request.
+  The console, the email and the API name the amount as an estimate. Metered
+  budgets are unchanged. Counting starts with the upgrade.
 
 ### Changed
 
