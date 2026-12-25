@@ -902,6 +902,11 @@ describe('session-case-view', () => {
     expect(frame.condensed).to.equal(false);
     await setViewport({ width: 390, height: 844 });
     await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    // The latest reply is on the first screen, before anybody scrolls.
+    expect(frame.condensed).to.equal(true);
+    frame.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
     // A pressed button must not move before the click lands.
     shadow(el, '[data-testid="open-requests"]')!.focus();
     await el.updateComplete;
@@ -912,6 +917,22 @@ describe('session-case-view', () => {
     frame.dispatchEvent(new CustomEvent('case-expand'));
     await el.updateComplete;
     expect(frame.condensed).to.equal(false);
+  });
+
+  it('arrives on a phone with the task, the state and the way to the rest', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await mount();
+    const root = frame(el)!.shadowRoot!;
+    await waitUntil(() => root.querySelector('.details-toggle'));
+    const visible = (selector: string) =>
+      root.querySelector(selector)?.checkVisibility() ?? false;
+    expect(visible('h1')).to.equal(true);
+    expect(visible('.facts sl-badge')).to.equal(true);
+    expect(visible('.details-toggle')).to.equal(true);
+    expect(visible('.page-tabs')).to.equal(true);
+    expect(visible('.page-crumb')).to.equal(false);
+    root.querySelector<HTMLElement>('.details-toggle')!.click();
+    await waitUntil(() => visible('.page-crumb'));
   });
 
   it('folds the subagents away with the header on a phone', async () => {
@@ -925,6 +946,8 @@ describe('session-case-view', () => {
       target.dispatchEvent(
         new WheelEvent('wheel', { bubbles: true, composed: true })
       );
+    shadow(el, 'work-case')!.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
     // Scrolling the list itself keeps it open.
     move(list);
     await el.updateComplete;
@@ -2554,6 +2577,9 @@ describe('session-case-view', () => {
           ? json({ items: [], total: 0 })
           : null;
       const el = await mount('?window=1&mode=live');
+      // More waits behind Details while the phone header is compact.
+      frame(el)!.dispatchEvent(new CustomEvent('case-expand'));
+      await el.updateComplete;
       const more = shadow(el, '[data-testid=case-more]')!;
       const base = shadow(more, '[part=base]')!.getBoundingClientRect();
       const label = shadow(more, '[part=label]')!.getBoundingClientRect();

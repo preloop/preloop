@@ -534,9 +534,13 @@ export class SessionCaseView extends LitElement {
   private media?: MediaQueryList;
   private readonly onMedia = (event: { matches: boolean }): void => {
     this.narrow = event.matches;
-    if (!event.matches) this.condensed = false;
+    this.condensed = event.matches;
   };
-  /** A phone gives the conversation the room the header took. */
+  /**
+   * A phone gives the conversation the room the header took, from the first
+   * paint. The compact header keeps the task and the state, and "Details"
+   * opens the rest.
+   */
   @state() private condensed = false;
   /** Only Live gives the header's room to the conversation. */
   private get folded(): boolean {
@@ -705,7 +709,7 @@ export class SessionCaseView extends LitElement {
       this.readEntry(location.search);
     }
     this.media = matchMedia(SESSION_NARROW_QUERY);
-    this.narrow = this.media.matches;
+    this.narrow = this.condensed = this.media.matches;
     this.media.addEventListener('change', this.onMedia);
     this.stopReturn = onLiveReturn(() => {
       if (this.row) this.followFacts();
@@ -726,7 +730,7 @@ export class SessionCaseView extends LitElement {
 
   private reset(): void {
     this.stopReads();
-    this.condensed = false;
+    this.condensed = this.narrow;
     this.row = null;
     this.agent = null;
     this.agentFor = '';
