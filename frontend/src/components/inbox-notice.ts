@@ -915,6 +915,8 @@ export class InboxNotice extends LitElement {
     const place = limit && limitSettingHref(limit, String(e.flow_id ?? ''));
     const advice = limit && limitAdvice(limit);
     const cause = this.row.detail.toLowerCase();
+    // Scheduled reports are one row for every failure since the last success.
+    const streak = Number(e.scheduled_streak ?? 0);
     return this.notice({
       text: limit
         ? html`${e.flow} ${limitPredicate(limit)}
@@ -924,8 +926,12 @@ export class InboxNotice extends LitElement {
               ? html` <a href=${consoleHref(place.href)}>${place.label}</a>`
               : nothing
           }`
-        : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
-          the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
+        : streak
+          ? html`${e.flow} failed on
+            ${streak === 1 ? 'its last scheduled run' : `its last ${streak} scheduled runs in a row`},
+            last ${when(e.newest_at)}. ${this.row.detail}`
+          : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
+            the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
       primary: budget
         ? html`<sl-button
             size="small"
@@ -943,18 +949,20 @@ export class InboxNotice extends LitElement {
               >${limit?.setting ? 'Raise limit' : 'Repair flow'}</sl-button
             >`
           : undefined,
-      evidence: e.builtin
-        ? {
-            href: `/console/runs/${encodeURIComponent(String(e.execution_id))}`,
-            label: 'Open latest run',
-          }
-        : {
-            href: failedRunsHref(
-              String(e.flow_id ?? ''),
-              String(e.cause ?? '')
-            ),
-            label: 'Open failed runs',
-          },
+      // The failed runs list covers seven days, a weekly streak more.
+      evidence:
+        e.builtin || streak
+          ? {
+              href: `/console/runs/${encodeURIComponent(String(e.execution_id))}`,
+              label: 'Open latest run',
+            }
+          : {
+              href: failedRunsHref(
+                String(e.flow_id ?? ''),
+                String(e.cause ?? '')
+              ),
+              label: 'Open failed runs',
+            },
     });
   }
 
