@@ -221,7 +221,7 @@ describe('Devices coverage (new console)', () => {
         missing_device: fp(4),
       })
     ).to.deep.equal({
-      text: '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision. 1 write failed. 1 machine has not reported.',
+      text: '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision on devices. 1 write failed. 1 machine has not reported.',
       review: '/console/devices/' + fp(3) + '?tab=evidence',
     });
     // Review: failed delivery first, then the missing report, then definitions.
@@ -319,7 +319,7 @@ describe('Devices coverage (new console)', () => {
     // The strip names the gaps once, with one Review.
     const strip = root.querySelector('[data-testid=devices-strip]')!;
     expect(strip.textContent!.replace(/\s+/g, ' ')).to.contain(
-      '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision. 1 write failed. 1 machine has not reported.'
+      '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision on devices. 1 write failed. 1 machine has not reported.'
     );
     expect(strip.querySelectorAll('a')).to.have.length(1);
   });

@@ -222,7 +222,7 @@ export function stripParts(s: DevicesSummary | undefined): {
   if (s.machines) parts.push(`${plural(s.machines, 'machine')} on the roster.`);
   if (s.definitions)
     parts.push(
-      `${s.definitions.toLocaleString()} ${s.definitions === 1 ? 'extension needs' : 'extensions need'} a decision.`
+      `${s.definitions.toLocaleString()} ${s.definitions === 1 ? 'extension needs' : 'extensions need'} a decision on devices.`
     );
   if (s.failed) parts.push(`${plural(s.failed, 'write')} failed.`);
   if (s.missing)

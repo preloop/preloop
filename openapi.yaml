@@ -4367,6 +4367,8 @@ paths:
             type: string
           - enum:
             - waiting
+            - waiting_on_devices
+            - waiting_reported
             - legacy
             - reported
             type: string

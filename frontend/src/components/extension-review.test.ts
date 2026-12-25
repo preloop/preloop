@@ -433,6 +433,18 @@ describe('Grouped extension decisions', () => {
         address=${inventory}
       ></extension-directory>`
     );
+    await waitUntil(() => !!find(el.shadowRoot!, 'Review all 212 together'));
+    // Agents and Devices count the first part only, so the strip names both.
+    const strip = el.shadowRoot!.querySelector('.notice')!;
+    expect(strip.textContent!.replace(/\s+/g, ' ')).to.contain(
+      '212 extensions need a decision: 211 on devices, 1 seen only in reports.'
+    );
+    expect(
+      [...strip.querySelectorAll('span a')].map((a) => a.getAttribute('href'))
+    ).to.deep.equal([
+      inventory + '?state=waiting_on_devices',
+      inventory + '?state=waiting_reported',
+    ]);
     await click(el.shadowRoot!, 'Review all 212 together');
     await waitUntil(() =>
       el
@@ -665,6 +677,8 @@ describe('Grouped extension decisions', () => {
     const notice = root.querySelector('.notice')!;
     const links = [...notice.querySelectorAll('a')];
     const expected = [
+      inventory + '?state=waiting_on_devices',
+      inventory + '?state=waiting_reported',
       '/console/agents/extensions/claude_code/skill/lookup?review=1',
       '/console/devices/' + 'b'.repeat(64) + '?tab=evidence',
     ];

@@ -363,7 +363,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       s.types?.length &&
         `${s.types.length} agent type${s.types.length === 1 ? ' needs' : 's need'} a decision.`,
       s.definitions &&
-        `${s.definitions} extension${s.definitions === 1 ? ' needs' : 's need'} a decision.`,
+        `${s.definitions} extension${s.definitions === 1 ? ' needs' : 's need'} a decision on devices.`,
     ];
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
