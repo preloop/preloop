@@ -101223,6 +101223,7 @@ components:
         price_override:
           anyOf:
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Price Override
         price:
@@ -116589,6 +116590,7 @@ components:
         monthly:
           additionalProperties:
             type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           type: object
           title: Monthly
         parent:

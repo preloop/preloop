@@ -549,11 +549,12 @@ def test_complete_report_receipt_visibility(
         total_count=9,
     )
 
-    # One read each for the ledger, models, named flows and known agents.
-    with _report_reads(db, expected=4):
+    # One read each for the ledger, subscription fees, models, flows and agents.
+    with _report_reads(db, expected=5):
         snapshot = usage_snapshot(
             db, account_id=account_id, start=START, end=END, user_id=member
         )
+    assert snapshot["subscription_fees_usd"] == 0
     assert snapshot["request_count"] == 9
     assert snapshot["total_gateway_cost_usd"] == 37.75
     assert snapshot["agents"] == agents[:-1]
