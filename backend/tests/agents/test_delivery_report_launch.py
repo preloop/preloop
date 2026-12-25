@@ -320,6 +320,119 @@ async def test_setup_delivery_failure_removes_pending_job() -> None:
     agent._k8s_batch_api.delete_namespaced_job.assert_awaited_once()
 
 
+def _hosted_agent(*, secrets_allowed: bool) -> CodexAgent:
+    """A hosted agent whose cluster answers the Secret access question."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    agent = CodexAgent({})
+    agent.use_kubernetes = True
+    agent._init_kubernetes_clients = AsyncMock()
+    agent._prepare_environment = AsyncMock(return_value={})
+    agent._k8s_batch_api = AsyncMock()
+    agent._k8s_batch_api.read_namespaced_job.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="synthetic-job-uid")
+    )
+    agent._k8s_core_api = AsyncMock()
+    agent._k8s_authorization_api = AsyncMock()
+    agent._k8s_authorization_api.create_self_subject_access_review.return_value = (
+        SimpleNamespace(status=SimpleNamespace(allowed=secrets_allowed))
+    )
+    return agent
+
+
+def _forbidden_secret() -> Any:
+    """The API server's answer to an identity without Secret access."""
+    from types import SimpleNamespace
+
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    message = (
+        'secrets is forbidden: User "system:serviceaccount:agents:runner" cannot '
+        'create resource "secrets" in API group "" in the namespace "agents"'
+    )
+    return ApiException(
+        http_resp=SimpleNamespace(
+            status=403,
+            reason="Forbidden",
+            data=json.dumps({"kind": "Status", "message": message}),
+            getheaders=lambda: {},
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_four_repository_report_starts_without_secret_access(
+    tmp_path: Any,
+) -> None:
+    """A runner identity that may only manage Jobs still delivers the setup."""
+    import os
+    import subprocess
+
+    from preloop.utils.repository_setup import SETUP_DIRECTORY, setup_seed_shell
+
+    agent = _hosted_agent(secrets_allowed=False)
+    agent._k8s_core_api.create_namespaced_secret.side_effect = _forbidden_secret()
+    context = {**report_context(4), "flow_id": str(uuid4())}
+
+    await agent._start_kubernetes_pod(context)
+
+    agent._k8s_core_api.create_namespaced_secret.assert_not_called()
+    agent._k8s_batch_api.delete_namespaced_job.assert_not_called()
+    pod = agent._k8s_batch_api.create_namespaced_job.call_args.kwargs["body"]
+    spec = pod.spec.template.spec
+    # A volume whose Secret never arrives would keep the pod pending forever.
+    assert "repository-setup" not in [volume.name for volume in spec.volumes]
+    container = spec.containers[0]
+    env = {entry.name: entry.value for entry in container.env}
+    check_launch_payload(command=container.command, args=container.args, env=env)
+    assert "synthetic-installation-token" not in json.dumps(env)
+    directory = tmp_path / "seed"
+    subprocess.run(
+        ["bash", "-ec", setup_seed_shell().replace(SETUP_DIRECTORY, str(directory))],
+        env={"PATH": os.environ["PATH"], **env},
+        check=True,
+    )
+    setup = json.loads(gzip.decompress((directory / "setup.json.gz").read_bytes()))
+    for index in range(4):
+        assert f"example/project-{index}.git" in setup["script"]
+    assert "synthetic-installation-token" in setup["credentials"]
+
+
+@pytest.mark.asyncio
+async def test_secret_access_keeps_the_mounted_setup() -> None:
+    """The mounted Secret stays the transport wherever it is permitted."""
+    agent = _hosted_agent(secrets_allowed=True)
+    await agent._start_kubernetes_pod({**report_context(4), "flow_id": str(uuid4())})
+    agent._k8s_core_api.create_namespaced_secret.assert_awaited_once()
+    job = agent._k8s_batch_api.create_namespaced_job.call_args.kwargs["body"]
+    names = [entry.name for entry in job.spec.template.spec.containers[0].env]
+    assert not any(name.startswith("PRELOOP_REPOSITORY_SETUP_") for name in names)
+
+
+@pytest.mark.asyncio
+async def test_refused_setup_names_repositories_file_and_error() -> None:
+    """The stored error is enough to fix the runner, and holds no credential."""
+    from preloop.agents.errors import AgentStartError
+    from preloop.services.delivery_report_failure import failure_reason
+
+    agent = _hosted_agent(secrets_allowed=True)
+    agent._k8s_core_api.create_namespaced_secret.side_effect = _forbidden_secret()
+    context = {**report_context(7), "flow_id": str(uuid4())}
+    with pytest.raises(AgentStartError) as error:
+        await agent._start_kubernetes_pod(context)
+    message = str(error.value)
+    assert "example/project-0, example/project-1" in message
+    assert "and 2 more" in message
+    assert "setup.json.gz" in message
+    assert "HTTP 403 Forbidden: secrets is forbidden" in message
+    assert "synthetic-installation-token" not in message
+    assert failure_reason(error.value.category, message) == (
+        "This Delivery Report could not finish because the runner could not store "
+        "the setup file for 7 repositories (HTTP 403)."
+    )
+
+
 def test_native_host_report_uses_data_plan_for_500_repositories(
     large_report_context: dict[str, Any],
 ) -> None:

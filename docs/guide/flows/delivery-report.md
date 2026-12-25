@@ -63,6 +63,12 @@ The report does not pay twice for a judgement that already exists.
   `previous/merge_audits.json`, and the platform applies them again when it
   finalizes the report, whatever the run wrote. An audit at another revision
   is not used.
+- **Jira completion audits.** With the
+  [Jira and Bitbucket completion audit](jira-bitbucket-completion.md) enabled for
+  a Jira project, the report takes the published verdict, whose evidence was
+  already checked. An agent's own claim is never used. A ticket whose latest
+  merge in the report is not the audited one stays unverified. The report does not propose
+  reopening Jira tickets from these verdicts.
 - **Previous assessments.** A closed issue whose `updated_at` and closing PR
   head SHA are the same as in the previous report keeps that assessment
   (source `cache`).
@@ -92,6 +98,10 @@ The report does not pay twice for a judgement that already exists.
 
 Only closed issues with no audit and no unchanged previous assessment, and
 PRs with neither a brief nor a summary, go to the model (source `report`).
+
+A Jira key in a pull request title links the change to its ticket when that
+ticket is synced. Keys in the description count after a closing word, such as
+`Closes OPS-7`.
 
 ## Deterministic checks
 
@@ -263,7 +273,7 @@ flags and change brief gaps without a model. Pull request webhooks store
 the title, the body and the author's login. Webhooks carry no file list, so
 before a deterministic run the platform reads it from the forge for up to
 50 merged PRs in the window that have none, once per PR, with the account
-owner's access (GitHub and GitLab). Patches are kept only for migration
+owner's access (GitHub, GitLab and Bitbucket Cloud). Patches are kept only for migration
 files, which the missing-downgrade rule reads. Each shipped change carries
 `body_summary` (the first prose paragraph of the PR body, outside the brief
 and review summary blocks), `files` and `files_changed`.
@@ -287,7 +297,14 @@ failure that includes repository count, measured bytes and the limit.
 Kubernetes deployments must include the chart's agent-manager permission to
 create Secrets in the agent namespace. Each launch creates a uniquely named
 setup Secret, so no permission to read or update Secrets is needed. Deployments
-using their own kubeconfig must grant `create` on Secrets there. The Job owns
+using their own kubeconfig must grant `create` on Secrets there. Without that
+permission the platform logs a warning and sends the setup in chunked
+environment entries of the Job instead, as private runners receive it. The
+entries are compressed, not encrypted: anyone who can read Jobs in the agent
+namespace can recover the short-lived repository credentials, so grant the
+Secret permission where you can. The setup removes the entries before the agent
+starts. A setup that still cannot be delivered fails the run with the
+repositories, the file and the cluster's own error. The Job owns
 the Secret, so Job cleanup also removes its setup data and credentials. The
 setup file is readable only by the user that runs the container's setup
 commands, and Docker removes it after extraction. In root-started pods (the
@@ -311,6 +328,12 @@ covers the policy's recipients.
 When a report flow's last two or more scheduled runs failed, the Delivery
 Report page shows a warning line naming the flow, the reason for the latest
 failure and a link to that run. Manual runs neither start nor end the streak.
+
+In the new console the Inbox shows one item for the flow from the first failed
+scheduled run. Further failures raise its count instead of adding items, whatever
+their causes and however long ago the first one was. A scheduled run that
+succeeds, or disabling the flow, removes it. A dismissed item returns with the next
+failure.
 
 Accounts the operator runs itself can be listed in `OPERATOR_ACCOUNT_IDS`
 (Helm: `notifications.operatorAccountIds`). A failed report in one of those
@@ -450,7 +473,9 @@ finalizes it:
 - **Closed issues**: each closed issue with its verdict and source. When the
   issue's latest comment measures a criterion as not met and the closing PR
   adds no newer measurement, the run proposes a reopen that names the
-  revision it assessed.
+  revision it assessed. For Jira tickets one line says how many have a verdict
+  from the [completion audit](jira-bitbucket-completion.md), and one names the
+  projects where that audit is not enabled, with a link to the setup.
 - **Open past the window**: open PRs and inactive issues older than the
   policy windows.
 - **Since the previous report**: each open question from the previous

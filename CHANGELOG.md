@@ -69,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not use out of their lists. Needs an updated CLI on the agent's machine.
 - The audit log records the first use of a new release that an agent followed,
   and every change to its model rules.
+- Delivery Report on Jira and Bitbucket: closed Jira tickets show the verdict of
+  the completion audit, and a line with a setup link names the Jira projects
+  where the audit is not enabled. Jira keys in pull request titles link the
+  change to its ticket. File-based risk flags now work on Bitbucket Cloud.
+- New console: a scheduled Delivery Report that fails raises one Inbox item,
+  from the first failure until a scheduled run succeeds. It counts the failures
+  in a row and says why the latest one failed.
 
 ### Changed
 
@@ -537,6 +544,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the account. Codex first use now also runs the account's model access rule.
 - `preloop agents refresh`: `[1m]` no longer counts as part of a Claude
   version, and previews are never picked as the newest release.
+- Delivery Report runs over several repositories start on execution clusters
+  whose identity may not create Secrets. Every such run failed with "Could not
+  deliver repository setup". Setup now falls back to the transport private
+  runners use; grant `secrets` create to keep it out of the Job. If delivery
+  still fails, the error names the repositories, the file and the cluster's
+  answer.
 
 ### Added
 
