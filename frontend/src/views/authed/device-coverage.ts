@@ -23,6 +23,7 @@ import {
 } from '../../console-inbox-item';
 import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
+import { pageFrameStyles } from '../../styles/page-frame';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   CHANNEL_LABEL,
@@ -253,14 +254,21 @@ function coverageChip(
       : html`<sl-badge class="chip" pill variant="neutral">${label}</sl-badge>`;
 }
 
-/** "29 of 30 machines reported · 28 have current settings · Last 24 hours". */
-export function headerSentence(c: ProgressCounts | undefined): string {
+/**
+ * "29 of 30 machines reported · Last 24 hours". Without an expected list the
+ * total is the one the list below counts, never a second number of machines.
+ */
+export function headerSentence(
+  c: ProgressCounts | undefined,
+  known?: number
+): string {
   if (!c) return 'Compare recent reports with the machines you expect.';
   const window = windowLabel(c.window_start, c.window_end);
-  const settings = `${c.current.toLocaleString()} ${c.current === 1 ? 'has' : 'have'} current settings`;
   if (c.expected !== null && c.matched !== null)
-    return `${c.matched.toLocaleString()} of ${plural(c.expected, 'machine')} reported · ${settings} · ${window}`;
-  return `${plural(c.reporting, 'machine')} reported, expected total unknown · ${settings} · ${window}`;
+    return `${c.matched.toLocaleString()} of ${plural(c.expected, 'machine')} reported · ${window}`;
+  if (known !== undefined && known >= c.reporting)
+    return `${c.reporting.toLocaleString()} of ${plural(known, 'machine')} reported · ${window}`;
+  return `${plural(c.reporting, 'machine')} reported · ${window}`;
 }
 
 interface FollowUp {
@@ -345,6 +353,7 @@ export class DeviceCoverage extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    pageFrameStyles,
     css`
       :host {
         display: block;
@@ -362,9 +371,8 @@ export class DeviceCoverage extends LitElement {
         align-items: center;
       }
       .filters input,
-      .filters select,
       .filters button {
-        min-height: var(--target, 2.25rem);
+        min-height: var(--target, var(--page-control));
         font: inherit;
         color: inherit;
         background: var(--console-page);
@@ -437,14 +445,12 @@ export class DeviceCoverage extends LitElement {
         margin: 0 0 var(--sl-spacing-small);
       }
       details.coverage-more summary {
-        display: none;
         color: var(--console-link-color);
         font-size: var(--console-text-meta);
         cursor: pointer;
       }
       @media (max-width: 767px) {
         details.coverage-more summary {
-          display: list-item;
           min-height: 44px;
           line-height: 44px;
         }
@@ -1146,6 +1152,7 @@ export class DeviceCoverage extends LitElement {
     change: (value: string) => void
   ): unknown {
     return html`<select
+      class="page-select"
       aria-label=${label}
       .value=${value}
       @change=${(e: Event) => change((e.target as HTMLSelectElement).value)}
@@ -1358,7 +1365,7 @@ export class DeviceCoverage extends LitElement {
     >`;
   }
 
-  /** Expected, reporting, unmatched and missing on one line; channels on the next. */
+  /** One line of counters. The rest is one click away, on any screen. */
   private renderCompare(): unknown {
     const c = this.account;
     if (!c)
@@ -1372,27 +1379,30 @@ export class DeviceCoverage extends LitElement {
         : nothing;
     const known = c.expected !== null;
     const channels = Object.entries(c.channels ?? {}) as [Channel, number][];
-    return html`<p class="compare" data-testid="coverage-compare">
-        ${
-          known
-            ? html`${this.filterLink(html`<strong>${c.expected}</strong> expected`, { scope: 'expected' })}
-                <span><strong>${c.reporting}</strong> reporting</span>
-                ${c.unmatched ? this.filterLink(html`<strong>${c.unmatched}</strong> not on the roster`, { scope: 'unmatched' }) : nothing}
-                ${c.missing ? this.filterLink(html`<strong>${c.missing}</strong> missing`, { state: 'missing' }) : html`<span><strong>0</strong> missing</span>`}`
-            : html`<span
-                ><strong>${c.reporting}</strong> reporting. The expected total
-                is
-                unknown${c.roster_unavailable ? ': the expected list could not be read' : ''}.</span
-              >`
-        }
-        ${c.locked ? this.filterLink(html`<strong>${c.locked}</strong> locked`, { settings: 'locked' }) : nothing}
-      </p>
-      <details
-        class="coverage-more"
-        ?open=${!matchMedia('(max-width: 767px)').matches}
-      >
+    const line =
+      known || c.locked
+        ? html`<p class="compare" data-testid="coverage-compare">
+            ${
+              known
+                ? html`${this.filterLink(html`<strong>${c.expected}</strong> expected`, { scope: 'expected' })}
+                    <span><strong>${c.reporting}</strong> reporting</span>
+                    ${c.unmatched ? this.filterLink(html`<strong>${c.unmatched}</strong> not on the roster`, { scope: 'unmatched' }) : nothing}
+                    ${c.missing ? this.filterLink(html`<strong>${c.missing}</strong> missing`, { state: 'missing' }) : html`<span><strong>0</strong> missing</span>`}`
+                : nothing
+            }
+            ${c.locked ? this.filterLink(html`<strong>${c.locked}</strong> locked`, { settings: 'locked' }) : nothing}
+          </p>`
+        : nothing;
+    return html`${line}
+      <details class="coverage-more">
         <summary>Coverage details</summary>
         <p class="compare">
+          <span data-testid="current-settings"
+            ><strong>${c.current.toLocaleString()}</strong>
+            ${c.current === 1 ? 'machine has' : 'machines have'} the current
+            settings</span
+          >
+          ${known ? nothing : html`<span>${c.roster_unavailable ? 'The list of expected machines could not be read' : 'No list of expected machines'}</span>`}
           ${
             c.not_governed
               ? html`<span data-testid="not-governed"
@@ -1720,7 +1730,7 @@ export class DeviceCoverage extends LitElement {
     );
     const shape = {
       ...base,
-      state: headerSentence(this.account),
+      state: headerSentence(this.account, this.pager?.count?.total),
       more: base.more?.map((link) => sectionLink(link, location.search)),
     };
     if (this.session && !this.allowed)

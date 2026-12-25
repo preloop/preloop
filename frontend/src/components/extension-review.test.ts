@@ -761,6 +761,59 @@ describe('Grouped extension decisions', () => {
       window.fetch = serve;
     }
   });
+  it('names each decision with the same word in the directory and on the agent', async () => {
+    const states = [
+      ['unknown', 'Undecided'],
+      ['content_changed', 'Content changed'],
+      ['content_unverified', 'Unverified'],
+      ['unapproved', 'Denied'],
+    ];
+    const items = states.map(([effective_state], i) => ({
+      ...key,
+      id: 'row' + i,
+      name: 'Lookup ' + i,
+      decidable: true,
+      revision: 3,
+      effective_state,
+      device_count: 1,
+      installations: 1,
+    }));
+    api = mockApi({
+      routes: [
+        {
+          path: directory,
+          body: ({ search }: RecordedCall) =>
+            search.includes('count=true')
+              ? { matched: 4, total: 4, installations: 4, reported_only: 0 }
+              : { items, nextCursor: null },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<div style="height: 900px">
+        <extension-directory
+          .session=${session}
+          address=${inventory}
+        ></extension-directory>
+        <extension-context
+          .session=${session}
+          agentId="agent"
+        ></extension-context>
+      </div>`
+    );
+    const words = (tag: string): string[] => {
+      const list = el
+        .querySelector(tag)!
+        .shadowRoot!.querySelector('tool-directory-list');
+      return [...(list?.shadowRoot?.querySelectorAll('.data') ?? [])].map(
+        (r) => r.textContent ?? ''
+      );
+    };
+    for (const tag of ['extension-directory', 'extension-context']) {
+      await waitUntil(() => words(tag).length === 4, tag);
+      words(tag).forEach((text, i) => expect(text).to.contain(states[i][1]));
+    }
+  });
   it('renders only the visible page window, counts independently and drops hidden selections on a filter change', async () => {
     api = mockApi({ routes: [page()] });
     const el = await fixture(

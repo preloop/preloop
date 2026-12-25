@@ -483,7 +483,13 @@ export class CostView extends AuthedElement {
   readonly agentTable = this.spendTable<AgentGroupRow>(
     'cost-agents',
     (row) => row.key,
-    this.agentColumns(),
+    this.agentColumns('Agent'),
+    'cost'
+  );
+  readonly flowTable = this.spendTable<AgentGroupRow>(
+    'cost-flows',
+    (row) => row.key,
+    this.agentColumns('Flow'),
     'cost'
   );
   readonly modelTable = this.spendTable<GatewayUsageByModel>(
@@ -798,6 +804,12 @@ export class CostView extends AuthedElement {
 
         sl-tab-group::part(base) {
           --track-color: var(--sl-color-neutral-200);
+        }
+
+        .breakdown-part {
+          margin: 0;
+          font-size: var(--console-text-section);
+          font-weight: 600;
         }
 
         .tab-panel-body {
@@ -3621,7 +3633,7 @@ export class CostView extends AuthedElement {
 
   private renderPicker() {
     const options: Record<string, string> = {
-      agents: 'Agents',
+      agents: 'Agents and flows',
       models: 'Models',
       tools: 'Tools',
       sessions: 'Sessions',
@@ -4222,11 +4234,11 @@ export class CostView extends AuthedElement {
     `;
   }
 
-  private agentColumns(): SortColumn<AgentGroupRow>[] {
+  private agentColumns(label: 'Agent' | 'Flow'): SortColumn<AgentGroupRow>[] {
     return [
       {
         key: 'name',
-        label: 'Agent',
+        label,
         numeric: false,
         value: (r) => r.name,
         cell: (row) =>
@@ -4312,6 +4324,8 @@ export class CostView extends AuthedElement {
 
   private renderAgentsTab() {
     const rows = this.buildAgentGroups();
+    const flows = rows.filter((row) => row.flowId);
+    const agents = rows.filter((row) => !row.flowId);
     if (!rows.length) {
       return html`<div class="empty">No agent-attributed usage yet.</div>`;
     }
@@ -4331,7 +4345,18 @@ export class CostView extends AuthedElement {
               </div>`
             : nothing
         }
-        ${this.renderSpendTable(this.agentTable, rows, 'Spend by agent', 'agents')}
+        ${
+          agents.length
+            ? html`<h3 class="breakdown-part">Agents</h3>
+                ${this.renderSpendTable(this.agentTable, agents, 'Spend by agent', 'agents')}`
+            : nothing
+        }
+        ${
+          flows.length
+            ? html`<h3 class="breakdown-part">Flows</h3>
+                ${this.renderSpendTable(this.flowTable, flows, 'Spend by flow', 'flows')}`
+            : nothing
+        }
       </div>
     `;
   }

@@ -720,6 +720,19 @@ describe('CostView', () => {
       'a[href="/console/flows/flow-review"]'
     )!;
     expect(flowLink.closest('tr')!.textContent).to.contain('$42.00');
+    // Flows stand under their own heading, never in the list of agents.
+    const table = (label: string) =>
+      element.shadowRoot!.querySelector(`table[aria-label="${label}"]`)!;
+    expect(flowLink.closest('table')).to.equal(table('Spend by flow'));
+    expect(table('Spend by agent').textContent).not.to.contain('Review Flow');
+    expect(table('Spend by agent').querySelectorAll('tbody tr')).to.have.length(
+      1
+    );
+    expect(
+      [...element.shadowRoot!.querySelectorAll('.breakdown-part')].map(
+        (h) => h.textContent
+      )
+    ).to.deep.equal(['Agents', 'Flows']);
   });
 
   it('counts a flow request only once when its session also names an agent', async () => {

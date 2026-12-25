@@ -34,6 +34,19 @@ export const SOURCE_LABELS: Record<ExtensionSource, string> = {
   unknown: 'Unknown source',
 };
 
+/** One word per decision, for the filter, the list and the agent's own tab. */
+export const DECISION_WORDS: Record<string, string> = {
+  unknown: 'Undecided',
+  approved: 'Approved',
+  unapproved: 'Denied',
+  content_changed: 'Content changed',
+  content_unverified: 'Unverified',
+};
+
+export function decisionWord(state: string | undefined): string {
+  return DECISION_WORDS[state ?? ''] ?? 'Unknown';
+}
+
 export const CAPABILITY_FILTER_LABELS: Record<ExtensionCapabilityKey, string> =
   {
     shell: 'Runs shell commands',
