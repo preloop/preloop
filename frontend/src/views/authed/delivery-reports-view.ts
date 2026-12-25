@@ -11,6 +11,7 @@ import {
   saveDeliveryReportSubscription,
 } from '../../delivery-report-policy-api';
 import {
+  DialogProblem,
   mountReports,
   reportStyles,
   day,
@@ -1056,7 +1057,13 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
             </details>`,
         submit: async () => {
           if (!this.can('edit_flows')) throw Error('Report access changed.');
-          if (!draft.project || !draft.recipients.length)
+          if (!data.projects.length)
+            throw new DialogProblem('Connect a project first.', {
+              href: '/console/flows/trackers',
+              label: 'Trackers',
+            });
+          if (!draft.project) throw Error('Choose a project.');
+          if (!draft.recipients.length)
             throw Error('Choose recipients who can read this project.');
           if (!draft.at) throw Error('Choose a time.');
           try {
@@ -1068,7 +1075,17 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
             SCHEDULES,
             undefined,
             draft
-          );
+          ).catch((error: unknown) => {
+            if (
+              error instanceof Error &&
+              error.message.includes('delivery report flow')
+            )
+              throw new DialogProblem(error.message, {
+                href: '/console/flows/new',
+                label: 'Create the flow',
+              });
+            throw error;
+          });
           this.open({
             title: 'Review schedule',
             action: 'Schedule report',

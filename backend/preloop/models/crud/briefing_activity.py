@@ -778,7 +778,9 @@ def _digest(
         asked = request(row)
         status = _state(row, asked)
         bad = status in ERROR_STATES or row.subject == "policy_deny"
-        if bad or status in WAITING_STATES:
+        # A message that could not be sent says nothing about the call itself.
+        unsent = row.kind == "audit" and row.subject == "approval_notification_sent"
+        if (bad and not unsent) or status in WAITING_STATES:
             rule = row.kind == "audit" and row.subject in POLICY_ACTIONS
             key = (
                 ("request", asked[1], bad)

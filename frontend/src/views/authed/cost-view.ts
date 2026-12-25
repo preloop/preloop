@@ -11,10 +11,15 @@ import {
 import {
   consoleSessionReady,
   consoleSessionResolving,
+  forgetKept,
+  readKept,
 } from '../../console-session';
 import { bindSpendScope } from '../../spend-api';
 import { readRunCase, type RunCase } from '../../work-case-api';
-import { isNewConsole } from '../../utils/console-preferences';
+import {
+  isNewConsole,
+  preparedConsoleFrame,
+} from '../../utils/console-preferences';
 import { downloadBlob } from '../../utils/records-format';
 import {
   customDates,
@@ -297,6 +302,18 @@ const SPEND_PARTS: Record<SpendPart, readonly [string, string]> = {
   ],
 };
 
+/** The same two instants, however the server writes them. */
+function samePeriod(
+  before: DateRangeParams | null,
+  next: DateRangeParams
+): boolean {
+  return (
+    !!before &&
+    Date.parse(before.startDate) === Date.parse(next.startDate) &&
+    Date.parse(before.endDate) === Date.parse(next.endDate)
+  );
+}
+
 /** The part this address names in the new console. */
 function spendPart(): SpendPart | undefined {
   if (!isNewConsole()) return undefined;
@@ -557,6 +574,24 @@ export class CostView extends AuthedElement {
           margin-bottom: 0;
         }
 
+        /* Room for the usual answer, so what follows does not jump. */
+        .spend-part [data-section='reconciliation'][aria-busy='true'],
+        .spend-part .loading-state {
+          min-height: 17rem;
+        }
+        /* What follows a list is drawn once the list has its height. */
+        .after-list {
+          display: contents;
+        }
+        .after-list[hidden] {
+          display: none;
+        }
+        @media (max-width: 767px) {
+          .spend-part [data-section='reconciliation'][aria-busy='true'],
+          .spend-part .loading-state {
+            min-height: 25rem;
+          }
+        }
         .spend-part h2,
         .past-usage h2,
         .results > [data-breakdown] {
@@ -1190,6 +1225,10 @@ export class CostView extends AuthedElement {
       new URLSearchParams(location.search).has('conversation_id')
     )
       return;
+    // The frame already knows the features, so no block arrives late.
+    if (this.section)
+      this.featureFlags =
+        preparedConsoleFrame()?.features?.features ?? this.featureFlags;
     if (location.pathname === '/console/spend/budgets') {
       // The editor fetches its own scoped policies. Do not fetch the
       // account-wide dashboard, unscoped policies or pricing context.
@@ -1215,6 +1254,8 @@ export class CostView extends AuthedElement {
   }
 
   @state() private breakdownsStarted = false;
+  /** The first list of a part has settled, so what follows may be drawn. */
+  @state() private listSettled = false;
   /** The part of Spend the new console shows. Undefined in Classic. */
   @state() private section?: SpendPart;
 
@@ -1602,6 +1643,20 @@ export class CostView extends AuthedElement {
     // Overrides do not depend on the totals, so Pricing does not wait for them.
     const contextStarted = this.section === 'pricing' && !!this.requestedPeriod;
     if (contextStarted) void this.loadContext(generation);
+    // Neither do the imports. They need the period only.
+    if (this.section === 'imports' && this.requestedPeriod) {
+      this.currentPeriod = { ...this.requestedPeriod };
+      void this.loadTab('copilot', generation);
+      if (this.reconciliationEnabled)
+        void this.loadTab('reconciliation', generation);
+    }
+    let totalsShown = (): void => undefined;
+    this.headlineShown = new Promise((resolve) => (totalsShown = resolve));
+    // Nor do the rows of a breakdown. Only drawing them needs the totals.
+    if (this.section === 'breakdowns' && this.requestedPeriod) {
+      this.currentPeriod = { ...this.requestedPeriod };
+      void this.loadTab(this.activeTab, generation);
+    }
     const scope = this.digestBlocked
       ? Promise.resolve(null)
       : getConsoleSnapshotScope(['view_cost']);
@@ -1671,12 +1726,16 @@ export class CostView extends AuthedElement {
       this.renderedRange = range;
       this.summary = summary;
       this.readyBreakdowns = new Set();
-      this.currentPeriod = this.digestPeriod
+      const answered = this.digestPeriod
         ? retainedWindow(period, summary)
         : {
             startDate: summary.period_start,
             endDate: summary.period_end,
           };
+      // The imports already loading for this same window keep it.
+      if (!samePeriod(this.currentPeriod, answered))
+        this.currentPeriod = answered;
+      totalsShown();
       const fetchedAt = summary.fetched_at ?? new Date().toISOString();
       this.loadedAt = fetchedAt;
       void scope.then((owner) => {
@@ -1728,8 +1787,12 @@ export class CostView extends AuthedElement {
           : 'Failed to load cost analytics';
     } finally {
       if (generation === this.loadGeneration) this.loading = false;
+      totalsShown();
     }
   }
+
+  /** Rows join the totals of their load, so they wait for those to be there. */
+  private headlineShown: Promise<void> = Promise.resolve();
 
   /** The comparison window's totals, for the period-over-period figures. */
   private async loadPreviousRange(
@@ -1847,12 +1910,14 @@ export class CostView extends AuthedElement {
         !this.readyBreakdowns.has(name) && !this.pendingBreakdowns.has(name)
     );
     if (missing.length) {
+      const headline = this.headlineShown;
       const request = getCostAnalyticsSummary({
         ...this.currentPeriod,
         projection: 'sections',
         breakdowns: missing,
       })
-        .then((result) => {
+        .then(async (result) => {
+          await headline;
           if (generation !== this.loadGeneration || !this.summary) return;
           const fields = {
             models: 'usage_by_model',
@@ -1894,6 +1959,7 @@ export class CostView extends AuthedElement {
     generation: number
   ) {
     if (!this.currentPeriod) return;
+    const headline = this.headlineShown;
     const detail = await getCostAnalyticsSummary({
       ...this.currentPeriod,
       projection,
@@ -1902,6 +1968,7 @@ export class CostView extends AuthedElement {
         ? { breakdowns: ['sessions', 'flows'] as CostUsageBreakdown[] }
         : { includeBreakdown: false }),
     });
+    await headline;
     if (generation !== this.loadGeneration || !this.summary) return;
     if (projection === 'attribution') {
       this.summary = detail.attribution
@@ -1975,8 +2042,10 @@ export class CostView extends AuthedElement {
       if (generation !== this.loadGeneration) return;
       this.loadedTabs = new Set(this.loadedTabs).add(tab);
       this.sectionStates = { ...this.sectionStates, [tab]: 'ready' };
+      if (this.section === 'breakdowns') this.listSettled = true;
     } catch (error) {
       if (generation !== this.loadGeneration) return;
+      if (this.section === 'breakdowns') this.listSettled = true;
       this.sectionErrors = {
         ...this.sectionErrors,
         [tab]:
@@ -2028,18 +2097,34 @@ export class CostView extends AuthedElement {
 
   // Fetches provider connections and the estimated-vs-actual comparison for
   // the current date range. Only called when the Reconciliation tab is shown.
+  /** A named range keeps its answers under its name, exact dates under them. */
+  private get keptRange(): string {
+    const { startDate, endDate } = this.currentPeriod ?? {};
+    return this.digestPeriod ? `${startDate}/${endDate}` : this.selectedRange;
+  }
+
   private async loadReconciliation(generation = this.loadGeneration) {
     this.reconciliationLoading = true;
     this.reconciliationError = null;
     try {
       const range = this.currentPeriod || this.getDateParams();
-      const [connections, reconciliation] = await Promise.all([
-        getProviderBillingConnections().catch(() => []),
-        getCostReconciliation({
-          startDate: range.startDate,
-          endDate: range.endDate,
-        }),
-      ]);
+      const read = readKept(
+        { resource: 'imports.reconciliation', range: this.keptRange },
+        () =>
+          Promise.all([
+            getProviderBillingConnections().catch(() => []),
+            getCostReconciliation({
+              startDate: range.startDate,
+              endDate: range.endDate,
+            }),
+          ])
+      );
+      if (read.hit) {
+        [this.providerConnections, this.reconciliation] = read.hit.value;
+        this.reconciliationLoading = false;
+        this.sectionStates = { ...this.sectionStates, reconciliation: 'ready' };
+      }
+      const [connections, reconciliation] = await read.refresh;
       if (generation !== this.loadGeneration) return;
       this.providerConnections = connections;
       this.reconciliation = reconciliation;
@@ -2070,6 +2155,7 @@ export class CostView extends AuthedElement {
       this.connectionAdminKey = '';
       // Trigger the first backfill immediately so the table populates.
       await syncProviderBillingConnection(connection.id).catch(() => undefined);
+      forgetKept('imports.reconciliation');
       await this.loadReconciliation();
     } catch (error) {
       this.reconciliationError =
@@ -3963,6 +4049,7 @@ export class CostView extends AuthedElement {
       <copilot-usage-panel
         .startDate=${this.currentPeriod?.startDate}
         .endDate=${this.currentPeriod?.endDate}
+        .keptRange=${this.keptRange}
       ></copilot-usage-panel>
       ${
         this.featureFlags.copilot_seat_activity === true
@@ -3970,12 +4057,14 @@ export class CostView extends AuthedElement {
               enabled
               .startDate=${this.currentPeriod?.startDate}
               .endDate=${this.currentPeriod?.endDate}
+              .keptRange=${this.keptRange}
             ></copilot-activity-panel>`
           : nothing
       }
       <anthropic-usage-panel
         .startDate=${this.currentPeriod?.startDate}
         .endDate=${this.currentPeriod?.endDate}
+        .keptRange=${this.keptRange}
       ></anthropic-usage-panel>
     </div>`;
   }
@@ -4020,6 +4109,7 @@ export class CostView extends AuthedElement {
                   () => undefined
                 );
               }
+              forgetKept('imports.reconciliation');
               await this.loadReconciliation();
             }}
           >
@@ -5539,7 +5629,7 @@ export class CostView extends AuthedElement {
     const body =
       part === 'pricing'
         ? this.renderPricingPart(params)
-        : !this.summary
+        : !this.summary && !(part === 'imports' && this.currentPeriod)
           ? this.error || !this.loading
             ? nothing
             : html`<div class="loading-state" role="status" aria-busy="true">
@@ -5593,31 +5683,36 @@ export class CostView extends AuthedElement {
         .canAccept=${this.editPermissions.allows('manage_agents')}
         .canApplyPast=${canApply}
         .openFirst=${params.get('show') === 'missing'}
+        @models-settled=${() => (this.listSettled = true)}
         @price-saved=${() => void this.loadContext()}
         @apply-past=${(event: ApplyPastEvent) => this.pastUsage?.openReprice(event.detail.since)}
       ></spend-pricing-models>
       ${this.sectionStates.models === 'error' ? this.renderSectionState('models') : nothing}
-      ${this.pricingContextReady && this.modelPriceOverridesEnabled ? this.renderPricing() : nothing}
-      ${
-        canApply
-          ? html`<section class="past-usage">
-              <h2>Past usage</h2>
-              <p>
-                Prices apply to new requests only. To use them for requests
-                already made, review the change first.
-              </p>
-              <sl-button size="small" @click=${() => void this.handleReprice()}
-                >Apply to past usage</sl-button
-              >
-            </section>`
-          : nothing
-      }
-      ${this.renderCatalogInfo()}
-      <spend-console
-        repriceOnly
-        .canManageBudgets=${this.editPermissions.allows('manage_budgets')}
-        @past-usage-applied=${() => void this.load()}
-      ></spend-console>
+      <div class="after-list" ?hidden=${!this.listSettled}>
+        ${this.pricingContextReady && this.modelPriceOverridesEnabled ? this.renderPricing() : nothing}
+        ${
+          canApply
+            ? html`<section class="past-usage">
+                <h2>Past usage</h2>
+                <p>
+                  Prices apply to new requests only. To use them for requests
+                  already made, review the change first.
+                </p>
+                <sl-button
+                  size="small"
+                  @click=${() => void this.handleReprice()}
+                  >Apply to past usage</sl-button
+                >
+              </section>`
+            : nothing
+        }
+        ${this.renderCatalogInfo()}
+        <spend-console
+          repriceOnly
+          .canManageBudgets=${this.editPermissions.allows('manage_budgets')}
+          @past-usage-applied=${() => void this.load()}
+        ></spend-console>
+      </div>
     `;
   }
 
@@ -5643,20 +5738,22 @@ export class CostView extends AuthedElement {
       <div class="main-column ${this.mainExpanded ? 'expanded' : ''}">
         ${this.renderBreakdown()}
       </div>
-      ${this.renderMetrics()}
-      ${
-        period
-          ? html`<spend-chart
-              .period=${period}
-              .investigate=${(next: DigestPeriod) => this.investigate(next, true)}
-              .snapshotWindow=${this.snapshotWindow}
-            ></spend-chart>`
-          : nothing
-      }
-      <div class="actions-stack">
-        <hosted-allowance compact></hosted-allowance>
-        ${this.renderContextError()}
-        ${this.budgetContextReady ? this.renderBudgets() : nothing}
+      <div class="after-list" ?hidden=${!this.listSettled}>
+        ${this.renderMetrics()}
+        ${
+          period
+            ? html`<spend-chart
+                .period=${period}
+                .investigate=${(next: DigestPeriod) => this.investigate(next, true)}
+                .snapshotWindow=${this.snapshotWindow}
+              ></spend-chart>`
+            : nothing
+        }
+        <div class="actions-stack">
+          <hosted-allowance compact></hosted-allowance>
+          ${this.renderContextError()}
+          ${this.budgetContextReady ? this.renderBudgets() : nothing}
+        </div>
       </div>
     `;
   }

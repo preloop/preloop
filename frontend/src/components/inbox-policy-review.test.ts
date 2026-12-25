@@ -342,7 +342,7 @@ describe('Pending rule reviews in the new Inbox', () => {
     });
     try {
       const host = await home();
-      await clock.tickAsync(10);
+      for (let i = 0; i < 20 && !link(host); i++) await clock.tickAsync(1);
       expect(link(host)).to.exist;
       answer = () => Response.json([]);
       await clock.tickAsync(3600000);

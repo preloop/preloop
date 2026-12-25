@@ -692,7 +692,102 @@ def test_approval_needs_a_route(
         json={"outcome": "approval", "tools": [rows["archive"]["id"]]},
     )
     assert response.status_code == 422
-    assert "Set up an approval route first" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert detail["code"] == "approval_route_missing"
+    assert "Set up an approval route first" in detail["message"]
+
+
+def make_route(db: Session, user: models.User, name: str) -> models.ApprovalWorkflow:
+    """Create a route that is ready but not the default."""
+    route = crud_approval_workflow.create(
+        db,
+        obj_in={
+            "name": name,
+            "approval_type": "standard",
+            "approver_user_ids": [str(user.id)],
+        },
+        account_id=str(user.account_id),
+    )
+    # The first route becomes the default. Accounts lose theirs by deleting it.
+    route.is_default = False
+    db.commit()
+    return route
+
+
+def test_the_only_route_is_used_without_a_default(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """One ready route needs no default mark before calls can wait for it."""
+    route = make_route(db_session, test_user, "Owners")
+    server = add_server(db_session, test_user.account_id, "Bare", "bare", None)
+    base = f"{ROOT}/{server.id}/tool-outcomes"
+    body = {
+        "outcome": "approval",
+        "tools": [rows_of(client, server)["archive"]["id"]],
+    }
+    review = client.post(base + "/review", json=body)
+    assert review.status_code == 200, review.text
+    assert review.json()["route"] == "Owners"
+    assert "routes" not in review.json()
+    saved = client.post(
+        base + "/apply", json={**body, "revision": review.json()["revision"]}
+    )
+    assert saved.json()["items"][0]["outcome"] == "approval"
+    rule = crud_tool_access_rule.get(db_session, id=saved.json()["undo"]["rule_id"])
+    assert rule.approval_workflow_id == route.id
+
+
+def test_several_routes_without_a_default_ask_which_one(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person chooses; nothing is saved or proposed before that."""
+    test_user._auth_session_digest = "synthetic"
+    late = make_route(db_session, test_user, "Night shift")
+    make_route(db_session, test_user, "Day shift")
+    server = add_server(db_session, test_user.account_id, "Bare", "bare", None)
+    base = f"{ROOT}/{server.id}/tool-outcomes"
+    body = {
+        "outcome": "approval",
+        "tools": [rows_of(client, server)["archive"]["id"]],
+    }
+    review = client.post(base + "/review", json=body).json()
+    assert review["route"] is None
+    assert [row["name"] for row in review["routes"]] == ["Day shift", "Night shift"]
+    before = rule_count(db_session)
+    for step in ("apply", "propose"):
+        refused = client.post(
+            f"{base}/{step}", json={**body, "revision": review["revision"]}
+        )
+        assert refused.status_code == 422, step
+        assert refused.json()["detail"] == "Choose the approval route first."
+    assert rule_count(db_session) == before
+
+    body["approval_workflow_id"] = str(late.id)
+    review = client.post(base + "/review", json=body).json()
+    assert review["route"] == "Night shift"
+    assert "routes" not in review
+    saved = client.post(base + "/apply", json={**body, "revision": review["revision"]})
+    assert saved.json()["items"][0]["outcome"] == "approval"
+
+    # A rule writer who may not see routes gets no names to choose from.
+    reader(
+        app,
+        db_session,
+        test_user.account_id,
+        monkeypatch,
+        "view_mcp_servers",
+        "view_tools",
+        "view_policies",
+        "manage_policies",
+    )
+    del body["approval_workflow_id"]
+    hidden = client.post(base + "/review", json=body)
+    assert hidden.status_code in (403, 422)
+    assert "shift" not in hidden.text
 
 
 def test_only_rule_writers_change_outcomes(

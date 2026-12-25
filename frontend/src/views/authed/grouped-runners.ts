@@ -1732,7 +1732,9 @@ export class ConsoleRunnersPage extends RunnersView {
           </div>`
       )}
       <div data-tab-panel>${this.renderBody()}</div>
-      <runner-compliance></runner-compliance>
+      <runner-compliance
+        ?hidden=${!groups?.ready && !groups?.failed}
+      ></runner-compliance>
       <capability-extension
         name="runner-pools"
         .context=${{ pools: this.poolNames().join(',') }}
@@ -1784,6 +1786,8 @@ export class ConsoleRunnersPage extends RunnersView {
     unsafeCSS(`
       .head-actions { display: flex; gap: var(--sl-spacing-small); flex-wrap: wrap; }
       .head-actions a.btn { text-decoration: none; }
+      /* Drawn once the list above has its height, so it never jumps. */
+      runner-compliance[hidden] { display: none; }
       .segmented { display: inline-flex; }
       .segmented .btn { border-radius: 0; }
       .segmented .btn:first-child { border-radius: var(--sl-border-radius-medium) 0 0 var(--sl-border-radius-medium); }

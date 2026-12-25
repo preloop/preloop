@@ -15,9 +15,11 @@ import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 import {
   INBOX_COUNT_EVENT,
+  homeInboxReader,
   pendingDecision,
   readInboxCounts,
   resetInboxCountForTest,
+  setHomeInboxForTest,
   type InboxRow,
 } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -52,6 +54,10 @@ function json(body: unknown): Response {
     headers: { 'Content-Type': 'application/json' },
   });
 }
+
+// The suites below hold the rows and the count apart, as an older server
+// answers them. "Home in one request" at the end covers the shared answer.
+beforeEach(() => setHomeInboxForTest(false));
 
 describe('Needs you and the Inbox badge', () => {
   const initialViewport = {
@@ -508,6 +514,43 @@ describe('Needs you and the Inbox badge', () => {
     settle(true);
     await el.updateComplete;
     expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
+  });
+
+  it('names handed steps and discoveries instead of claiming nothing waits', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).endsWith('/inbox/count')
+          ? {
+              waiting: 4,
+              decisions: 0,
+              by_kind: { steps: 1, discoveries: 1, failures: 2 },
+            }
+          : {
+              items: [
+                row(1),
+                {
+                  ...row(2),
+                  id: 'assignment:agents',
+                  kind: 'steps',
+                  title: 'Jane Doe handed you Onboard agents',
+                  evidence: { step: 'agents', href: '/console/plan#agents' },
+                },
+              ],
+              next_cursor: null,
+            }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el).length > 0);
+    expect(label(el)).to.equal(
+      '1 plan step was handed to you. 1 new discovery to review. 2 notices.'
+    );
+    // A person waits for the step, so it stands before the notice.
+    expect(
+      el.shadowRoot!.querySelector('article[data-id]')!.getAttribute('data-id')
+    ).to.equal('assignment:agents');
   });
 
   it('shows both counts and keeps Open Inbox in reach at 390px', async () => {
@@ -2217,6 +2260,36 @@ describe('Needs you: a saved read that the refresh changes', () => {
       expect(writes).to.deep.equal([]);
     });
 
+  for (const width of [390, 1440])
+    it(`says how many requests wait when another one comes at ${width}`, async () => {
+      await setViewport({ width, height: 900 });
+      items = [approval, row(2)];
+      const el = await revisit();
+      const root = el.shadowRoot!;
+      const height = root.querySelector('header')!.offsetHeight;
+      items = [
+        approval,
+        {
+          ...approval,
+          id: 'approval:new',
+          title: 'Example worker asks to publish',
+          evidence: { ...approval.evidence, request_id: 'new' },
+        } as InboxRow,
+        row(2),
+      ];
+      open();
+      await waitUntil(() => root.querySelector('button.latest'));
+      await el.updateComplete;
+      const count = root.querySelector<HTMLElement>('.count')!;
+      expect(count.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+        '2 requests waiting'
+      );
+      expect(count.innerText.trim()).to.equal(
+        width < 768 ? '2 waiting' : '2 requests waiting'
+      );
+      expect(root.querySelector('header')!.offsetHeight).to.equal(height);
+    });
+
   it('updates a moved deadline and another vote in place', async () => {
     items = [approval, row(2)];
     const el = await revisit();
@@ -2680,5 +2753,231 @@ describe('Needs you: a saved read that the refresh changes', () => {
     );
     await el.updateComplete;
     expect(header.getBoundingClientRect().height).to.equal(before);
+  });
+});
+
+describe('Needs you: Home in one request', () => {
+  type Answer = () => Response | Promise<Response>;
+  let answers: Record<string, Answer>;
+  let cache: ConsoleReadCache;
+  let badge: CustomEvent<number> | undefined;
+  const onBadge = (event: Event) => {
+    badge = event as CustomEvent<number>;
+  };
+  const failure = (status: number) => () =>
+    new Response('{"detail":"no"}', { status });
+  const counts = (waiting: number) => ({
+    waiting,
+    decided: 0,
+    mine: 0,
+    by_kind: {},
+  });
+  const request = (i: number) =>
+    ({
+      ...row(i),
+      kind: 'approvals',
+      id: `approval:${i}`,
+      title: `Review call ${i}`,
+      evidence: { request_id: String(i), tool: 'example_tool', votes: [] },
+    }) as InboxRow;
+  const failing = (i: number) => ({
+    ...row(i),
+    evidence: {
+      flow_id: `flow-${i}`,
+      flow: `Nightly sync ${i}`,
+      cause: 'tool_error',
+      count: 5,
+    },
+  });
+  const home = (fields: object = {}) => ({
+    page: { items: [1, 2].map(row), next_cursor: null },
+    behind: { limits: [], failures: [1, 2].map(row) },
+    counts: counts(2),
+    failed: [],
+    ...fields,
+  });
+  const reads = (): string[] =>
+    (window.fetch as sinon.SinonStub).args
+      .map(([input]) => new URL(String(input), location.origin))
+      .filter((url) => url.pathname.includes('/console/inbox'))
+      .map((url) => {
+        const kind = url.searchParams.get('kind');
+        return (
+          url.pathname.replace('/api/v1/console/inbox', '') +
+          (kind ? '?' + kind : '')
+        );
+      });
+  const shown = (el: InboxNeedsYou) =>
+    el.shadowRoot!.querySelectorAll('article[data-id]').length;
+  const text = (el: InboxNeedsYou) => el.shadowRoot!.textContent ?? '';
+  const mount = async (): Promise<InboxNeedsYou> => {
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    return el;
+  };
+
+  beforeEach(() => {
+    setHomeInboxForTest(true);
+    badge = undefined;
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    window.addEventListener(INBOX_COUNT_EVENT, onBadge);
+    answers = {
+      '/home': () => json(home()),
+      '': () => json({ items: [1, 2].map(row), next_cursor: null }),
+      '/count': () => json(counts(2)),
+    };
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const { pathname, search } = new URL(String(input), location.origin);
+      const part = pathname.replace('/api/v1/console/inbox', '');
+      const kind = new URLSearchParams(search).get('kind');
+      const answer = answers[part + (kind ? '?' + kind : '')] ?? answers[part];
+      return answer ? answer() : json({ items: [], total: 0 });
+    });
+  });
+
+  afterEach(() => {
+    window.removeEventListener(INBOX_COUNT_EVENT, onBadge);
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    setHomeInboxForTest(true);
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('takes the rows and the count from one answer', async () => {
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2);
+    expect(reads()).to.deep.equal(['/home']);
+    expect(badge?.detail).to.equal(2);
+  });
+
+  it('names the failing flows behind a full page without asking', async () => {
+    answers['/home'] = () =>
+      json(
+        home({
+          page: { items: [1, 2, 3, 4].map(request), next_cursor: 'next' },
+          behind: { limits: [], failures: [1, 2].map(failing) },
+          counts: counts(20),
+        })
+      );
+    const el = await mount();
+    await waitUntil(() => text(el).includes('Nightly sync 2'));
+    expect(reads()).to.deep.equal(['/home']);
+  });
+
+  for (const status of [404, 405])
+    it(`uses the separate requests when the server answers ${status}`, async () => {
+      answers['/home'] = failure(status);
+      const el = await mount();
+      await waitUntil(() => shown(el) === 2 && badge);
+      expect(reads().sort()).to.deep.equal(['', '/count', '/home']);
+      // The next load does not ask a server that has no such answer.
+      await el.load();
+      expect(reads().filter((path) => path === '/home').length).to.equal(1);
+      expect(shown(el)).to.equal(2);
+    });
+
+  it('uses the separate requests when the whole answer fails', async () => {
+    answers['/home'] = failure(500);
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2 && badge?.detail === 2);
+    await el.load();
+    expect(reads().filter((path) => path === '/home').length).to.equal(2);
+  });
+
+  it('clears the rows when access is refused', async () => {
+    answers['/home'] = failure(403);
+    const el = await mount();
+    await waitUntil(() => cache.disposed);
+    await el.updateComplete;
+    expect(shown(el)).to.equal(0);
+    expect(reads()).to.deep.equal(['/home']);
+  });
+
+  it('asks for the count alone when only the count failed', async () => {
+    answers['/home'] = () => json(home({ counts: null, failed: ['counts'] }));
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2 && badge?.detail === 2);
+    expect(reads()).to.deep.equal(['/home', '/count']);
+  });
+
+  it('keeps the rows when the count cannot be read at all', async () => {
+    answers['/home'] = () => json(home({ counts: null, failed: ['counts'] }));
+    answers['/count'] = failure(500);
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2);
+    expect(badge, 'no number is made up').to.equal(undefined);
+    expect(text(el)).to.match(/at least 2/i);
+  });
+
+  it('asks for the rows alone when only the rows failed', async () => {
+    answers['/home'] = () => json(home({ page: null, failed: ['items'] }));
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2);
+    expect(reads()).to.deep.equal(['/home', '']);
+    expect(badge?.detail).to.equal(2);
+  });
+
+  for (const part of ['notices', 'workers']) {
+    it(`shows the requests when the ${part} cannot be read`, async () => {
+      answers['/home'] = () =>
+        json({
+          page: { items: [request(1)], next_cursor: null },
+          behind: null,
+          counts: null,
+          failed: [part, 'counts'],
+        });
+      answers[''] = answers['/count'] = failure(500);
+      const el = await mount();
+      await waitUntil(() => shown(el) === 1);
+      expect(text(el)).to.contain('Review call 1');
+    });
+
+    it(`never says that nothing waits when the ${part} cannot be read`, async () => {
+      answers['/home'] = () =>
+        json({
+          page: { items: [], next_cursor: null },
+          behind: null,
+          counts: null,
+          failed: [part, 'counts'],
+        });
+      answers[''] = answers['/count'] = failure(500);
+      const el = await mount();
+      await waitUntil(() => /could not|try again/i.test(text(el)));
+      expect(text(el)).not.to.match(/nothing/i);
+      expect(badge).to.equal(undefined);
+    });
+  }
+
+  it('ends the shared read only when everybody has left', async () => {
+    const held = Promise.withResolvers<Response>();
+    let signal: AbortSignal | undefined;
+    (window.fetch as sinon.SinonStub).callsFake((_input, init) => {
+      signal = init?.signal;
+      return held.promise;
+    });
+    const read = homeInboxReader();
+    const [page, count] = [new AbortController(), new AbortController()];
+    const first = read(page.signal);
+    const second = read(count.signal);
+    await waitUntil(() => signal);
+    page.abort();
+    expect(signal!.aborted).to.equal(false);
+    held.resolve(json(home()));
+    expect((await second)?.counts?.waiting).to.equal(2);
+    await first;
+    count.abort();
+    expect(signal!.aborted).to.equal(true);
+    expect((window.fetch as sinon.SinonStub).callCount).to.equal(1);
   });
 });

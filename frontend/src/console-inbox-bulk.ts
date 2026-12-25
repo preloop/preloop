@@ -104,6 +104,8 @@ export function bulkName(row: InboxRow): string {
 export interface BulkOutcome {
   done: InboxRow[];
   failed: Array<{ row: InboxRow; message: string }>;
+  /** Decided by somebody else, or by the clock, before this decision. */
+  lost: Array<{ row: InboxRow; status?: string }>;
 }
 
 /** The batch writer only handles approval requests. */
@@ -111,7 +113,7 @@ export async function runBulk(
   rows: readonly InboxRow[],
   choice: Exclude<BulkChoice, 'review'>
 ): Promise<BulkOutcome> {
-  const outcome: BulkOutcome = { done: [], failed: [] };
+  const outcome: BulkOutcome = { done: [], failed: [], lost: [] };
   const approvals = rows.filter((row) => bulkKind(row) === 'approval');
   if (approvals.length !== rows.length)
     throw new Error('Review extensions separately.');
@@ -138,13 +140,14 @@ export async function runBulk(
           (result.status == null || result.status === expected)
         )
           outcome.done.push(row);
+        else if (result?.status && result.status !== 'pending')
+          outcome.lost.push({ row, status: result.status });
+        else if (result?.error === 'Approval request not found')
+          outcome.lost.push({ row });
         else
           outcome.failed.push({
             row,
-            message:
-              result?.status === 'expired'
-                ? 'expired'
-                : result?.error || 'no result returned',
+            message: result?.error || 'no result returned',
           });
       }
     } catch (error) {

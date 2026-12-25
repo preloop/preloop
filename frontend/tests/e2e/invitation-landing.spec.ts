@@ -68,3 +68,58 @@ for (const method of ['standard', 'sso']) {
     await expect(page.locator('#accept-button')).toBeEnabled();
   });
 }
+
+for (const [name, joined, signIn, landing] of [
+  ['opens the workspace', {}, 200, '/console'],
+  ['asks for a second factor on the sign-in page', {}, 401, '/login'],
+  ['never tries the password of an existing login', { linked: true }, 0, '/login'],
+] as const) {
+  test(`a new member who chose a password: ${name}`, async ({ page }) => {
+    const attempts: unknown[] = [];
+    await page.route('**/*', async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.isNavigationRequest())
+        return route.fulfill({
+          contentType: 'text/html',
+          body: path === '/invitations/accept' ? template : '<p>Landed</p>',
+        });
+      if (path.startsWith('/api/v1/invitations/public/'))
+        return route.fulfill({
+          json: { email: 'member@example.com', is_valid: true },
+        });
+      if (path === '/api/v1/invitations/accept')
+        return route.fulfill({
+          status: 201,
+          json: { username: 'member', ...joined },
+        });
+      if (path === '/api/v1/auth/token/json') {
+        attempts.push(request.postDataJSON());
+        return signIn === 200
+          ? route.fulfill({
+              json: { access_token: 'access', refresh_token: 'refresh' },
+            })
+          : route.fulfill({
+              status: signIn,
+              json: { detail: { code: 'mfa_required' } },
+            });
+      }
+      return route.abort();
+    });
+    await page.goto('https://example.com/invitations/accept?token=synthetic');
+    await page.locator('#username').fill('member');
+    await page.locator('#password').fill('example-password');
+    await page.locator('#password_confirm').fill('example-password');
+    await page.locator('#accept-button').click();
+    await page.waitForURL('https://example.com' + landing);
+    expect(attempts).toEqual(
+      signIn ? [{ username: 'member', password: 'example-password' }] : []
+    );
+    expect(
+      await page.evaluate(() => [
+        localStorage.getItem('accessToken'),
+        localStorage.getItem('refreshToken'),
+      ])
+    ).toEqual(signIn === 200 ? ['access', 'refresh'] : [null, null]);
+  });
+}

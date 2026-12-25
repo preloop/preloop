@@ -48,6 +48,10 @@ class ChangeConflictError(ValueError):
     """The rules are no longer the ones that were reviewed."""
 
 
+class RouteMissingError(ValueError):
+    """The account has no approval route, so nobody could approve a call."""
+
+
 class OutcomeChange(RouteFields, extra="forbid"):
     """Exactly one of named tools or one group, and what should happen."""
 
@@ -100,6 +104,8 @@ class Review:
     rules: dict[UUID, models.ToolAccessRule | None] = field(default_factory=dict)
     configs: dict[UUID, models.ToolConfiguration | None] = field(default_factory=dict)
     show_route: bool = False
+    #: Routes to choose from when none of several is the default.
+    routes: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def revision(self) -> str:
@@ -127,7 +133,17 @@ class Review:
             "unchanged": self.unchanged,
             "kept": self.kept,
             "revision": self.revision,
+            **({"routes": self.routes} if self.routes else {}),
         }
+
+    def require_route(self) -> None:
+        """Refuse to save while the person has not chosen between routes.
+
+        Raises:
+            ValueError: Several routes exist and none is chosen or the default.
+        """
+        if self.routes:
+            raise ValueError("Choose the approval route first.")
 
 
 def _rows(
@@ -138,6 +154,47 @@ def _rows(
         db, user, tools=True, server_id=server_id, everything=True, **selection
     )["items"]
     return sorted(rows, key=lambda row: (row["name"].lower(), str(row["id"])))
+
+
+def _find_route(
+    db: Session, user: models.User, chosen: UUID | None, show_route: bool
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Find where calls that need approval go.
+
+    The chosen route wins, then the default, then the only one there is.
+
+    Returns:
+        The route, or None with the routes to choose from.
+
+    Raises:
+        LookupError: The chosen route is not there.
+        RouteMissingError: The account has no route.
+        ValueError: The reader may not see the routes to choose from.
+    """
+    route = agent_access.workflow_label(db, user.account_id, chosen)
+    if route["workflow_id"]:
+        return route, []
+    if chosen:
+        raise LookupError("The approval route is no longer there.")
+    found = crud_approval_workflow.get_multi_by_account(
+        db, str(user.account_id), limit=None, include_generated=False
+    )
+    if not found:
+        raise RouteMissingError(
+            "Set up an approval route first. Without one nobody could "
+            "approve these calls."
+        )
+    if len(found) == 1:
+        return agent_access.workflow_label(db, user.account_id, found[0].id), []
+    if not show_route:
+        raise ValueError(
+            "This account has several approval routes and no default. An "
+            "account admin can choose the default."
+        )
+    return None, sorted(
+        ({"id": str(row.id), "name": row.name} for row in found),
+        key=lambda row: (row["name"].lower(), row["id"]),
+    )
 
 
 def review(
@@ -162,18 +219,9 @@ def review(
         raise LookupError("A tool is no longer on this server. Reload the list.")
     if not rows:
         raise ValueError("This group has no tools.")
-    route = None
+    route, routes = None, []
     if change.outcome == "approval":
-        route = agent_access.workflow_label(
-            db, user.account_id, change.approval_workflow_id
-        )
-        if not route["workflow_id"]:
-            if change.approval_workflow_id:
-                raise LookupError("The approval route is no longer there.")
-            raise ValueError(
-                "Set up an approval route first. Without one nobody could "
-                "approve these calls."
-            )
+        route, routes = _find_route(db, user, change.approval_workflow_id, show_route)
     reads = reads_for(db, user.account_id, rows)
     now = account_outcomes(
         db,
@@ -184,7 +232,7 @@ def review(
         show_routes=show_route,
         reads=reads,
     )
-    result = Review(change.outcome, route, show_route=show_route)
+    result = Review(change.outcome, route, show_route=show_route, routes=routes)
     for row in rows:
         current = now[row["id"]]
         item = {"id": str(row["id"]), "name": row["name"], "from": current.outcome}
@@ -250,6 +298,7 @@ def apply(
         db, account_id=user.account_id, server_id=server.id
     )
     found = review(db, user, server, change, **access)
+    found.require_route()
     if found.revision != change.revision:
         raise ChangeConflictError(
             "The rules changed since you opened this. Review them again."
