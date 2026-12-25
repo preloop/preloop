@@ -526,6 +526,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updated CLI.
 - A flow's page catches up on live updates that were missed while the page was
   still loading.
+- New console: opening a group in the sidebar could freeze the page on a slow or
+  busy computer.
 =======
 - Delivery Report runs over several repositories start on execution clusters
   whose identity may not create Secrets. Every such run failed with "Could not
