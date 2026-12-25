@@ -524,8 +524,11 @@ def test_alert_renders_foreign_upstream_traceback_as_one_labelled_line() -> None
     assert "Traceback (most recent call last)" not in body
     assert "/opt/litellm" not in body
     assert "Trace:\n" not in body
-    # The error that feeds the usage/audit row keeps the multi-line detail.
-    assert "Traceback (most recent call last)" in error.message
+    # The usage/audit row keeps the multi-line detail; the agent does not get it.
+    assert "Traceback (most recent call last)" in error.recorded_message
+    assert "unhashable type: 'dict'" in error.message
+    assert "Traceback" not in error.message
+    assert "/opt/litellm" not in error.message
 
 
 def test_alert_upstream_body_summary_caps_long_single_line() -> None:

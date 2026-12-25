@@ -353,6 +353,11 @@ export interface FlowGatewayConversationPreviewMessage {
   truncated?: boolean;
   original_length?: number | null;
   /**
+   * What the person wrote, without harness reminders. Set only when a list
+   * page shortened a message that contained one.
+   */
+  typed_text?: string;
+  /**
    * Original index in the event's message list. Set when the page was read
    * with `history=delta`, which leaves out replayed messages, so the index
    * in the returned array is no longer the position.
@@ -368,6 +373,10 @@ export interface FlowGatewayConversationPreview {
     response_message_count?: number | null;
     has_redacted_content?: boolean;
     has_truncated_content?: boolean;
+    /** Position of the last user message of the request. */
+    last_user_position?: number | null;
+    /** Its start, when an earlier call carries the message itself. */
+    last_user_excerpt?: string | null;
   } | null;
 }
 
@@ -3211,6 +3220,8 @@ export interface ApprovalRuleContext {
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */
   asked_locally_on_expiry?: boolean;
+  /** Set when a held call goes to its agent's own prompt once it expired. */
+  asked_locally_by?: string | null;
   /** Such a prompt nobody answered here, whose call is known to have ended. */
   local_run?: { at: string; status: 'executed' | 'failed' };
   upstream_identity?: {

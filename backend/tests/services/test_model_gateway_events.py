@@ -539,16 +539,16 @@ def test_build_event_caps_activity_bodies_with_an_explicit_marker():
 
     with (
         patch.object(settings, "model_gateway_capture_content", True),
-        patch.object(settings, "model_gateway_max_preview_chars", 100000),
+        patch.object(settings, "model_gateway_max_preview_chars", 50),
         patch.object(settings, "model_gateway_activity_max_body_chars", 50),
     ):
         event = emitter._build_event(
             usage=usage,
             request_payload={"messages": [{"role": "user", "content": "hi"}]},
-            response_payload={"body": "z" * 500},
+            response_payload={"text": "z" * 500},
         )
 
-    body = event["payload"]["response"]["body"]
+    body = event["payload"]["response"]["text"]
     assert body.startswith("z" * 50)
     assert body.endswith("... [truncated 450 bytes]")
 

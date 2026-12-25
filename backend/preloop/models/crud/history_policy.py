@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import inspect, select
@@ -135,6 +136,25 @@ def subscription_history_retention(db: Session, *, account_id: Any) -> int:
     return longest_history_promise(
         *(analytics_plan_retention(value) for value in features)
     )
+
+
+def lock_accounts_for_expiry(
+    db: Session, account_ids: Sequence[Any]
+) -> dict[Any, models.Account]:
+    """Lock several accounts against hold and policy changes, and read them fresh.
+
+    Weaker than :func:`lock_account_for_retention`: it conflicts with that lock
+    and with updates of the account, but not with the lock an insert takes on
+    the account it refers to. The caller sets ``lock_timeout``.
+    """
+    rows = db.execute(
+        select(models.Account)
+        .where(models.Account.id.in_(account_ids))
+        .order_by(models.Account.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    ).scalars()
+    return {row.id: row for row in rows}
 
 
 def lock_account_for_retention(

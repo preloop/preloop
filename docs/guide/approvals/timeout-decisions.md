@@ -7,6 +7,32 @@ request is still unanswered, Preloop records an automatic approval and releases
 the waiting call. When a request is set to approve at timeout, any decline
 closes it immediately.
 
+## Before you choose
+
+Until somebody chooses, an unanswered request for one of an interactive agent's
+own tools goes back to the agent. The request expires, and the person at the
+agent answers at its own permission prompt. This covers:
+
+| Agent | Where |
+| --- | --- |
+| Claude Code, terminal and desktop | Every tool call, except in the `dontAsk` and `bypassPermissions` modes, which never ask |
+| Cursor | Shell commands and MCP calls |
+| Codex | Calls Codex itself asks about |
+
+Everything else stops as before: flow runs, headless runs (`claude -p`, a Cursor
+CLI in print or force mode), sessions on a runner, the other agents, and
+protected tools such as payments. A rule that requires approval works the same
+way: with nobody answering, the person at the agent decides. To make silence
+always mean no, open any approval route and save it with **Decline**, or write
+`timeout_decision: decline` in a policy file. One saved choice covers the whole
+account. A choice saved before this behaviour existed counts.
+
+The audit log marks such a request as **Not answered in Preloop**. A request that
+was refused reads **Approval not answered**. The CLI on the machine must be up to
+date; an older one denies the call.
+
+## Votes before the deadline
+
 For routes that decline at timeout, **One decline closes the request**
 controls what happens before the deadline. New routes enable it. Existing
 routes keep their voting behavior until edited. For example, with the

@@ -517,7 +517,7 @@ func reportManualProbeFailure(
 		printManualLine(output, "  Refresh the provider login, then run preloop agents onboard %s.", shellQuoteAgentName(agent.Name))
 	}
 	failure := fmt.Errorf("onboarding incomplete: gateway validation failed: %s", detail)
-	if validationResult["live_validation_status"] != "credential_repair_required" && liveValidationStatusKeepsGatewayConfig(validationResult) {
+	if liveValidationStatusInconclusive(validationResult) {
 		printManualLine(output, "  Retry the pending setup with %s", manualResumeCommand(displayName))
 		return failure
 	}

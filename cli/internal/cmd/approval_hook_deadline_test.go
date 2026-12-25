@@ -245,7 +245,7 @@ func TestApprovalHookExpireSendsWaitBudgetWithinServerBound(t *testing.T) {
 	t.Cleanup(func() { permissionHookDeadline = previous })
 	var waited float64
 	server, _, _, mu := deadlineServerWith(t, map[string]interface{}{"status": "expired"}, &waited)
-	decision := hookDeadlineDecision(server.URL, "agt_test", "00000000-0000-4000-8000-000000000000",
+	decision, _ := hookDeadlineDecision(server.URL, "agt_test", "00000000-0000-4000-8000-000000000000",
 		time.Duration(maxApprovalWorkflowTimeoutSeconds)*time.Second+permissionCheckHTTPHeadroom)
 	mu.Lock()
 	defer mu.Unlock()

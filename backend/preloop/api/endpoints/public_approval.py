@@ -30,6 +30,7 @@ from preloop.models.schemas.external_approval import ExternalApprovalResult
 from preloop.models.schemas.approval_request import ApprovalEventPublic
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_window import (
+    ASKED_LOCALLY_BY,
     ASKED_LOCALLY_ON_EXPIRY,
     asked_locally_on_expiry,
 )
@@ -172,6 +173,8 @@ def _public_rule_context(approval_request: models.ApprovalRequest) -> Optional[d
         public["runner_flow"] = context["runner_flow"]
     if asked_locally_on_expiry(context):
         public[ASKED_LOCALLY_ON_EXPIRY] = True
+        if asked_by := context.get(ASKED_LOCALLY_BY):
+            public[ASKED_LOCALLY_BY] = asked_by
         if run := local_run(context):
             public[LOCAL_RUN] = {"at": run["at"].isoformat(), "status": run["status"]}
     return public or None

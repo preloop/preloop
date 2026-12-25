@@ -97,7 +97,7 @@ import {
   type NeedsYouSection,
 } from '../../utils/attention';
 import type { SpendOutlierFinding } from '../../spend-outliers-api';
-import { REMOVE_AGENT_CONSEQUENCE } from '../../utils/agent-display';
+import { confirmAgentRemoval } from '../../components/agent-remove-dialog';
 import { loadAttentionInputs } from '../../utils/attention-data';
 import {
   POLICY_NOTICE_HREF,
@@ -1307,13 +1307,7 @@ export class AttentionView extends AuthedElement {
     item: AttentionItem,
     agent: { id: string; name: string }
   ): Promise<void> {
-    const confirmed = await confirmDialog({
-      title: 'Remove agent',
-      message: `Remove ${agent.name} from the managed agents list?`,
-      detail: REMOVE_AGENT_CONSEQUENCE,
-      confirmLabel: 'Remove agent',
-      variant: 'danger',
-    });
+    const confirmed = await confirmAgentRemoval(agent.name, null);
     if (!confirmed) {
       return;
     }

@@ -189,7 +189,7 @@ record. Pending or retryable publication blocks cleanup. Each execution requires
 
 The operation clears the saved result, prompt, summaries, tool logs,
 execution log rows, workspace and CLI snapshots, evidence payloads and
-artifact ciphertext. It removes linked gateway content and search documents
+artifact ciphertext. It removes linked gateway content (`gateway_call_body`) and search documents
 and clears activity details, summaries, search documents and digests for
 the execution's dedicated runtime session. It also clears the copied
 summary on linked outcome events. Recovery and re-finalization
