@@ -23,6 +23,7 @@ import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
 import { historyUnavailableError } from './utils/history-window';
 import { rememberSessionEnd } from './services/session-end-notice';
+import { memberLimitMessage } from './services/plan-limit';
 import type {
   ApprovalBypass,
   ApprovalBypassMode,
@@ -10026,7 +10027,13 @@ export async function createUser(
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errorData, 'Failed to create user'));
+    const limit =
+      response.status === 402 && memberLimitMessage(errorData?.detail);
+    throw new ApiError(
+      limit || extractErrorMessage(errorData, 'Failed to create user'),
+      response.status,
+      errorData?.detail?.code
+    );
   }
   return response.json();
 }
