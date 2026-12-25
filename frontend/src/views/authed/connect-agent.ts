@@ -21,6 +21,7 @@ import {
   knownState,
   memberConnection,
   signInError,
+  signInGuidance,
   verifySignInViewer,
   watchPendingSignIns,
 } from '../../utils/mcp-sign-in';
@@ -993,6 +994,7 @@ export class ConnectAgent extends LitElement {
         Only your sign-in for ${s.name} will be used under shared rules.
         ${member.connected && !s.provider_identity ? 'The provider did not return an account label.' : nothing}
       </p>
+      ${s.auth === 'oauth' && !member.connected ? html`<p class="guidance">${signInGuidance(s.name, s.state, s.sign_in_error)}</p>` : nothing}
       ${
         s.auth === 'oauth'
           ? html`<sl-button

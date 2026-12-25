@@ -108,6 +108,7 @@ Other encrypted columns whose names do not match the test's name pattern:
 `secret_reference.encrypted_value`, `support_conversation.contact_encrypted`,
 `support_message.content_encrypted`,
 `upstream_connection.encrypted_config` (member and service credentials),
+`upstream_mcp_oauth_connection.replacement_encrypted` (a client registered again),
 `upstream_mcp_oauth_transaction.context_encrypted` and
 `oauth_connection_transaction.pkce_verifier_encrypted` (all Fernet).
 
