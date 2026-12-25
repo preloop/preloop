@@ -17,6 +17,12 @@ import type { AccountGovernanceDefaults } from '../types';
 
 type Mode = NonNullable<AccountGovernanceDefaults['justification_mode']>;
 
+const LABELS: Record<Mode, string> = {
+  off: 'Off',
+  optional: 'Optional',
+  required: 'Required',
+};
+
 export type IntentViewer = Pick<
   UserProfile,
   'id' | 'account_id' | 'person_id' | 'permissions'
@@ -181,6 +187,7 @@ export class ApprovalIntentSetting extends LitElement {
   private reset(): void {
     ++this.revision;
     this.mode = undefined;
+    this.chosen = undefined;
     this.saving = false;
     this.message = '';
   }
@@ -201,12 +208,14 @@ export class ApprovalIntentSetting extends LitElement {
     }
   }
 
-  private async save(event: Event): Promise<void> {
+  /** Chosen here, not saved: the whole account changes only on a press. */
+  @state() private chosen?: Mode;
+
+  private choose(event: Event): void {
     const field = event.currentTarget as HTMLSelectElement;
     const mode = field.value as Mode;
     if (
       this.saving ||
-      mode === this.mode ||
       !this.mode ||
       !this.can('view_policies') ||
       !this.can('manage_policies') ||
@@ -215,6 +224,26 @@ export class ApprovalIntentSetting extends LitElement {
       if (this.mode) field.value = this.mode;
       return;
     }
+    this.chosen = mode === this.mode ? undefined : mode;
+    this.message = '';
+  }
+
+  private async keep(): Promise<void> {
+    this.chosen = undefined;
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('sl-select')?.focus();
+  }
+
+  private async save(): Promise<void> {
+    const mode = this.chosen;
+    if (
+      this.saving ||
+      !mode ||
+      !this.mode ||
+      !this.can('view_policies') ||
+      !this.can('manage_policies')
+    )
+      return;
     const revision = this.revision;
     this.saving = true;
     this.message = 'Saving account default…';
@@ -229,12 +258,12 @@ export class ApprovalIntentSetting extends LitElement {
       if (defaults.justification_mode !== mode)
         throw new Error('Unconfirmed change');
       this.mode = mode;
-      field.value = mode;
+      this.chosen = undefined;
       this.session?.cache.invalidate('tool.defaults', 'native.defaults');
       this.message = 'Account default saved.';
     } catch {
       if (revision !== this.revision) return;
-      field.value = this.mode;
+      this.chosen = undefined;
       this.message =
         'Could not save the account default. Check your rule permissions.';
     } finally {
@@ -258,9 +287,7 @@ export class ApprovalIntentSetting extends LitElement {
     const editable = this.can('manage_policies');
     const guidance = !editable
       ? 'Account default. You need permission to manage rules to change it.'
-      : this.session?.enabled
-        ? 'Saves immediately for the whole account, even if you cancel this draft.'
-        : 'Saves immediately for all tools in this account that can need approval.';
+      : 'Applies to the whole account, not only to this rule. Nothing is saved until you confirm it.';
     const help =
       guidance +
       (this.session?.enabled
@@ -271,9 +298,9 @@ export class ApprovalIntentSetting extends LitElement {
           ? html`<sl-select
               label="Ask agents why"
               hoist
-              .value=${this.mode}
+              .value=${this.chosen ?? this.mode}
               ?disabled=${this.saving || !editable}
-              @sl-change=${this.save}
+              @sl-change=${this.choose}
               help-text=${help}
             >
               <sl-option value="off">Off</sl-option>
@@ -287,6 +314,29 @@ export class ApprovalIntentSetting extends LitElement {
               ></sl-skeleton>`
             : nothing
       }
+      ${
+        this.chosen
+          ? html`<div class="confirm" role="group" aria-label="Account change">
+              <span
+                >Change “Ask agents why” from ${LABELS[this.mode!]} to
+                ${LABELS[this.chosen]} for every rule in this account?</span
+              >
+              <sl-button
+                size="small"
+                data-confirm
+                ?loading=${this.saving}
+                @click=${this.save}
+                >Change for the account</sl-button
+              >
+              <sl-button
+                size="small"
+                ?disabled=${this.saving}
+                @click=${this.keep}
+                >Keep ${LABELS[this.mode!]}</sl-button
+              >
+            </div>`
+          : nothing
+      }
       <span role="status">${this.message}</span>
       ${!this.mode && this.message && this.session?.enabled ? html`<sl-button size="small" @click=${this.load}>Retry</sl-button>` : nothing}`;
   }
@@ -295,6 +345,16 @@ export class ApprovalIntentSetting extends LitElement {
       display: block;
       margin-block: var(--sl-spacing-medium);
       font-size: var(--console-text-body);
+    }
+    .confirm {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--sl-spacing-x-small);
+      margin-top: var(--sl-spacing-x-small);
+    }
+    .confirm span {
+      flex: 1 1 16rem;
     }
     span,
     sl-select::part(form-control-help-text) {

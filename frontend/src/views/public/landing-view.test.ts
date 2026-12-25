@@ -1026,6 +1026,87 @@ describe('LandingView responsive screenshots', () => {
     });
   }
 
+  it('says a feature screenshot opens larger, and lets the reader zoom and fit it', async () => {
+    fetchStub = stubFetch({
+      hero: { title: 'Hero' },
+      features: [
+        { title: 'Audit', text: 'Screenshot', placeholderImg: feature },
+      ],
+    });
+    const el = await fixture<LandingView>(html`<landing-view></landing-view>`);
+    await tick();
+    await el.updateComplete;
+    const link = el.shadowRoot!.querySelector<HTMLAnchorElement>(
+      '.feature-stacked-image-wrapper'
+    )!;
+    // The affordance is drawn inside the link and named for assistive tech.
+    const hint = link.querySelector('.feature-enlarge-hint')!;
+    expect(hint.textContent?.trim()).to.equal('Enlarge');
+    expect(hint.getAttribute('aria-hidden')).to.equal('true');
+    expect(link.getAttribute('aria-label')).to.equal(
+      'Enlarge the screenshot: Audit'
+    );
+    expect(getComputedStyle(link).position).to.equal('relative');
+
+    link.click();
+    await el.updateComplete;
+    // The dialog has to be a registered element that really opens: as an
+    // unknown tag it left the picture in the page flow, under the footer.
+    const dialog = el.shadowRoot!.querySelector<
+      HTMLElement & { open: boolean; updateComplete: Promise<unknown> }
+    >('sl-dialog.lightbox-dialog')!;
+    expect(customElements.get('sl-dialog'), 'sl-dialog is registered').to.exist;
+    await dialog.updateComplete;
+    expect(dialog.open).to.equal(true);
+    // The dialog is named after the screenshot it shows, for screen readers
+    // and as the visible title.
+    expect(dialog.getAttribute('label')).to.equal('Screenshot: Audit');
+    const panel = dialog.shadowRoot!.querySelector('[part="panel"]')!;
+    const titleId = panel.getAttribute('aria-labelledby')!;
+    expect(
+      dialog.shadowRoot!.getElementById(titleId)?.textContent?.trim()
+    ).to.equal('Screenshot: Audit');
+    expect(
+      el.shadowRoot!.querySelector('.lightbox-image')?.getAttribute('alt')
+    ).to.equal('Audit, enlarged');
+    expect(
+      getComputedStyle(dialog.shadowRoot!.querySelector('[part="base"]')!)
+        .position
+    ).to.equal('fixed');
+    const zoom =
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.lightbox-zoom')!;
+    expect(zoom.getAttribute('aria-pressed')).to.equal('false');
+    expect(zoom.getAttribute('aria-label')).to.equal('Zoom the screenshot');
+    expect(
+      zoom.closest('.lightbox-scroll'),
+      'the zoomed picture pans inside its own box'
+    ).to.exist;
+
+    zoom.click();
+    await el.updateComplete;
+    expect(zoom.getAttribute('aria-pressed')).to.equal('true');
+    expect(zoom.getAttribute('aria-label')).to.equal(
+      'Fit the screenshot to the window'
+    );
+    const image = zoom.querySelector<HTMLImageElement>('.lightbox-image')!;
+    expect(getComputedStyle(image).maxWidth).to.equal('none');
+    expect(
+      el.shadowRoot!.querySelector('.lightbox-hint')?.textContent
+    ).to.contain('again to fit');
+
+    // Opening another screenshot starts fitted again.
+    zoom.click();
+    zoom.click();
+    await el.updateComplete;
+    link.click();
+    await el.updateComplete;
+    expect(
+      el
+        .shadowRoot!.querySelector('.lightbox-zoom')
+        ?.getAttribute('aria-pressed')
+    ).to.equal('false');
+  });
+
   it('opens carousel stills at full size and keeps video thumbnails playable', async () => {
     fetchStub = stubFetch({
       hero: { title: 'Hero' },

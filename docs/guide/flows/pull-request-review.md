@@ -310,10 +310,29 @@ and older than 5.16.
 The default reviewer sandbox is the digest-pinned image
 `ghcr.io/preloop/preloop-codex-universal` (see
 `backend/preloop/agents/images.py`). It includes Perl, `cpanm`, `perlver`
-(`Perl::MinimumVersion`), `perlcritic`, and `shellcheck`. When a private
+(`Perl::MinimumVersion`), `perlcritic`, `shellcheck`, and the Poppler tools
+`pdfinfo`, `pdftotext` and `pdftoppm`. When a private
 runner's image has no `perl` or `Perl::MinimumVersion`, the review says
 "version linter unavailable in this sandbox" and judges the diff from the
 policy. That is not a pass.
+
+### Changed PDFs
+
+A hosted review can read a changed PDF without any setup or install step. The
+reviewer is told when a change contains PDFs. It counts pages with `pdfinfo`,
+extracts text with `pdftotext -layout`, and renders the pages under review
+with `pdftoppm -png` into a temporary directory, so a read-only review policy
+still holds. Rendering takes time: a change with many PDF pages can use most
+of a 300 second flow budget, so raise the flow's `timeout_seconds` when a
+review of a large PDF change times out. A private runner uses the image you
+give it; build it from `environments/universal` or add `poppler-utils` to get
+the same tools. To check the tools without a pull request:
+
+```bash
+docker run --rm --network none --entrypoint sh \
+  ghcr.io/preloop/preloop-codex-universal@sha256:7c25e2f1f6e9c760bd4d88eddaa0edf626d593312ffc5fd44f87fbc18e1e8d05 \
+  -c 'pdfinfo -v; pdftotext -v; pdftoppm -v'
+```
 
 The environment image built from `environments/preloop/Dockerfile` also
 ships `perlver`. Private runners that need only the Perl toolchain build

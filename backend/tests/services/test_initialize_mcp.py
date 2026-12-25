@@ -211,11 +211,18 @@ class TestRegisteredToolBehaviour:
             patch(
                 "preloop.services.approval_service._log_approval_tool_executed_async"
             ) as audit,
+            patch(
+                "preloop.services.initialize_mcp._announce_replay", new=AsyncMock()
+            ) as announced,
         ):
             result = json.loads(await tool.fn(request_id=str(request_id)))
 
         assert audit.call_args.kwargs["extra_details"]["tool_source"] == source
         assert audit.call_args.kwargs["tool_name"] == "get_issue"
+        assert [call.args for call in announced.await_args_list] == [
+            (request_id, "running"),
+            (request_id, "executed"),
+        ]
         assert result["tool_result"] == {"text": "Replay completed"}
         assert result["approval_outcome"]["required"] is True
         assert result["approval_outcome"]["status"] == "approved"

@@ -5193,6 +5193,16 @@ export class PreloopFlowForm extends LitElement {
       'dedupe_path',
       'azure_review_label',
       'azure_review_comment_enabled',
+      // Signature and mapping keys are configured through the API (#1415).
+      // Carry them through a console save, which replaces the object whole.
+      // signing_secret is never sent: the server keeps it when omitted.
+      'signature_header',
+      'signature_algorithm',
+      'signature_scheme',
+      'replay_window_seconds',
+      'delivery_id_path',
+      'inputs',
+      'pass_payload',
     ]) {
       if (key in source) supported[key] = source[key];
     }
