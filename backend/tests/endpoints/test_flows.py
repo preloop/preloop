@@ -1495,6 +1495,11 @@ async def test_get_flow_execution_result(mock_account: Account, mocker: MockerFi
         "summary": "All checks passed",
         "metrics": {"latency_ms": 42},
     }
+    execution.startup_receipt = {
+        "commit": "a" * 40,
+        "diff_unavailable_reason": "receipt_too_large",
+        "_private": "hidden",
+    }
     execution.evidence_receipt = None
     execution.evidence_archive = None
     mock_crud_flow_execution.get_without_workspace.return_value = execution
@@ -1510,6 +1515,8 @@ async def test_get_flow_execution_result(mock_account: Account, mocker: MockerFi
         )
     )
 
+    assert result["diff_unavailable_reason"] == "receipt_too_large"
+    assert "startup_receipt" not in result
     latest.assert_called_once()
     assert result["execution_id"] == str(execution_id)
     assert result["status"] == "SUCCEEDED"

@@ -1457,13 +1457,17 @@ class FlowExecutionOrchestrator:
         if not self._agent_exec_started and line == read_only_startup_line(commit):
             self._read_only_startup_seen = True
         if not self._agent_exec_started:
-            from preloop.services.review_diff import parse_diff_line
+            from preloop.services.review_diff import DiffReader
 
             binding = getattr(self.execution_log, "ci_review_binding", None)
             base = binding.get("base_sha") if isinstance(binding, dict) else None
-            diff = parse_diff_line(line, base, commit)
-            if diff is not None and not hasattr(self, "_review_diff"):
-                self._review_diff = diff
+            if not hasattr(self, "_review_diff"):
+                if not hasattr(self, "_diff_reader"):
+                    self._diff_reader = DiffReader()
+                diff = self._diff_reader.read(line, base, commit)
+                if diff is not None:
+                    self._review_diff = diff
+                    del self._diff_reader
             phase = line.removeprefix("PRELOOP_REVIEW_PHASE ")
             if line.startswith("PRELOOP_REVIEW_PHASE ") and phase in {
                 "clone_started",

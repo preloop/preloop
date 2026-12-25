@@ -770,6 +770,7 @@ def public_startup_receipt(execution: Any) -> dict[str, Any] | None:
                 "head_mismatch",
                 "ambiguous_merge_base",
                 "receipt_too_large",
+                "unverified_receipt",
                 "history_unavailable",
                 "unsupported_path_encoding",
             }:
