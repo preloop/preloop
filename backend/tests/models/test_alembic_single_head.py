@@ -1012,6 +1012,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270306_mcp_sign_in_recovery",
         # Two new tables, two nullable columns and a wider source check.
         "20270306_sso_directory",
+        # Constant defaults; updates only people who had switched pushes off.
+        "20270307_notification_switches",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

@@ -368,6 +368,7 @@ def _send_fcm_sync(
     body: str,
     data: Optional[Dict[str, Any]] = None,
     priority: str = "high",
+    subtitle: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Synchronous FCM send - runs in thread pool to avoid blocking event loop."""
     token = (token or "").strip()
@@ -404,6 +405,9 @@ def _send_fcm_sync(
                     string_data[key] = json.dumps(value)
                 else:
                     string_data[key] = str(value)
+        if subtitle:
+            # Android has no subtitle of its own; the app reads it from data.
+            string_data["subtitle"] = subtitle
 
         # Requests need the app to render their actions in the tray. A combined
         # notification/data message is displayed by Android itself while the
@@ -479,6 +483,7 @@ async def send_fcm_notification(
     body: str,
     data: Optional[Dict[str, Any]] = None,
     priority: str = "high",
+    subtitle: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send a push notification via Firebase Cloud Messaging.
 
@@ -492,6 +497,7 @@ async def send_fcm_notification(
         body: Notification body.
         data: Optional data payload.
         priority: Message priority ("high" or "normal").
+        subtitle: Optional second line, sent as ``data.subtitle``.
 
     Returns:
         Dict with send result including:
@@ -523,5 +529,5 @@ async def send_fcm_notification(
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         _fcm_executor,
-        partial(_send_fcm_sync, token, title, body, data, priority),
+        partial(_send_fcm_sync, token, title, body, data, priority, subtitle),
     )
