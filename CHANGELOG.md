@@ -861,6 +861,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Home activity, the Inventory tools tab and the gateway section no longer
   answer 500 at random. A query part without a name could take the name of
   another part of the same query, which then failed to compile.
+- A run that needed several approvals no longer leaves its earlier parts
+  `RESUMING` for good. When the last part ends, every parked part ends with
+  it. The recovery pass closes rows an older version left behind, and the run
+  filters stop counting them as running.
+- Cost per issue and per pull request, and the Delivery Report, count every
+  part of a run that was parked and resumed, once each. If the cost of a part
+  is not recorded, coverage says `partial` instead of `complete`.
+- A run that continues after an approval without its agent session no longer
+  asks for the approved call again. The call runs once with the approved
+  arguments, a verdict or comment that is already posted is not posted twice,
+  and the run is told what was done before the pause.
+- The Pull Request Reviewer no longer calls `update_pull_request` for a
+  reaction on Bitbucket and Azure DevOps, which have none, so a rule that holds
+  the tool does not ask a person to approve one. The verdict is always a call
+  of its own, and the review guide documents the rule that holds only an
+  approval: `args.review_action == "approve"`.
 
 ### Added
 

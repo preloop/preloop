@@ -377,8 +377,9 @@ def test_the_orchestrator_runs_the_hook_after_the_cost_rollup() -> None:
     from preloop.services import flow_orchestrator
 
     source = inspect.getsource(flow_orchestrator)
-    rollup = source.index("record_execution_finished_safely(self.db")
     hook = source.index("match_execution_finished_safely(self.db")
+    # The nearest one before the hook: a parked run records its cost as well.
+    rollup = source.rindex("record_execution_finished_safely(self.db", 0, hook)
     assert 0 < hook - rollup < 400
 
 

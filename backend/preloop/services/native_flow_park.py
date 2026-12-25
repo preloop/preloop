@@ -447,6 +447,12 @@ def fail_closed(db: Any, parked: Any, request: Any) -> bool:
         error_message=message,
     )
     if ended:
+        from preloop.services.issue_cost_rollup import (
+            record_execution_finished_safely,
+        )
+
+        # The cost was recorded at the pause, with the status of that moment.
+        record_execution_finished_safely(db, parked.id)
         logger.info(
             "Execution %s failed closed (%s) on native approval %s",
             parked.id,

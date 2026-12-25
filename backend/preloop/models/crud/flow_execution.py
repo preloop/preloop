@@ -29,6 +29,7 @@ from sqlalchemy import (
     func,
     literal,
     literal_column,
+    null,
     or_,
     true,
     tuple_,
@@ -40,6 +41,7 @@ from sqlalchemy.sql import Select
 from sqlalchemy.orm import (
     Session,
     Query,
+    aliased,
     contains_eager,
     defer,
     joinedload,
@@ -350,9 +352,45 @@ RUN_FILTER_STATES = frozenset(
 )
 
 
+#: Statuses at which a run can no longer change on its own.
+TERMINAL_RUN_STATUSES = frozenset(
+    {
+        "SUCCEEDED",
+        "FAILED",
+        "STOPPED",
+        "TIMEOUT",
+        "TIMED_OUT",
+        "ABORTED",
+        "CANCELLED",
+        "CANCELED",
+        "SKIPPED",
+    }
+)
+
+
+def finished_continuation_status() -> ColumnElement[Optional[str]]:
+    """SQL status of the ended run that continued this one, otherwise NULL.
+
+    A parked run is ``RESUMING`` while its continuation works. Once that
+    continuation has ended the parked run has ended too, whether or not the
+    recovery pass has closed the row yet.
+    """
+    continuation = aliased(FlowExecution)
+    ended: ColumnElement[Optional[str]] = (
+        select(continuation.status)
+        .where(
+            continuation.id == FlowExecution.resume_execution_id,
+            continuation.status.in_(sorted(TERMINAL_RUN_STATUSES)),
+        )
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    return case((FlowExecution.status == "RESUMING", ended), else_=null())
+
+
 def run_outcome_expression() -> ColumnElement[str]:
-    """SQL outcome bucket of an execution's raw status."""
-    status = FlowExecution.status
+    """SQL outcome bucket of an execution, by its own or its chain's status."""
+    status = func.coalesce(finished_continuation_status(), FlowExecution.status)
     return case(
         *[
             (status.in_(values), literal(key))
@@ -403,7 +441,7 @@ def run_cause_expression() -> ColumnElement[str]:
     """SQL cause key: why a run failed, ``unknown`` or ``none``."""
     return case(
         (
-            FlowExecution.status.in_(RUN_OUTCOME_STATUSES["failed"]),
+            run_outcome_expression() == literal("failed"),
             failure_cause_expression(),
         ),
         else_=literal("none"),
@@ -4557,6 +4595,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         if statuses:
             query = query.filter(FlowExecution.status.in_(statuses))
+            if self.RESUMING_STATUS in statuses:
+                query = query.filter(finished_continuation_status().is_(None))
 
         if exclude_statuses:
             query = query.filter(FlowExecution.status.notin_(exclude_statuses))
@@ -5347,8 +5387,13 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         PARK_KIND_HUMAN: WAITING_FOR_HUMAN_STATUS,
         PARK_KIND_CHILDREN: WAITING_FOR_CHILDREN_STATUS,
     }
-    PARK_PARENT_CLOSE_STATUSES = frozenset(
-        {"SUCCEEDED", "FAILED", "STOPPED", "CANCELLED"}
+    #: Any end of a continuation ends the runs it continued.
+    PARK_PARENT_CLOSE_STATUSES = TERMINAL_RUN_STATUSES
+    #: Most links followed in one park chain; only a corrupt chain is longer.
+    MAX_PARK_CHAIN_LINKS = 100
+    #: The runtime is released and its cost is spent, but the work goes on.
+    PARKED_EXECUTION_STATUSES = frozenset(
+        {WAITING_FOR_HUMAN_STATUS, WAITING_FOR_CHILDREN_STATUS, RESUMING_STATUS}
     )
 
     def parked_status_for_kind(self, kind: Optional[str]) -> str:
@@ -5614,6 +5659,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 synchronize_session=False,
             )
         )
+        if count:
+            self.close_parked_parent_for_resume(
+                db, resume_execution_id=execution_id, status="FAILED", end_time=now
+            )
         if commit:
             db.commit()
         return bool(count)
@@ -5703,19 +5752,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
     #: the CRUD layer does not import a service; a test asserts the two
     #: spellings agree. A cascading stop must never write over a row that
     #: already finished, however it finished.
-    TERMINAL_EXECUTION_STATUSES = frozenset(
-        {
-            "SUCCEEDED",
-            "FAILED",
-            "STOPPED",
-            "TIMEOUT",
-            "TIMED_OUT",
-            "ABORTED",
-            "CANCELLED",
-            "CANCELED",
-            "SKIPPED",
-        }
-    )
+    TERMINAL_EXECUTION_STATUSES = TERMINAL_RUN_STATUSES
 
     #: ``stop_source`` written on an execution stopped because the parent it
     #: was started by was stopped. Distinct from ``account_halt`` so the tree
@@ -5984,6 +6021,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
             .update(values, synchronize_session=False)
         )
+        if count:
+            self.close_parked_parent_for_resume(
+                db, resume_execution_id=execution_id, status="STOPPED", end_time=moment
+            )
         if commit:
             db.commit()
         return bool(count)
@@ -6034,6 +6075,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 synchronize_session=False,
             )
         )
+        if count:
+            self.close_parked_parent_for_resume(
+                db, resume_execution_id=execution_id, status="STOPPED", end_time=moment
+            )
         if commit:
             db.commit()
         return bool(count)
@@ -6095,6 +6140,93 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             db.commit()
         return bool(count)
 
+    def park_ancestor_ids(self, db: Session, *, execution_id: Any) -> List[uuid.UUID]:
+        """Ids of the parked runs this execution continues, nearest first.
+
+        Follows ``resume_execution_id`` backwards, so only a resume the
+        platform committed counts. Bounded by ``MAX_PARK_CHAIN_LINKS``.
+
+        Args:
+            db: Database session.
+            execution_id: Any run of a chain.
+
+        Returns:
+            The earlier runs of the chain, without ``execution_id``.
+        """
+        row = models.FlowExecution
+        chain = (
+            select(row.id.label("id"), literal(1).label("depth"))
+            .where(row.resume_execution_id == execution_id)
+            .cte("park_chain", recursive=True)
+        )
+        chain = chain.union_all(
+            select(row.id, chain.c.depth + 1).where(
+                row.resume_execution_id == chain.c.id,
+                chain.c.depth < self.MAX_PARK_CHAIN_LINKS,
+            )
+        )
+        rows = db.execute(select(chain.c.id).order_by(chain.c.depth)).all()
+        return [
+            found
+            for found in dict.fromkeys(r.id for r in rows)
+            if found != execution_id
+        ]
+
+    def park_continuation_ids(
+        self, db: Session, *, execution_id: Any
+    ) -> List[uuid.UUID]:
+        """Ids of the runs that continued this one after a park, in order.
+
+        Args:
+            db: Database session.
+            execution_id: Any run of a chain.
+
+        Returns:
+            The later runs of the chain, without ``execution_id``.
+        """
+        row = models.FlowExecution
+        chain = (
+            select(row.resume_execution_id.label("id"), literal(1).label("depth"))
+            .where(row.id == execution_id, row.resume_execution_id.is_not(None))
+            .cte("park_chain", recursive=True)
+        )
+        chain = chain.union_all(
+            select(row.resume_execution_id, chain.c.depth + 1).where(
+                row.id == chain.c.id,
+                row.resume_execution_id.is_not(None),
+                chain.c.depth < self.MAX_PARK_CHAIN_LINKS,
+            )
+        )
+        rows = db.execute(select(chain.c.id).order_by(chain.c.depth)).all()
+        return [
+            found
+            for found in dict.fromkeys(r.id for r in rows)
+            if found != execution_id
+        ]
+
+    def park_chain_results(self, db: Session, *, execution_id: Any) -> List[Row[Any]]:
+        """``(id, result)`` of the other runs of a park chain, nearest first.
+
+        Args:
+            db: Database session.
+            execution_id: Any run of a chain.
+
+        Returns:
+            Earlier runs first, then the later ones.
+        """
+        ids = [
+            *self.park_ancestor_ids(db, execution_id=execution_id),
+            *self.park_continuation_ids(db, execution_id=execution_id),
+        ]
+        if not ids:
+            return []
+        row = models.FlowExecution
+        found = {
+            item.id: item
+            for item in db.execute(select(row.id, row.result).where(row.id.in_(ids)))
+        }
+        return [found[item] for item in ids if item in found]
+
     def close_parked_parent_for_resume(
         self,
         db: Session,
@@ -6104,11 +6236,16 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         end_time: Optional[datetime] = None,
         commit: bool = False,
     ) -> int:
-        """Mark the parked parent terminal once its resume child finishes.
+        """Mark every parked run of a chain terminal once its last run ends.
 
-        Matches rows whose ``resume_execution_id`` is this child and whose
-        status is still ``RESUMING``. Crash-stranded claims (RESUMING with
-        no child) are left for ``reclaim_stale_resuming_claims``.
+        Starts at the row whose ``resume_execution_id`` is this child and
+        follows the chain back to the first parked run, because each approval
+        in a run adds one more ``RESUMING`` row. Rows that already ended keep
+        their status. Crash-stranded claims (RESUMING with no child) are left
+        for ``reclaim_stale_resuming_claims``.
+
+        Returns:
+            How many rows were closed.
         """
         if status not in self.PARK_PARENT_CLOSE_STATUSES:
             return 0
@@ -6126,11 +6263,11 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         }
         # The parked row ends with its continuation. A failed continuation
         # must not leave the parked row as an uncategorised failure.
-        if status == "FAILED":
+        if status in RUN_OUTCOME_STATUSES["failed"]:
             values[models.FlowExecution.failure_category] = (
                 FAILURE_CATEGORY_RESUME_FAILED
             )
-        elif status in {"STOPPED", "CANCELLED"}:
+        elif status in RUN_OUTCOME_STATUSES["cancelled"]:
             values[models.FlowExecution.failure_category] = FAILURE_CATEGORY_CANCELLED
         count = (
             db.query(models.FlowExecution)
@@ -6141,9 +6278,78 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
             .update(values, synchronize_session=False)
         )
+        # A chain left open by a direct parent that was already closed is
+        # found by ``close_finished_park_chains``, so the ordinary end of a
+        # run that never parked costs one indexed update.
+        if count:
+            earlier = self.park_ancestor_ids(db, execution_id=resume_execution_id)
+            if len(earlier) > 1:
+                count += (
+                    db.query(models.FlowExecution)
+                    .filter(
+                        models.FlowExecution.id.in_(earlier),
+                        models.FlowExecution.status == self.RESUMING_STATUS,
+                    )
+                    .update(values, synchronize_session=False)
+                )
         if commit:
             db.commit()
         return count
+
+    def close_finished_park_chains(
+        self, db: Session, *, limit: int = 100
+    ) -> List[uuid.UUID]:
+        """Close parked runs whose continuation ended without closing them.
+
+        Repairs chains recorded before the whole chain was closed, and any
+        chain whose last run ended on a path that does not close it.
+
+        Args:
+            db: Database session.
+            limit: Most chains to repair in one call.
+
+        Returns:
+            Ids of the runs that were closed.
+        """
+        continuation = aliased(models.FlowExecution)
+        stuck = db.execute(
+            select(
+                models.FlowExecution.id,
+                continuation.id.label("continuation_id"),
+                continuation.status,
+                continuation.end_time,
+            )
+            .join(
+                continuation,
+                continuation.id == models.FlowExecution.resume_execution_id,
+            )
+            .where(
+                models.FlowExecution.status == self.RESUMING_STATUS,
+                continuation.status.in_(sorted(self.TERMINAL_EXECUTION_STATUSES)),
+            )
+            .order_by(models.FlowExecution.id)
+            .limit(limit)
+        ).all()
+        closed: List[uuid.UUID] = []
+        for row in stuck:
+            candidates = self.park_ancestor_ids(db, execution_id=row.continuation_id)
+            open_ids = list(
+                db.scalars(
+                    select(models.FlowExecution.id).where(
+                        models.FlowExecution.id.in_(candidates),
+                        models.FlowExecution.status == self.RESUMING_STATUS,
+                    )
+                )
+            )
+            if self.close_parked_parent_for_resume(
+                db,
+                resume_execution_id=row.continuation_id,
+                status=row.status,
+                end_time=row.end_time,
+            ):
+                closed.extend(open_ids)
+        db.commit()
+        return closed
 
     def reclaim_stale_resuming_claims(
         self,
@@ -7489,6 +7695,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             with_expression(
                 FlowExecution.resume_of,
                 FlowExecution.trigger_event_details["_resume"]["resume_root"].astext,
+            ),
+            with_expression(
+                FlowExecution.continuation_status, finished_continuation_status()
             ),
             *self.retry_projection(),
             self._park_resume_projection(),

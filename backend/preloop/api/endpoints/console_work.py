@@ -251,8 +251,9 @@ def read_run_count(
     )
 
 
-def _outcome_of(status: str) -> str:
-    upper = str(status).upper()
+def _outcome_of(row: Any) -> str:
+    """The bucket the grouped read files this run under."""
+    upper = str(row.continuation_status or row.status).upper()
     for key, values in RUN_OUTCOME_STATUSES.items():
         if upper in values:
             return key
@@ -261,7 +262,7 @@ def _outcome_of(status: str) -> str:
 
 def _run_member(row: Any, may_execute: bool) -> rg.RunGroupMember:
     """Expose the same batched facts as a case, without session credentials."""
-    outcome = _outcome_of(row.status)
+    outcome = _outcome_of(row)
     cause = (
         cause_key(row.failure_category, row.error_message) or "unknown"
         if outcome == "failed"
