@@ -255,6 +255,8 @@ export interface SessionCase {
   rules: {
     total: number;
     pending: number;
+    /** Undecided calls whose agent has gone; not part of `pending`. */
+    agent_gone?: number;
     approved: number;
     declined: number;
     other: number;
@@ -264,6 +266,7 @@ export interface SessionCase {
       server_name: string | null;
       rule_name: string | null;
       status: string;
+      agent_gone?: boolean;
       requested_at: string | null;
       href: string;
     }>;

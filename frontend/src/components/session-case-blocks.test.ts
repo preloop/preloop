@@ -107,6 +107,32 @@ describe('session case blocks', () => {
     expect(link.parentElement!.textContent).to.contain('failed');
   });
 
+  it('says that the agent behind a held call has gone', async () => {
+    const data = evidence();
+    data.rules = {
+      ...data.rules,
+      total: 1,
+      agent_gone: 1,
+      rows: [
+        {
+          id: 'r1',
+          tool_name: 'deploy_site',
+          server_name: null,
+          rule_name: null,
+          status: 'pending',
+          agent_gone: true,
+          requested_at: null,
+          href: '/console/approvals/r1',
+        },
+      ],
+    };
+    const root = (await mount(data)).shadowRoot!;
+    expect(root.textContent).to.contain('1 held call · 1 no longer waiting');
+    expect(root.querySelector('li sl-badge')!.textContent).to.equal(
+      'Agent no longer waiting'
+    );
+  });
+
   it('reads spend by model only when it is opened', async () => {
     const el = await mount(evidence());
     expect(read.callCount).to.equal(0);

@@ -14,6 +14,7 @@ import {
   normalizeApprovalRequest,
   isAbandoned,
   partitionApprovalRequests,
+  requestsHoldingAgentUp,
 } from './approvals';
 import type { ApprovalRequest } from '../types';
 
@@ -122,6 +123,19 @@ describe('isAbandoned', () => {
 
   it('is never a question whose answer is still collected', () => {
     expect(isAbandoned({ rule_context, item_kind: 'decide' })).to.be.false;
+  });
+});
+
+describe('requestsHoldingAgentUp', () => {
+  it('leaves out a call whose agent has gone, and keeps the rest', () => {
+    const rule_context = { caller_stopped_at: '2026-01-01T00:00:00Z' };
+    const rows = requestsHoldingAgentUp([
+      { id: 'live', status: 'pending', requested_at: '2026-01-01T00:00:00Z' },
+      { id: 'gone', status: 'pending', rule_context },
+      { id: 'question', status: 'pending', rule_context, item_kind: 'decide' },
+    ]);
+    expect(rows.map((row) => row.id)).to.deep.equal(['live', 'question']);
+    expect(rows[0].requested_at).to.equal('2026-01-01T00:00:00Z');
   });
 });
 

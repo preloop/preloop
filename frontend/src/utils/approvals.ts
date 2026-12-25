@@ -297,6 +297,20 @@ export function isAbandoned(request: {
   );
 }
 
+/** The pending requests of a session that hold its agent up. */
+export function requestsHoldingAgentUp(
+  rows: readonly unknown[]
+): Array<{ id: string; status: string; requested_at?: string }> {
+  return (rows as Array<Partial<ApprovalRequest>>)
+    .filter((row) => !isAbandoned(row))
+    .map((row) => ({
+      id: String(row.id),
+      status: String(row.status ?? 'pending'),
+      requested_at:
+        typeof row.requested_at === 'string' ? row.requested_at : undefined,
+    }));
+}
+
 /** Status of a pending request whose agent has gone, wherever it is listed. */
 export const NO_LONGER_WAITING = 'Agent no longer waiting';
 
