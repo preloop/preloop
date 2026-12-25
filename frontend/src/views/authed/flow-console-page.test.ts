@@ -9,6 +9,7 @@ import {
   flowTabHref,
   runnerPhrase,
 } from './flow-console-page';
+import { noteEdition, resetRunLocation } from '../../utils/run-location';
 import type { Flow } from '../../types';
 
 describe('flow console page helpers', () => {
@@ -122,5 +123,20 @@ describe('the runner a flow names', () => {
     expect(says('auto')).to.equal('any private runner, or a hosted one');
     expect(says(null)).to.equal('a hosted runner');
     expect(says('build')).to.equal('the runner pool build');
+  });
+
+  it('names the installation where nothing is hosted', () => {
+    noteEdition('enterprise');
+    try {
+      expect(says('server')).to.equal('this installation');
+      expect(says('auto')).to.equal('any private runner, or this installation');
+      expect(says('build')).to.equal('the runner pool build');
+      const link = flowNeighbours({ runner_pool: null } as Flow, {}).find(
+        (row) => row.kind === 'runner'
+      )!;
+      expect(link.label).to.equal('This installation');
+    } finally {
+      resetRunLocation();
+    }
   });
 });

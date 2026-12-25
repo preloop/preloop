@@ -8,6 +8,7 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import type SlDetails from '@shoelace-style/shoelace/dist/components/details/details.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
+import { RunLocation } from '../controllers/run-location';
 import {
   AUTO_RUNNER_POOL,
   buildRunnerPoolGroups,
@@ -87,6 +88,9 @@ export class PreloopRunnerPoolSelect extends LitElement {
 
   @property({ type: Boolean })
   disabled = false;
+
+  /** Renders again when the server says runs stay on this installation. */
+  readonly runLocation = new RunLocation(this);
 
   @state()
   private customDraft = '';

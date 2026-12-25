@@ -4,6 +4,7 @@
  * read the same rules. `flow-view.ts` renders them behind the per-person
  * switch; with the switch off the page is the one it was.
  */
+import { runsOnThisInstallation } from '../../utils/run-location';
 import { randomUuid } from '../../utils/random-uuid';
 import { consoleHref } from '../../console-route-aliases';
 import type { ConsoleReadCache } from '../../console-read-cache';
@@ -52,7 +53,8 @@ export function flowStateVariant(state: FlowState): 'success' | 'neutral' {
 }
 
 /**
- * "a hosted runner", "the runner pool build-linux", "a persistent agent".
+ * "a hosted runner", "the runner pool build-linux", "a persistent agent". On a
+ * self-hosted server nothing is hosted, so it says "this installation".
  * A flow pinned to one runner stores that runner's id, which nobody can read:
  * `runner` is its name when the page could look it up.
  */
@@ -63,9 +65,11 @@ export function runnerPhrase(flow: Flow, runner?: string): string {
     return runner ? `the runner ${runner}` : 'a private runner';
   const pool = (flow.runner_pool ?? '').trim();
   if (pool.toLowerCase() === 'auto')
-    return 'any private runner, or a hosted one';
+    return runsOnThisInstallation()
+      ? 'any private runner, or this installation'
+      : 'any private runner, or a hosted one';
   if (pool && pool.toLowerCase() !== 'server') return `the runner pool ${pool}`;
-  return 'a hosted runner';
+  return runsOnThisInstallation() ? 'this installation' : 'a hosted runner';
 }
 
 /**

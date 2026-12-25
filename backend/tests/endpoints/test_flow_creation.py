@@ -317,6 +317,38 @@ def test_no_hosted_minutes(
     assert paused["requirements"] == plan["requirements"] and not paused["blockers"]
 
 
+@pytest.mark.parametrize(
+    ("hosted", "runner"),
+    [(True, "Hosted fallback"), (False, "This installation")],
+)
+def test_server_fallback_shows_the_model_it_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    draft: dict[str, Any],
+    model: models.AIModel,
+    hosted: bool,
+    runner: str,
+) -> None:
+    """The preview names the fallback's model and price on every edition."""
+    monkeypatch.setattr(creation, "is_hosted_instance", lambda: hosted)
+    monkeypatch.setattr(
+        creation.runner_service,
+        "resolve_fallback_server_model",
+        lambda _db, *, account_id, wanted: model if wanted == "synthetic" else None,
+    )
+    draft["agent_type"] = "claude_code"
+    draft["agent_config"] = {
+        "harness": "claude_code",
+        "harness_fallback": "fallback_server",
+        "fallback_model_identifier": "synthetic",
+    }
+    result = client.post(ROOT + "/preview", json=draft)
+    assert result.status_code == 200, result.text
+    plan = result.json()
+    assert (plan["runner"], plan["model"]) == (runner, "Example model")
+    assert plan["price"]
+
+
 def test_preset_copy_and_hidden_settings(
     client: TestClient,
     draft: dict[str, Any],

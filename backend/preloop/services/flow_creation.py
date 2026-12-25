@@ -49,6 +49,7 @@ from preloop.services.host_exec import (
     is_host_exec_agent_type,
 )
 from preloop.services.hosted_spend_guard import hosted_model_selectable
+from preloop.services.instance_service import is_hosted_instance
 from preloop.services.model_executor_eligibility import flow_executor_eligibility
 from preloop.services.work_selection import holds_permission
 
@@ -463,8 +464,19 @@ def _access(
 
 def _runtime(
     db: Session, user: models.User, flow: models.Flow, needs: list[str]
-) -> str:
-    """Check execution identity, compatibility and current runner availability."""
+) -> tuple[str, bool]:
+    """Check execution identity, compatibility and current runner availability.
+
+    Args:
+        db: Database session.
+        user: The person creating the flow.
+        flow: The flow about to be created, not yet stored.
+        needs: Collects what is missing before the flow can run.
+
+    Returns:
+        Where the flow runs, in words, and whether it runs there with the
+        server fallback's model instead of its own.
+    """
     from preloop.api.endpoints.flows import _caller_may_use_runner
     from preloop.services.agent_control_dispatch import control_offline_reason
     from preloop.services.host_exec import (
@@ -477,7 +489,7 @@ def _runtime(
         defaults = [m for m in model_choices(db, user) if m.is_default and m.account_id]
         if len(defaults) != 1:
             needs.append("Choose one account default model for chat.")
-        return "Chat assistant · Account default model"
+        return "Chat assistant · Account default model", False
     if config.get("execution_path") == "persistent" or config.get("chat_agent_relay"):
         require(db, user, "view_agents")
         try:
@@ -495,7 +507,7 @@ def _runtime(
             raise HTTPException(422, "Choose an available agent.")
         if control_offline_reason(db, agent):
             needs.append("Connect this agent before enabling the flow.")
-        return "Connected agent"
+        return "Connected agent", False
     harness = config.get("harness")
     host = is_host_exec_agent_type(flow.agent_type) or host_exec_effective_profile(
         flow.agent_type, config
@@ -536,15 +548,18 @@ def _runtime(
             return (runner.capabilities or {}).get("docker_available") is True
 
         if any(eligible(r) for r in choices):
-            return f"Private runner · {pool or 'automatic'}"
+            return f"Private runner · {pool or 'automatic'}", False
         if harness_fallback_mode(config) != HARNESS_FALLBACK_SERVER:
             needs.append("No eligible private runner. Check the pool and profile.")
-            return f"Private runner · {pool or 'automatic'}"
+            return f"Private runner · {pool or 'automatic'}", False
     account = crud_account.get(db, id=user.account_id)
     minutes = getattr(account, "hosted_minutes_remaining", None)
     if minutes is not None and minutes <= 0:
         needs.append("No hosted minutes left. Select a compatible private pool.")
-    return "Hosted fallback" if host or harness or pool else "Hosted runner"
+    fallback = bool(host or harness or pool)
+    if not is_hosted_instance():
+        return "This installation", fallback
+    return "Hosted fallback" if fallback else "Hosted runner", fallback
 
 
 CHECKS_REQUIRED = (
@@ -584,14 +599,14 @@ def plan(
     needs: list[str] = []
     if draft.chat_alias and not flow_creation.chat_ready(db, user.account_id):
         needs.append("Connect chat before enabling this alias.")
-    runner = _runtime(db, user, flow, needs)
+    runner, uses_fallback = _runtime(db, user, flow, needs)
     owner, samples, unknowns = _access(
         db, user, flow, repositories[0] if repositories else None
     )
     price = None
     model_name = None
     model_id = draft.ai_model_id
-    if runner == "Hosted fallback":
+    if uses_fallback:
         config = runner_service.unwrap_agent_config(draft.agent_config)
         fallback = runner_service.resolve_fallback_server_model(
             db,
@@ -599,7 +614,7 @@ def plan(
             wanted=config.get("fallback_model_identifier"),
         )
         if not fallback:
-            raise HTTPException(422, "Choose an available hosted fallback model.")
+            raise HTTPException(422, "Choose an available fallback model.")
         model_id = fallback.id
     if model_id:
         current = model_choices(db, user, [model_id])

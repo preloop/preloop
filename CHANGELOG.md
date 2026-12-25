@@ -883,6 +883,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tool does not ask a person to approve one. The verdict is always a call
   of its own, and the review guide documents the rule that holds only an
   approval: `args.review_action == "approve"`.
+- Codex, Gemini and OpenCode runs wait for a held tool call as long as the
+  approval route allows. The lookup failed on every run, so the wait was always
+  600 seconds. It is now never shorter than that.
+- CLI: `preloop agents onboard` says why an agent cannot be set up. Claude Code
+  uses a Claude model of any provider when the account has no Anthropic one, for
+  example Claude on Amazon Bedrock. `--yes` is enough without a terminal, and
+  the login steps name the button as each console labels it.
+- The console of a self-hosted install says runs without a private runner stay
+  on this installation. It said they ran on Preloop's hosted servers and used
+  hosted minutes.
+- The cost estimate in review setup no longer assumes that 96% of the input is
+  cached. It uses the share your account's recent requests on that model read
+  from cache, and shows the cost without caching when there are too few to tell.
+- A run whose changes fail the flow's required checks leaves one comment on the
+  ticket that started it, with the check that stopped the pull request and what
+  to do. It said nothing there before.
+- Workspace volumes of finished agent runs are removed on Docker Compose after
+  `WORKSPACE_SNAPSHOT_TTL_HOURS`. The cleanup ran in a service without the
+  Docker socket, so they were kept for good.
+- An install without the billing plugin no longer requests
+  `/api/v1/billing/nudges`, which answered 404 on every console page.
+- Repositories in the project Bitbucket creates by default are grouped under the
+  workspace's name instead of "Untitled project".
+- A worker that connects late after an upgrade no longer logs "Plugin status
+  reporting unavailable" as an error. It retries after five seconds, and logs
+  one error with the kind of failure when the outage lasts.
 
 ### Added
 

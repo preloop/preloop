@@ -3,7 +3,8 @@ import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
-import { invalidateUserProfileCache } from '../api';
+import { invalidateApiCaches, invalidateUserProfileCache } from '../api';
+import { resetRunLocation } from '../utils/run-location';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 import './review-setup';
 import { clearDraft, offerDraft } from './agent-suggestion';
@@ -80,7 +81,10 @@ describe('Hosted review setup', () => {
     writes = [];
     enables = [];
     status = {};
+    invalidateApiCaches();
+    resetRunLocation();
     data = {
+      features: { edition: 'cloud', features: {} },
       'auth/users/me': {
         id: 'member',
         account_id: 'account',
@@ -174,6 +178,8 @@ describe('Hosted review setup', () => {
     localStorage.removeItem('accessToken');
     sinon.restore();
     invalidateUserProfileCache();
+    invalidateApiCaches();
+    resetRunLocation();
     sessionStorage.removeItem('review-setup:account:member');
   });
 
@@ -248,6 +254,32 @@ describe('Hosted review setup', () => {
       expect(root.activeElement?.id).to.equal('review-title');
     }
   });
+
+  for (const [share, headline] of [
+    [null, 'Estimate: $7.70 to $38.00 per review without caching'],
+    [0.4, 'Estimate: $7.70 to $38.00 per review'],
+  ] as const) {
+    it(`says whether the range counts cached input (${share})`, async () => {
+      Object.assign(data['flows/review-setup/coverage']!, {
+        estimate: {
+          tier: 'reference',
+          cached_share: share,
+          low: 7.7,
+          high: 38,
+          per_review: 15,
+          sizes: { small: 7.7, typical: 15, large: 38 },
+          samples: 0,
+          basis: 'From a reference review.',
+        },
+      });
+      const root = await setup();
+      await pick(root, 'example/api');
+      await click(root, 'Continue');
+      await waitUntil(() => root.textContent!.includes('Small change'));
+      const shown = root.querySelector('.estimate .name')!.textContent!.trim();
+      expect(shown).to.equal(headline);
+    });
+  }
 
   it('explains reference sizes, the inherited limit and the selected trigger', async () => {
     Object.assign(data['flows/review-setup/coverage']!, {
@@ -1075,6 +1107,41 @@ describe('Hosted review setup', () => {
     expect(access.shadowRoot!.textContent).to.include('Cannot tell yet');
     expect(access.shadowRoot!.textContent).to.include('Refused');
     expect(root.activeElement?.id).to.equal('review-title');
+  });
+
+  it('says reviews run on this installation when Preloop is self-hosted', async () => {
+    data.features = { edition: 'oss', features: {} };
+    Object.assign(data['flows/review-setup/coverage']!, {
+      preview: {
+        sentence: '{reviewer} uses {model} in {repositories}.',
+        what_this_allows: true,
+      },
+    });
+    const root = await setup();
+    const seen: string[] = [];
+    const text = () => root.textContent!.replace(/\s+/g, ' ');
+    await waitUntil(() =>
+      text().includes('The reviewer runs on this installation.')
+    );
+    seen.push(text());
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    seen.push(text());
+    await click(root, 'Check coverage');
+    await waitUntil(
+      () => !!root.querySelector('[aria-label="What this allows"]')
+    );
+    seen.push(text());
+    expect(seen[1]).to.include('Runs on this installation.');
+    expect(seen[2]).to.include(
+      'Each review runs on this installation and may incur model charges.'
+    );
+    expect(seen[2]).to.include('The reviewer uses Model');
+    for (const step of seen) {
+      expect(step.toLowerCase()).to.not.include('hosted');
+      expect(step).to.not.include('minutes');
+      expect(step).to.not.include('Preloop runs');
+    }
   });
 
   for (const project of ['web', 'outside']) {

@@ -22,14 +22,20 @@ from preloop.models.crud.flow_execution import ARTIFACT_TRANSFER_FAILURES
 from preloop.models.crud.flow_execution_log import docker_log_id
 from preloop.models.db.session import get_session_factory
 from preloop.services.upstream_identity import instance_id
+from preloop.services.workspace_snapshot_cleanup import workspace_snapshot_cutoff
 from preloop.utils.reporting_window import as_utc
 from preloop.utils.secret_scrubbing import scrub_secrets
+from preloop.utils.workspace_snapshot import WORKSPACE_VOLUME_PREFIX
 
 logger = logging.getLogger(__name__)
 EXECUTION_LABEL = "preloop.execution_id"
 FLOW_LABEL = "preloop.flow_id"
 AGENT_LABEL = "preloop.agent_type"
 INSTANCE_LABEL = "preloop.instance_id"
+
+#: Listing volumes walks the daemon's whole store, so not on every 30 s pass.
+VOLUME_SWEEP_INTERVAL_SECONDS = 3600
+_volumes_swept_at: float | None = None
 
 
 NO_DOCKER_MESSAGE = (
@@ -308,8 +314,91 @@ async def remove_finished_containers(
                 logger.warning("Agent container cleanup failed (Docker %s)", exc.status)
 
 
+def _created_before(volume: dict[str, Any], cutoff: datetime) -> bool:
+    """Whether a Docker volume payload is older than ``cutoff``.
+
+    A daemon that reports no usable creation time does not pin the volume: the
+    run that owns it still decides.
+    """
+    try:
+        created = datetime.fromisoformat(str(volume["CreatedAt"]))
+    except (KeyError, ValueError):
+        return True
+    return as_utc(created) < cutoff
+
+
+async def remove_expired_workspace_volumes(
+    docker: aiodocker.Docker, *, db: Session
+) -> int:
+    """Remove ``agent-workspace-*`` volumes whose run ended before the retention.
+
+    A run that has not ended keeps its workspace however old it is, because a
+    parked run comes back to it. A volume whose run is not in this database is
+    left alone: it may belong to another installation on the same daemon.
+
+    Args:
+        docker: Client of the daemon the agents run on.
+        db: Database session.
+
+    Returns:
+        How many volumes were removed.
+    """
+    cutoff = as_utc(workspace_snapshot_cutoff())
+    payload = await docker.volumes.list()
+    removed = 0
+    for volume in payload.get("Volumes") or []:
+        name = volume.get("Name") or ""
+        if not name.startswith(WORKSPACE_VOLUME_PREFIX):
+            continue
+        if not _created_before(volume, cutoff):
+            continue
+        try:
+            execution_id = UUID(name.removeprefix(WORKSPACE_VOLUME_PREFIX))
+        except ValueError:
+            continue
+        try:
+            with crud_flow_execution.runtime_lease(
+                db, key=f"flow-run:{execution_id}"
+            ) as acquired:
+                if not acquired:
+                    continue
+                lifecycle = crud_flow_execution.container_lifetime(
+                    db, execution_id=execution_id
+                )
+                if lifecycle is None:
+                    continue
+                _, status, ended, _ = lifecycle
+                if status not in crud_flow_execution.TERMINAL_EXECUTION_STATUSES:
+                    continue
+                if ended is not None and as_utc(ended) >= cutoff:
+                    continue
+                handle = await docker.volumes.get(name)
+                await handle.delete()
+                removed += 1
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.warning(
+                "Keeping workspace volume after storage failure: %s",
+                type(exc).__name__,
+            )
+        except DockerError as exc:
+            # 409: a container that is kept for its logs still mounts it.
+            if exc.status not in {404, 409}:
+                logger.warning(
+                    "Workspace volume cleanup failed (Docker %s)", exc.status
+                )
+    if removed:
+        logger.info("Removed %d expired workspace volume(s)", removed)
+    return removed
+
+
 async def sweep_docker_agents(db: Session) -> None:
-    """Sweep this worker's Docker daemon once per periodic maintenance pass."""
+    """Sweep this worker's Docker daemon once per periodic maintenance pass.
+
+    Runs where the agents are started, so it has the Docker socket. Finished
+    containers go on every pass, expired workspace volumes once an hour.
+    """
+    global _volumes_swept_at
     from preloop.agents.kubernetes import detect_kubernetes_environment
 
     if detect_kubernetes_environment():
@@ -321,6 +410,13 @@ async def sweep_docker_agents(db: Session) -> None:
         return
     async with client as docker:
         await remove_finished_containers(docker, db=db)
+        now = time.monotonic()
+        if (
+            _volumes_swept_at is None
+            or now - _volumes_swept_at >= VOLUME_SWEEP_INTERVAL_SECONDS
+        ):
+            _volumes_swept_at = now
+            await remove_expired_workspace_volumes(docker, db=db)
 
 
 async def retire_successful_agent(execution: models.FlowExecution | None) -> None:

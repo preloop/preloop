@@ -88,7 +88,9 @@ describe('console entry with the prerendered landing page', () => {
       if (path.endsWith('/auth/users/me')) return read();
       if (path.endsWith('/auth/refresh')) return refresh();
       if (path.endsWith('/features'))
-        return Response.json({ features: { policies_console: true } });
+        return Response.json({
+          features: { policies_console: true, billing: true },
+        });
       if (path.endsWith('/console/me')) {
         if (init?.method === 'PATCH')
           modern = JSON.parse(String(init.body)).new_console ?? modern;

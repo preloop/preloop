@@ -10,7 +10,7 @@ from preloop.models.crud import crud_flow, crud_flow_execution
 from preloop.models.models.flow_runner import FlowRunner
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
-from preloop.services.runner_service import HOSTED_RUNNER_NAME, hash_runner_token
+from preloop.services.runner_service import INSTALLATION_RUNNER_NAME, hash_runner_token
 
 from tests.conftest import maybe_await
 
@@ -83,7 +83,7 @@ async def test_execution_list_and_detail_project_hosted_and_private(
 
     hosted_row = rows[str(hosted.id)]
     assert hosted_row.runner.kind == "hosted"
-    assert hosted_row.runner.name == HOSTED_RUNNER_NAME
+    assert hosted_row.runner.name == INSTALLATION_RUNNER_NAME
 
     private_row = rows[str(private.id)]
     assert private_row.runner.kind == "private"

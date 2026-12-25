@@ -33,7 +33,7 @@ import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import type { Tracker } from './tracker-item.ts';
-import { groupProjectsByGroup } from '../utils/tracker-scope';
+import { groupProjectsByGroup, projectPath } from '../utils/tracker-scope';
 
 const hookHelp: Record<string, string> = {
   github:
@@ -1564,7 +1564,7 @@ export class AddTrackerModal extends LitElement {
         selected: !!(
           this.selectedOrgs[org.id] && this.selectedProjects[org.id]?.[p.id]
         ),
-        label: [org.name, p.group, p.name].filter(Boolean).join(' / '),
+        label: `${projectPath(org.name, p.group)} / ${p.name}`,
         readable: p.readable !== false,
         hook: p.can_register_hook as boolean | null | undefined,
         post: p.can_post_review as boolean | null | undefined,
@@ -1954,8 +1954,8 @@ export class AddTrackerModal extends LitElement {
               ?disabled=${this.isLoading || project.readable === false}
               .checked=${!!this.selectedProjects[org.id]?.[project.id]}
               @sl-change=${(e: Event) => set(org.id, project.id, (e.target as HTMLInputElement).checked)}
-              >${org.name} /
-              ${project.group ? project.group + ' / ' : ''}${project.name}</sl-checkbox
+              >${projectPath(org.name, project.group)} /
+              ${project.name}</sl-checkbox
             >`
         )}
       ${Math.max(this.orgs.length, visible.length) > this.displayLimit ? html`<sl-button @click=${() => (this.displayLimit += 50)}>Load more</sl-button>` : nothing}
@@ -3662,7 +3662,8 @@ export class AddTrackerModal extends LitElement {
         ${proj.name}
       </sl-tree-item>
     `;
-    const groups = groupProjectsByGroup(projects);
+    const organization = this.orgs.find((org) => org.id === orgId)?.name;
+    const groups = groupProjectsByGroup(projects, organization);
     if (groups.length <= 1 && !groups[0]?.name) {
       return projects.map(item);
     }

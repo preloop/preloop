@@ -384,7 +384,7 @@ Use --no-approvals or --no-runner to skip either step, subject to your
 organisation's runner policy. Use --level native for MCP and approval hooks
 or --level tools for MCP and console control.
 
-Unattended acceptance of prompt defaults requires PRELOOP_CONFIRM=1.
+Without a terminal, pass --yes (or set PRELOOP_CONFIRM=1) to accept the defaults.
 The separate --unattended enrollment-token flow does not use prompt defaults.
 
 This is the mutating companion to 'preloop agents discover'. Use --dry-run to
@@ -1458,7 +1458,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	// The model-route path does not implement --dry-run and prints no plan.
 	// Onboarding itself prints the plan first and refuses afterwards.
-	if modelRouteRequested(cmd) && !stdinIsTerminal() && !nonInteractiveAutoConfirm() {
+	if modelRouteRequested(cmd) && !stdinIsTerminal() && !isAutoApprove(cmd) {
 		return errors.New(noTerminalOnboardingError)
 	}
 	for _, flag := range []string{"enrollment-token-file", "apps", "target-user", "device-ref", "quiet"} {
@@ -1553,7 +1553,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !stdinIsTerminal() && !nonInteractiveAutoConfirm() && !dryRun && !client.IsAuthenticated() {
+	if !stdinIsTerminal() && !autoApprove && !client.IsAuthenticated() {
 		// Nothing can be planned without a login; say what was always said.
 		return errors.New(noTerminalOnboardingError)
 	}

@@ -321,7 +321,7 @@ JSON
   run "$svc" "preloop agents onboard 'Claude Code' --no-report-extensions"
   expect_status 1
   expect "onboarding requires a terminal"
-  expect "To apply it without a terminal: PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code"
+  expect "To apply it without a terminal: preloop agents onboard --agents claude-code"
 
   run "$svc" "preloop agents offboard 'Claude Code' --yes --remove-model yes --remove-mcp-servers no"
   expect_status 0

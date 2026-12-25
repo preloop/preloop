@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
 from preloop.models.schemas.flow_execution import (
     ExecutionRunner,
     ExecutionRunnerSummary,
@@ -17,6 +19,7 @@ from preloop.models.schemas.flow_execution import (
 )
 from preloop.services.runner_service import (
     HOSTED_RUNNER_NAME,
+    INSTALLATION_RUNNER_NAME,
     PRIVATE_RUNNER_FALLBACK_NAME,
     derive_execution_runner,
     pool_from_session_reference,
@@ -97,3 +100,18 @@ def test_response_schemas_default_to_unknown() -> None:
     assert default_detail.name == "Not recorded"
     assert default_list.kind == "unknown"
     assert default_list.name == "Not recorded"
+
+
+@pytest.mark.parametrize(
+    ("hosted", "name"),
+    [("true", HOSTED_RUNNER_NAME), ("", INSTALLATION_RUNNER_NAME)],
+)
+def test_run_without_a_private_runner_names_where_it_ran(
+    monkeypatch: pytest.MonkeyPatch, hosted: str, name: str
+) -> None:
+    """A self-hosted server is the customer's own, so it is not "hosted"."""
+    monkeypatch.setenv("PRELOOP_HOSTED", hosted)
+    payload = derive_execution_runner(agent_session_reference="agent-example")
+    runner = ExecutionRunner.model_validate(payload)
+    assert runner.kind == "hosted"
+    assert runner.name == name

@@ -1,3 +1,4 @@
+import { RunLocation } from '../controllers/run-location';
 import {
   LitElement,
   html,
@@ -117,6 +118,9 @@ class FlowChoiceWindow extends ConsoleWindowedList<FlowChoice> {
 /** One scoped, windowed picker for each of the potentially long choice lists. */
 @customElement('flow-choice-list')
 export class FlowChoiceList extends LitElement {
+  /** Words where runs go once the server's edition is known. */
+  private readonly runLocation = new RunLocation(this);
+
   @property() kind: 'preset' | 'model' | 'project' | 'flow' = 'preset';
   @property() tracker = '';
   @property() organization = '';
@@ -247,7 +251,9 @@ export class FlowChoiceList extends LitElement {
       (this.persistent && row.supports_persistent === false) ||
       (this.allowed && !this.allowed.includes(row.id));
     const description = hosted
-      ? 'Hosted reviews on a tracker. No agent install.'
+      ? this.runLocation.installation
+        ? 'Reviews on a tracker. Runs on this installation, no agent install.'
+        : 'Hosted reviews on a tracker. No agent install.'
       : this.kind === 'preset'
         ? firstSentence(row.description)
         : this.kind === 'model'
