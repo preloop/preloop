@@ -124,6 +124,26 @@ func resolveRepositoryIdentity(cwd string) *repositoryIdentity {
 	return identity
 }
 
+// pushedGitBranch is the branch checked out where a `git push` runs, or empty
+// for any other call, a detached HEAD or a git that does not answer in time.
+// Only a push pays for the extra git process.
+func pushedGitBranch(req permissionCheckRequest) string {
+	if req.Repository == nil || req.Repository.NoRemote {
+		return ""
+	}
+	command := firstStringField(req.ToolInput, "command", "cmd")
+	if !strings.Contains(command, "git") || !strings.Contains(command, "push") {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), repositoryIdentityTimeout)
+	defer cancel()
+	branch, err := repositoryGitOutput(ctx, req.Cwd, "symbolic-ref", "--short", "-q", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return boundRepositoryString(branch)
+}
+
 // repositoryGitOutput runs git in dir and returns its trimmed stdout. The
 // context deadline is the single budget for the whole resolution, so a slow
 // first command eats into the second's time rather than doubling the wait.

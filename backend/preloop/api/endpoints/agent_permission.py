@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List, Literal, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
@@ -61,6 +61,9 @@ from preloop.services.session_hook_events import (
     record_session_event,
 )
 from preloop.tools.native_defs import CODEX_EXEC_TOOLS
+
+if TYPE_CHECKING:
+    from preloop.services.fleet_work_refs import PushedRef
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +469,21 @@ def _record_native_tool_call(
             )
             timestamp = activity.timestamp.isoformat() if activity.timestamp else None
             activity_id = str(activity.id)
+            push = _native_push(payload)
+            if (
+                push is not None
+                and identity.flow_execution_id is None
+                and status_label in {"allowed", "approved"}
+            ):
+                from preloop.services.pushed_branches import record_push
+
+                record_push(
+                    db,
+                    account_id=activity.account_id,
+                    runtime_session_id=activity.runtime_session_id,
+                    activity_id=activity.id,
+                    push=push,
+                )
     except Exception:
         logger.warning("Recording the native tool call failed")
         return
@@ -542,15 +560,33 @@ def _native_work_ref(
     Only the parsed verb, object reference and repository are returned; the
     command line itself is never kept. Never raises.
     """
+    from preloop.services.fleet_work_refs import classify_shell_command
+
+    remote = payload.repository.remote if payload.repository is not None else None
+    return classify_shell_command(_shell_command(payload), remote=remote)
+
+
+def _shell_command(payload: "AgentPermissionCheckRequest") -> Any:
+    """Command line of a native shell call, None for any other tool."""
     if (payload.tool_name or "").strip().lower() not in SHELL_TOOL_NAMES:
         return None
     command = _shell_input(payload)
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
-    from preloop.services.fleet_work_refs import classify_shell_command
+    return command
 
-    remote = payload.repository.remote if payload.repository is not None else None
-    return classify_shell_command(command, remote=remote)
+
+def _native_push(payload: "AgentPermissionCheckRequest") -> Optional["PushedRef"]:
+    """The branch a native ``git push`` publishes. Never raises."""
+    from preloop.services.fleet_work_refs import classify_push
+
+    if payload.repository is None:
+        return None
+    return classify_push(
+        _shell_command(payload),
+        remote=payload.repository.remote,
+        current_branch=payload.git_branch,
+    )
 
 
 #: Longest working directory stored on a session; matches the column.
@@ -764,6 +800,13 @@ class AgentPermissionCheckRequest(BaseModel):
             "Stored as the '_preloop_repository' marker inside tool_args, next "
             "to '_preloop_source', so approvals and the session timeline can "
             "label which repository the call ran in."
+        ),
+    )
+    git_branch: Optional[str] = Field(
+        None,
+        description=(
+            "Branch checked out in the hook's cwd, sent with a git push so a "
+            "push that names no branch can be linked to its pull request."
         ),
     )
     agent_reasoning: Optional[str] = Field(

@@ -12,6 +12,9 @@ metadata:
 * ``gh`` and ``glab`` commands run through a native ``Bash`` tool, seen by the
   PreToolUse permission hook.
 
+``classify_push`` reads the repository and branch of a ``git push``. That is
+no work item yet: ``pushed_branches`` asks the forge for its pull request.
+
 Privacy rail: only the classified verb, the object reference
 (``owner/repo#N`` or ``!N``), the repository, the forge host and references
 parsed from a title/body are kept. Never the arguments, the body or the
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -654,6 +658,100 @@ def _gh_api(
     out["host"] = "github.com"
     out["tool"] = "gh"
     return out
+
+
+@dataclass(frozen=True)
+class PushedRef:
+    """A branch a command pushes to the work tree's own remote."""
+
+    host: str
+    repo: str
+    branch: str
+
+
+_BRANCH = re.compile(r"(?!.*(?:\.\.|//|@\{))[\w][\w./+@#=-]{0,254}")
+_REDIRECT = re.compile(r"\d*[<>].*|&>.*")
+_PUSH_VALUE_FLAGS = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
+_PUSH_SKIP = {"--delete", "-d", "--tags", "--all", "--branches", "--mirror"}
+_PUSH_SKIP |= {"--dry-run", "-n"}
+#: Default branches: a pull request starts elsewhere, so no lookup is spent.
+_TRUNKS = {"main", "master"}
+
+
+def classify_push(
+    command: Any, *, remote: Any = None, current_branch: Any = None
+) -> PushedRef | None:
+    """Read the repository and branch of the first ``git push`` in a command.
+
+    Args:
+        command: The shell command (read, never stored).
+        remote: The hook's ``host/owner/repo`` identity of ``origin``.
+        current_branch: Branch checked out when the hook ran, for a push that
+            names none.
+
+    Returns:
+        The pushed branch, or None for a push to another remote, of tags or a
+        default branch, or one whose branch is not known.
+    """
+    if not isinstance(command, str) or "git" not in command or "push" not in command:
+        return None
+    repo, host = _remote_repo(remote)
+    if repo is None or host is None:
+        return None
+    branch = current_branch if isinstance(current_branch, str) else None
+    for part in _SEPARATORS.split(command[:8000]):
+        try:
+            words = shlex.split(part, posix=True)
+        except ValueError:
+            continue
+        words = [word for word in words if not _REDIRECT.fullmatch(word)]
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words = words[1:]
+        if words[:1] == ["cd"]:
+            # The hook observed another directory's branch.
+            branch = None
+        if not words or words[0].rsplit("/", 1)[-1] != "git":
+            continue
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            if words[0] == "-C":
+                branch = None
+            words = words[2 if words[0] in {"-C", "-c"} else 1 :]
+        if words[:2] in (["checkout", "-b"], ["checkout", "-B"], ["switch", "-c"]):
+            branch = words[2] if len(words) > 2 else None
+        if words[:1] != ["push"]:
+            continue
+        found = _pushed_branch(words[1:], branch)
+        return PushedRef(host, repo, found) if found else None
+    return None
+
+
+def _pushed_branch(words: list[str], current: str | None) -> str | None:
+    """Remote branch name of one ``git push``, given its arguments."""
+    positional: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word.startswith("-"):
+            if word in _PUSH_SKIP:
+                return None
+            skip = word in _PUSH_VALUE_FLAGS
+        else:
+            positional.append(word)
+    if positional and positional[0] != "origin":
+        return None
+    spec = positional[1].lstrip("+") if len(positional) > 1 else "HEAD"
+    source, colon, target = spec.partition(":")
+    if colon and not source:
+        return None
+    name: str | None = target if colon else source
+    if name in {"HEAD", "@"} or "$" in spec or "`" in spec:
+        name = current
+    name = (name or "").removeprefix("refs/heads/")
+    if name in _TRUNKS or name.startswith("refs/") or not _BRANCH.fullmatch(name):
+        return None
+    return name
 
 
 def work_key(work_ref: Any) -> tuple[Kind, str] | None:
