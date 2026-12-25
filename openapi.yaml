@@ -76880,6 +76880,13 @@ components:
             type: string
           type: array
           title: Projects
+        targeted_repositories:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Targeted Repositories
+          description: Repositories a failed run was set up for, where its setup error
+            says so. Null when the count is unknown.
         shipped:
           type: integer
           title: Shipped
@@ -77308,6 +77315,13 @@ components:
             type: string
           type: array
           title: Projects
+        targeted_repositories:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Targeted Repositories
+          description: Repositories a failed run was set up for, where its setup error
+            says so. Null when the count is unknown.
         shipped:
           type: integer
           title: Shipped

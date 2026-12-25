@@ -681,6 +681,15 @@ declare global {
   }
 }
 
+/** The repositories of a week. A flow's name is never one of them. */
+function repositoryText(r: DeliveryReportRow): string {
+  const targeted = r.targeted_repositories;
+  if (r.projects.length) return r.projects.join(', ');
+  return targeted
+    ? `${targeted} ${targeted === 1 ? 'repository' : 'repositories'} targeted`
+    : 'No repository data';
+}
+
 interface ScheduleStatus {
   self: string;
   email: boolean;
@@ -1262,7 +1271,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                 failed ? 'danger' : sent ? 'success' : 'neutral'
               ),
               html`<span style="white-space: normal; overflow-wrap: anywhere"
-                >${r.projects.join(', ') || r.flow_name || 'No repository'}${!failed && this.pageConfirmed && (!pricedColumn || (!r.cost && r.cost_per_pr == null)) ? html` · Report run · ${reportSpend(r)}` : nothing}</span
+                >${repositoryText(r)}${!failed && this.pageConfirmed && (!pricedColumn || (!r.cost && r.cost_per_pr == null)) ? html` · Report run · ${reportSpend(r)}` : nothing}</span
               >`,
               ...(pricedColumn
                 ? [
@@ -1273,7 +1282,8 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                 : []),
             ],
             actions: html`<p>
-                ${periodLabel(r.window)} · ${r.flow_name} ·
+                ${periodLabel(r.window)} ·
+                ${r.flow_name ? html`Flow <a href=${'/console/flows/' + r.flow_id}>${r.flow_name}</a> ·` : nothing}
                 ${r.shipped}&nbsp;${r.shipped === 1 ? 'pull request' : 'pull requests'}
                 · ${r.closed}&nbsp;closed ·
                 ${r.closed_unverified}&nbsp;unverified ·
