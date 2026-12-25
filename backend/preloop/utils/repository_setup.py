@@ -1,8 +1,9 @@
 """Deliver generated repository setup as a file, outside process arguments.
 
 Like workspace seeds, the transport carries base64 data and materializes it
-before use. Gzip keeps the mounted object small; neither the setup nor its
-credentials are copied into the job's arguments or environment.
+before use. Gzip keeps the mounted object small. The setup and its credentials
+never enter the job's arguments. They enter its environment only on private
+runners and where the cluster refuses Secrets; see :func:`setup_seed_env`.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import io
 import json
 import tarfile
 from typing import Any
+from urllib.parse import urlsplit
 
 from preloop.utils.execve_limits import LaunchPayloadTooLargeError, chunked_env
 from preloop.utils.git_credentials import GIT_CREDENTIALS_FILE
@@ -30,7 +32,11 @@ SETUP_ENV_PREFIX = "PRELOOP_REPOSITORY_SETUP_"
 
 
 def setup_seed_env(encoded: str) -> dict[str, str]:
-    """Use the existing chunked seed transport for private runner protocol v1."""
+    """Chunked seed transport for private runners and clusters without Secrets.
+
+    The values are compressed, not encrypted. :func:`setup_seed_shell` removes
+    them before the agent starts.
+    """
     return chunked_env(SETUP_ENV_PREFIX, encoded)
 
 
@@ -128,3 +134,28 @@ PRELOOP_REPOSITORY_SETUP
 def repository_count(context: dict[str, Any]) -> int:
     """Count the resolved repositories without exposing names or credentials."""
     return len((context.get("git_clone_config") or {}).get("repositories") or [])
+
+
+def repository_names(context: dict[str, Any], *, limit: int = 5) -> str:
+    """Name the resolved repositories for an error message.
+
+    Args:
+        context: The execution context.
+        limit: Names listed before the rest is counted.
+
+    Returns:
+        Repository paths without host or credentials, comma separated.
+    """
+    entries = (context.get("git_clone_config") or {}).get("repositories") or []
+    names = []
+    for entry in entries[:limit]:
+        path = ""
+        try:
+            path = urlsplit(str(entry.get("repository_url") or "")).path
+        except ValueError:
+            pass
+        name = path.strip("/").removesuffix(".git")
+        names.append(name or str(entry.get("project_id") or "unknown"))
+    if len(entries) > limit:
+        names.append(f"and {len(entries) - limit} more")
+    return ", ".join(names)

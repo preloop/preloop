@@ -75471,10 +75471,22 @@ components:
         consecutive_failures:
           type: integer
           title: Consecutive Failures
+        first_failed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Failed At
         latest_execution_id:
           type: string
           format: uuid
           title: Latest Execution Id
+        latest_failed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Latest Failed At
         latest_failure_category:
           anyOf:
           - type: string
