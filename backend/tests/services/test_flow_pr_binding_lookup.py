@@ -625,3 +625,48 @@ class TestEndToEnd:
 
         assert len(calls) == 2
         assert orchestrator.execution_log.status == "SUCCEEDED"
+
+
+# --------------------------------------------------------------------------
+# The audit log names the pull request under its ticket.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_an_opened_pull_request_is_found_by_its_ticket(
+    db_session: Session, flow: Flow, follow_up: bool
+) -> None:
+    from preloop.models.crud import crud_flow_execution
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+    from preloop.services.flow_pr_binding import record_opened_pr
+
+    trigger = {"source": "jira", "payload": {"issue": {"key": "DEMO-10"}}}
+    runs = [
+        crud_flow_execution.create(
+            db_session,
+            FlowExecutionCreate(
+                flow_id=flow.id, status="RUNNING", trigger_event_details=details
+            ),
+        )
+        for details in ([trigger, {"source": "github"}] if follow_up else [trigger])
+    ]
+    for run in runs:
+        for _ in range(2):
+            record_opened_pr(db_session, run.id, PR_URL, BRANCH)
+
+    from preloop.models import models
+    from preloop.models.crud import audit_events
+
+    # The console's audit search reads through here.
+    for term in ("DEMO-10", "acme/app#964"):
+        assert audit_events.read(
+            db_session, flow.account_id, {"q": term}, count=True
+        ) in (1, (1, False))
+    event = (
+        db_session.query(models.AuditLog)
+        .filter(models.AuditLog.action == "pull_request_opened")
+        .one()
+    )
+    assert event.resource_id == "DEMO-10 acme/app#964"
+    assert event.details["issue_key"] == "DEMO-10"
+    assert event.details["flow_execution_id"] == str(runs[0].id)
