@@ -237,7 +237,6 @@ import {
   type AgentAccessComparison,
 } from '../../services/agent-access';
 import { outcomeLabel } from '../../components/what-this-allows';
-import { live } from 'lit/directives/live.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ApiError } from '../../api';
 import '../../components/agent-key-compare';
@@ -4086,7 +4085,6 @@ export class AgentDetailView extends LitElement {
         // The available-model list is managed explicitly from the Models &
         // Spend tab; budget edits must not silently rewrite it.
         allowed_models: this.governance.allowed_models || [],
-        session_summary_models: this.governance.session_summary_models ?? [],
         model_budgets: parsedBudgets,
         tool_rules: serializeScopedToolRules(this.scopedToolRules),
         tool_enabled_overrides: this.toolEnabledOverrides,
@@ -4222,71 +4220,6 @@ export class AgentDetailView extends LitElement {
           config.allowed_models
         );
       }
-    } finally {
-      this.actionLoading = false;
-    }
-  }
-
-  /**
-   * Let the model that writes the session summaries do that although the
-   * agent's list does not name it. Off unless somebody chose it.
-   */
-  private renderSummaryModelChoice(): unknown {
-    const model = this.confirmedGovernance?.summary_model;
-    if (!isNewConsole() || !model?.refused) return nothing;
-    const chosen = (this.governance.session_summary_models ?? []).includes(
-      model.id
-    );
-    return html`<div data-summary-model>
-      <sl-checkbox
-        .checked=${live(chosen)}
-        ?disabled=${this.actionLoading}
-        @sl-change=${(e: Event) =>
-          void this.saveSummaryModel(
-            model.id,
-            (e.target as HTMLInputElement).checked
-          )}
-        >Allow ${model.name} for session summaries only</sl-checkbox
-      >
-      <div
-        style="font-size: 0.8rem; color: var(--console-meta-color); margin-top: var(--sl-spacing-2x-small);"
-      >
-        ${
-          chosen
-            ? html`${model.name} may write this agent's session summaries. The
-              agent itself still cannot use it. With another default model,
-              summaries stop until you choose again.`
-            : html`${model.name} is the default model and writes the session
-              summaries. This list does not allow it, so sessions of this agent
-              get no summary. The agent itself still cannot use it after you
-              check this.`
-        }
-      </div>
-    </div>`;
-  }
-
-  /** Store the choice above. A failed save shows the stored one again. */
-  private async saveSummaryModel(id: string, allow: boolean): Promise<void> {
-    if (!this.canSaveEditorContext()) return;
-    const models = allow ? [id] : [];
-    this.governance = { ...this.governance, session_summary_models: models };
-    this.actionLoading = true;
-    try {
-      await this.storeGovernance({
-        ...(this.submittedGovernance ?? this.governance),
-        session_summary_models: models,
-      });
-      this.error = null;
-    } catch (error) {
-      if (error instanceof GovernanceConflictError) {
-        this.reportGovernanceConflict(error);
-        return;
-      }
-      console.error('Failed to update the model for summaries:', error);
-      this.error =
-        error instanceof Error ? error.message : 'Failed to save this choice';
-      if (this.confirmedGovernance)
-        this.governance = { ...this.confirmedGovernance.config };
     } finally {
       this.actionLoading = false;
     }
@@ -7796,7 +7729,6 @@ export class AgentDetailView extends LitElement {
                           : 'Leave empty to allow every model.'
                       }
                     </div>
-                    ${this.renderSummaryModelChoice()}
                   </div>
                 </div>
               </sl-card>

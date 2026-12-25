@@ -198,24 +198,6 @@ def allowlist_permits_model(
     )
 
 
-def agent_list_permits(entries: Optional[Iterable[object]], ai_model: Any) -> bool:
-    """Decide as the gateway does when an agent is asked for ``ai_model``.
-
-    Args:
-        entries: ``allowed_models`` of a managed agent's governance config.
-        ai_model: The model in question.
-
-    Returns:
-        True when the agent's own list does not refuse the model.
-    """
-    return allowlist_permits_model(
-        entries,
-        ai_model,
-        follow_claude=True,
-        requested_spellings=gateway_model_alias_candidates(ai_model),
-    )
-
-
 def requested_model_label(ai_model: models.AIModel, requested: object) -> str:
     """Return the spelling to quote back to a client in a denial message.
 

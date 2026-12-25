@@ -79,7 +79,6 @@ from preloop.models.models.account import Account
 from preloop.models.models.attention_dismissal import AttentionDismissal
 from preloop.models.models.user import User as UserModel
 from preloop.plugins.account_hooks import (
-    VISIBLE_AI_MODEL,
     VISIBLE_FLOW,
     VISIBLE_MANAGED_AGENT,
     filter_viewable,
@@ -163,7 +162,6 @@ from preloop.schemas.subject_governance import (
     CLAUDE_CODE_PROMPTS_ASK,
     AccountGovernanceDefaults,
     AccountGovernanceDefaultsResponse,
-    AgentSummaryModel,
     FlowGovernanceResponse,
     SubjectGovernanceConfig,
     AgentToolLimitView,
@@ -239,7 +237,6 @@ from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_def
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
-    SESSION_SUMMARY_MODELS_KEY,
     claude_code_prompts_value,
     get_account_governance_defaults,
     get_subject_governance,
@@ -2965,101 +2962,9 @@ def _governance_payload(
         The full config, with a stored choice the client did not mention.
     """
     config = payload.model_dump()
-    for field in ("claude_code_prompts", SESSION_SUMMARY_MODELS_KEY):
-        if field not in payload.model_fields_set:
-            config[field] = stored.get(field)
+    if "claude_code_prompts" not in payload.model_fields_set:
+        config["claude_code_prompts"] = stored.get("claude_code_prompts")
     return config
-
-
-def _visible_model(
-    db: Session, user: UserModel, account_id: Any, model_id: str
-) -> models.AIModel | None:
-    """Return a model the caller may see and this account may use, or None."""
-    from preloop.services.ai_model_usage_links import can_access_consumers
-
-    try:
-        model = crud_ai_model.get(db, id=UUID(model_id))
-    except ValueError:
-        return None
-    if (
-        model is None
-        or model.account_id not in (None, account_id)
-        or not can_access_consumers(db, user, "view_ai_models")
-        or not filter_viewable(db, user, VISIBLE_AI_MODEL, [model])
-    ):
-        return None
-    return model
-
-
-def _record_summary_models(
-    db: Session,
-    account: Account,
-    user: UserModel,
-    *,
-    agent_id: str,
-    before: dict[str, Any],
-    after: dict[str, Any],
-) -> None:
-    """Check and audit who lets which model write an agent's session summaries.
-
-    Args:
-        db: Active session, holding the account lock.
-        account: The account whose settings change.
-        user: The caller.
-        agent_id: The agent whose list is changed.
-        before: Config as stored now.
-        after: Config about to be stored.
-
-    Raises:
-        HTTPException: 400 for a model the caller cannot see or that this
-            account does not have.
-    """
-    old = set(before.get(SESSION_SUMMARY_MODELS_KEY) or [])
-    new = set(after.get(SESSION_SUMMARY_MODELS_KEY) or [])
-    if old == new:
-        return
-    if any(_visible_model(db, user, account.id, item) is None for item in new - old):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Choose a model of this workspace for session summaries.",
-        )
-    crud_audit_log.log_action(
-        db,
-        account_id=account.id,
-        user_id=user.id,
-        action="agent.session_summary_models_updated",
-        resource_type="managed_agent",
-        resource_id=agent_id,
-        status="success",
-        details={"added": sorted(new - old), "removed": sorted(old - new)},
-        commit=False,
-    )
-
-
-def _agent_summary_model(
-    db: Session, user: UserModel, account: Account, config: dict[str, Any]
-) -> AgentSummaryModel | None:
-    """Name the model that writes an agent's summaries, and what its list says.
-
-    Args:
-        db: Active session.
-        user: The caller.
-        account: The account whose default model writes the summaries.
-        config: Stored governance config of the agent.
-
-    Returns:
-        The model, or None when there is none or the caller may not see it.
-    """
-    from preloop.services.model_allowlist import agent_list_permits
-
-    model = crud_ai_model.get_default_active_model(db, account_id=str(account.id))
-    if model is None or not _visible_model(db, user, account.id, str(model.id)):
-        return None
-    return AgentSummaryModel(
-        id=str(model.id),
-        name=model.name,
-        refused=not agent_list_permits(config.get("allowed_models"), model),
-    )
 
 
 def _store_subject_governance(
@@ -3070,7 +2975,6 @@ def _store_subject_governance(
     subject_id: str,
     payload: SubjectGovernanceConfig,
     expected_revision: str | None,
-    current_user: UserModel,
 ) -> Account:
     """Save one whole config, unless somebody else changed it since it was read.
 
@@ -3098,16 +3002,6 @@ def _store_subject_governance(
         subject_type=subject_type,
         subject_id=subject_id,
         config=_governance_payload(stored, payload),
-    )
-    _record_summary_models(
-        db,
-        locked,
-        current_user,
-        agent_id=subject_id,
-        before=stored,
-        after=get_subject_governance(
-            meta_data, subject_type=subject_type, subject_id=subject_id
-        ),
     )
     crud_account.save_metadata(db, account=locked, meta_data=meta_data)
     db.commit()
@@ -3153,7 +3047,6 @@ def update_account_flow_governance(
         subject_id=flow_id,
         payload=payload,
         expected_revision=expected_revision,
-        current_user=current_user,
     )
     return _flow_governance_response(account, flow_id)
 
@@ -3253,7 +3146,6 @@ def get_account_managed_agent_governance(
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
-        summary_model=_agent_summary_model(db, current_user, account, config),
         tool_limit=tool_limit,
         tool_limit_unknown=tool_limit_unknown,
         config=SubjectGovernanceConfig.model_validate(config),
@@ -3297,7 +3189,6 @@ async def update_account_managed_agent_governance(
             subject_id=agent_id,
             payload=payload,
             expected_revision=expected_revision,
-            current_user=current_user,
         )
     )
     config = get_subject_governance(
@@ -3308,9 +3199,6 @@ async def update_account_managed_agent_governance(
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
-        summary_model=await run_db_off_loop(
-            lambda: _agent_summary_model(db, current_user, account, config)
-        ),
         config=SubjectGovernanceConfig.model_validate(config),
         revision=governance_revision(config),
     )

@@ -48,14 +48,9 @@ REASON_BUDGET_DENIED = "budget_denied"
 REASON_PLAN_REFUSED = "plan_refused"
 #: The agent's own model list does not hold the summary model.
 REASON_MODEL_NOT_ALLOWED = "model_not_allowed"
-#: Another list in force (gateway subject, agent owner) refuses it. The reason
-#: does not say which: a reader may not see that list.
+#: Another list in force (API key, flow, gateway subject, agent owner) refuses
+#: it. The reason never says which: not every reader may see that list.
 REASON_MODEL_NOT_ALLOWED_ELSEWHERE = "model_not_allowed_elsewhere"
-#: The agent's own list and another one refuse it.
-REASON_MODEL_NOT_ALLOWED_ALSO = "model_not_allowed_also"
-#: Lists the stored reason does name, by subject type. Readers get the name
-#: through :func:`readable_refusal_reason` only.
-_NAMED_LISTS = {"flows": "by_flow", "api_keys": "by_key"}
 
 
 class SummaryUnavailableError(Exception):
@@ -86,44 +81,20 @@ def failure_reason_for(exc: BaseException) -> str:
     return f"provider_error:{type(exc).__name__}"[:64]
 
 
-def model_refusal_reason(
-    model: str, *, agent_list: bool, other_list: Optional[str] = None
-) -> str:
+def model_refusal_reason(model: str, *, agent_list: bool) -> str:
     """Return the stored reason for a summary model that a list refuses.
 
     Args:
         model: Alias of the refused model.
         agent_list: Whether the agent's own list refuses it.
-        other_list: Subject type of another list that refuses it, if any.
 
     Returns:
         ``<reason>:<alias>`` trimmed to the column width.
     """
-    kind = REASON_MODEL_NOT_ALLOWED
-    if other_list or not agent_list:
-        base = REASON_MODEL_NOT_ALLOWED_ALSO if agent_list else kind
-        kind = f"{base}_{_NAMED_LISTS.get(other_list or '', 'elsewhere')}"
+    kind = (
+        REASON_MODEL_NOT_ALLOWED if agent_list else REASON_MODEL_NOT_ALLOWED_ELSEWHERE
+    )
     return f"{kind}:{model}"[:64]
-
-
-def readable_refusal_reason(
-    reason: Optional[str], *, flow: bool = False, key: bool = False
-) -> Optional[str]:
-    """Take the name of a list out of a stored reason its reader may not see.
-
-    Args:
-        reason: Reason as stored on the session.
-        flow: Whether the reader may see the flow of the session.
-        key: Whether the reader may see the API key of the session.
-
-    Returns:
-        The reason to show.
-    """
-    kind, separator, model = (reason or "").partition(":")
-    for name, visible in (("_by_flow", flow), ("_by_key", key)):
-        if kind.endswith(name) and not visible:
-            return f"{kind.removesuffix(name)}_elsewhere{separator}{model}"
-    return reason
 
 
 def refusal_reason(status_code: int, *, budget: bool) -> str:

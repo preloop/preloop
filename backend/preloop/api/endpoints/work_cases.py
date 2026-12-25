@@ -43,13 +43,7 @@ from preloop.api.managed_credentials import (
     is_runtime_key,
 )
 from preloop.models import models
-from preloop.models.crud import (
-    access_request,
-    crud_account,
-    crud_api_key,
-    crud_api_usage,
-    crud_work_case,
-)
+from preloop.models.crud import access_request, crud_account, crud_work_case
 from preloop.models.crud.console_inbox import InboxAccess, request_askers, rule_text
 from preloop.models.crud.flow_execution import STOPPABLE_RUN_STATES
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
@@ -72,7 +66,6 @@ from preloop.services.retention_policy import (
     resolve_retention,
 )
 from preloop.services import work_selection
-from preloop.services.runtime_session_summary import readable_refusal_reason
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -1228,40 +1221,6 @@ def _started_by(db: Session, user: User, runtime: Any) -> Optional[str]:
     return str(execution_id)
 
 
-def _summary_failure_reason(
-    db: Session, user: User, runtime: Any, *, may_see_flow: bool
-) -> Optional[str]:
-    """Why the session has no summary, naming only a list the caller may see.
-
-    Args:
-        db: Database session.
-        user: The caller.
-        runtime: The runtime session, or None for a thread without one.
-        may_see_flow: Whether the caller may see the flow run of the session.
-
-    Returns:
-        The reason to show, or None.
-    """
-    reason = getattr(runtime, "summary_failure_reason", None)
-    own_key = False
-    if reason and "_by_key:" in reason:
-        key_id = crud_api_usage.latest_session_api_key_id(
-            db, account_id=runtime.account_id, runtime_session_id=runtime.id
-        )
-        # The limits of a key are open to the person who holds it, nobody else.
-        own_key = (
-            key_id is not None
-            and crud_api_key.get_by_id_and_user(
-                db,
-                key_id=key_id,
-                username=user.username,
-                account_id=str(user.account_id),
-            )
-            is not None
-        )
-    return readable_refusal_reason(reason, flow=may_see_flow, key=own_key)
-
-
 @router.get("/session/{session_id}", response_model=SessionCase)
 @require_permission("view_runtime_sessions")
 def read_session_case(
@@ -1397,9 +1356,7 @@ def read_session_case(
         ended_at=_aware(getattr(runtime, "ended_at", None)),
         stop_reason=getattr(conversation, "stop_reason", None),
         summary=(getattr(runtime, "summary", None) or None),
-        summary_failure_reason=_summary_failure_reason(
-            db, current_user, runtime, may_see_flow=run_status is not None
-        ),
+        summary_failure_reason=getattr(runtime, "summary_failure_reason", None),
         run_status=run_status,
         run_href=f"/console/runs/{run_id}" if run_status else None,
     )

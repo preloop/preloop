@@ -1,4 +1,4 @@
-import type { AgentSummaryModel, SubjectGovernanceConfig } from '../types';
+import type { SubjectGovernanceConfig } from '../types';
 import {
   normalizeScopedToolRules,
   serializeScopedToolRules,
@@ -8,7 +8,6 @@ import {
 export interface GovernanceState {
   config: SubjectGovernanceConfig;
   revision?: string | null;
-  summary_model?: AgentSummaryModel | null;
 }
 
 /** The server refused a save because somebody else saved first. */
@@ -96,12 +95,6 @@ export function mergeGovernance(
       mine.allowed_models ?? [],
       theirs.allowed_models ?? [],
       () => conflicts.push('the allowed models')
-    ),
-    session_summary_models: pick(
-      base.session_summary_models ?? [],
-      mine.session_summary_models ?? [],
-      theirs.session_summary_models ?? [],
-      'the model for session summaries'
     ),
     model_budgets: byName(
       base.model_budgets,

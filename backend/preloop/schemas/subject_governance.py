@@ -21,15 +21,6 @@ ClaudeCodePrompts = Literal["ask", "rules", "auto", "terminal"]
 
 class SubjectGovernanceConfig(RouteFields):
     allowed_models: List[str] = Field(default_factory=list)
-    session_summary_models: List[str] = Field(
-        default_factory=list,
-        description=(
-            "Ids of models that may write this agent's session summaries "
-            "although allowed_models does not name them. The agent itself still "
-            "may not use them. Kept for managed agents with a model list only. An "
-            "update that omits the field keeps the stored value."
-        ),
-    )
     model_budgets: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     tool_rules: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
     tool_enabled_overrides: Dict[str, bool] = Field(default_factory=dict)
@@ -87,16 +78,6 @@ class AgentToolLimitView(BaseModel):
     tools: list[LimitedTool]
 
 
-class AgentSummaryModel(BaseModel):
-    """The model that writes an agent's session summaries."""
-
-    id: str
-    name: str
-    #: The agent's model list does not name it. Whether it may still write the
-    #: summaries is ``session_summary_models`` of the config.
-    refused: bool
-
-
 class SubjectGovernanceResponse(BaseModel):
     subject_type: str
     subject_id: str
@@ -108,8 +89,6 @@ class SubjectGovernanceResponse(BaseModel):
     tool_limit: AgentToolLimitView | None = None
     #: The agent may be limited, but its sets could not be read.
     tool_limit_unknown: bool = False
-    #: Set only for an agent, for a reader who may see the model.
-    summary_model: AgentSummaryModel | None = None
 
 
 class AccountGovernanceDefaults(RouteFields):

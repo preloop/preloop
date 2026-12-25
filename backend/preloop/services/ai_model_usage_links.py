@@ -21,20 +21,11 @@ from preloop.schemas.ai_model import (
     AIModelFlowLink,
     AIModelSharedCredentialLink,
     AIModelUsedByResponse,
-    SummaryRefusals,
 )
 from preloop.schemas.ci_principal import CiGrant
-from preloop.services.model_allowlist import agent_list_permits
-from preloop.services.subject_governance import (
-    SUBJECT_TYPE_MANAGED_AGENTS,
-    allows_session_summary,
-    normalize_subject_governance_store,
-)
 from preloop.utils.permissions import user_holds_permission
 
 MAX_CONSUMERS = 5000
-#: Agents a notice links to; it says how many more there are.
-MAX_NOTICE_AGENTS = 20
 #: Agents read per query while scanning an account for a model's consumers.
 AGENT_SCAN_BATCH = 1000
 
@@ -49,68 +40,6 @@ def can_access_consumers(db: Session, user: models.User, permission: str) -> boo
     return decision.allowed and (
         bool(getattr(user, "is_superuser", False))
         or user_holds_permission(db, user, permission)
-    )
-
-
-def summary_refusals(db: Session, user: models.User) -> Optional[SummaryRefusals]:
-    """Find the agents whose own model list refuses the default model.
-
-    That model writes session summaries, so these agents get none. An agent
-    that allows the model for summaries only is left out.
-
-    Args:
-        db: Database session.
-        user: Caller; only agents and a model it may view are described.
-
-    Returns:
-        The model and the agents, or None when there is nothing to say.
-    """
-    if not can_access_consumers(db, user, "view_agents"):
-        return None
-    account = crud.crud_account.get(db, id=user.account_id)
-    lists = {
-        agent_id: config
-        for agent_id, config in normalize_subject_governance_store(
-            account.meta_data if account else None
-        )[SUBJECT_TYPE_MANAGED_AGENTS].items()
-        if isinstance(config, dict) and config.get("allowed_models")
-    }
-    if not lists:
-        return None
-    model = crud.crud_ai_model.get_default_active_model(
-        db, account_id=str(user.account_id)
-    )
-    if model is None or not filter_viewable(db, user, VISIBLE_AI_MODEL, [model]):
-        return None
-    refused = []
-    for agent_id, config in lists.items():
-        if not agent_list_permits(
-            config["allowed_models"], model
-        ) and not allows_session_summary(config, model.id):
-            try:
-                refused.append(uuid.UUID(agent_id))
-            except ValueError:
-                continue
-    agents = filter_viewable(
-        db,
-        user,
-        VISIBLE_MANAGED_AGENT,
-        crud.crud_managed_agent.list_active_by_ids(
-            db, account_id=user.account_id, ids=refused
-        ),
-    )
-    if not agents:
-        return None
-    return SummaryRefusals(
-        model_id=str(model.id),
-        model_name=model.name,
-        count=len(agents),
-        agents=[
-            AIModelAgentLink(
-                id=str(agent.id), name=agent.display_name, agent_kind=agent.agent_kind
-            )
-            for agent in agents[:MAX_NOTICE_AGENTS]
-        ],
     )
 
 

@@ -31,23 +31,6 @@ describe('Two people changing the same agent', () => {
     expect(merged.config.allowed_models).to.deep.equal(['a']);
     expect(merged.config.native_tool_approvals).to.equal('off');
   });
-  it('keeps the choice of a model for summaries beside another change', () => {
-    const chosen = { session_summary_models: ['small'] };
-    const kept = mergeGovernance(
-      config(),
-      config(chosen),
-      config({ allowed_models: ['a'] })
-    );
-    expect(kept.conflicts).to.deep.equal([]);
-    expect(kept.config.session_summary_models).to.deep.equal(['small']);
-    // Somebody took it back meanwhile: another change does not restore it.
-    const taken = mergeGovernance(
-      config(chosen),
-      config({ ...chosen, native_tool_approvals: 'off' }),
-      config()
-    );
-    expect(taken.config.session_summary_models).to.deep.equal([]);
-  });
   it('saves the choice for Claude Code’s own prompts beside another change', () => {
     const kept = mergeGovernance(
       config(),
