@@ -43,14 +43,16 @@ import {
   caseOptimizationStyles,
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
+import './worker-results-view';
 import '../../components/session-subagents';
+import { costText } from '../../components/session-case-blocks';
 import {
   confirmEndSession,
   confirmStopRunner,
 } from '../../components/session-end';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/session-new-dialog';
-import { formatEstimate, type CaseLink } from '../../work-case-api';
+import type { CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
   consoleSessionReady,
@@ -290,17 +292,13 @@ export function sessionFacts(
     if (!cost.metered) facts.push('Cost not metered');
     else if (cost.currency === 'MIXED') facts.push('Multiple currencies');
     else if (
-      !Number.isFinite(cost.estimated_cost) ||
-      !cost.currency ||
-      cost.unpriced_requests == null
+      !cost.subscription?.request_count &&
+      (!Number.isFinite(cost.estimated_cost) ||
+        !cost.currency ||
+        cost.unpriced_requests == null)
     )
       facts.push('Price unknown');
-    else
-      facts.push(
-        'Est. ' +
-          formatEstimate(cost.estimated_cost!, cost.currency) +
-          (cost.unpriced_requests ? ' (partial)' : '')
-      );
+    else facts.push(costText(cost).split(' · ')[0]);
   } else if (!cost && row.cost_withheld === false && row.request_count === 0)
     facts.push('Cost not metered');
   const controller = controllerLabel(row);
@@ -373,6 +371,8 @@ export class SessionCaseView extends LitElement {
   @state() private sessionId = '';
   @state() private query: SessionCaseQuery = parseSessionCaseQuery('');
   private defaultMode = true;
+  /** The worker a supervision alert or an Inbox row points at. */
+  @state() private spawnId: string | null = null;
   @state() private row: SessionRow | null = null;
   @state() private loading = true;
   @state() private error = '';
@@ -628,6 +628,7 @@ export class SessionCaseView extends LitElement {
   private readEntry(search: string): void {
     const params = new URLSearchParams(search);
     this.query = parseSessionCaseQuery(search);
+    this.spawnId = params.get('spawn_id');
     this.defaultMode =
       !params.has('mode') &&
       !params.has('replay') &&
@@ -1778,6 +1779,15 @@ export class SessionCaseView extends LitElement {
           this.selectMode(event.detail.tab)}
       >
         ${this.noAccess ? nothing : this.renderActions()}
+        ${
+          row && this.spawnId && !this.noAccess && !this.query.window
+            ? html`<worker-results-view
+                slot="reader"
+                .sessionId=${this.sessionId}
+                .spawnId=${this.spawnId}
+              ></worker-results-view>`
+            : nothing
+        }
         ${this.noAccess ? nothing : this.renderReader()}
         ${
           this.noAccess

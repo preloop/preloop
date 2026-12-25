@@ -35,6 +35,7 @@ import './session-case-view';
 import { formatEstimate, retentionText } from '../../work-case-api';
 import { NEW_SESSION_WAITING } from '../../components/session-new-dialog';
 import { costText } from '../../components/session-case-blocks';
+import { sessionPrice } from '../../components/session-table';
 
 const ID = '10420000-0000-4000-8000-000000000001';
 const AGENT = 'a0000000-0000-4000-8000-00000000000a';
@@ -269,7 +270,38 @@ describe('session-case-view', () => {
       'api-fixes · Check refund retries · Claude Code · S-1042'
     );
     expect(frame(el)!.facts).to.include('example-model');
-    expect(frame(el)!.facts).to.include('Est. $0.0123');
+    expect(frame(el)!.facts).to.include('$0.0123 est.');
+  });
+
+  it('shows the result of the worker an alert points at', async () => {
+    extra = (url) =>
+      url.pathname.endsWith('/runtime-sessions/workers/spawns/spawn-1')
+        ? json({
+            id: ID,
+            spawn_id: 'spawn-1',
+            parent_session_id: 'parent',
+            task: 'Refresh docs',
+            exited: true,
+            supervision_state: 'failed',
+            inbox_item_id: 'worker:spawn-1',
+            outcome: {
+              state: 'failed',
+              summary: 'The build could not finish.',
+              pull_requests: [],
+            },
+          })
+        : null;
+    const el = await mount('?spawn_id=spawn-1');
+    await waitUntil(() =>
+      shadow(el, 'worker-results-view')?.shadowRoot?.querySelector('article')
+    );
+    const card = shadow(el, 'worker-results-view')!.shadowRoot!;
+    expect(card.textContent).to.contain('Refresh docs');
+    expect(card.querySelector('a[data-inbox]')!.textContent).to.equal(
+      'Open in Inbox'
+    );
+    const plain = await mount('?mode=live');
+    expect(shadow(plain, 'worker-results-view')).to.equal(null);
   });
 
   it('shows a session skeleton while the case module loads without a session read', async () => {
@@ -435,7 +467,7 @@ describe('session-case-view', () => {
       extra = (url) =>
         url.pathname.includes('/cases/session/') ? json(current) : null;
       const el = await mount();
-      await waitUntil(() => frame(el)!.facts.includes('Est. $0.0100'));
+      await waitUntil(() => frame(el)!.facts.includes('$0.0100 est.'));
       expect(frame(el)!.facts).to.include('3 turns');
       return el;
     };
@@ -449,13 +481,13 @@ describe('session-case-view', () => {
       const costs: boolean[] = [];
       await waitUntil(
         () => {
-          costs.push(frame(el)!.facts.some((fact) => fact.startsWith('Est.')));
+          costs.push(frame(el)!.facts.some((fact) => fact.endsWith(' est.')));
           return frame(el)!.facts.includes('5 turns');
         },
         'the header kept its first values',
         { timeout: 3_000 }
       );
-      expect(frame(el)!.facts).to.include('Est. $0.2500');
+      expect(frame(el)!.facts).to.include('$0.2500 est.');
       expect(frame(el)!.facts).to.include('2h 0m');
       // One read for five changes, and no value went away meanwhile.
       expect(resolves).to.equal(before + 1);
@@ -493,7 +525,7 @@ describe('session-case-view', () => {
       await waitUntil(() => resolves > before, '', { timeout: 3_000 });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(frame(el)!.facts).to.include('3 turns');
-      expect(frame(el)!.facts).to.include('Est. $0.0100');
+      expect(frame(el)!.facts).to.include('$0.0100 est.');
     });
 
     it('hides the cost once the reader may not see it', async () => {
@@ -504,7 +536,7 @@ describe('session-case-view', () => {
         timeout: 3_000,
       });
       await el.updateComplete;
-      expect(frame(el)!.facts.join()).not.to.contain('Est.');
+      expect(frame(el)!.facts.join()).not.to.contain('est.');
     });
 
     it('closes the page once access is gone', async () => {
@@ -1135,11 +1167,45 @@ describe('session-case-view', () => {
     };
     const cached = row({ estimated_cost: 12.34 });
     const hidden = sessionFacts(cached, cost);
-    expect(hidden).not.to.include('Est. $12.34');
+    expect(hidden).not.to.include('$12.34 est.');
     expect(hidden).not.to.include('Cost not metered');
     const unpriced = sessionFacts(cached, { ...cost, visible: true });
-    expect(unpriced).not.to.include('Est. $12.34');
+    expect(unpriced).not.to.include('$12.34 est.');
     expect(unpriced).to.include('Price unknown');
+  });
+
+  it('names covered use that has no cost of its own', () => {
+    const covered = {
+      estimated_cost: null,
+      currency: null,
+      unpriced_requests: 0,
+      subscription: {
+        request_count: 3,
+        covered_requests: 3,
+        api_equivalent_cost: 1.5,
+      },
+    };
+    const cost = {
+      visible: true,
+      metered: true,
+      requests: 3,
+      spend_href: null,
+      ...covered,
+    };
+    const label = 'Covered by subscription, about $1.50 at list price';
+    const facts = sessionFacts(row(), cost);
+    expect(facts).to.include(label);
+    expect(facts).not.to.include('Price unknown');
+    expect(costText(cost)).to.equal(label + ' · 3 model requests');
+    expect(sessionPrice(row({ request_count: 3, ...covered }))).to.equal(label);
+    // Without covered use the same row has no known price.
+    const none = { ...covered, subscription: null };
+    expect(sessionFacts(row(), { ...cost, ...none })).to.include(
+      'Price unknown'
+    );
+    expect(sessionPrice(row({ request_count: 3, ...none }))).to.equal(
+      'Unpriced'
+    );
   });
 
   it('keeps the request count without adding multiple currencies', () => {
@@ -2318,11 +2384,11 @@ describe('session-case-view', () => {
       expect(body).to.contain(title);
     expect(body).to.contain('Example member · Claude Code · Agent sign-in');
     expect(body).to.contain('2 held calls · 1 approved · 1 waiting');
-    const price = 'Est. ' + formatEstimate(0.25, 'USD');
+    const price = '≥ ' + formatEstimate(0.25, 'USD') + ' est.';
     expect(body).to.contain(price + ' · 2 model requests');
     // The header states the same figure as the Cost block, from the same
     // read, even where the list row priced it differently.
-    await waitUntil(() => frame(el)!.facts.includes(price + ' (partial)'));
+    await waitUntil(() => frame(el)!.facts.includes(price));
     expect(frame(el)!.facts.join(' ')).not.to.contain('0.0123');
     // Retention is stated once: in Record, not again under the body.
     expect(shadow(frame(el)!, '[data-testid="record-line"]')).to.equal(null);

@@ -1,7 +1,7 @@
 """CRUD operations for Budget models."""
 
 from typing import Any, Optional, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 
@@ -12,11 +12,34 @@ from sqlalchemy.dialects.postgresql import insert
 from preloop.models import models
 
 from .base import CRUDBase
+from ..models.access_values import (
+    BUDGET_BASIS_ESTIMATE,
+    BUDGET_BASIS_METERED,
+    BUDGET_SUBJECT_TEAM_ESTIMATE,
+    BUDGET_SUBJECT_USER_ESTIMATE,
+    ESTIMATE_BUDGET_SUBJECTS,
+)
 from ..models.budget import BudgetPolicy, BudgetSpendActivity, BudgetPeriod
 
 logger = logging.getLogger(__name__)
 
 ACCOUNT_LEVEL_SUBJECT_TYPES = frozenset({"account", "global"})
+
+_PLAIN_SUBJECTS = {stored: plain for plain, stored in ESTIMATE_BUDGET_SUBJECTS.items()}
+
+
+def budget_basis(subject_type: str) -> str:
+    """Name what a stored subject type counts: metered spend or the estimate."""
+    return (
+        BUDGET_BASIS_ESTIMATE
+        if subject_type in _PLAIN_SUBJECTS
+        else BUDGET_BASIS_METERED
+    )
+
+
+def plain_budget_subject(subject_type: str) -> str:
+    """Return the user-facing subject behind a stored subject type."""
+    return _PLAIN_SUBJECTS.get(subject_type, subject_type)
 
 
 class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
@@ -34,14 +57,24 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
         period: models.BudgetPeriod | None,
         after: uuid.UUID | None,
         limit: int,
+        basis: str = "all",
     ) -> Sequence[models.BudgetPolicy] | int:
         """Page policies in immutable ID order or count the same scope."""
         policy = self.model
         filters: list[Any] = [policy.account_id == account_id]
+        if basis == BUDGET_BASIS_METERED:
+            filters.append(policy.subject_type.not_in(list(_PLAIN_SUBJECTS)))
+        elif basis == BUDGET_BASIS_ESTIMATE:
+            filters.append(policy.subject_type.in_(list(_PLAIN_SUBJECTS)))
         if policy_id:
             filters.append(policy.id == policy_id)
         if subject:
-            own = and_(policy.subject_type == subject, policy.subject_id == subject_id)
+            own = and_(
+                policy.subject_type.in_(
+                    [subject, ESTIMATE_BUDGET_SUBJECTS.get(subject, subject)]
+                ),
+                policy.subject_id == subject_id,
+            )
             account = and_(
                 policy.subject_type.in_(ACCOUNT_LEVEL_SUBJECT_TYPES),
                 policy.subject_id.is_(None),
@@ -97,6 +130,58 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
             self.model.subject_id == subject_id,
         )
         return db.execute(query).scalars().all()
+
+    def estimate_alerts(
+        self, db: Session, *, now: datetime
+    ) -> list[tuple[BudgetPolicy, Optional[datetime]]]:
+        """Estimate budgets that may still alert in the period holding ``now``.
+
+        Read by the delivery worker, never by a gateway request. A policy with
+        a warning receipt in that period is left out, so one crossing alerts
+        once. A policy created or edited after the period ended is left out
+        too: it must not alert on a period it never watched.
+        """
+        policy, notice = self.model, models.BudgetNotice
+        result: list[tuple[BudgetPolicy, Optional[datetime]]] = []
+        candidates = list(
+            db.scalars(
+                select(policy)
+                .where(
+                    policy.subject_type.in_(list(_PLAIN_SUBJECTS)),
+                    policy.notify_on_soft.is_(True),
+                    policy.soft_limit_usd > 0,
+                )
+                .order_by(policy.account_id, policy.id)
+            )
+        )
+        if not candidates:
+            return result
+        starts = {get_period_start(now, BudgetPeriod(p.period)) for p in candidates}
+        warned = {
+            (row.policy_id, row.period_start)
+            for row in db.execute(
+                select(notice.policy_id, notice.period_start)
+                .where(
+                    notice.account_id.in_({p.account_id for p in candidates}),
+                    notice.policy_id.in_([p.id for p in candidates]),
+                    notice.kind == "warning",
+                    or_(
+                        notice.period_start.is_(None),
+                        notice.period_start.in_([s for s in starts if s]),
+                    ),
+                )
+                .distinct()
+            )
+        }
+        for row in candidates:
+            period = BudgetPeriod(row.period)
+            start, end = get_period_start(now, period), get_period_end(now, period)
+            changed = row.updated_at or row.created_at
+            if end is not None and changed is not None and changed >= end:
+                continue
+            if (row.id, start) not in warned:
+                result.append((row, start))
+        return result
 
     def get_gateway_policies(
         self,
@@ -280,6 +365,9 @@ class CRUDBudgetSpendActivity(CRUDBase[BudgetSpendActivity]):
         """Get the current spend for a specific bucket. Returns 0.0 if no spend recorded yet."""
         from sqlalchemy import func, or_
 
+        if subject_type == BUDGET_SUBJECT_TEAM_ESTIMATE:
+            key = (subject_type, subject_id, model_alias or None, period, period_start)
+            return self.get_spend_multi(db, account_id, [key]).get(key, 0.0)
         conditions = [
             self.model.account_id == account_id,
             self.model.subject_type == subject_type,
@@ -328,9 +416,19 @@ class CRUDBudgetSpendActivity(CRUDBase[BudgetSpendActivity]):
         ],
         float,
     ]:
-        """Fetch multiple spend buckets at once, summing duplicate rollup rows."""
+        """Fetch multiple spend buckets at once, summing duplicate rollup rows.
+
+        A team's estimate is read as the sum over its current members' rows.
+        Only estimate budgets ask for one, so the gateway check never does.
+        """
         from sqlalchemy import func, or_, and_
 
+        teams = [b for b in buckets if b[0] == BUDGET_SUBJECT_TEAM_ESTIMATE]
+        if teams:
+            rest = [b for b in buckets if b[0] != BUDGET_SUBJECT_TEAM_ESTIMATE]
+            return self.get_spend_multi(db, account_id, rest) | self._team_estimates(
+                db, account_id, teams
+            )
         if not buckets:
             return {}
 
@@ -402,6 +500,50 @@ class CRUDBudgetSpendActivity(CRUDBase[BudgetSpendActivity]):
                 )
             ] = float(row[5] or 0.0)
 
+        return result
+
+    def _team_estimates(
+        self, db: Session, account_id: uuid.UUID, buckets: Sequence[tuple[Any, ...]]
+    ) -> dict[Any, float]:
+        """Sum the estimate rows of each team's current members."""
+        spend, member, team = self.model, models.TeamMembership, models.Team
+        windows = {bucket[2:] for bucket in buckets}
+        rows = db.execute(
+            select(
+                member.team_id,
+                spend.model_alias,
+                spend.period,
+                spend.period_start,
+                func.sum(spend.spend_usd),
+            )
+            .join(member, member.user_id == spend.subject_id)
+            .join(team, team.id == member.team_id)
+            .where(
+                spend.account_id == account_id,
+                team.account_id == account_id,
+                team.id.in_({bucket[1] for bucket in buckets}),
+                spend.subject_type == BUDGET_SUBJECT_USER_ESTIMATE,
+                or_(
+                    *(
+                        and_(
+                            spend.model_alias == (alias or ""),
+                            spend.period == period,
+                            spend.period_start.is_not_distinct_from(start),
+                        )
+                        for alias, period, start in windows
+                    )
+                ),
+            )
+            .group_by(
+                member.team_id, spend.model_alias, spend.period, spend.period_start
+            )
+        )
+        wanted = set(buckets)
+        result: dict[Any, float] = {}
+        for team_id, alias, period, start, amount in rows:
+            key = (BUDGET_SUBJECT_TEAM_ESTIMATE, team_id, alias or None, period, start)
+            if key in wanted:
+                result[key] = float(amount or 0.0)
         return result
 
 
@@ -520,6 +662,7 @@ def record_spend_for_request(
     timestamp: datetime,
     *,
     subject_scopes: Optional[Sequence[tuple[str, Optional[str]]]] = None,
+    equivalent_cost: float = 0.0,
 ) -> None:
     """Record gateway spend into budget buckets without committing.
 
@@ -539,8 +682,15 @@ def record_spend_for_request(
         timestamp: Request timestamp used to derive period boundaries.
         subject_scopes: Additional ``(subject_type, subject_id)`` pairs to
             record against (e.g. managed agent plus API key).
+        equivalent_cost: What a call without a metered price would have cost
+            at API prices, such as a subscription call. It reaches only the
+            users' estimate buckets, together with ``estimated_cost``, in the
+            same statement as the metered buckets. It is never spend.
     """
-    if estimated_cost <= 0:
+    # A cost read from a numeric column is a Decimal.
+    estimated_cost = max(float(estimated_cost), 0.0)
+    estimate = estimated_cost + max(equivalent_cost, 0.0)
+    if estimate <= 0:
         return
 
     periods = list(BudgetPeriod)
@@ -571,15 +721,21 @@ def record_spend_for_request(
     if model_alias:
         model_aliases.append(model_alias)
 
-    scoped: list[tuple[Any, str, Optional[uuid.UUID]]] = [
-        (account_id, s_type, s_id) for s_type, s_id in subjects
+    scoped: list[tuple[Any, str, Optional[uuid.UUID], float]] = [
+        (account_id, BUDGET_SUBJECT_USER_ESTIMATE, s_id, estimate)
+        for s_type, s_id in subjects
+        if s_type == "user" and s_id is not None
     ]
+    if estimated_cost > 0:
+        scoped += [
+            (account_id, s_type, s_id, estimated_cost) for s_type, s_id in subjects
+        ]
     # Other buckets that this spend also counts toward, such as an ancestor's
     # or a plugin subject's in this account (account hook H5). They go into the same batch, so the
     # caller's single commit or rollback covers them too.
     from preloop.plugins.account_hooks import get_budget_extension
 
-    extension = get_budget_extension()
+    extension = get_budget_extension() if estimated_cost > 0 else None
     if extension is not None:
         seen_extra: set[tuple[str, str, Optional[uuid.UUID]]] = set()
         own_buckets = set(subjects)
@@ -627,10 +783,10 @@ def record_spend_for_request(
                     extra_scope.account_id,
                 )
                 continue
-            scoped.append((extra_account, extra_key[1], extra_id))
+            scoped.append((extra_account, extra_key[1], extra_id, estimated_cost))
 
     rows: list[dict[str, Any]] = []
-    for row_account_id, s_type, s_id in scoped:
+    for row_account_id, s_type, s_id, amount in scoped:
         for m_alias in model_aliases:
             for p in periods:
                 rows.append(
@@ -642,7 +798,55 @@ def record_spend_for_request(
                         "model_alias": m_alias or "",
                         "period": p,
                         "period_start": get_period_start(timestamp, p),
-                        "spend_usd": estimated_cost,
+                        "spend_usd": amount,
                     }
                 )
     crud_budget_spend.upsert_spend_batch(db, rows=rows)
+
+
+def record_imported_estimates(
+    db: Session,
+    *,
+    account_id: uuid.UUID,
+    user_id: uuid.UUID,
+    usage: Sequence[tuple[datetime, Optional[str], float]],
+) -> None:
+    """Add usage observed outside the gateway to one user's estimate buckets.
+
+    Imported usage never enters a metered bucket. Rows are summed per bucket
+    first, so a large import writes each bucket once. Does not commit.
+
+    Args:
+        db: Database session.
+        account_id: Owning account id.
+        user_id: Owner of the agent the usage belongs to.
+        usage: ``(timestamp, model, usd)`` per event; naive times are UTC.
+    """
+    totals: dict[tuple[str, BudgetPeriod, Optional[datetime]], float] = {}
+    for timestamp, model_alias, amount in usage:
+        if amount <= 0:
+            continue
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        for alias in {"", model_alias or ""}:
+            for period in BudgetPeriod:
+                key = (alias, period, get_period_start(timestamp, period))
+                totals[key] = totals.get(key, 0.0) + amount
+    rows = [
+        {
+            "id": uuid.uuid4(),
+            "account_id": account_id,
+            "subject_type": BUDGET_SUBJECT_USER_ESTIMATE,
+            "subject_id": user_id,
+            "model_alias": alias,
+            "period": period,
+            "period_start": start,
+            "spend_usd": amount,
+        }
+        for (alias, period, start), amount in sorted(
+            totals.items(),
+            key=lambda item: (item[0][0], item[0][1].value, str(item[0][2])),
+        )
+    ]
+    for offset in range(0, len(rows), 1000):
+        crud_budget_spend.upsert_spend_batch(db, rows=rows[offset : offset + 1000])

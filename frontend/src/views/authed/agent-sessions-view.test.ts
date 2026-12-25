@@ -152,7 +152,12 @@ describe('agent-sessions-view', () => {
 
   it('shows an empty state with no conversations', async () => {
     const el = await mount([]);
-    expect(el.shadowRoot!.textContent).to.contain('No conversations yet.');
+    const empty = el.shadowRoot!.querySelector('.empty-state')!;
+    expect(empty.textContent).to.contain('No conversations to continue yet.');
+    // Sessions recorded by agents exist without any conversation here.
+    expect(empty.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/runtime-sessions'
+    );
     el.remove();
   });
 });

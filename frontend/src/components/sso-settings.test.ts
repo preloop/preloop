@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../api';
 import {
   ssoApi,
+  type DirectorySync,
   type SsoConnection,
   type SsoPolicy,
 } from '../services/sso-api';
@@ -57,6 +58,47 @@ const token = {
   connection_id: 'connection-a' as string | null,
   created_at: '2026-10-28T12:00:00Z',
   revoked_at: null,
+};
+
+const directory = (extra: Partial<DirectorySync> = {}): DirectorySync => ({
+  configured: true,
+  provider: 'google',
+  enabled: true,
+  mode: 'preview',
+  customer_id: 'C0example',
+  credential_set: true,
+  service_account_email: 'sync@project.example.com',
+  service_account_key_id: 'key-1',
+  delegated_subject: null,
+  interval_seconds: 900,
+  stale_after_seconds: 86400,
+  require_mapped_group: false,
+  next_run_at: new Date(Date.now() + 8 * 60_000).toISOString(),
+  last_attempt_at: new Date(Date.now() - 7 * 60_000).toISOString(),
+  last_success_at: new Date(Date.now() - 7 * 60_000).toISOString(),
+  last_error_code: null,
+  consecutive_failures: 0,
+  last_result: { governed_count: 42, role_change_count: 2 },
+  hold_reason: null,
+  stale_applied_at: null,
+  ...extra,
+});
+const preview = {
+  generated_at: '2026-12-25T10:00:00Z',
+  counts: {
+    offboard_count: 2,
+    restore_count: 1,
+    role_change_count: 3,
+    unmatched_count: 4,
+  },
+  rows: [
+    {
+      email: 'leaver@example.com',
+      change: 'remove' as const,
+      state: 'suspended' as const,
+    },
+  ],
+  rows_total: 10,
 };
 
 describe('SSO account settings', () => {
@@ -781,5 +823,363 @@ describe('SSO account settings', () => {
     resolve({ ...token, token: 'scim_late_synthetic' });
     await new Promise((done) => setTimeout(done, 0));
     expect(element.shadowRoot!.innerHTML).not.to.contain('scim_late_synthetic');
+  });
+
+  describe('directory sync', () => {
+    const google = () =>
+      connection({ oidc_issuer: 'https://accounts.google.com' });
+    const card = () => element.shadowRoot!.querySelector('.directory');
+    const text = () =>
+      element.shadowRoot!.textContent!.replace(/\s+/g, ' ').trim();
+    const idle = () =>
+      waitUntil(
+        () =>
+          element
+            .shadowRoot!.querySelector('[aria-busy]')
+            ?.getAttribute('aria-busy') === 'false'
+      );
+    async function mountCard(status: unknown) {
+      requests.connections.resolves([google()]);
+      requests.directory.resolves(status);
+      await mount();
+      await waitUntil(() => !!card());
+    }
+    function chooseKey(content: unknown) {
+      const input = element.shadowRoot!.querySelector<HTMLInputElement>(
+        '[name=service_account_key]'
+      )!;
+      const files = new DataTransfer();
+      files.items.add(new File([JSON.stringify(content)], 'key.json'));
+      input.files = files.files;
+      return input;
+    }
+    async function chooseMappingConnection() {
+      const select = element.shadowRoot!.querySelector<HTMLSelectElement>(
+        '[aria-label="Mapping connection"]'
+      )!;
+      select.value = 'connection-a';
+      select.dispatchEvent(new Event('change'));
+      await waitUntil(
+        () => !!element.shadowRoot!.querySelector('#mapping-form')
+      );
+    }
+
+    it('shows nothing when the server has no directory sync', async () => {
+      requests.connections.resolves([google()]);
+      requests.directory.resolves(null);
+      const root = await mount();
+      await waitUntil(() => requests.directory.calledOnce);
+      await element.updateComplete;
+      expect(card()).to.equal(null);
+      expect(text()).not.to.contain('Directory sync');
+      expect(root.querySelector('#enforcement-toggle')).to.exist;
+      expect(root.querySelector('[role=alert]')).to.equal(null);
+    });
+
+    it('keeps the rest of the page when the status fails or never arrives', async () => {
+      requests.connections.resolves([google()]);
+      let fail!: (error: Error) => void;
+      requests.directory.returns(new Promise((_, reject) => (fail = reject)));
+      const root = await mount();
+      expect(root.querySelector('#domain-form')).to.exist;
+      expect(card()).to.equal(null);
+      fail(new Error('synthetic failure'));
+      await waitUntil(() => !!card());
+      expect(card()!.textContent).to.contain('could not be loaded');
+      expect(root.querySelector('[role=alert]')).to.equal(null);
+    });
+
+    it('offers setup for Google connections only', async () => {
+      requests.connections.resolves([
+        google(),
+        connection({ id: 'connection-b', name: 'Other IdP' }),
+      ]);
+      requests.directory.resolves({ configured: false });
+      await mount();
+      await waitUntil(() => !!card());
+      const cards = element.shadowRoot!.querySelectorAll('.directory');
+      expect(cards).to.have.length(1);
+      expect(cards[0].getAttribute('data-connection')).to.equal('connection-a');
+      expect(cards[0].textContent).to.contain('Not set up');
+    });
+
+    it('shows directory status and last error', async () => {
+      await mountCard(directory({ last_error_code: 'permission_denied' }));
+      expect(text()).to.contain('Last successful check 7m ago');
+      expect(text()).to.contain('42 people checked, 2 role changes');
+      expect(text()).to.contain('Key ID key-1');
+      expect(text()).to.contain('Check failed');
+      expect(text()).to.contain('may not read this directory');
+      await expect(element).to.be.accessible();
+    });
+
+    it('uploads the key and never shows it again', async () => {
+      await mountCard({ configured: false });
+      requests.saveDirectory.resolves(directory());
+      click('Set up directory sync');
+      await element.updateComplete;
+      const key = {
+        type: 'service_account',
+        client_email: 'sync@project.example.com',
+        private_key: 'synthetic-directory-key',
+      };
+      const input = chooseKey(key);
+      fill('customer_id', 'C0example');
+      submit('#directory-form');
+      expect(input.value).to.equal('');
+      await waitUntil(() => requests.saveDirectory.calledOnce);
+      expect(requests.saveDirectory.firstCall.args).to.deep.equal([
+        'account-a',
+        'connection-a',
+        {
+          enabled: true,
+          mode: 'preview',
+          customer_id: 'C0example',
+          delegated_subject: null,
+          interval_seconds: 900,
+          stale_after_seconds: 86400,
+          require_mapped_group: false,
+          service_account_key: JSON.stringify(key),
+        },
+      ]);
+      await waitUntil(
+        () => !element.shadowRoot!.querySelector('#directory-form')
+      );
+      expect(element.shadowRoot!.innerHTML).not.to.contain(
+        'synthetic-directory-key'
+      );
+      await idle();
+      click('Edit directory sync');
+      await element.updateComplete;
+      submit('#directory-form');
+      await waitUntil(() => requests.saveDirectory.calledTwice);
+      expect(requests.saveDirectory.secondCall.args[2]).not.to.have.property(
+        'service_account_key'
+      );
+    });
+
+    it('refuses a file that is not a service account key', async () => {
+      await mountCard({ configured: false });
+      click('Set up directory sync');
+      await element.updateComplete;
+      chooseKey({ type: 'authorized_user', secret: 'synthetic-wrong-file' });
+      fill('customer_id', 'C0example');
+      submit('#directory-form');
+      await waitUntil(() => text().includes('Choose the JSON key file'));
+      expect(requests.saveDirectory).not.to.have.been.called;
+      expect(element.shadowRoot!.innerHTML).not.to.contain(
+        'synthetic-wrong-file'
+      );
+    });
+
+    it('names each check of a connection test', async () => {
+      await mountCard(directory());
+      requests.testDirectory.resolves({
+        checks: [
+          { name: 'token', ok: true, reason_code: null },
+          { name: 'read_users', ok: false, reason_code: 'permission_denied' },
+          { name: 'read_groups', ok: false, reason_code: 'unreachable' },
+        ],
+      });
+      click('Test connection');
+      await waitUntil(() => text().includes('Read users'));
+      expect(text()).to.contain('Sign in as the service account: passed');
+      expect(text()).to.contain('Read users: failed. The service account');
+      expect(text()).to.contain('Read groups: failed. Google could not');
+    });
+
+    it('shows preview counts and apply when held', async () => {
+      await mountCard(
+        directory({ mode: 'enforce', hold_reason: 'mass_offboard' })
+      );
+      requests.directoryPreview.resolves(preview);
+      requests.releaseDirectory.resolves(directory({ mode: 'enforce' }));
+      expect(text()).to.contain('Changes are on hold.');
+      click('Show preview');
+      await waitUntil(() => text().includes('leaver@example.com'));
+      expect(text()).to.contain(
+        'Would remove 2, would restore 1, would change roles for 3, 4 not found in Google.'
+      );
+      expect(text()).to.contain('Showing 1 of 10');
+      await expect(element).to.be.accessible();
+      await idle();
+      click('Apply held changes');
+      const dialog = await answerConfirmDialog(true);
+      expect(dialog).to.contain('2 people would lose access now');
+      await waitUntil(() => requests.releaseDirectory.calledOnce);
+      await waitUntil(() => !text().includes('Changes are on hold.'));
+    });
+
+    it('turns on removal only after the preview is confirmed', async () => {
+      await mountCard(directory());
+      requests.directoryPreview.resolves(preview);
+      requests.saveDirectory.resolves(directory({ mode: 'enforce' }));
+      click('Turn on automatic removal');
+      await answerConfirmDialog(false);
+      await idle();
+      expect(requests.saveDirectory).not.to.have.been.called;
+      click('Turn on automatic removal');
+      await answerConfirmDialog(true);
+      await waitUntil(() => requests.saveDirectory.calledOnce);
+      const body = requests.saveDirectory.firstCall.args[2];
+      expect(body.mode).to.equal('enforce');
+      expect(body).not.to.have.property('service_account_key');
+      await waitUntil(() => text().includes('Automatic removal on'));
+    });
+
+    it('does not act when the preview cannot be read', async () => {
+      await mountCard(directory());
+      requests.directoryPreview.rejects(new Error('Preview unavailable.'));
+      click('Turn on automatic removal');
+      await waitUntil(() => text().includes('Preview unavailable.'));
+      expect(requests.saveDirectory).not.to.have.been.called;
+    });
+
+    it('removes the sync after confirmation', async () => {
+      await mountCard(directory());
+      requests.directory.resolves({ configured: false });
+      const remove = [
+        ...card()!.querySelectorAll<HTMLElement>('sl-button'),
+      ].find((button) => button.textContent!.trim() === 'Remove')!;
+      remove.click();
+      expect(await answerConfirmDialog(true)).to.contain(
+        'Everyone keeps their membership'
+      );
+      await waitUntil(() => requests.deleteDirectory.calledOnce);
+      await waitUntil(() => text().includes('Not set up'));
+    });
+
+    it('offers the Google group picker', async () => {
+      await mountCard(directory());
+      requests.directoryGroups.resolves([
+        { email: 'engineering@example.com', name: 'Engineering' },
+      ]);
+      requests.mappings.resolves([
+        {
+          id: 'mapping-a',
+          connection_id: 'connection-a',
+          idp_group: 'gone@example.com',
+          team_id: null,
+          role: 'viewer',
+          group_missing: true,
+        },
+      ]);
+      await chooseMappingConnection();
+      await waitUntil(() => text().includes('engineering@example.com'));
+      await waitUntil(() => text().includes('Group not found in Google'));
+      await idle();
+      const picker = element.shadowRoot!.querySelector<HTMLSelectElement>(
+        'select[name=idp_group]'
+      )!;
+      picker.value = 'engineering@example.com';
+      fill('role', 'viewer');
+      submit('#mapping-form');
+      await waitUntil(() => requests.addMapping.calledOnce);
+      expect(requests.addMapping.firstCall.args[2].idp_group).to.equal(
+        'engineering@example.com'
+      );
+    });
+
+    it('cannot add a mapping while groups are loading', async () => {
+      await mountCard(directory());
+      requests.directoryGroups.returns(new Promise(() => undefined));
+      await chooseMappingConnection();
+      const add = [
+        ...element.shadowRoot!.querySelectorAll('#mapping-form sl-button'),
+      ].find((button) => button.textContent!.trim() === 'Add mapping')!;
+      expect(add.hasAttribute('disabled')).to.equal(true);
+      fill('role', 'viewer');
+      submit('#mapping-form');
+      await element.updateComplete;
+      expect(text()).to.contain('Choose an identity provider group.');
+      expect(requests.addMapping).not.to.have.been.called;
+    });
+
+    it('lists groups when the first key is saved for the selected connection', async () => {
+      await mountCard({ configured: false });
+      await chooseMappingConnection();
+      expect(requests.directoryGroups).not.to.have.been.called;
+      requests.directoryGroups.resolves([
+        { email: 'engineering@example.com', name: 'Engineering' },
+      ]);
+      requests.saveDirectory.resolves(directory());
+      click('Set up directory sync');
+      await element.updateComplete;
+      chooseKey({
+        type: 'service_account',
+        client_email: 'sync@project.example.com',
+        private_key: 'synthetic-directory-key',
+      });
+      fill('customer_id', 'C0example');
+      submit('#directory-form');
+      await waitUntil(() => text().includes('engineering@example.com'));
+    });
+
+    it('lists groups when the status arrives after the connection is chosen', async () => {
+      requests.connections.resolves([google()]);
+      let arrive!: (status: DirectorySync) => void;
+      requests.directory.returns(new Promise((done) => (arrive = done)));
+      requests.directoryGroups.resolves([
+        { email: 'engineering@example.com', name: 'Engineering' },
+      ]);
+      await mount();
+      await chooseMappingConnection();
+      arrive(directory());
+      await waitUntil(() => text().includes('engineering@example.com'));
+    });
+
+    it('falls back to typing a group when Google cannot list them', async () => {
+      await mountCard(directory());
+      requests.directoryGroups.rejects(new Error('synthetic failure'));
+      await chooseMappingConnection();
+      await waitUntil(
+        () => !!element.shadowRoot!.querySelector('input[name=idp_group]')
+      );
+      expect(text()).to.contain('Groups could not be read from Google');
+    });
+  });
+
+  describe('session length', () => {
+    async function saveHours(value: string) {
+      fill('session_hours', value);
+      submit('#session-form');
+      await element.updateComplete;
+    }
+
+    it('edits session length', async () => {
+      requests.policy.resolves(
+        policy({
+          enforce: true,
+          break_glass_owner_ids: ['owner-a'],
+          session_max_age_seconds: 5400,
+        })
+      );
+      const root = await mount();
+      expect(
+        root.querySelector<HTMLInputElement>('[name=session_hours]')!.value
+      ).to.equal('1.5');
+      await saveHours('12');
+      await waitUntil(() => requests.savePolicy.calledOnce);
+      expect(requests.savePolicy.firstCall.args[1]).to.deep.equal({
+        enforce: true,
+        break_glass_owner_ids: ['owner-a'],
+        session_max_age_seconds: 43200,
+      });
+    });
+
+    it('clears the limit when empty and refuses values out of range', async () => {
+      requests.policy.resolves(policy({ session_max_age_seconds: 3600 }));
+      const root = await mount();
+      for (const value of ['0.01', '721', '-1']) {
+        await saveHours(value);
+        expect(root.textContent).to.contain('between 5 minutes and 720 hours');
+      }
+      expect(requests.savePolicy).not.to.have.been.called;
+      await saveHours('');
+      await waitUntil(() => requests.savePolicy.calledOnce);
+      expect(
+        requests.savePolicy.firstCall.args[1].session_max_age_seconds
+      ).to.equal(null);
+    });
   });
 });

@@ -1698,6 +1698,10 @@ class PolicyApplier:
                 if "timeout_decision" in item.model_fields_set or existing is None
                 else existing.timeout_decision
             )
+            data["timeout_decision_set"] = (
+                "timeout_decision" in item.model_fields_set
+                or getattr(existing, "timeout_decision_set", False) is True
+            )
             data["approval_mode"] = item.approval_type
             data["async_approval_enabled"] = item.async_approval
             if item.channel_configs is not None:

@@ -192,9 +192,11 @@ When a provider answers `401` for a model that uses your own API key, the gatewa
 
 The first rejection in an episode creates an audit event (`ai_model.credential_rejected`), queues an owner email (subject to each owner's email preference) and emits the account webhook event of the same name to subscribed endpoints. Repeated rejections send no further notice until acceptance or key replacement clears the mark. The notice names the model, provider, sanitized provider sentence and first rejection time, and explains that the provider rejected the model's key, not the owner's Preloop login. For authentication, replace or rotate the API key for this model; for billing, add credits or replace the key. Email delivery is best effort and deferred off the gateway request; delivery failure does not re-arm the episode.
 
+A stored Claude or Codex subscription login follows the same rules once the provider no longer accepts it: one audit event, one owner email and one webhook event per episode, until a new sign-in replaces the login. The notice carries `credential_kind: subscription` and names the sign-in and `preloop agents reconnect` commands to run on the enrolled machine. A login copied from Claude Code renews itself there, so it is reported only when it is still refused after ten minutes.
+
 A flow selecting a model marked with an authentication rejection tests that stored key before creating an execution, clone lease or container. OpenRouter uses its free authenticated key endpoint; other providers receive a one-token completion, with no retries and a five-second timeout. Probe calls are metered and audited through the gateway. A successful probe clears the mark and starts the run. A fresh authentication rejection refuses the trigger with HTTP `409`, code `model_credentials_rejected`, and the model name and sanitized provider sentence. Network errors, timeouts, `429` and `5xx` do not refuse the run. Healthy models receive no extra probe, query or write on their gateway success path. Billing marks never refuse runs because credits can be added at the provider.
 
-A mark remains visible until an accepted request or key replacement/rotation clears it. Subscription OAuth logins keep their existing refresh-failure tracking; `403` answers, system models and deployment-provided hosted keys are not tracked. No key material is included in notices, audit entries or webhook payloads.
+A mark remains visible until an accepted request or key replacement/rotation clears it. `403` answers, system models and deployment-provided hosted keys are not tracked. No key material is included in notices, audit entries or webhook payloads.
 
 Every flow response (`GET /api/v1/flows`, `GET /api/v1/flows/summary`, `GET /api/v1/flows/{id}`) carries `model_health`: `{"status": "error", "code": "upstream_auth_rejected", "model_id": ...}` while the flow's own model credential is marked, `{"status": "missing", "code": "model_deleted", ...}` after a delete removed its default model or a still-configured routing, label or enabled retry target, `ok` otherwise, and `null` for a flow with no default model or known deleted target. The missing target takes precedence over a healthy default. Replacing or removing that reference, or disabling the affected retry, clears its warning. One list call answers "which of my flows will fail". The **Flows** list shows a quiet *Model key failing* or *Model deleted* chip on those rows.
 
@@ -258,6 +260,8 @@ Open-source Preloop includes account, flow, API-key and managed-agent budgets wi
 !!! cloud "Cloud and Enterprise"
     Per-user and per-team budgets, soft and hard limit notifications, and negotiated price overrides come from the RBAC and billing plugins. See [Enterprise Billing & FinOps](../integrations/enterprise-billing.md).
 
+A budget on [estimated usage](cost-analytics.md#alert-on-estimated-usage) only alerts. The gateway never evaluates it before a request.
+
 ---
 
 ## Status codes
@@ -269,7 +273,7 @@ Every gateway router (`/openai/v1`, `/anthropic/v1`, `/gemini/v1beta`) uses one 
 | Budget hard limit (account, flow, user, team, API key, gateway subject, per-model, per-execution ceiling, trial or free hosted-model allowance, pricing required for enforcement) | `429` | `billing_error` | `insufficient_quota` / `insufficient_quota` | `RESOURCE_EXHAUSTED` | `retry-after: <seconds>`, `x-should-retry: false` |
 | Rate limit (Preloop or upstream) | `429` | `rate_limit_error` | `rate_limit_error` / upstream value | `RESOURCE_EXHAUSTED` | `retry-after` when known; never `x-should-retry: false` |
 | Policy denial (kill switch, model authorization, content policy) | `403` | `permission_error` | `permission_error` | `PERMISSION_DENIED` | none |
-| Model allowlist denial (`allowed_models`) | `403` (`400` on `/anthropic/v1`) | `invalid_request_error` | `permission_error` / `model_not_allowed` | `PERMISSION_DENIED` | none |
+| Model rule denial (`allowed_models`, `denied_models`) | `403` (`400` on `/anthropic/v1`) | `invalid_request_error` | `permission_error` / `model_not_allowed` | `PERMISSION_DENIED` | none |
 | Hosted credit exhausted (Cloud and Enterprise hosted billing) | `402` | unchanged | unchanged | unchanged | unchanged |
 
 Details for a budget denial:
@@ -283,7 +287,9 @@ Details for a budget denial:
 
 Requests from a trusted upstream (the Claude apps gateway) that carry a developer identity also get `429` for policy denials, because the apps gateway fails over to its next upstream on `403`.
 
-**Why an allowlist denial is `400` on `/anthropic/v1`.** Claude Code treats a `403` from a custom `ANTHROPIC_BASE_URL` as an authentication failure: it prints `Failed to authenticate` (API key) or `Please run /login` (subscription login) in front of the message, although the login is valid. A `404` is replaced by Claude Code's own "There's an issue with the selected model" text and the allowlist is not shown. A `400` is printed as `API Error: 400 Model '...' is not in this agent's allowed models (...)`, so the Anthropic router answers an allowlist denial with `400` `invalid_request_error`. Claude Code does not retry a `400`. Usage and audit rows still record the denial as `403` with audit `error_type` `model_not_allowed`, and the OpenAI and Gemini routers keep `403`.
+**Why an allowlist denial is `400` on `/anthropic/v1`.** Claude Code treats a `403` from a custom `ANTHROPIC_BASE_URL` as an authentication failure: it prints `Failed to authenticate` (API key) or `Please run /login` (subscription login) in front of the message, although the login is valid. A `404` is replaced by Claude Code's own "There's an issue with the selected model" text and the allowlist is not shown. A `400` is printed as `API Error: 400 Model '...' is not in this agent's allowed models. Allowed now: ...`, so the Anthropic router answers an allowlist denial with `400` `invalid_request_error`. Claude Code does not retry a `400`. Usage and audit rows still record the denial as `403` with audit `error_type` `model_not_allowed`, and the OpenAI and Gemini routers keep `403`.
+
+A refusal says why and what works instead. The OpenAI router also returns both as fields: `error.reason` (`not_listed`, `blocked`, `held_by_block`, `follow_off` or `prerelease`) and `error.allowed_models`. See [New model releases and blocked models](subject-scoped-governance.md#new-model-releases-and-blocked-models).
 
 !!! warning "Migrating from `403` budget denials"
     Before this change a budget hard limit returned `403` (`permission_error`), the same status as a policy denial. Integrations that match `403` to detect an exhausted budget must match `429` with `billing_error` (Anthropic), `insufficient_quota` (OpenAI) or `RESOURCE_EXHAUSTED` (Gemini) instead. To tell a Preloop budget denial from an upstream rate limit, check `x-should-retry: false`, `error.preloop_code` on the OpenAI router, or the `Model gateway budget exceeded` message prefix.
@@ -306,8 +312,10 @@ The OpenAI and Anthropic routers put these keys inside `error`, next to `message
 A provider-reported 401, 402, 403 or 404 names the provider in the message and quotes its own sentence unchanged, for example:
 
 ```text
-Upstream provider openrouter rejected the provider credential configured for this model (HTTP 401). Provider message: User not found. This is not a rejection of your Preloop credentials.
+Upstream provider openrouter rejected the provider credential configured for this model (HTTP 401). Provider message: User not found. This is not a rejection of your Preloop credentials. Replace the model's API key in the Preloop console.
 ```
+
+A model name that is not set up is a `404` with code `model_not_found`. The message names up to three configured models that come closest, chosen only from the models this credential may use.
 
 The provider's wording is passed through as the provider's message; it does not by itself say which account or key the provider evaluated.
 

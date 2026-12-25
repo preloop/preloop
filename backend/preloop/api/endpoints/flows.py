@@ -78,6 +78,7 @@ from preloop.services.console_groups import (
 )
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
+from preloop.models.crud.gateway_call_body import crud_gateway_call_body
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
 from preloop.models.schemas.flow import (
@@ -882,6 +883,32 @@ def preview_flow_creation(
 ) -> dict[str, Any]:
     """Check a draft without saving, launching or contacting any provider."""
     return _creation_plan(db, current_user, flow)
+
+
+@router.post("/flows/creation/check-suggestion")
+@heavy_route
+@require_permission("create_flows")
+def suggest_flow_check(
+    flow: schemas.FlowCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, str | None]:
+    """Suggest a test command from the file names in the repository root.
+
+    Reads one directory listing from the code tracker. A repository that
+    cannot be read gives no suggestion, not an error.
+    """
+    import anyio.from_thread
+
+    from preloop.services import check_suggestion, flow_creation
+
+    flow_creation.prerequisites(db, current_user, flow)
+    repository = check_suggestion.target_repository(db, current_user, flow)
+    if repository is None:
+        return {"repository": None, "command": None, "detected_from": None}
+    account_id = str(current_user.account_id)
+    listing = check_suggestion.prepare(db, repository)
+    return anyio.from_thread.run(check_suggestion.suggest, listing, account_id)
 
 
 def _creation_result(
@@ -3893,6 +3920,10 @@ def get_flow_execution_result(
     ``flow.execution.finished`` event is delivered, so a caller notified of completion
     never receives 409 for that execution.
 
+    ``partial`` is true when the run was stopped by a turn, token or cost
+    ceiling, the tool loop detector, its time limit or a person. ``result`` is
+    then the last document the agent wrote before the stop, not a final one.
+
     ``evidence`` is the persisted receipt when one is bound, else derived
     from the same evidence record the download serves: bounded,
     account-scoped, no decrypt. Availability is not integrity proof; download
@@ -3900,7 +3931,7 @@ def get_flow_execution_result(
 
     A restricted CI credential (``execution:result:read``) reads only its own
     execution and gets the correlation fields of the status projection,
-    including ``startup_receipt``, plus ``result`` (the captured document
+    including ``startup_receipt``, plus ``partial``, ``result`` (the captured document
     without controller-private members), ``result_sha256`` (SHA-256 of that
     ``result`` in canonical form: keys sorted, separators ``,`` and ``:``,
     UTF-8 without ASCII escapes; the value the platform-review publish call
@@ -3911,6 +3942,7 @@ def get_flow_execution_result(
     """
     from preloop.services.review_completion_evidence import (
         result_availability,
+        result_is_partial,
         result_sha256,
     )
 
@@ -3934,6 +3966,7 @@ def get_flow_execution_result(
             "execution_id": str(execution.id),
             **projection,
             "result": public_ci_result(execution.result),
+            "partial": result_is_partial(execution),
             "timings": execution_timings(db, execution, current_user.account_id),
             "completion": completion_projection(
                 execution, publication=projection.get("platform_review")
@@ -3971,6 +4004,9 @@ def get_flow_execution_result(
         # Capture-time check against the flow result schema (#868); null
         # when the flow sets none.
         "schema_validation": _public_schema_validation(execution),
+        # The run was stopped by a ceiling, a loop, its time limit or a person,
+        # and this is the last result the agent had written by then.
+        "partial": result_is_partial(execution),
         # What Preloop posted on the pull request; null without the opt-in.
         "platform_review": _platform_review_of(
             db, execution, evidence=counts, with_evidence=True
@@ -4576,7 +4612,7 @@ async def get_flow_execution_logs(
     tail: int | None = None,
     skip: int = 0,
     limit: int | None = None,
-    exclude_model_calls: bool = False,
+    exclude_model_calls: bool = True,
 ) -> Dict[str, Any]:
     """Get execution logs from the live container or from persisted database rows.
 
@@ -4592,9 +4628,10 @@ async def get_flow_execution_logs(
         tail: Number of recent log lines to retrieve, or None for all logs
         skip: Number of logs to skip (for pagination)
         limit: Number of logs to return (for pagination)
-        exclude_model_calls: Leave out ``model_gateway_call`` rows. The
-            console reads those from the gateway-events endpoint and shows
-            them as cards; here each one is a large payload it already has.
+        exclude_model_calls: Leave out ``model_gateway_call`` rows, the
+            default. The gateway-events endpoint serves those. Pass ``false``
+            to get them here as well, each with its whole request and
+            response.
 
     Returns:
         Dictionary with:
@@ -4742,6 +4779,9 @@ async def get_flow_execution_logs(
                 # If limit is used, the extra row is the newest (at the end of the list)
                 log_rows = log_rows[:actual_limit]
 
+        payloads = crud_gateway_call_body.hydrate(
+            db, [row.metadata_ for row in log_rows]
+        )
         if log_rows:
             # DB returns logs chronologically (oldest first).
             # Crud layer already handles reversing if tail+desc was used.
@@ -4751,9 +4791,9 @@ async def get_flow_execution_logs(
                     "log_id": str(row.id),
                     "timestamp": row.timestamp.isoformat() if row.timestamp else None,
                     "type": row.log_type or "log",
-                    "payload": _log_payload(row.metadata_, row.message),
+                    "payload": _log_payload(payload, row.message),
                 }
-                for row in log_rows
+                for row, payload in zip(log_rows, payloads, strict=True)
             ]
         elif execution.execution_logs and isinstance(execution.execution_logs, list):
             # Legacy fallback for executions logged before the migration
@@ -4914,10 +4954,12 @@ def get_flow_execution_gateway_events(
         # Rows come back oldest first, so the extra row is the first one.
         rows = rows[1:]
 
+    payloads = [row.metadata_ or {} for row in rows]
+    if not metadata_only:
+        payloads = crud_gateway_call_body.hydrate(db, payloads)
     events = []
-    # Reverse rows so chronological order is maintained (oldest to newest)
-    for row in reversed(rows):
-        payload = row.metadata_ or {}
+    # Newest first.
+    for row, payload in reversed(list(zip(rows, payloads, strict=True))):
         if metadata_only:
             # Strip large payload objects for metadata-only response
             # Need to avoid mutating the original dict if it's tied to SQLAlchemy
@@ -4932,6 +4974,7 @@ def get_flow_execution_gateway_events(
             payload.pop("request", None)
             payload.pop("response", None)
             payload.pop("tool_activity", None)
+            payload.pop("body_ref", None)
         elif delta:
             # The transcript reads none of these; opening a call fetches
             # the full row.
@@ -5007,7 +5050,10 @@ def get_flow_execution_gateway_event(
         "execution_id": str(row.execution_id),
         "timestamp": row.timestamp.isoformat() if row.timestamp else None,
         "type": row.log_type or "log",
-        "payload": {**(row.metadata_ or {}), "message": row.message},
+        "payload": {
+            **crud_gateway_call_body.hydrate(db, [row.metadata_ or {}])[0],
+            "message": row.message,
+        },
     }
     if not work_selection.holds_permission(db, current_user, "view_cost"):
         return without_event_usage(event)

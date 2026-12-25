@@ -355,6 +355,7 @@ def deliver_failure_alert(
             result["email"] = _send_emails(db, owners, message)
     except Exception:  # noqa: BLE001 - one channel must not stop the others
         logger.warning("Flow failure alert email channel failed")
+    newest = next(iter(streak.execution_ids), "")
     try:
         result["push"] = send_push_to_owners(
             db,
@@ -365,9 +366,11 @@ def deliver_failure_alert(
                 "type": "flow_failure_alert",
                 "flow_id": str(getattr(flow, "id", "")),
                 "execution_ids": streak.execution_ids[:PUSH_EXECUTION_IDS_LIMIT],
-                "url": "/console/flows",
+                "url": f"/console/runs/{newest}" if newest else "/console/flows",
+                "account_id": str(getattr(flow, "account_id", "")),
             },
             thread_id="flow-failures",
+            preference="notify_flow_failures",
         )
     except Exception:  # noqa: BLE001 - never let a transport raise
         logger.warning("Flow failure alert push channel failed")

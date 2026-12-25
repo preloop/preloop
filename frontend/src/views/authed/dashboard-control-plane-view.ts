@@ -3049,6 +3049,7 @@ export class DashboardView extends AuthedElement {
     event: CustomEvent<{ policies: BudgetPolicy[] }>
   ) {
     this.budgetPolicies = event.detail.policies;
+    this.budgetPoliciesReadable = true;
   }
 
   /**
@@ -5311,6 +5312,7 @@ export class DashboardView extends AuthedElement {
         .summary=${this.gatewaySummary}
         .priorSummary=${this.priorGatewaySummary}
         .policies=${this.budgetPolicies}
+        .policiesRead=${this.budgetPoliciesReadable}
         .loading=${this.fetchingGatewaySummary || this.fetchingBudget}
         ?updating=${this.updatingUsage}
         .error=${this.error}

@@ -427,13 +427,13 @@ describe('Agents and connections directories', () => {
       list(root).textContent!.includes('Without subscriptions')
     );
     expect(list(root).textContent).to.contain('$5.00');
-    expect(list(root).textContent).not.to.contain('Owner and device');
+    expect(list(root).textContent).not.to.contain('Owner');
     root = await inventory();
     expect(list(root).textContent).to.contain('Without subscriptions');
     root
       .querySelector('column-picker')!
       .dispatchEvent(new CustomEvent('columns-reset'));
-    await waitUntil(() => list(root).textContent!.includes('Owner and device'));
+    await waitUntil(() => list(root).textContent!.includes('Owner'));
   });
   it('offers no amount and no order by amount without view_cost', async () => {
     session.permissions = ['view_agents'];
@@ -1925,7 +1925,7 @@ describe('Agents and connections directories', () => {
 
     for (const [state, label, action] of [
       ['disconnected', 'Not connected', 'Sign in'],
-      ['connecting', 'Sign-in in progress', 'Reconnect'],
+      ['connecting', 'Sign-in in progress', 'Start again'],
       ['reconnect_required', 'Needs sign-in', 'Reconnect'],
       ['expired', 'Status unavailable', ''],
     ])

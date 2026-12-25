@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +15,7 @@ func TestReceiptTimeoutKeepsEnrollmentUnverified(t *testing.T) {
 	result := map[string]any{}
 	recordUsageLookupFailure(result, errValidationReceiptPending)
 	outcome := &managedLiveValidationOutcome{Attempted: true, ValidationResult: result}
-	if !liveValidationOutcomeKeepsGatewayConfig(outcome) || deferredLiveValidationPersistStatus(outcome) != "validation_inconclusive" || liveValidationStatusGatewayVerified(result) {
+	if !liveValidationOutcomeInconclusive(outcome) || deferredLiveValidationPersistStatus(outcome) != "validation_inconclusive" || liveValidationStatusGatewayVerified(result) {
 		t.Fatalf("unexpected receipt status %v", result)
 	}
 	if !strings.Contains(liveValidationUpstreamNote(result), "usage") {
@@ -21,8 +23,81 @@ func TestReceiptTimeoutKeepsEnrollmentUnverified(t *testing.T) {
 	}
 	hard := map[string]any{"live_validation_status": "failed"}
 	recordUsageLookupFailure(hard, errors.New("access denied"))
-	if liveValidationStatusKeepsGatewayConfig(hard) {
+	if liveValidationStatusInconclusive(hard) {
 		t.Fatal("concealed a permission failure")
+	}
+}
+
+func TestPendingReceiptPreservesDeferredEnrollment(t *testing.T) {
+	kept, finished := false, false
+	agent := AgentConfig{Name: "Claude Code"}
+	agent.deferredProbe = &enrollmentProbeTransaction{
+		keep: func(error) bool { kept = true; return false },
+		finish: func(err error) {
+			finished = true
+			if err != nil {
+				t.Fatalf("pending receipt rolled back: %v", err)
+			}
+		},
+	}
+	result := deferredLiveValidationResult{
+		Agent:   agent,
+		Outcome: &managedLiveValidationOutcome{Attempted: true, ValidationResult: map[string]interface{}{"live_validation_status": "usage_pending"}},
+		Err:     errValidationReceiptPending,
+	}
+	finishDeferredProbe(result, deferredProbeFailure(result))
+	if kept || !finished || liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
+		t.Fatal("pending receipt must retain the enrollment without prompting")
+	}
+	var output bytes.Buffer
+	printDeferredLiveValidationLine(&output, result)
+	if !strings.Contains(output.String(), "confirmation is pending") || strings.Contains(output.String(), "validate") {
+		t.Fatal(output.String())
+	}
+	if !strings.Contains(liveValidationSummaryReason(result), "confirmation pending") {
+		t.Fatal(liveValidationSummaryReason(result))
+	}
+	output.Reset()
+	printLiveValidationRoundTripResult(&output, result.Outcome, result.Err, "model", 0)
+	if !strings.Contains(output.String(), "confirmation pending") || strings.Contains(output.String(), "FAILED") {
+		t.Fatal(output.String())
+	}
+
+	fake := newFakeOnboardRun(t, []AgentConfig{agent}, testSelection("spend"), "", true)
+	fake.run.probeAgents = func([]AgentConfig, io.Writer) []deferredLiveValidationResult {
+		return []deferredLiveValidationResult{result}
+	}
+	fake.run.runProbes([]AgentConfig{agent}, nil, nil)
+	if text := fake.out.String(); !strings.Contains(text, "confirmation pending") || strings.Contains(text, "To fix:") {
+		t.Fatal(text)
+	}
+}
+
+func TestPendingReceiptPreservesSingleEnrollment(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	f.rig.usagePending = true
+	setStdinTerminal(t, true)
+	before, err := os.ReadFile(f.home.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := runOnboardFixture(t, f, managedEnrollmentOptions{NoAgentControl: true}, "\n\ny\n\n")
+	if err != nil {
+		t.Fatalf("pending receipt must not fail onboarding: %v\n%s", err, output)
+	}
+	after, err := os.ReadFile(f.home.settings)
+	if err != nil || bytes.Equal(before, after) {
+		t.Fatal("pending receipt must retain the managed configuration")
+	}
+	if !strings.Contains(output, "usage confirmation pending") || strings.Contains(output, "Keep the Preloop configuration anyway?") || strings.Contains(output, "✓ Onboarded") {
+		t.Fatal(output)
+	}
+	records := f.rig.sent("POST", "/validate")
+	if len(records) == 0 || records[len(records)-1]["status"] != "validation_inconclusive" {
+		t.Fatalf("pending validation not persisted: %v", records)
+	}
+	if f.rig.probeCalls != 1 {
+		t.Fatalf("expected one model request, got %d", f.rig.probeCalls)
 	}
 }
 

@@ -9,6 +9,7 @@ import {
 } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
+import { confirmDialog } from '../components/confirm-dialog';
 import type { MCPServer } from '../components/mcp-server-card';
 
 /** Inventory sends a code. Setup still returns a potentially untrusted error. */
@@ -103,9 +104,95 @@ const errors = new Set([
 /** Keep only public protocol codes, including on mixed-version reads. */
 export function signInError(state: unknown, error: unknown): string | null {
   if (state !== 'reconnect_required' || !error) return null;
-  return typeof error === 'string' && errors.has(error)
+  if (typeof error !== 'string') return 'authorization_failed';
+  return errors.has(error) || refusedRefresh(error)
     ? error
     : 'authorization_failed';
+}
+
+/** A finished sign-in that the provider later refused to renew. */
+function refusedRefresh(error: string): boolean {
+  const code = error.startsWith('refresh_') ? error.slice(8) : '';
+  return code === 'refused' || errors.has(code);
+}
+
+/**
+ * Say what a person needs before they leave for the provider, and what happened
+ * if they did not come back. The provider can end a sign-in on its own page
+ * without telling Preloop why.
+ */
+export function signInGuidance(
+  name: string,
+  state?: ConnectionState | string | null,
+  error?: string | null,
+  administrator = false
+): string {
+  const help = administrator
+    ? 'choose Register again on this server'
+    : 'ask your administrator';
+  const account = `You need your own account at ${name}. If your team shares an organization or workspace there, your account needs access to it.`;
+  if (state === 'connecting')
+    return `${name} has not sent you back yet. Finish there, or start again. ${account}`;
+  if (state !== 'disconnected' && state !== 'reconnect_required') return '';
+  const before = `You will sign in at ${name}. ${account}`;
+  const reason = signInError(state, error);
+  if (reason === 'expired')
+    return `${name} did not send you back within 10 minutes. ${account} Check both, then retry. If ${name} showed an error, ${help}.`;
+  if (reason === 'refresh_invalid_client')
+    return `${name} no longer recognises Preloop’s registration, so your sign-in ended. Sign in again. If ${name} shows an error, ${help}.`;
+  if (reason && refusedRefresh(reason))
+    return `${name} did not renew your sign-in. ${before}`;
+  return before;
+}
+
+/**
+ * Ask, then register Preloop with a provider that no longer recognises it.
+ * Returns null if cancelled, otherwise what happened, in fixed words.
+ */
+export async function registerClientAgain(
+  server: { id: string; name: string },
+  current: () => boolean
+): Promise<{ ok: boolean; message: string } | null> {
+  const accepted = await confirmDialog({
+    title: 'Register again with ' + server.name + '?',
+    message: `Use this when ${server.name} shows an error instead of its sign-in page. Preloop registers a new client there and uses it for every new sign-in.`,
+    detail: 'People who are signed in stay signed in.',
+    confirmLabel: 'Register again',
+  });
+  if (!accepted || !current()) return null;
+  const failed = {
+    ok: false,
+    message: `${server.name} did not register Preloop again. Try later, or enter a client ID under Edit connection.`,
+  };
+  try {
+    const response = await fetchWithAuth(
+      REST_API_PREFIX +
+        '/mcp-servers/' +
+        encodeURIComponent(server.id) +
+        '/oauth/register-client',
+      {
+        method: 'POST',
+        noReplay: true,
+        retryAuth: false,
+        redirect: 'error',
+        isCurrent: current,
+      }
+    );
+    if (response.status === 204)
+      return {
+        ok: true,
+        message: `Preloop is registered again with ${server.name}. Ask anyone who was stuck to sign in again.`,
+      };
+    if (response.status === 409)
+      return {
+        ok: false,
+        message:
+          'Nothing was replaced. The client ID was entered by hand, none is saved yet, or a registration is already running. Check it under Edit connection.',
+      };
+    return failed;
+  } catch {
+    return failed;
+  }
 }
 
 /** Leave drafts in place on temporary read failures. Never reuse a refusal. */
@@ -160,7 +247,7 @@ export function memberConnection(
   error?: string | null
 ): { label: string; connected: boolean; action: string } {
   const diagnostic = signInError(state, error);
-  if (diagnostic) {
+  if (diagnostic && !refusedRefresh(diagnostic)) {
     const reason =
       diagnostic === 'expired'
         ? ' · Request expired'
@@ -180,7 +267,9 @@ export function memberConnection(
       ? ''
       : state === 'disconnected'
         ? 'Sign in'
-        : 'Reconnect',
+        : state === 'connecting'
+          ? 'Start again'
+          : 'Reconnect',
   };
 }
 

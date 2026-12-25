@@ -441,9 +441,10 @@ def accelerate(db: Session, event: Mapping[str, Any]) -> bool:
     pr_key = pull_request_url(payload)
     if pr_key is None:
         return False
+    from preloop.services.pushed_branches import accelerate_push
+
+    account, now = uuid.UUID(str(account_id)), datetime.now(UTC)
+    accelerate_push(db, account_id=account, pr_key=pr_key, payload=payload, now=now)
     return crud_pull_request_refresh.request(
-        db,
-        account_id=uuid.UUID(str(account_id)),
-        pr_key=pr_key,
-        now=datetime.now(UTC),
+        db, account_id=account, pr_key=pr_key, now=now
     )

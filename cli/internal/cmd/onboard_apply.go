@@ -601,7 +601,21 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		// credential helper this agent's credential so Desktop traffic is
 		// attributed to it. Nothing here fails the enrollment; what could not
 		// be done is reported in the notes and the validation result.
-		routeResult := applyClaudeDesktopModelRoute(input, output, baseURL, opts.AutoApprove)
+		// Checked first: the install needs administrator rights, so a route
+		// that does not answer must not get that far.
+		routeErr := error(nil)
+		if opts.LiveValidate && !opts.SkipLiveValidate {
+			routeErr = probeClaudeDesktopRoute(baseURL, credentialResp.Token)
+		}
+		if routeErr != nil && !errors.Is(routeErr, errNoClaudeDesktopModel) && !keepAfterFailedProbe(agent, opts, routeErr, input, output) {
+			return &liveValidationRollbackError{AgentName: resolveAgentDisplayName(agent), AgentSelector: agent.Name, Err: routeErr}
+		}
+		var routeResult claudeDesktopRouteInstallResult
+		if errors.Is(routeErr, errNoClaudeDesktopModel) {
+			routeResult = claudeDesktopRouteWithoutModel(baseURL)
+		} else {
+			routeResult = applyClaudeDesktopModelRoute(input, output, baseURL, opts.AutoApprove)
+		}
 		if routeResult.Routed() {
 			if err := seedClaudeDesktopGatewayCredential(client, credentialResp); err != nil {
 				fmt.Fprintf(detail, "  Warning: could not pre-seed the Claude Desktop credential helper: %v\n", err) //nolint:errcheck
@@ -883,8 +897,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 
 	var liveValidationErr error
-	liveValidationGatewayVerified := false
-	liveValidationKeepsGatewayConfig := false
+	keepFailedProbe := false
+	usagePending := false
 
 	var liveValidationDuration time.Duration
 	if requestedLiveValidation {
@@ -900,13 +914,14 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if err == nil && liveOutcome != nil && !liveOutcome.Attempted && !liveOutcome.Passed {
 			err = fmt.Errorf("gateway validation not run: %v", validationResult["live_validation_skip_reason"])
 		}
-		liveValidationGatewayVerified = liveValidationStatusGatewayVerified(validationResult)
-		liveValidationKeepsGatewayConfig = liveValidationStatusKeepsGatewayConfig(validationResult)
+		usagePending = validationResult["live_validation_status"] == "usage_pending"
 		modelAlias := strings.TrimSpace(plan.ManagedModelAlias)
 		if alias, _ := validationResult["live_validation_model_alias"].(string); strings.TrimSpace(alias) != "" {
 			modelAlias = strings.TrimSpace(alias)
 		}
-		if liveOutcome != nil && liveOutcome.Passed {
+		if usagePending {
+			ui.step(stepProbe, stepStatusWaiting, "gateway request succeeded; usage confirmation pending")
+		} else if liveOutcome != nil && liveOutcome.Passed {
 			ui.step(stepProbe, stepStatusOK, "test request through the gateway ("+formatStepSeconds(liveValidationDuration)+")")
 		} else if err != nil || liveOutcome != nil {
 			probeDetail := "test request through the gateway"
@@ -927,6 +942,12 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if hint := allowedModelsLiveCheckHint(agent, liveOutcome, err); hint != "" {
 			fmt.Fprintln(output, formatCLIError(hint)) //nolint:errcheck
 		}
+		if err != nil && !usagePending {
+			keepFailedProbe = keepAfterFailedProbe(agent, opts, err, input, output)
+			if keepFailedProbe {
+				validationResult[liveValidationKeptKey] = true
+			}
+		}
 		if liveOutcome != nil && liveOutcome.Attempted {
 			validationStatus := deferredLiveValidationPersistStatus(liveOutcome)
 			if _, persistErr := validateManagedEnrollmentRecord(
@@ -939,41 +960,18 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 				return persistErr
 			}
 		}
-		if err != nil {
+		if err != nil && !usagePending {
 			liveValidationErr = err
 		}
 	}
-	if liveValidationErr != nil && (!liveValidationKeepsGatewayConfig || validationResult["live_validation_status"] == "credential_repair_required") {
-		if validationResult["live_validation_status"] == "credential_repair_required" {
-			liveValidationErr = errors.New("the provider rejected the imported subscription login")
+	if liveValidationErr != nil {
+		if !keepFailedProbe {
+			return &liveValidationRollbackError{AgentName: resolveAgentDisplayName(agent), AgentSelector: agent.Name, Err: liveValidationErr}
 		}
-		return &liveValidationRollbackError{AgentName: resolveAgentDisplayName(agent), AgentSelector: agent.Name, Err: liveValidationErr}
-	} else if liveValidationErr != nil && liveValidationKeepsGatewayConfig {
-		// A 429 (or a billing refusal) proves the durable credential
-		// authenticated at the gateway and the request reached the upstream
-		// provider — the wiring works, the provider just declined to serve this
-		// probe. Rolling back the gateway config here would discard a working
-		// onboarding over a condition that has nothing to do with it (and
-		// re-running onboarding to "fix" it only sends more probes into the
-		// same rate limiter / empty wallet). The same holds for a transient
-		// upstream 5xx that survived the retry budget: keeping the gateway
-		// config in place is what keeps ``validate --live`` re-runnable.
 		quotedName := shellQuoteAgentName(resolveAgentDisplayName(agent))
-		fmt.Fprintf(
-			output,
-			"  Note: %s; keeping the Preloop gateway configuration in place.\n",
-			liveValidationUpstreamNote(validationResult),
-		) //nolint:errcheck
-		fmt.Fprintf(
-			output,
-			"        Re-verify later with: preloop agents validate %s --live\n",
-			quotedName,
-		) //nolint:errcheck
-		fmt.Fprintf(
-			output,
-			"        Or revert to direct model access with: preloop agents restore %s\n",
-			quotedName,
-		) //nolint:errcheck
+		printManualLine(output, "  Kept the Preloop configuration, although the test request failed.")
+		printManualLine(output, "  To fix: %s, then check with: preloop agents validate %s --live", liveValidationFix(agent.Name, liveValidationErr), quotedName)
+		printManualLine(output, "  To go back to direct model access: preloop agents restore %s", quotedName)
 	}
 
 	if !opts.NoAgentControl {
@@ -985,7 +983,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		liveValidationErr,
 		false,
 	)
-	if deferredForParallelRun {
+	if usagePending {
+		completionHeadline = fmt.Sprintf("Configured %s; usage confirmation pending", resolveAgentDisplayName(agent))
+	} else if deferredForParallelRun {
 		completionHeadline = fmt.Sprintf("Configured %s; gateway validation pending", resolveAgentDisplayName(agent))
 	}
 	if unverified := subscriptionUnverifiedHeadline(agent, plannedUpstream, requestedLiveValidation, deferredForParallelRun); unverified != "" {
@@ -1061,7 +1061,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		receipt := agentReceipt{
 			BackupPath: backupState.BackupPath, DisplayName: resolveAgentDisplayName(agent),
 			Headline:  completionHeadline,
-			Onboarded: liveValidationErr == nil,
+			Onboarded: liveValidationErr == nil && !usagePending,
 			Warnings:  append([]string{}, serverSync.Warnings...),
 		}
 		if opts.Level == "tools" && backupState.MCPBackupPath != "" {
@@ -1089,31 +1089,12 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 		ui.receipt(receipt)
 	}
-	if liveValidationErr != nil {
-		// Live validation failed but the managed gateway configuration was
-		// kept in place (upstream throttle / billing refusal / transient
-		// 5xx that survived the retry budget), so ``preloop agents validate
-		// <agent> --live`` remains re-runnable and is the correct recovery
-		// hint. The failure status is already persisted to
-		// ``validation_result`` and surfaces in the console UI as "Live
-		// check failed". This degraded-but-recoverable state must NOT abort
-		// sibling agents during ``--all`` onboarding, so print a clear
-		// warning with the recovery hint and continue.
-		warningLabel := "failed"
-		if liveValidationGatewayVerified {
-			warningLabel = "inconclusive — " + liveValidationUpstreamNote(validationResult)
-		} else if liveValidationKeepsGatewayConfig {
-			warningLabel = "failed (transient upstream error after retries)"
-		}
-		fmt.Fprintf(detail, "  Warning: live validation %s: %v\n", warningLabel, liveValidationErr)
-		fmt.Fprintf(detail,
-			"           Run: preloop agents validate %s --live\n",
-			shellQuoteAgentName(resolveAgentDisplayName(agent)),
-		)
-	}
 	if deferredForParallelRun && agent.deferredProbe != nil {
 		created := rollback.created()
 		rollback.createdDuringApply = &created
+		agent.deferredProbe.keep = func(failure error) bool {
+			return keepAfterFailedProbe(agent, opts, failure, input, output)
+		}
 		agent.deferredProbe.finish = func(failure error) {
 			live, err := readLocalEnrollmentState(agent)
 			if err != nil || live.EnrollmentID != enrollment.ID || live.RestoredAt != nil {

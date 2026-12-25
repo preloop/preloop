@@ -1,3 +1,4 @@
+import { requestsHoldingAgentUp } from '../../utils/approvals';
 import { pageTitle } from '../../utils/page-title';
 import { serverTranscriptionAllowed } from '../../utils/speech-capture';
 import { consoleSessionReady } from '../../console-session';
@@ -49,6 +50,7 @@ import '../../components/talk-composer';
 import '../../components/talk-diff-view';
 import { getRuntimeSessionProgress } from '../../api';
 import { latestConversationFor } from '../../agent-sessions-api';
+import { EventDetails } from '../../utils/event-details';
 import { SessionSeqTracker, approvalScopes } from '../../utils/talk-control';
 import '../../components/talk-session-picker';
 import '../../components/talk-status-line';
@@ -62,6 +64,7 @@ import {
   getAccountAgent,
   getAccountRuntimeSessionActivityTimeline,
   getAccountRuntimeSessionDetail,
+  getRuntimeSessionGatewayEventDetail,
   getRuntimeSessionGatewayEvents,
   listApprovalRequests,
 } from '../../api';
@@ -438,6 +441,10 @@ export class AgentTalkView extends LitElement {
   /** The agent or the open session's conversation could not be loaded. */
   @state() private sessionLoadFailed = false;
   @state() private events: FlowGatewayEvent[] = [];
+  /** Full content of the shortened events the reader opened. */
+  private readonly eventDetails = new EventDetails(this, (eventId) =>
+    getRuntimeSessionGatewayEventDetail(this.sessionId || '', eventId)
+  );
   @state() private activity: RuntimeSessionActivityItem[] = [];
   @state() private pending: PendingTalkMessage[] = [];
   /** Pending approvals for the followed session only, never account-wide. */
@@ -1479,14 +1486,7 @@ export class AgentTalkView extends LitElement {
         limit: 100,
       });
       if (this.sessionId !== sessionId) return;
-      this.pendingApprovals = (rows as Array<Record<string, unknown>>).map(
-        (row) => ({
-          id: String(row.id),
-          status: String(row.status ?? 'pending'),
-          requested_at:
-            typeof row.requested_at === 'string' ? row.requested_at : undefined,
-        })
-      );
+      this.pendingApprovals = requestsHoldingAgentUp(rows);
     } catch (error) {
       // Deliberately not surfaced: the conversation underneath is still
       // readable. The previously known set is kept, so the line can be briefly
@@ -1516,6 +1516,7 @@ export class AgentTalkView extends LitElement {
     this.eventsMoreQueued = false;
     this.sessionResolved = true;
     this.sessionId = sessionId;
+    this.eventDetails.clear();
     this.events = [];
     this.activity = [];
     this.pendingApprovals = [];
@@ -1696,6 +1697,8 @@ export class AgentTalkView extends LitElement {
           ).findIndex((item) => browserStepKey(item) === event.detail.key);
         }}
         .events=${this.events}
+        .eventDetails=${this.eventDetails.byId}
+        @session-event-detail-requested=${this.eventDetails.onRequest}
         .activity=${this.activity}
         .pendingApprovals=${this.pendingApprovals}
         .connected=${this.realtimeConnected ?? true}

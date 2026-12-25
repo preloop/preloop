@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.account_halt import crud_account_halt
+from preloop.models.crud.approval_workflow import CONSENT_ROUTE
 
 
 def _execution_in_account(account_id: UUID, execution_id: UUID) -> Any:
@@ -119,7 +120,7 @@ def get_or_create(
     timeout = resolve_approval_window(workflow=default, account=account).seconds
     workflow = models.ApprovalWorkflow(
         account_id=account_id,
-        name=f"Owner consent {uuid4()}",
+        name=f"{CONSENT_ROUTE}{uuid4()}",
         approval_type="standard",
         approval_mode="standard",
         approver_user_ids=[owner_user_id],

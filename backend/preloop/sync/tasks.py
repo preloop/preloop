@@ -1,8 +1,11 @@
 import asyncio
+import inspect
 from preloop.sync.config import logger
+from preloop.models import models
 from preloop.models.db.session import get_db_session
 from preloop.models.crud import (
     crud_account,
+    crud_audit_log,
     crud_issue_embedding,
     crud_tracker,
     crud_webhook,
@@ -754,15 +757,124 @@ def evaluate_spend_outlier_sessions() -> dict[str, int] | None:
         db.close()
 
 
-async def cleanup_tracker_webhooks(tracker_id: str) -> None:
-    """
-    Clean up webhooks when a tracker is deleted.
+def _record_webhooks_left(
+    db: Session, tracker: models.Tracker, left: list[models.Webhook]
+) -> None:
+    """Say in the audit log which provider webhooks a person has to delete.
 
-    This task:
-    1. Finds all webhooks associated with projects/organizations under this tracker
-    2. Deletes those webhook records from our database
-    3. Checks if there are any other non-deleted trackers of the same type with the same URL
-    4. If not, deletes the webhooks from the external tracker service
+    Args:
+        db: Database session.
+        tracker: The disconnected tracker.
+        left: Webhooks that Preloop could not remove at the provider.
+    """
+    crud_audit_log.log_action(
+        db,
+        account_id=tracker.account_id,
+        action="configuration_change",
+        resource_type="configuration",
+        resource_id="tracker",
+        status="failure",
+        details={
+            "config_type": "tracker",
+            "action": "webhooks_left_at_provider",
+            "new_value": {
+                "id": str(tracker.id),
+                "name": tracker.name,
+                "tracker_type": tracker.tracker_type,
+                "webhooks": [
+                    {
+                        "id": webhook.external_id,
+                        "project": webhook.project.name if webhook.project else None,
+                    }
+                    for webhook in left
+                ],
+            },
+        },
+    )
+
+
+async def _delete_provider_webhooks(
+    db: Session, tracker: models.Tracker, webhooks: list[models.Webhook]
+) -> list[models.Webhook]:
+    """Delete a disconnected tracker's webhooks at its provider.
+
+    Args:
+        db: Database session.
+        tracker: The disconnected tracker.
+        webhooks: Stored webhooks owned by it alone.
+
+    Returns:
+        The webhooks that are still registered there.
+    """
+    from preloop.services.managed_credentials import tracker_credential_source
+    from preloop.sync.trackers import create_tracker_client
+
+    managed_jira = (
+        str(tracker.tracker_type).lower() == "jira"
+        and str(tracker.auth_type or "").lower() == "managed_oauth"
+    )
+    try:
+        client = await create_tracker_client(
+            tracker_type=tracker.tracker_type,
+            tracker_id=str(tracker.id),
+            api_key=tracker.resolved_api_key,
+            connection_details={
+                "url": tracker.url,
+                **(tracker.connection_details or {}),
+                **(
+                    {"auth_type": tracker.auth_type}
+                    if tracker.tracker_type == "bitbucket" or managed_jira
+                    else {}
+                ),
+            },
+            credential_source=tracker_credential_source(tracker),
+        )
+    except Exception as e:
+        logger.error(
+            "Failed to create tracker client for webhook cleanup: %s",
+            type(e).__name__,
+        )
+        return webhooks
+
+    if managed_jira:
+        try:
+            await client.delete_dynamic_webhooks(
+                sorted({w.external_id for w in webhooks if w.external_id})
+            )
+        except Exception as e:  # noqa: BLE001 - they expire in 30 days
+            logger.warning(
+                "Could not delete Jira dynamic webhooks for tracker %s "
+                "(%s); they expire within 30 days without refresh.",
+                tracker.id,
+                type(e).__name__,
+            )
+            return webhooks
+        return []
+
+    left = []
+    for webhook in webhooks:
+        try:
+            # The provider clients address a hook through its repository.
+            removed = client.unregister_webhook(db=db, webhook=webhook)
+            if inspect.isawaitable(removed):
+                removed = await removed
+        except Exception as e:
+            logger.error(
+                "Failed to delete a webhook of tracker %s: %s",
+                tracker.id,
+                type(e).__name__,
+            )
+            removed = False
+        if not removed:
+            left.append(webhook)
+    return left
+
+
+async def cleanup_tracker_webhooks(tracker_id: str) -> None:
+    """Remove a disconnected tracker's webhooks, at the provider and here.
+
+    A webhook that stays at the provider is recorded in the audit log, because
+    only a person with access there can still delete it.
 
     Args:
         tracker_id: The ID of the deleted tracker
@@ -771,125 +883,50 @@ async def cleanup_tracker_webhooks(tracker_id: str) -> None:
 
     db = next(get_db_session())
     try:
-        from preloop.sync.trackers import create_tracker_client
-
         # Get the deleted tracker (include deleted ones)
         tracker = crud_tracker.get_by_id(db, id=tracker_id)
         if not tracker:
             logger.error(f"Tracker {tracker_id} not found for webhook cleanup")
             return
 
-        logger.info(
-            "Cleaning up webhooks: tracker_id=%s type=%s",
-            tracker.id,
-            tracker.tracker_type,
-        )
-
         # The CRUD query handles organization-only, project-only and empty
         # scopes, and excludes associations owned by any other tracker.
         webhooks = crud_webhook.get_for_tracker(db, tracker_id=tracker_id)
-
         logger.info(
-            f"Found {len(webhooks)} webhooks to clean up for tracker {tracker_id}"
+            "Cleaning up webhooks: tracker_id=%s type=%s count=%s",
+            tracker.id,
+            tracker.tracker_type,
+            len(webhooks),
         )
+        # Unregistering also deletes the record, so keep the ids.
+        records = [webhook.id for webhook in webhooks]
+        owned = [
+            webhook
+            for webhook in webhooks
+            if webhook.external_id
+            and not crud_webhook.is_shared(db, webhook=webhook, removing=records)
+        ]
+        left = await _delete_provider_webhooks(db, tracker, owned) if owned else []
+        if left:
+            _record_webhooks_left(db, tracker, left)
 
-        # Check if there are other non-deleted trackers with same type and URL
-        should_delete_external = not crud_tracker.has_other_live_for_endpoint(
-            db, tracker=tracker
-        )
-        managed_jira = (
-            str(tracker.tracker_type).lower() == "jira"
-            and str(tracker.auth_type or "").lower() == "managed_oauth"
-        )
-        if managed_jira:
-            # Dynamic webhooks belong to this tracker's grant, never shared.
-            should_delete_external = True
-        if should_delete_external:
-            logger.info(
-                "No other active trackers with same type/URL found. Will delete webhooks from external tracker."
-            )
-        else:
-            logger.info(
-                "Found other active trackers with same type/URL. "
-                "Will not delete webhooks from external tracker."
-            )
-
-        # Delete webhooks from external tracker if needed
-        if should_delete_external and webhooks:
-            try:
-                # Create a tracker client to delete webhooks
-                from preloop.services.managed_credentials import (
-                    tracker_credential_source,
+        for record_id in records:
+            if crud_webhook.get(db, id=record_id) is None:
+                continue
+            if not crud_webhook.remove_for_tracker(
+                db, id=str(record_id), tracker_id=tracker_id
+            ):
+                logger.warning(
+                    "Webhook %s no longer belongs to tracker %s; left in place",
+                    record_id,
+                    tracker_id,
                 )
-
-                client = await create_tracker_client(
-                    tracker_type=tracker.tracker_type,
-                    tracker_id=tracker_id,
-                    api_key=tracker.resolved_api_key,
-                    connection_details={
-                        "url": tracker.url,
-                        **(tracker.connection_details or {}),
-                        **(
-                            {"auth_type": tracker.auth_type}
-                            if tracker.tracker_type == "bitbucket" or managed_jira
-                            else {}
-                        ),
-                    },
-                    credential_source=tracker_credential_source(tracker),
-                )
-
-                if managed_jira:
-                    try:
-                        await client.delete_dynamic_webhooks(
-                            sorted({w.external_id for w in webhooks if w.external_id})
-                        )
-                    except Exception as e:  # noqa: BLE001 - they expire in 30 days
-                        logger.warning(
-                            "Could not delete Jira dynamic webhooks for tracker %s "
-                            "(%s); they expire within 30 days without refresh.",
-                            tracker_id,
-                            type(e).__name__,
-                        )
-                for webhook in [] if managed_jira else webhooks:
-                    try:
-                        if webhook.external_id:
-                            await client.delete_webhook(webhook.external_id)
-                            logger.info(
-                                f"Deleted webhook {webhook.external_id} from external tracker"
-                            )
-                    except Exception as e:
-                        logger.error(
-                            f"Failed to delete webhook {webhook.external_id} from external tracker: {type(e).__name__}"
-                        )
-            except Exception as e:
-                logger.error(
-                    f"Failed to create tracker client for webhook cleanup: {type(e).__name__}"
-                )
-
-        # Delete webhook records from our database
-        deleted_count = 0
-        for webhook in webhooks:
-            try:
-                deleted = crud_webhook.remove_for_tracker(
-                    db, id=str(webhook.id), tracker_id=tracker_id
-                )
-                deleted_count += deleted
-                if deleted:
-                    logger.info(f"Deleted webhook record {webhook.id} from database")
-                else:
-                    logger.warning(
-                        "Webhook %s no longer belongs to tracker %s; left in place",
-                        webhook.id,
-                        tracker_id,
-                    )
-            except Exception as e:
-                logger.error(
-                    f"Failed to delete webhook record {webhook.id}: {type(e).__name__}"
-                )
-
         db.commit()
         logger.info(
-            f"Webhook cleanup completed for tracker {tracker_id}. Deleted {deleted_count} webhooks."
+            "Webhook cleanup completed for tracker %s: %s of %s left at the provider",
+            tracker_id,
+            len(left),
+            len(owned),
         )
 
     except Exception as e:
@@ -949,11 +986,17 @@ async def reconcile_flow_feedback() -> int:
 
 
 async def refresh_pull_request_records() -> dict[str, int]:
-    """Refresh a bounded batch of pull request records from their forges."""
+    """Match pushed branches, then refresh a bounded batch of pull requests."""
     from preloop.services.pull_request_refresh import refresh_pull_requests
+    from preloop.services.pushed_branches import match_pushed_branches
 
     db = next(get_db_session())
     try:
+        try:
+            await match_pushed_branches(db)
+        except Exception as error:  # noqa: BLE001 - the refresh still runs
+            db.rollback()
+            logger.warning("Matching pushed branches failed: %s", type(error).__name__)
         return await refresh_pull_requests(db)
     finally:
         db.close()

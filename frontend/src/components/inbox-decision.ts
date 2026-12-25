@@ -100,6 +100,8 @@ export interface ApprovalEvidence {
   high_risk?: boolean;
   /** Claude Code asked the same question in its terminal. */
   asked_locally_on_expiry?: boolean;
+  /** The held call goes to its agent's own prompt once nobody answered. */
+  asked_locally_by?: string | null;
   /** The agent whose own prompt this is; set only for such a prompt. */
   prompt_agent_id?: string | null;
   local_run?: ApprovalRuleContext['local_run'];
@@ -112,6 +114,8 @@ export interface InboxDecidedDetail {
   text: string;
   /** The case, where the whole record stays. */
   href: string;
+  /** What the link opens, when it is not a case. */
+  linkLabel?: string;
 }
 
 /** A person's own decision, kept on the page as one line. */
@@ -119,6 +123,7 @@ export interface DecidedLine {
   id: string;
   text: string;
   href: string;
+  linkLabel?: string;
 }
 
 /** Longest question or answer a confirmation repeats; the case has it all. */
@@ -999,7 +1004,9 @@ export class InboxDecision extends LitElement {
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
       ? evidence.asked_locally_on_expiry
-        ? ` With no answer in ${left}, Claude Code asks in its terminal.`
+        ? evidence.asked_locally_by
+          ? ` With no answer in ${left}, the agent asks at its own prompt.`
+          : ` With no answer in ${left}, Claude Code asks in its terminal.`
         : evidence.timeout_decision === 'approve'
           ? ` With no answer in ${left}, it is approved.`
           : ` With no answer in ${left}, it expires and does not run.`

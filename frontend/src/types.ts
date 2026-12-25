@@ -15,6 +15,7 @@ export interface GitCloneConfig {
   } | null;
   enabled: boolean;
   repositories?: GitCloneRepository[];
+  repository_bindings?: RepositoryBinding[];
   git_user_name?: string;
   git_user_email?: string;
   /** Null or absent follows the trigger's branch; a value pins every run. */
@@ -27,6 +28,8 @@ export interface GitCloneConfig {
     mode: 'gate' | 'off';
     profile: import('./utils/verification-profile').VerificationProfile;
     gate_budget_seconds?: number;
+    /** Chosen instead of checks: code changes stay blocked. */
+    docs_only?: boolean;
     image?: string | null;
   } | null;
   publication_mode?: 'legacy' | 'isolated' | 'read_only';
@@ -350,6 +353,11 @@ export interface FlowGatewayConversationPreviewMessage {
   truncated?: boolean;
   original_length?: number | null;
   /**
+   * What the person wrote, without harness reminders. Set only when a list
+   * page shortened a message that contained one.
+   */
+  typed_text?: string;
+  /**
    * Original index in the event's message list. Set when the page was read
    * with `history=delta`, which leaves out replayed messages, so the index
    * in the returned array is no longer the position.
@@ -365,6 +373,10 @@ export interface FlowGatewayConversationPreview {
     response_message_count?: number | null;
     has_redacted_content?: boolean;
     has_truncated_content?: boolean;
+    /** Position of the last user message of the request. */
+    last_user_position?: number | null;
+    /** Its start, when an earlier call carries the message itself. */
+    last_user_excerpt?: string | null;
   } | null;
 }
 
@@ -2403,6 +2415,8 @@ export interface AIModelGatewayUsageSummaryResponse {
   model_identifier: string;
   period_start: string;
   period_end: string;
+  /** What a zero stands for: covered use, or too much use to check. */
+  zero_cost?: 'covered' | 'unclear' | null;
   total_requests: number;
   successful_requests: number;
   failed_requests: number;
@@ -2606,6 +2620,14 @@ export interface ApiKey {
   recent_tool_calls?: number;
 }
 
+/** A repository on a code tracker that an issue project's flows work on. */
+export interface RepositoryBinding {
+  tracker_id: string;
+  repository: string;
+  base_branch?: string | null;
+  default?: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -2617,6 +2639,10 @@ export interface Project {
   tracker_id?: string;
   /** Grouping inside the organization, e.g. the Bitbucket project. */
   group?: string | null;
+  settings?: {
+    repository_bindings?: RepositoryBinding[] | null;
+    [key: string]: unknown;
+  } | null;
 }
 
 export interface Organization {
@@ -3181,6 +3207,8 @@ export interface ApprovalRuleContext {
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */
   asked_locally_on_expiry?: boolean;
+  /** Set when a held call goes to its agent's own prompt once it expired. */
+  asked_locally_by?: string | null;
   /** Such a prompt nobody answered here, whose call is known to have ended. */
   local_run?: { at: string; status: 'executed' | 'failed' };
   upstream_identity?: {

@@ -452,6 +452,32 @@ describe('delivery-report-view', () => {
     ).to.equal(2);
   });
 
+  it('says which Jira projects have verdicts and links the setup', async () => {
+    payload.report.jira_verdicts = {
+      enabled: ['APP'],
+      not_enabled: ['OPS'],
+      closed: 2,
+      audited: 1,
+      docs_url: 'https://docs.example.com/jira-verdicts/',
+    };
+    const closed = (await mount()).shadowRoot!.getElementById('closed-issues')!;
+    const text = closed.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain(
+      'Jira verdicts (APP): 1 of 2 closed tickets have an audit verdict.'
+    );
+    expect(text).to.contain('Jira verdicts not enabled for OPS.');
+    const link = closed.querySelector('[data-testid="jira-verdicts-off"] a')!;
+    expect(link.getAttribute('href')).to.equal(
+      'https://docs.example.com/jira-verdicts/'
+    );
+    expect(link.textContent!.trim()).to.equal('Set up Jira verdicts');
+  });
+
+  it('says nothing about Jira when the report has no Jira ticket', async () => {
+    const root = (await mount()).shadowRoot!;
+    expect(root.querySelector('[data-testid^="jira-verdicts"]')).to.equal(null);
+  });
+
   it('renders no danger chip for unverified items', async () => {
     const el = await mount();
     const chips = [...el.shadowRoot!.querySelectorAll('[data-testid="chip"]')];

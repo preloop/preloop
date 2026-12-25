@@ -1,4 +1,9 @@
-import { fetchWithAuth, type AccessRule, type UserProfile } from '../api';
+import {
+  APPROVAL_ROUTES_PATH,
+  fetchWithAuth,
+  type AccessRule,
+  type UserProfile,
+} from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { ApprovalWorkflow, Tool } from '../components/tool-card';
 import { toolKey } from './rule-journey';
@@ -132,7 +137,7 @@ export function uniqueWorkflow(
 }
 
 export async function checkWorkflow(workflow: ApprovalWorkflow): Promise<void> {
-  const flows = await readCurrent<ApprovalWorkflow[]>('/approval-routes');
+  const flows = await readCurrent<ApprovalWorkflow[]>(APPROVAL_ROUTES_PATH);
   const current = uniqueWorkflow(flows, workflow.name);
   if (!current || JSON.stringify(current) !== JSON.stringify(workflow))
     throw new ReviewChanged(

@@ -1031,3 +1031,63 @@ describe('remote-control rows render by role', () => {
     expect(prompt.attachments[0].filename).to.equal('shot.png');
   });
 });
+
+describe('buildConversation with shortened list texts', () => {
+  const cut = (text: string, keep: number) =>
+    `${text.slice(0, keep)}\n[... truncated ${text.length - 2 * keep} chars ...]\n${text.slice(-keep)}`;
+  const long = `Start ${'a sentence of the report. '.repeat(200)}End`;
+  const texts = (events: FlowGatewayEvent[]) =>
+    buildConversation(events).items.flatMap((item) =>
+      item.type === 'message' ? [item.text] : []
+    );
+
+  it('shows a message once when only one call has it whole', () => {
+    const whole = gatewayEvent('e1', '2026-01-01T10:00:00Z', [
+      { role: 'user', text: long },
+    ]);
+    const short = gatewayEvent('e2', '2026-01-01T10:01:00Z', [
+      { role: 'user', text: cut(long, 900), truncated: true },
+      { role: 'assistant', text: 'Done', source: 'response' },
+    ]);
+    expect(texts([whole, short])).to.deep.equal([long, 'Done']);
+
+    const early = { ...short, timestamp: '2026-01-01T09:00:00Z' };
+    const { items } = buildConversation([early, whole]);
+    const prompts = items.filter(
+      (item) => item.type === 'message' && item.kind === 'user_prompt'
+    );
+    expect(prompts).to.have.length(1);
+    expect(prompts[0]).to.include({ text: long, truncated: false });
+  });
+
+  it('joins two different cuts of one message', () => {
+    const events = [900, 400].map((keep, index) =>
+      gatewayEvent(`e${index}`, `2026-01-01T10:0${index}:00Z`, [
+        { role: 'user', text: cut(long, keep), truncated: true },
+      ])
+    );
+    expect(texts(events)).to.deep.equal([cut(long, 900)]);
+  });
+
+  it('keeps two messages that only start and end alike', () => {
+    const other = long.replace('report. ', `report. ${'More. '.repeat(20)}`);
+    const events = [
+      gatewayEvent('e1', '2026-01-01T10:00:00Z', [
+        { role: 'user', text: long },
+      ]),
+      gatewayEvent('e2', '2026-01-01T10:01:00Z', [
+        { role: 'user', text: cut(other, 10), truncated: true },
+      ]),
+    ];
+    expect(texts(events)).to.have.length(2);
+  });
+
+  it('still folds a reminder whose tag the cut removed', () => {
+    const event = gatewayEvent('e1', '2026-01-01T10:00:00Z', [
+      { role: 'user', text: cut(long, 900), truncated: true },
+    ]);
+    event.payload.conversation_preview!.messages![0].typed_text = 'Fix it';
+    expect(texts([event])).to.deep.equal([]);
+    expect(buildConversation([event]).stats.injectedCount).to.equal(1);
+  });
+});

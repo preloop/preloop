@@ -306,9 +306,12 @@ async def test_shared_agent_command_has_consumer_history_and_live_runtime_bindin
         config={"allowed_models": ["openai/example-model"]},
     )
     db_session.flush()
-    assert crud.shared_agent_governance(
+    shared = crud.shared_agent_governance(
         db_session, account_id=child.id, agent_id=agent.id
-    )["allowed_models"] == ["openai/example-model"]
+    )
+    assert shared["allowed_models"] == ["openai/example-model"]
+    # Resolved against the owner's account default, which is on.
+    assert shared["follow_new_releases"] is True
     from contextlib import contextmanager
     from preloop.models.crud.access_rule import CRUDAccessRule
 
@@ -556,9 +559,11 @@ def test_shared_gateway_alias_prices_and_usage_stay_with_consumer(
             db_session, ModelGatewayAuthContext(token="synthetic", user=child_user)
         )
         with pytest.raises(
-            ModelGatewayAPIError, match="model no longer shared with this account"
-        ):
+            ModelGatewayAPIError, match="no longer shared with this account"
+        ) as error:
             fresh._resolve_requested_model("openai/example-model", provider="openai")
+        assert error.value.status_code == 404
+        assert error.value.code == "model_not_found"
     finally:
         register_visibility_provider(None)
 

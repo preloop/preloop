@@ -132,9 +132,11 @@ def test_concurrent_scope_rollups_accumulate_without_duplicates(
                 models.BudgetSpendActivity.account_id == rollup_account
             )
         ).all()
-        assert len(rows) == 4 * 2 * len(models.BudgetPeriod)
+        # Four metered scopes, plus the user's bucket for estimated usage.
+        assert {row.subject_type for row in rows} >= {"user", "user_estimate"}
+        assert len(rows) == 5 * 2 * len(models.BudgetPeriod)
         assert {row.spend_usd for row in rows} == {1.0}
-        assert sum(row.period_start is None for row in rows) == 8
+        assert sum(row.period_start is None for row in rows) == 10
 
 
 def test_rollup_helper_leaves_commit_to_caller(

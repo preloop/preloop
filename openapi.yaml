@@ -16586,6 +16586,53 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/oauth/register-client:
+    post:
+      tags:
+      - MCP Servers
+      summary: Register Mcp Oauth Client
+      description: 'Register Preloop with the provider again and use the new client.
+
+
+        For a provider that no longer recognises the registered client. Its sign-in
+
+        page may only show an error, so Preloop cannot detect it. People who are
+
+        signed in stay signed in. A client ID an administrator entered is never
+
+        replaced.'
+      operationId: register_mcp_oauth_client_api_v1_mcp_servers__server_id__oauth_register_client_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: OAuth server not found or unavailable
+        '409':
+          description: Nothing to replace, or a registration is in progress
+        '502':
+          description: The provider did not register a client
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}/oauth/authorize-token:
     post:
       tags:
@@ -18233,31 +18280,51 @@ paths:
       - Tools
       summary: List Approval Routes
       description: "List all approval routes for the current user's account.\n\nThe\
-        \ endpoint returns every approval route without pagination. The\n``X-Total-Count``\
-        \ header carries how many.\n\nArgs:\n    response: Receives the ``X-Total-Count``\
-        \ header.\n    account: Current user's account (from dependency)\n    current_user:\
-        \ Authenticated user.\n    db: Database session\n\nReturns:\n    List of approval\
+        \ endpoint returns every approval route without pagination, and marks the\n\
+        ones Preloop made to ask an owner one question as ``generated``. The\n``X-Total-Count``\
+        \ header carries how many it returns.\n\nArgs:\n    response: Receives the\
+        \ ``X-Total-Count`` header.\n    account: Current user's account (from dependency)\n\
+        \    current_user: Authenticated user.\n    db: Database session\n    include_generated:\
+        \ False leaves out the generated routes.\n\nReturns:\n    List of approval\
         \ routes"
       operationId: list_approval_workflows_api_v1_approval_workflows_get
+      deprecated: true
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: include_generated
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Pass false to leave out the routes Preloop made for one owner
+            question each, which nothing uses since.
+          default: true
+          title: Include Generated
+        description: Pass false to leave out the routes Preloop made for one owner
+          question each, which nothing uses since.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/ApprovalWorkflowResponse'
-                type: array
                 title: List Approval Routes Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      deprecated: true
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
     post:
       tags:
@@ -18269,12 +18336,15 @@ paths:
         \    HTTPException: If a route with the same name already exists or creation\
         \ fails"
       operationId: create_approval_workflow_api_v1_approval_workflows_post
+      deprecated: true
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ApprovalWorkflowCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -18294,9 +18364,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      deprecated: true
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/approval-routes:
     get:
@@ -18304,30 +18371,50 @@ paths:
       - Approval routes
       summary: List Approval Routes
       description: "List all approval routes for the current user's account.\n\nThe\
-        \ endpoint returns every approval route without pagination. The\n``X-Total-Count``\
-        \ header carries how many.\n\nArgs:\n    response: Receives the ``X-Total-Count``\
-        \ header.\n    account: Current user's account (from dependency)\n    current_user:\
-        \ Authenticated user.\n    db: Database session\n\nReturns:\n    List of approval\
+        \ endpoint returns every approval route without pagination, and marks the\n\
+        ones Preloop made to ask an owner one question as ``generated``. The\n``X-Total-Count``\
+        \ header carries how many it returns.\n\nArgs:\n    response: Receives the\
+        \ ``X-Total-Count`` header.\n    account: Current user's account (from dependency)\n\
+        \    current_user: Authenticated user.\n    db: Database session\n    include_generated:\
+        \ False leaves out the generated routes.\n\nReturns:\n    List of approval\
         \ routes"
       operationId: list_approval_routes_api_v1_approval_routes_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: include_generated
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Pass false to leave out the routes Preloop made for one owner
+            question each, which nothing uses since.
+          default: true
+          title: Include Generated
+        description: Pass false to leave out the routes Preloop made for one owner
+          question each, which nothing uses since.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/ApprovalWorkflowResponse'
-                type: array
                 title: List Approval Routes Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
     post:
       tags:
@@ -18339,12 +18426,14 @@ paths:
         \    HTTPException: If a route with the same name already exists or creation\
         \ fails"
       operationId: create_approval_route_api_v1_approval_routes_post
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ApprovalWorkflowCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -18364,8 +18453,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/approval-workflows/{workflow_id}:
     get:
@@ -19121,7 +19208,9 @@ paths:
 
         ``grouped`` shows the identical rules of several tools as one row, and
 
-        ``copies_of`` lists them for one such row.'
+        ``copies_of`` lists them for one such row. ``defaults`` false leaves out
+
+        the routes set on a tool without any rule and counts them, true lists them.'
       operationId: rule_index_api_v1_console_rules_index_get
       security:
       - bearerAuth: []
@@ -19225,6 +19314,14 @@ paths:
             format: uuid
           - type: 'null'
           title: Copies Of
+      - name: defaults
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Defaults
       responses:
         '200':
           description: Successful Response
@@ -19254,6 +19351,11 @@ paths:
       summary: Rule Directory
       description: 'Page the destination, native catalog or tool selector without
         private data.
+
+
+        Routes made for one owner question each are left out and counted.
+
+        ``generated`` lists those instead. One asked for by id always answers.
 
 
         ``states`` and ``sources`` are comma-separated alternatives kept from
@@ -19353,6 +19455,13 @@ paths:
           maxLength: 4096
           default: ''
           title: Sources
+      - name: generated
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Generated
       responses:
         '200':
           description: Successful Response
@@ -24955,9 +25064,12 @@ paths:
       tags:
       - Notification Preferences
       summary: Register Mobile Device
-      description: "Register a mobile device for push notifications.\n\nArgs:\n  \
-        \  device_in: Device registration data.\n\nReturns:\n    Updated notification\
-        \ preferences."
+      description: "Register a mobile device for push notifications.\n\nA person can\
+        \ register several devices. A device that signed in by pairing\nis known by\
+        \ its key, so a new token replaces the one it had. After a\npassword sign-in\
+        \ only the token identifies the device; its previous token\nis removed when\
+        \ the push service reports it dead.\n\nArgs:\n    device_in: Device registration\
+        \ data.\n\nReturns:\n    Updated notification preferences."
       operationId: register_mobile_device_api_v1_notification_preferences_me_register_device_post
       requestBody:
         content:
@@ -26784,6 +26896,58 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/inbox/workers/{spawn_id}/answer:
+    post:
+      tags:
+      - Console
+      summary: Answer Worker
+      description: 'Send the owner''s answer to the agent that can continue the work.
+
+
+        A running worker reads it itself. A worker that has exited is not resumed:
+
+        the answer goes to the session that started it. It is delivered as a prompt,
+
+        also in the middle of a turn, and as an operator note only when no managed
+
+        agent can take a prompt for that session.'
+      operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkerAnswerRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerAnswerReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
       tags:
@@ -28098,6 +28262,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/projects/{project_id}/repository-binding:
+    put:
+      tags:
+      - Projects
+      summary: Put Repository Binding
+      description: 'Bind an issue project to repositories without changing other settings.
+
+
+        ``PUT /projects/{id}`` replaces ``settings`` whole. This writes only the
+
+        repository binding, so the project''s other settings stay as they are.'
+      operationId: put_repository_binding_api_v1_projects__project_id__repository_binding_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectRepositoryBinding'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '404':
+          description: Project not found in the caller's account
+        '422':
+          description: The project or a repository cannot be bound
         '401':
           description: Invalid or expired credential
         '403':
@@ -32499,7 +32708,12 @@ paths:
       - Budget
       - Budget
       summary: Get Budget Policies
-      description: Retrieve budget policies for the account, optionally filtered.
+      description: 'Retrieve budget policies for the account, optionally filtered.
+
+
+        Only metered budgets are listed unless ``basis`` asks for more, so a
+
+        client that adds amounts up never mixes spend with an estimate.'
       operationId: get_budget_policies_api_v1_budget_policies_get
       security:
       - bearerAuth: []
@@ -32520,6 +32734,17 @@ paths:
           - type: string
           - type: 'null'
           title: Subject Id
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - metered
+          - api_equivalent_estimate
+          - all
+          type: string
+          default: metered
+          title: Basis
       responses:
         '200':
           description: Successful Response
@@ -32596,6 +32821,17 @@ paths:
           - type: string
           - type: 'null'
           title: Model Alias
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - metered
+          - api_equivalent_estimate
+          - all
+          type: string
+          default: metered
+          title: Basis
       - name: cursor
         in: query
         required: false
@@ -41117,6 +41353,52 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/flows/creation/check-suggestion:
+    post:
+      tags:
+      - Flows
+      summary: Suggest Flow Check
+      description: 'Suggest a test command from the file names in the repository root.
+
+
+        Reads one directory listing from the code tracker. A repository that
+
+        cannot be read gives no suggestion, not an error.'
+      operationId: suggest_flow_check_api_v1_flows_creation_check_suggestion_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowCreate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                type: object
+                title: Response Suggest Flow Check Api V1 Flows Creation Check Suggestion
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/flows/creation:
     post:
       tags:
@@ -42735,19 +43017,23 @@ paths:
         \ and no artifact was reported.\n  Controller-only metadata is not a captured\
         \ result.\n\nThe result is persisted and capture settled before the durable\n\
         ``flow.execution.finished`` event is delivered, so a caller notified of completion\n\
-        never receives 409 for that execution.\n\n``evidence`` is the persisted receipt\
-        \ when one is bound, else derived\nfrom the same evidence record the download\
-        \ serves: bounded,\naccount-scoped, no decrypt. Availability is not integrity\
-        \ proof; download\n``GET .../evidence`` to verify digest.\n\nA restricted\
+        never receives 409 for that execution.\n\n``partial`` is true when the run\
+        \ was stopped by a turn, token or cost\nceiling, the tool loop detector, its\
+        \ time limit or a person. ``result`` is\nthen the last document the agent\
+        \ wrote before the stop, not a final one.\n\n``evidence`` is the persisted\
+        \ receipt when one is bound, else derived\nfrom the same evidence record the\
+        \ download serves: bounded,\naccount-scoped, no decrypt. Availability is not\
+        \ integrity proof; download\n``GET .../evidence`` to verify digest.\n\nA restricted\
         \ CI credential (``execution:result:read``) reads only its own\nexecution\
         \ and gets the correlation fields of the status projection,\nincluding ``startup_receipt``,\
-        \ plus ``result`` (the captured document\nwithout controller-private members),\
-        \ ``result_sha256`` (SHA-256 of that\n``result`` in canonical form: keys sorted,\
-        \ separators ``,`` and ``:``,\nUTF-8 without ASCII escapes; the value the\
-        \ platform-review publish call\naccepts as ``expected_result_sha256``), ``result_withheld_paths``\
-        \ (JSON\nPointers of any withheld members; empty means ``result`` is the complete\n\
-        captured document) and ``schema_validation`` (``valid``, ``error_count``\n\
-        and ``errors``; messages are omitted when a member was withheld)."
+        \ plus ``partial``, ``result`` (the captured document\nwithout controller-private\
+        \ members), ``result_sha256`` (SHA-256 of that\n``result`` in canonical form:\
+        \ keys sorted, separators ``,`` and ``:``,\nUTF-8 without ASCII escapes; the\
+        \ value the platform-review publish call\naccepts as ``expected_result_sha256``),\
+        \ ``result_withheld_paths`` (JSON\nPointers of any withheld members; empty\
+        \ means ``result`` is the complete\ncaptured document) and ``schema_validation``\
+        \ (``valid``, ``error_count``\nand ``errors``; messages are omitted when a\
+        \ member was withheld)."
       operationId: get_flow_execution_result_api_v1_flows_executions__execution_id__result_get
       security:
       - bearerAuth: []
@@ -43248,12 +43534,12 @@ paths:
         \ of the execution\n    tail: Number of recent log lines to retrieve, or None\
         \ for all logs\n    skip: Number of logs to skip (for pagination)\n    limit:\
         \ Number of logs to return (for pagination)\n    exclude_model_calls: Leave\
-        \ out ``model_gateway_call`` rows. The\n        console reads those from the\
-        \ gateway-events endpoint and shows\n        them as cards; here each one\
-        \ is a large payload it already has.\n\nReturns:\n    Dictionary with:\n \
-        \   - logs: List of log lines\n    - source: Where logs were fetched from\
-        \ (\"container\" or \"database\")\n    - has_more: Boolean indicating if there\
-        \ are more logs (if paginated)"
+        \ out ``model_gateway_call`` rows, the\n        default. The gateway-events\
+        \ endpoint serves those. Pass ``false``\n        to get them here as well,\
+        \ each with its whole request and\n        response.\n\nReturns:\n    Dictionary\
+        \ with:\n    - logs: List of log lines\n    - source: Where logs were fetched\
+        \ from (\"container\" or \"database\")\n    - has_more: Boolean indicating\
+        \ if there are more logs (if paginated)"
       operationId: get_flow_execution_logs_api_v1_flows_executions__execution_id__logs_get
       security:
       - bearerAuth: []
@@ -43293,7 +43579,7 @@ paths:
         required: false
         schema:
           type: boolean
-          default: false
+          default: true
           title: Exclude Model Calls
       responses:
         '200':
@@ -56283,6 +56569,16 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
+          description: 'What a zero in these amounts stands for: use a subscription
+            covered, or too many requests to check. Null for a real zero.'
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -58219,6 +58515,13 @@ components:
           title: Claude Code Prompts
           description: Account default for prompts Claude Code raises itself. Agents
             without their own setting inherit this; absent/None means "ask".
+        follow_new_releases:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases
+          description: Account default for whether agents may use newer releases of
+            their allowed model families. Absent/None means on.
         approval_workflow_id:
           anyOf: &id004
           - type: string
@@ -58265,6 +58568,11 @@ components:
             type: string
           type: array
           title: Override Agent Ids
+        follow_override_agent_ids:
+          items:
+            type: string
+          type: array
+          title: Follow Override Agent Ids
       type: object
       required:
       - defaults
@@ -60508,6 +60816,41 @@ components:
       - versions_visible
       title: AgentInventory
       description: Every agent type seen or decided on the account.
+    AgentModelAccess:
+      properties:
+        ai_model_id:
+          type: string
+          title: Ai Model Id
+        alias:
+          type: string
+          title: Alias
+        state:
+          type: string
+          enum:
+          - listed
+          - pinned
+          - newer_release
+          - blocked
+          - configured
+          title: State
+        via_entry:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Via Entry
+        first_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Used At
+      type: object
+      required:
+      - ai_model_id
+      - alias
+      - state
+      title: AgentModelAccess
+      description: How the model rules treat one model an agent could reach.
     AgentNameExtractionRequest:
       properties:
         identity_content:
@@ -60601,6 +60944,13 @@ components:
             Stored as the '_preloop_repository' marker inside tool_args, next to '_preloop_source',
             so approvals and the session timeline can label which repository the call
             ran in.
+        git_branch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Git Branch
+          description: Branch checked out in the hook's cwd, sent with a git push
+            so a push that names no branch can be linked to its pull request.
         agent_reasoning:
           anyOf:
           - type: string
@@ -60659,6 +61009,13 @@ components:
           description: The hook reads prompt_answered_by, so a setting may answer
             Claude Code's own prompt without a person. Without it such a call is left
             to the terminal prompt.
+          default: false
+        accepts_local_prompt:
+          type: boolean
+          title: Accepts Local Prompt
+          description: 'A person sits at the agent and the hook reads ask_locally:
+            it can put a call nobody answered in Preloop to the agent''s own permission
+            prompt. Never sent by a headless or flow run.'
           default: false
         evaluation_phase:
           type: string
@@ -60744,6 +61101,13 @@ components:
           description: True when the deny is only the expiry of an unanswered approval
             request, not a human decision. It remains a denial; adapters must not
             replace required central approval with a local prompt.
+          default: false
+        ask_locally:
+          type: boolean
+          title: Ask Locally
+          description: 'Only with timed_out: nobody answered in Preloop and the account
+            never chose what silence means, so the agent''s own permission prompt
+            decides. The decision stays ''deny'' for a hook that cannot ask.'
           default: false
         review_url:
           anyOf:
@@ -61661,6 +62025,10 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         can_continue:
           type: boolean
           title: Can Continue
@@ -63219,6 +63587,11 @@ components:
           - type: 'null'
           title: Decided By
           description: Who decided, when a decision landed before the expiry
+        ask_locally:
+          type: boolean
+          title: Ask Locally
+          description: The expired call goes to the agent's own permission prompt
+          default: false
         approval_outcome:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
@@ -64512,6 +64885,20 @@ components:
           - type: string
           - type: 'null'
           title: Account Id
+        timeout_decision_set:
+          type: boolean
+          title: Timeout Decision Set
+          description: True once somebody chose timeout_decision. While no route of
+            the account has a choice, an unanswered native-tool approval of an interactive
+            agent goes back to the agent's own permission prompt.
+          default: false
+        generated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Generated
+          description: True for a route Preloop made to ask an owner one question,
+            which nothing uses since. Null when the answer did not check.
         webhook_secret:
           anyOf:
           - type: string
@@ -67313,6 +67700,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67458,6 +67856,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67538,6 +67947,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67599,6 +68019,15 @@ components:
           - type: number
           - type: 'null'
           title: Current Spend Usd
+          description: Metered spend in the current period. Null for a budget whose
+            basis is 'api_equivalent_estimate'.
+        current_estimate_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Estimate Usd
+          description: 'ESTIMATE, not a bill: usage in the current period at API prices.
+            Set only when the basis is ''api_equivalent_estimate''.'
         period_start:
           anyOf:
           - type: string
@@ -67725,9 +68154,17 @@ components:
         token:
           type: string
           title: Token
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
         current:
           type: number
           title: Current
+          description: Amount so far this period, on the budget's basis. An ESTIMATE
+            when the basis is 'api_equivalent_estimate'.
         reset:
           anyOf:
           - type: string
@@ -67769,6 +68206,7 @@ components:
       type: object
       required:
       - token
+      - basis
       - current
       - reset
       - other_limits
@@ -67801,6 +68239,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67862,6 +68311,15 @@ components:
           - type: number
           - type: 'null'
           title: Current Spend Usd
+          description: Metered spend in the current period. Null for a budget whose
+            basis is 'api_equivalent_estimate'.
+        current_estimate_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Estimate Usd
+          description: 'ESTIMATE, not a bill: usage in the current period at API prices.
+            Set only when the basis is ''api_equivalent_estimate''.'
         period_start:
           anyOf:
           - type: string
@@ -69727,6 +70185,11 @@ components:
           additionalProperties: true
           type: object
           title: Result
+        partial:
+          type: boolean
+          title: Partial
+          description: True when the run was stopped before the agent finished; ``result``
+            is then the last document it had written.
         result_withheld_paths:
           items:
             type: string
@@ -69766,6 +70229,7 @@ components:
       - failure_category
       - execution_id
       - result
+      - partial
       - result_withheld_paths
       - result_sha256
       - schema_validation
@@ -72699,6 +73163,8 @@ components:
             - server
             - model
             - person
+            - run
+            - pull_request
           type: array
           uniqueItems: true
           title: Kinds
@@ -75425,10 +75891,22 @@ components:
         consecutive_failures:
           type: integer
           title: Consecutive Failures
+        first_failed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Failed At
         latest_execution_id:
           type: string
           format: uuid
           title: Latest Execution Id
+        latest_failed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Latest Failed At
         latest_failure_category:
           anyOf:
           - type: string
@@ -76491,6 +76969,14 @@ components:
           - type: number
           - type: 'null'
           title: Prior Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -76642,6 +77128,14 @@ components:
           - type: number
           - type: 'null'
           title: Known Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -81204,6 +81698,8 @@ components:
             - cli
             - github_mcp
             - gitlab_mcp
+            - bitbucket_mcp
+            - atlassian_mcp
             - webhook
           - type: 'null'
           title: Source
@@ -83422,6 +83918,18 @@ components:
           type: boolean
           title: Tool Limit Unknown
           default: false
+        follow_new_releases_effective:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases Effective
+        model_access:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/AgentModelAccess'
+            type: array
+          - type: 'null'
+          title: Model Access
         has_override:
           type: boolean
           title: Has Override
@@ -93688,6 +94196,8 @@ components:
           - server
           - model
           - person
+          - run
+          - pull_request
           title: Kind
         id:
           type: string
@@ -93699,6 +94209,22 @@ components:
         detail:
           type: string
           title: Detail
+        at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: At
+        state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: State
+        runs:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runs
       type: object
       required:
       - kind
@@ -93874,6 +94400,36 @@ components:
           title: Notify Talk Turn Finished
           description: Push when a turn sent from a remote Talk client finishes
           default: true
+        notify_worker_questions:
+          type: boolean
+          title: Notify Worker Questions
+          description: Push when a supervised worker has a question
+          default: true
+        notify_worker_failures:
+          type: boolean
+          title: Notify Worker Failures
+          description: Push when a supervised worker fails or ends without a report
+          default: true
+        notify_flow_failures:
+          type: boolean
+          title: Notify Flow Failures
+          description: Push when a flow keeps failing
+          default: true
+        notify_budgets:
+          type: boolean
+          title: Notify Budgets
+          description: Push when a budget reaches a warning or its limit
+          default: true
+        notify_reports:
+          type: boolean
+          title: Notify Reports
+          description: Push when a delivery report is ready
+          default: true
+        show_worker_text:
+          type: boolean
+          title: Show Worker Text
+          description: Show worker names and questions in the push text
+          default: true
         id:
           type: string
           format: uuid
@@ -93945,6 +94501,42 @@ components:
           - type: 'null'
           title: Notify Talk Turn Finished
           description: Push when a turn sent from a remote Talk client finishes
+        notify_worker_questions:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Worker Questions
+          description: Push when a supervised worker has a question
+        notify_worker_failures:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Worker Failures
+          description: Push when a supervised worker fails or ends without a report
+        notify_flow_failures:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Flow Failures
+          description: Push when a flow keeps failing
+        notify_budgets:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Budgets
+          description: Push when a budget reaches a warning or its limit
+        notify_reports:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Reports
+          description: Push when a delivery report is ready
+        show_worker_text:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Show Worker Text
+          description: Show worker names and questions in the push text
       type: object
       title: NotificationPreferencesUpdate
       description: Schema for updating notification preferences.
@@ -98736,6 +99328,21 @@ components:
       - updated_at
       title: ProjectRegistrationResponse
       description: Project registration and the outcome of its live repository lookup.
+    ProjectRepositoryBinding:
+      properties:
+        repository_bindings:
+          items:
+            $ref: '#/components/schemas/RepositoryBinding-Input'
+          type: array
+          maxItems: 50
+          title: Repository Bindings
+          description: Repositories on connected code trackers. An empty list removes
+            the binding. With several entries, mark one as the default.
+      type: object
+      required:
+      - repository_bindings
+      title: ProjectRepositoryBinding
+      description: The code repositories an issue project's flows work on.
     ProjectRepositoryMetadata:
       properties:
         repository_id:
@@ -109494,6 +110101,10 @@ components:
           type: integer
           title: Unpriced Requests
           default: 0
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         metered:
           type: boolean
           title: Metered
@@ -110178,6 +110789,10 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         can_continue:
           type: boolean
           title: Can Continue
@@ -110243,6 +110858,10 @@ components:
         status:
           type: string
           title: Status
+        agent_gone:
+          type: boolean
+          title: Agent Gone
+          default: false
         requested_at:
           anyOf:
           - type: string
@@ -110269,6 +110888,10 @@ components:
         pending:
           type: integer
           title: Pending
+          default: 0
+        agent_gone:
+          type: integer
+          title: Agent Gone
           default: 0
         approved:
           type: integer
@@ -110298,7 +110921,12 @@ components:
           title: Href
       type: object
       title: SessionRules
-      description: 'Rules evaluated in the session: the held calls and how they ended.'
+      description: 'Rules evaluated in the session: the held calls and how they ended.
+
+
+        ``pending`` counts the calls an agent waits for, ``agent_gone`` the
+
+        undecided calls whose agent has gone.'
     SessionSavedSearchCreate:
       properties:
         name:
@@ -111259,6 +111887,28 @@ components:
         ``chunk_index`` names the piece of it, so a console or a CLI can open the
 
         session at that turn rather than at the top.'
+    SessionSubscription:
+      properties:
+        request_count:
+          type: integer
+          title: Request Count
+        covered_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Covered Requests
+          description: Those with a list price. Null while it is not counted.
+        api_equivalent_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Api Equivalent Cost
+          description: What those would cost at list price, in USD. Not a bill.
+      type: object
+      required:
+      - request_count
+      title: SessionSubscription
+      description: Requests a subscription paid for. They add nothing to the estimate.
     SessionViewFilters:
       properties:
         version:
@@ -112506,6 +113156,7 @@ components:
           - Partial
           - Unpriced
           - Free
+          - Covered
           title: State
         requests:
           type: integer
@@ -112516,6 +113167,11 @@ components:
         free:
           type: integer
           title: Free
+        covered:
+          type: integer
+          title: Covered
+          description: Requests a subscription paid for.
+          default: 0
         ranked:
           type: boolean
           title: Ranked
@@ -112882,6 +113538,8 @@ components:
         unpriced_requests:
           type: integer
           title: Unpriced Requests
+        volume:
+          $ref: '#/components/schemas/SpendVolume'
         last_observed:
           anyOf:
           - type: string
@@ -112910,6 +113568,28 @@ components:
       - unpriced_requests
       title: SpendSeriesResponse
       description: Cumulative priced spend over the window against a matching limit.
+    SpendVolume:
+      properties:
+        requests:
+          type: integer
+          title: Requests
+          default: 0
+        tokens:
+          type: integer
+          title: Tokens
+          default: 0
+        subscription_requests:
+          type: integer
+          title: Subscription Requests
+          default: 0
+        subscription_tokens:
+          type: integer
+          title: Subscription Tokens
+          default: 0
+      type: object
+      title: SpendVolume
+      description: Requests and tokens of the window, and the part a subscription
+        covers.
     SpendWindow:
       properties:
         range:
@@ -113591,6 +114271,24 @@ components:
             type: string
           type: array
           title: Allowed Models
+        denied_models:
+          items:
+            type: string
+          type: array
+          title: Denied Models
+          description: Models this subject may not use, in the same spellings as allowed_models.
+            A blocked release also stops the family from following newer releases
+            past it until one is listed. An update that omits the field keeps the
+            stored value.
+        follow_new_releases:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases
+          description: 'Whether allowed_models also admits newer releases of the listed
+            model families. None inherits: a managed agent uses the account default,
+            every other subject stays exact. An update that omits the field keeps
+            the stored value.'
         model_budgets:
           additionalProperties:
             additionalProperties: true
@@ -113679,6 +114377,18 @@ components:
           type: boolean
           title: Tool Limit Unknown
           default: false
+        follow_new_releases_effective:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases Effective
+        model_access:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/AgentModelAccess'
+            type: array
+          - type: 'null'
+          title: Model Access
       type: object
       required:
       - subject_type
@@ -117143,6 +117853,12 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Outcome'
           - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
       type: object
       required:
       - id
@@ -118085,6 +118801,13 @@ components:
         profile:
           $ref: '#/components/schemas/VerificationProfile'
           description: Versioned trusted test profile driving required checks
+        docs_only:
+          type: boolean
+          title: Docs Only
+          description: 'Someone chose to start without repository checks: documentation
+            changes can be published, code changes stay blocked until the profile
+            names a runnable check'
+          default: false
         image:
           anyOf:
           - type: string
@@ -119530,6 +120253,85 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkerAnswerReceipt:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        delivered_to:
+          $ref: '#/components/schemas/WorkerAnswerTarget'
+        delivery:
+          type: string
+          enum:
+          - prompt
+          - note
+          title: Delivery
+          description: 'prompt: runs as a turn of that session. note: read at the
+            session''s next step, because no managed agent can take a prompt for it.'
+        queued:
+          type: boolean
+          title: Queued
+          description: The prompt waits for the running turn or a reconnect.
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why it is queued, or why it is a note.
+        state:
+          type: string
+          title: State
+          description: Delivery state of the note or prompt.
+      type: object
+      required:
+      - item_id
+      - delivered_to
+      - delivery
+      - queued
+      - state
+      title: WorkerAnswerReceipt
+      description: Where an answer went and how it will be read.
+    WorkerAnswerRequest:
+      properties:
+        answer:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Answer
+        outcome_id:
+          type: string
+          format: uuid
+          title: Outcome Id
+          description: The declaration being answered (`evidence.outcome_id`).
+      type: object
+      required:
+      - answer
+      - outcome_id
+      title: WorkerAnswerRequest
+      description: An answer to the question a worker asked when it declared its result.
+    WorkerAnswerTarget:
+      properties:
+        kind:
+          type: string
+          enum:
+          - worker
+          - parent
+          title: Kind
+        session_id:
+          type: string
+          format: uuid
+          title: Session Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+      type: object
+      required:
+      - kind
+      - session_id
+      title: WorkerAnswerTarget
+      description: The session an answer was sent to.
     WorkerResultCounts:
       properties:
         counts:

@@ -72,6 +72,13 @@ const detail = (extra: Record<string, unknown> = {}) => ({
       request_count: 1,
       unpriced_request_count: 1,
     },
+    {
+      model_alias: 'example-plan',
+      estimated_cost: 0,
+      request_count: 3,
+      unpriced_request_count: 0,
+      subscription_request_count: 3,
+    },
   ],
 });
 
@@ -107,13 +114,42 @@ describe('session case blocks', () => {
     expect(link.parentElement!.textContent).to.contain('failed');
   });
 
+  it('says that the agent behind a held call has gone', async () => {
+    const data = evidence();
+    data.rules = {
+      ...data.rules,
+      total: 1,
+      agent_gone: 1,
+      rows: [
+        {
+          id: 'r1',
+          tool_name: 'deploy_site',
+          server_name: null,
+          rule_name: null,
+          status: 'pending',
+          agent_gone: true,
+          requested_at: null,
+          href: '/console/approvals/r1',
+        },
+      ],
+    };
+    const root = (await mount(data)).shadowRoot!;
+    expect(root.textContent).to.contain('1 held call · 1 no longer waiting');
+    expect(root.querySelector('li sl-badge')!.textContent).to.equal(
+      'Agent no longer waiting'
+    );
+  });
+
   it('reads spend by model only when it is opened', async () => {
     const el = await mount(evidence());
     expect(read.callCount).to.equal(0);
     open(el);
     await waitUntil(() => text(el).includes('example-large'));
-    expect(text(el)).to.match(/example-large Est\. \$1\.25\d* · 2 requests/);
-    expect(text(el)).to.contain('example-small No known price · 1 request');
+    expect(text(el)).to.match(/example-large \$1\.25\d* est\. · 2 requests/);
+    expect(text(el)).to.contain('example-small Unpriced · 1 request');
+    expect(text(el)).to.contain(
+      'example-plan Covered by subscription · 3 requests'
+    );
     expect(read.callCount).to.equal(1);
   });
 

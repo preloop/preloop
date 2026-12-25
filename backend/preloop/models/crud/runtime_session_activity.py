@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
@@ -24,7 +25,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, aggregate_order_by
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH, aggregate_order_by
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,11 @@ from preloop.schemas.browser_step import BrowserStepIn
 from preloop.utils.redaction import redact_dict
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
 from .base import CRUDBase
+from .gateway_call_body import (
+    GatewayCallRow,
+    body_ref_id,
+    crud_gateway_call_body,
+)
 
 ManagedAgent = models.ManagedAgent
 ApiKey = models.ApiKey
@@ -775,7 +781,12 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         timestamp: Optional[datetime] = None,
         commit: bool = True,
     ) -> RuntimeSessionActivity:
-        """Persist one normalized model gateway activity item."""
+        """Persist one normalized model gateway activity item.
+
+        The row keeps the facts of the call. Its content goes to
+        ``gateway_call_body``, which :meth:`list_model_gateway_calls_for_session`
+        and the other readers here put back.
+        """
         activity_timestamp = timestamp or datetime.now(timezone.utc)
         db_obj = RuntimeSessionActivity(
             account_id=account_id,
@@ -789,6 +800,15 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             timestamp=activity_timestamp,
         )
         _mask_activity(db, db_obj)
+        # After masking: the content row and its shared context hold exactly
+        # what this row would have held.
+        db_obj.metadata_ = crud_gateway_call_body.store(
+            db,
+            db_obj.metadata_,
+            account_id=account_id,
+            occurred_at=activity_timestamp,
+            runtime_session_id=runtime_session_id,
+        )
         db.add(db_obj)
         self._touch_runtime_session_and_agent(
             db,
@@ -1395,6 +1415,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         "request",
         "response",
         "messages",
+        "body_ref",
     )
 
     def list_timeline_rows_for_runtime_session(
@@ -1677,11 +1698,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .subquery()
         )
         meta = event.metadata_
+        # A call stored before gateway_call_body has its request on the row.
+        # For the others the content row says what the request held.
+        stored = models.GatewayCallBody
         request = meta["request"]
         conditions = [
             gateway,
-            func.jsonb_typeof(request) == "object",
-            request != {},
+            or_(
+                stored.has_request,
+                and_(func.jsonb_typeof(request) == "object", request != {}),
+            ),
             meta["capture_policy"]["content_capture_enabled"].astext.is_distinct_from(
                 "false"
             ),
@@ -1696,9 +1722,18 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 for field in ("messages", "input")
                 for source in sources
             ]
+            roles = [kinds.get(source, source) for source in sources]
+            if "tool" in sources:
+                roles.append("function")
+                matches.append(stored.has_tools)
+            matches.append(stored.request_roles.overlap(roles))
             if "system" in sources:
                 matches.extend(
-                    [request.has_key("system"), request.has_key("instructions")]
+                    [
+                        stored.has_system,
+                        request.has_key("system"),
+                        request.has_key("instructions"),
+                    ]
                 )
             if "user" in sources:
                 matches.extend(
@@ -1720,11 +1755,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 )
             conditions.append(or_(*matches))
         join = event.id == intervals.c.id
+        content = stored.id == body_ref_id(meta)
+        payload_size = self.metadata_size_expression() + self.content_size_expression()
         aggregate = (
             select(
                 func.count(),
                 func.count(func.distinct(intervals.c.turn)),
-                func.coalesce(func.sum(self.metadata_size_expression()), 0),
+                func.coalesce(func.sum(payload_size), 0),
                 func.md5(
                     func.string_agg(
                         func.concat(
@@ -1739,6 +1776,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 ),
             )
             .join_from(event, intervals, join)
+            .outerjoin(stored, content)
             .where(*conditions)
         )
         count, turns, size, digest = db.execute(aggregate).one()
@@ -1750,9 +1788,10 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             per_turn = (
                 select(
                     intervals.c.turn.label("turn"),
-                    func.sum(self.metadata_size_expression()).label("size"),
+                    func.sum(payload_size).label("size"),
                 )
                 .join_from(event, intervals, join)
+                .outerjoin(stored, content)
                 .where(*conditions)
                 .group_by(intervals.c.turn)
                 .subquery()
@@ -1782,7 +1821,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         if payloads:
             if result["too_large"]:
                 raise ValueError("Choose a smaller range of recorded turns.")
-            result["rows"] = db.execute(
+            rows = db.execute(
                 select(
                     event.id,
                     event.timestamp,
@@ -1792,11 +1831,19 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     event.reader_revision,
                 )
                 .join_from(event, intervals, join)
+                .outerjoin(stored, content)
                 .where(*conditions)
                 .order_by(event.timestamp, event.id)
             ).all()
-            if len(result["rows"]) != count:
+            if len(rows) != count:
                 raise ValueError("The recorded turns changed. Review again.")
+            payloads_read = crud_gateway_call_body.hydrate(
+                db, [row.metadata_ for row in rows]
+            )
+            result["rows"] = [
+                SimpleNamespace(**{**row._mapping, "metadata_": payload})
+                for row, payload in zip(rows, payloads_read, strict=True)
+            ]
         return result
 
     def turn_window(
@@ -2219,15 +2266,34 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
 
         event = models.RuntimeSessionActivity
         meta = event.metadata_
+        stored = models.GatewayCallBody
+        preview = func.coalesce(
+            stored.preview["conversation_preview"], meta["conversation_preview"]
+        )
         calls = (
             select(
                 event.timestamp.label("at"),
                 event.id,
                 # The newest messages only: a request can replay a long history.
-                func.jsonb_path_query_array(
-                    meta["conversation_preview"]["messages"],
-                    cast("$[last - 11 to last]", JSONPATH),
-                ).label("messages"),
+                # A prompt that an earlier call stored is present as an excerpt,
+                # older than every message this call added.
+                func.jsonb_build_array(
+                    func.jsonb_build_object(
+                        "role",
+                        "user",
+                        "text",
+                        func.jsonb_extract_path(
+                            preview, "metadata", "last_user_excerpt"
+                        ),
+                    )
+                )
+                .op("||", return_type=JSONB)(
+                    func.jsonb_path_query_array(
+                        func.jsonb_extract_path(preview, "messages"),
+                        cast("$[last - 11 to last]", JSONPATH),
+                    )
+                )
+                .label("messages"),
                 # Rows stored before the preview kept the ids of tool calls.
                 func.jsonb_path_exists(
                     meta,
@@ -2237,6 +2303,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     ),
                 ).label("tool_output"),
             )
+            .select_from(event)
+            .outerjoin(stored, stored.id == body_ref_id(meta))
             .where(
                 within,
                 event.activity_type == "model_gateway_call",
@@ -2254,12 +2322,14 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .render_derived()
         )
         message = entry.c.value
+        # A shortened message keeps what the person typed beside the text.
+        typed_text = func.coalesce(message["typed_text"], message["text"])
         body = func.btrim(
             func.regexp_replace(
                 case(
                     (
-                        func.jsonb_typeof(message["text"]) == "string",
-                        message["text"].astext,
+                        func.jsonb_typeof(typed_text) == "string",
+                        typed_text.op("#>>")(cast([], ARRAY(Text))),
                     )
                 ),
                 "<system-reminder>.*?</system-reminder>",
@@ -2633,7 +2703,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
 
         Returns:
             Rows of ``(id, timestamp, activity_type, metadata_)``, newest
-            first, ties broken by id.
+            first, ties broken by id. Request and response are never part of
+            ``metadata_``, and the texts of its previews are capped.
         """
         metadata_column = (
             self.model.metadata_.op("-")("request")
@@ -2708,9 +2779,12 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             query = query.filter(
                 tuple_(self.model.timestamp, self.model.id) < tuple_(*before)
             )
-            return query.limit(limit + max(extra, 0)).all()
-        query = query.limit(limit + max(extra, 0)).offset(max(offset, 0))
-        return query.all()
+            query = query.limit(limit + max(extra, 0))
+        else:
+            query = query.limit(limit + max(extra, 0)).offset(max(offset, 0))
+        if metadata_only:
+            return query.all()
+        return crud_gateway_call_body.hydrate_rows(db, query.all(), ("preview",))
 
     def list_full_model_gateway_call_payloads_for_session(
         self,
@@ -2721,7 +2795,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         runtime_session_id: Any,
         limit: int = 50,
     ) -> list[Any]:
-        """Return latest-first gateway call rows with complete stored metadata.
+        """Return latest-first gateway call rows with their complete payloads.
 
         Unlike :meth:`list_model_gateway_calls_for_session`, the returned
         ``metadata_`` retains the captured ``request``/``response`` payloads so
@@ -2736,7 +2810,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         Returns:
             Rows of ``(id, timestamp, metadata_)`` ordered latest-first.
         """
-        return (
+        rows = (
             db.query(self.model.id, self.model.timestamp, self.model.metadata_)
             .filter(
                 self.model.account_id == account_id,
@@ -2748,6 +2822,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .limit(min(max(limit, 1), 100))
             .all()
         )
+        return crud_gateway_call_body.hydrate_rows(db, rows)
 
     def list_bounded_model_gateway_call_payloads_for_session(
         self,
@@ -2769,19 +2844,26 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         Returns fetched rows, oversized activity IDs, and the last inspected
         cursor, and whether every capture in the requested window was read.
         Callers must record skipped IDs as incomplete evidence.
-        Metadata is measured in PostgreSQL before it crosses the DB connection;
-        the fetch repeats the size predicate to protect against concurrent edits.
+        Payloads, stored content included, are measured in PostgreSQL before
+        they cross the DB connection; the fetch repeats the size predicate to
+        protect against concurrent edits.
         The size comes from the stored ``metadata_bytes`` column; only rows
         written before that column existed (and not yet backfilled) fall back
         to serialising the value, which detoasts it.
         """
-        size = self.metadata_size_expression()
-        query = db.query(self.model.id, self.model.timestamp, size).filter(
-            self.model.account_id == account_id,
-            self.model.runtime_session_id == runtime_session_id,
-            self.model.activity_type == "model_gateway_call",
-            self.model.timestamp >= start_date,
-            self.model.timestamp <= end_date,
+        stored = models.GatewayCallBody
+        content = stored.id == body_ref_id(self.model.metadata_)
+        size = self.metadata_size_expression() + self.content_size_expression()
+        query = (
+            db.query(self.model.id, self.model.timestamp, size)
+            .outerjoin(stored, content)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.activity_type == "model_gateway_call",
+                self.model.timestamp >= start_date,
+                self.model.timestamp <= end_date,
+            )
         )
         if after is not None:
             query = query.filter(
@@ -2827,6 +2909,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         }
         rows = (
             db.query(self.model.id, self.model.timestamp, self.model.metadata_)
+            .outerjoin(stored, content)
             .filter(
                 self.model.id.in_(chosen),
                 self.model.account_id == account_id,
@@ -2844,7 +2927,12 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             for activity_id, timestamp, _ in candidates[:page_limit]
             if activity_id in chosen and activity_id not in found
         )
-        return rows, oversized, cursor, complete and not oversized
+        return (
+            crud_gateway_call_body.hydrate_rows(db, rows),
+            oversized,
+            cursor,
+            complete and not oversized,
+        )
 
     def list_recent_model_gateway_call_payloads_for_session(
         self,
@@ -2866,9 +2954,10 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .limit(min(max(limit, 1), 20))
             .all()
         )
-        return [
+        payloads = [
             row.metadata_ for row in reversed(rows) if isinstance(row.metadata_, dict)
         ]
+        return crud_gateway_call_body.hydrate(db, payloads)
 
     def count_model_gateway_calls_for_session(
         self,
@@ -2923,9 +3012,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         runtime_session_id: Any,
         start_date: Optional[datetime] = None,
         activity_id: Any,
-    ) -> Optional[RuntimeSessionActivity]:
-        """Return a single model gateway call activity by id."""
-        return (
+    ) -> Optional[GatewayCallRow]:
+        """Return a single model gateway call by id, with its whole payload."""
+        row = (
             db.query(self.model)
             .filter(
                 self.model.id == activity_id,
@@ -2934,6 +3023,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 self.model.timestamp >= start_date if start_date is not None else True,
             )
             .first()
+        )
+        return (
+            None if row is None else crud_gateway_call_body.hydrate_rows(db, [row])[0]
         )
 
     def get_server_summary_for_principal(
@@ -3193,6 +3285,58 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .all()
         )
 
+    def session_of_hooked_call(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        managed_agent_id: Any,
+        tool_names: Sequence[str],
+        call_digests: Sequence[str],
+        since: datetime,
+    ) -> Optional[UUID]:
+        """Return the session whose permission hook just reported this call.
+
+        An agent's hook reports a call, with its session, moments before the
+        call reaches Preloop's firewall. A durable credential carries no
+        session, so the matching row is what names it.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the agent.
+            managed_agent_id: Authenticated agent that made the call.
+            tool_names: Names under which the hook may have reported the tool.
+            call_digests: Accepted keyed digests of the call's exact arguments.
+            since: Oldest report to consider.
+
+        Returns:
+            The session id, or None when no session or several sessions match.
+        """
+        rows = (
+            db.query(self.model.runtime_session_id)
+            # Recently active sessions first: activity is indexed per session.
+            .join(RuntimeSession, RuntimeSession.id == self.model.runtime_session_id)
+            .filter(
+                RuntimeSession.account_id == account_id,
+                # This column stores UTC without an offset.
+                RuntimeSession.last_activity_at
+                >= since.astimezone(timezone.utc).replace(tzinfo=None),
+                RuntimeSession.ended_at.is_(None),
+                self.model.account_id == account_id,
+                self.model.timestamp >= since,
+                self.model.activity_type == "tool_call",
+                self.model.tool_name.in_(tool_names),
+                self.model.metadata_["origin"].astext == "native_hook",
+                self.model.metadata_["call_digest"].astext.in_(call_digests),
+                self.model.metadata_["managed_agent_id"].astext
+                == str(managed_agent_id),
+            )
+            .distinct()
+            .limit(2)
+            .all()
+        )
+        return rows[0][0] if len(rows) == 1 else None
+
     def get_tool_call_stats_for_api_keys(
         self,
         db: Session,
@@ -3311,6 +3455,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             func.octet_length(cast(self.model.metadata_, Text)),
             0,
         )
+
+    @staticmethod
+    def content_size_expression() -> Any:
+        """Return a SQL expression for the content a full read adds, in bytes.
+
+        For a query that outer joins ``gateway_call_body``. Shared context
+        counts for every call, because every payload carries its own copy.
+        """
+        stored = models.GatewayCallBody
+        return func.coalesce(stored.content_bytes + stored.context_bytes, 0)
 
     def backfill_metadata_bytes_batch(
         self,
@@ -3445,7 +3599,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         if skip_marker is None:
             filters.append(~model.metadata_.has_key("body_compaction"))
         else:
-            filters.append(func.coalesce(marker[skip_marker].astext, "false") != "true")
+            filters += [
+                func.coalesce(marker[skip_marker].astext, "false") != "true",
+                # Content in gateway_call_body leaves with its partition.
+                ~model.metadata_.has_key("body_ref"),
+            ]
         if account_id is not None:
             filters.append(model.account_id == account_id)
         if through is not None:

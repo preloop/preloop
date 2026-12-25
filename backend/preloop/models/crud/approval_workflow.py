@@ -6,11 +6,12 @@ from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import String, and_, cast, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.future import select
 
 
 from .. import models
+from ..models.security_maintenance import SecurityMaintenanceRelease
 from ..schemas.tool_configuration import ApprovalWorkflowCreate, ApprovalWorkflowUpdate
 from .base import CRUDBase
 
@@ -19,6 +20,50 @@ from preloop.route_fields import LEGACY_DEFAULT
 
 MEMBER_RULE = "member_rule"
 MEMBER_LABEL = "The member this rule applies to"
+
+
+#: A route made for one question to an owner carries this name and its own id.
+CONSENT_ROUTE = "Owner consent "
+
+
+def generated_consent_route(account_id: UUID | str) -> Any:
+    """Match a one-question route that nothing in the account uses since.
+
+    A tool, a rule, another route, a webhook, a maintenance setting, or an
+    agent, flow or member setting (kept as JSON on the account) may name it.
+    """
+    flow = models.ApprovalWorkflow
+    other = aliased(flow)
+    return and_(
+        flow.name.op("~")(f"^{CONSENT_ROUTE}[0-9a-f-]{{36}}$"),
+        flow.is_default.is_not(True),
+        *(
+            ~select(user.id).where(user.approval_workflow_id == flow.id).exists()
+            for user in (
+                models.ToolConfiguration,
+                models.ToolAccessRule,
+                models.WebhookEndpoint,
+                SecurityMaintenanceRelease,
+            )
+        ),
+        ~select(other.id)
+        .where(
+            other.account_id == account_id,
+            other.escalation_workflow_id == flow.id,
+        )
+        .exists(),
+        cast(flow.id, String).not_in(
+            select(
+                func.unnest(
+                    func.regexp_matches(
+                        cast(models.Account.meta_data, String),
+                        "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                        "g",
+                    )
+                )
+            ).where(models.Account.id == account_id)
+        ),
+    )
 
 
 def workflow_label(workflow: models.ApprovalWorkflow) -> str:
@@ -155,6 +200,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         account_id: str,
         skip: int = 0,
         limit: Optional[int] = 100,
+        *,
+        include_generated: bool = True,
     ) -> List[models.ApprovalWorkflow]:
         """Retrieve approval workflows for a specific account.
 
@@ -163,20 +210,19 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             account_id: The ID of the account.
             skip: Number of records to skip.
             limit: Maximum number of records to return; ``None`` returns all.
+            include_generated: Also return the routes made for one owner
+                question each.
 
         Returns:
             List of approval workflow objects.
         """
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.account_id == account_id,
-                self.model.workflow_type != MEMBER_RULE,
-            )
-            .offset(skip)
-            .limit(limit)
-            .all()
+        query = db.query(self.model).filter(
+            self.model.account_id == account_id,
+            self.model.workflow_type != MEMBER_RULE,
         )
+        if not include_generated:
+            query = query.filter(~generated_consent_route(account_id))
+        return query.offset(skip).limit(limit).all()
 
     def get_names_by_account(self, db: Session, account_id: str) -> Set[str]:
         """Return the names of every approval workflow in an account.
@@ -588,6 +634,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
         # Create the workflow
         close_on_decline = obj_data.pop("close_on_decline", True)
+        if "timeout_decision" in obj_data:
+            obj_data["timeout_decision_set"] = True
         db_obj = self.model(**obj_data)
         db_obj.close_on_decline = close_on_decline
         db.add(db_obj)
@@ -629,6 +677,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         if update_data.get("is_default", False) and not db_obj.is_default:
             self._unmark_default(db, db_obj.account_id)
 
+        if "timeout_decision" in update_data:
+            update_data["timeout_decision_set"] = True
         # Update the object
         close_on_decline = update_data.pop("close_on_decline", db_obj.close_on_decline)
         for field, value in update_data.items():
@@ -756,6 +806,36 @@ async def subject_workflow_async(
 
 
 # Async helper functions
+async def timeout_decision_chosen_async(
+    db: AsyncSession, account_id: UUID | str
+) -> bool:
+    """Whether the account chose what happens when nobody answers in time.
+
+    One route is enough: an account that made this choice anywhere knows the
+    setting, so no route of it changes behaviour behind its back.
+
+    Args:
+        db: The async database session.
+        account_id: The account to check.
+
+    Returns:
+        True when any approval route of the account carries a chosen decision.
+    """
+    route = models.ApprovalWorkflow
+    result = await db.execute(
+        select(route.id)
+        .where(
+            route.account_id == account_id,
+            or_(
+                route.timeout_decision_set.is_(True),
+                route.timeout_decision != "decline",
+            ),
+        )
+        .limit(1)
+    )
+    return result.first() is not None
+
+
 async def get_approval_workflow_async(
     db: Session, workflow_id: UUID, *, account_id: UUID | str
 ) -> Optional[models.ApprovalWorkflow]:

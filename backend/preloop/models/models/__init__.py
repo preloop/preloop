@@ -25,6 +25,8 @@ from .enterprise_sso import (
     ScimToken,
     ScimResource,
     ScimGroupMember,
+    SsoDirectoryMember,
+    SsoDirectorySync,
     SsoGroupMapping,
     SsoProvisioningGrant,
     SsoReplayGuard,
@@ -88,6 +90,7 @@ from .runner_remote_session import (
     RunnerRemoteSession,
 )
 from .flow_execution_log import FlowExecutionLog
+from .gateway_call_body import GatewayCallBody, GatewayRequestContext
 from .gateway_usage_search_document import GatewayUsageSearchDocument
 from .webauthn_credential import WebAuthnCredential
 from .webhook import Webhook
@@ -177,6 +180,7 @@ from .user import User, UserSource
 from .person import Person
 from .account_access_grant import AccountAccessGrant, account_access_grant_target
 from .access_request import AccessNotice, AccessRequest
+from .pushed_branch import PushedBranch
 from .server_request import ServerRequest
 from .access_rule import AccessRule
 from .resource_share import ResourceShare, ResourceShareRecipient
@@ -391,6 +395,8 @@ __all__ = [
     "ScimToken",
     "ScimResource",
     "ScimGroupMember",
+    "SsoDirectoryMember",
+    "SsoDirectorySync",
     "SsoGroupMapping",
     "SsoProvisioningGrant",
     "SsoReplayGuard",
@@ -432,6 +438,8 @@ __all__ = [
     "DEFAULT_RUNNER_CONCURRENCY",
     "MAX_RUNNER_CONCURRENCY",
     "FlowExecutionLog",
+    "GatewayCallBody",
+    "GatewayRequestContext",
     "FlowConversation",
     "FlowConversationMessage",
     "SessionBinding",
@@ -514,6 +522,7 @@ __all__ = [
     "AccessRule",
     "AccessNotice",
     "AccessRequest",
+    "PushedBranch",
     "ServerRequest",
     "ResourceShare",
     "ResourceShareRecipient",

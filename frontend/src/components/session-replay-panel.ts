@@ -1,3 +1,5 @@
+import { agentText } from '../utils/agent-text';
+import { agentMarkdownCss } from '../utils/markdown';
 import { paneClosesActivity } from '../utils/terminal-location';
 import type { RecordingSync } from '../types';
 import {
@@ -24,7 +26,7 @@ import {
   type SessionTool,
 } from '../utils/session-live';
 import type { ApprovalRequest } from '../types';
-import { LitElement, css, html, nothing } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -38,6 +40,12 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/range/range.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import {
+  TOOL_DETAIL_REQUESTED,
+  requestEventDetail,
+  requestToolDetails,
+  withFullContent,
+} from '../utils/event-details';
 import type {
   AIModel,
   FlowGatewayConversationPreviewMessage,
@@ -528,1160 +536,1167 @@ export class SessionReplayPanel extends LitElement {
   private userScrollingReplay = false;
   private resumeReplayAfterScroll = false;
 
-  static styles = css`
-    .recording-current {
-      outline: 2px solid var(--sl-color-primary-500, #3b82f6);
-      outline-offset: 2px;
-    }
-    .recording-cue {
-      font: inherit;
-      font-size: 0.75rem;
-      cursor: pointer;
-    }
-    :host {
-      display: block;
-      min-height: 0;
-    }
+  static styles = [
+    unsafeCSS(agentMarkdownCss),
+    css`
+      .recording-current {
+        outline: 2px solid var(--sl-color-primary-500, #3b82f6);
+        outline-offset: 2px;
+      }
+      .recording-cue {
+        font: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      :host {
+        display: block;
+        min-height: 0;
+      }
 
-    .panel {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-small);
-    }
+      .panel {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+      }
 
-    /* Deep-link jump status. Meta colour, no filled box: the transcript
+      /* Deep-link jump status. Meta colour, no filled box: the transcript
        already sits on the surface, and a tinted banner would be a third rung. */
-    .focus-jump-hint {
-      color: var(--console-meta-color, var(--sl-color-neutral-600));
-      font-size: var(--console-text-meta, 13px);
-    }
+      .focus-jump-hint {
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        font-size: var(--console-text-meta, 13px);
+      }
 
-    .empty,
-    .loading {
-      align-items: center;
-      color: var(--sl-color-neutral-600);
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-small);
-      justify-content: center;
-      padding: var(--sl-spacing-x-large);
-      text-align: center;
-    }
+      .empty,
+      .loading {
+        align-items: center;
+        color: var(--sl-color-neutral-600);
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+        justify-content: center;
+        padding: var(--sl-spacing-x-large);
+        text-align: center;
+      }
 
-    /* Bundled example session. The banner carries semantic info cyan (this IS
+      /* Bundled example session. The banner carries semantic info cyan (this IS
        information about provenance) and sits directly above the figures so the
        "example, not your data" label cannot be missed while reading them. */
-    .example-optimization {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-small);
-      margin-top: var(--sl-spacing-medium);
-    }
-
-    .example-banner {
-      align-items: flex-start;
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-left: 3px solid var(--sl-color-cyan-500, #30c9e8);
-      border-radius: 4px;
-      color: var(--sl-color-neutral-700);
-      display: flex;
-      font-size: var(--sl-font-size-small);
-      gap: var(--sl-spacing-small);
-      line-height: 1.5;
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
-
-    .example-banner-body {
-      flex: 1;
-      min-width: 0;
-    }
-
-    .example-banner-title {
-      color: var(--sl-color-neutral-900);
-      font-weight: var(--sl-font-weight-semibold);
-    }
-
-    .example-provenance {
-      color: var(--console-meta-color);
-      font-size: var(--sl-font-size-x-small);
-      line-height: 1.5;
-    }
-
-    .timeline-event,
-    .chat-message,
-    .chat-turn.browser-step-turn {
-      padding: 0;
-      border: none;
-      background: transparent;
-      box-shadow: none;
-    }
-    .activity-event {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      padding: var(--sl-spacing-medium);
-    }
-
-    .activity-event {
-      border-left: 3px solid var(--sl-color-neutral-400);
-    }
-
-    .event-header,
-    .event-meta-row {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      justify-content: space-between;
-    }
-
-    .event-title {
-      color: var(--sl-color-neutral-900);
-      font-weight: 700;
-    }
-
-    .event-meta,
-    .preview,
-    .segment-title {
-      color: var(--sl-color-neutral-600);
-      font-size: var(--sl-font-size-small);
-      overflow-wrap: anywhere;
-    }
-
-    .preview {
-      color: var(--sl-color-neutral-800);
-      margin-top: var(--sl-spacing-small);
-      max-height: min(28vh, 220px);
-      overflow: auto;
-      white-space: pre-wrap;
-    }
-
-    .message-list {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-small);
-      margin-top: var(--sl-spacing-small);
-    }
-
-    /* Collapsed re-sent context: a quiet secondary strip, not a content card —
-       it hides repetition, so it must not compete with the fresh messages. */
-    .cached-prefix-details::part(base) {
-      background: var(--sl-color-neutral-50);
-      border: 1px dashed var(--sl-color-neutral-300);
-    }
-
-    .cached-prefix-details::part(header) {
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
-
-    .chat-message.user {
-      border-color: var(--sl-color-primary-200);
-      margin-left: clamp(0px, 10%, 72px);
-    }
-
-    .chat-message.assistant {
-      border-color: var(--sl-color-success-200);
-      margin-right: clamp(0px, 10%, 72px);
-    }
-
-    .chat-message.failed {
-      border-color: var(--sl-color-danger-300);
-      box-shadow: inset 3px 0 0 var(--sl-color-danger-500);
-    }
-
-    .message-role {
-      color: var(--sl-color-neutral-900);
-      font-weight: 700;
-      margin-bottom: var(--sl-spacing-2x-small);
-    }
-
-    .message-text {
-      color: var(--sl-color-neutral-800);
-      font-size: var(--sl-font-size-small);
-      line-height: 1.5;
-      max-height: min(40vh, 360px);
-      overflow: auto;
-      white-space: pre-wrap;
-    }
-
-    .message-footer {
-      color: var(--console-meta-color);
-      font-size: var(--sl-font-size-x-small);
-      margin-top: var(--sl-spacing-x-small);
-      text-transform: none;
-    }
-
-    .message-metrics {
-      align-items: center;
-      color: var(--sl-color-neutral-600);
-      display: flex;
-      flex-wrap: wrap;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-2x-small);
-      margin-top: var(--sl-spacing-x-small);
-    }
-
-    .metric-pill {
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: 999px;
-      padding: 1px 7px;
-    }
-
-    .metric-pill.danger {
-      background: var(--sl-color-danger-50);
-      border-color: var(--sl-color-danger-200);
-      color: var(--sl-color-danger-700);
-    }
-
-    .metric-pill.warning {
-      background: var(--sl-color-warning-50);
-      border-color: var(--sl-color-warning-200);
-      color: var(--sl-color-warning-700);
-    }
-
-    .metric-pill.success {
-      background: var(--sl-color-success-50);
-      border-color: var(--sl-color-success-200);
-      color: var(--sl-color-success-700);
-    }
-
-    .segment-grid {
-      display: grid;
-      gap: var(--sl-spacing-small);
-      margin-top: var(--sl-spacing-small);
-    }
-
-    .segment {
-      background: var(--sl-color-neutral-50);
-      border-radius: var(--sl-border-radius-medium);
-      padding: var(--sl-spacing-small);
-    }
-
-    .detail-actions {
-      display: flex;
-      justify-content: flex-end;
-      margin-top: var(--sl-spacing-small);
-    }
-
-    .activity-group::part(base) {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      overflow: hidden;
-    }
-
-    .activity-group::part(header) {
-      background: var(--sl-color-neutral-50);
-      color: var(--sl-color-neutral-900);
-      font-weight: 700;
-    }
-
-    .activity-group-summary {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      justify-content: space-between;
-      width: 100%;
-    }
-
-    .activity-list {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-small);
-      max-height: min(55vh, 520px);
-      overflow: auto;
-      padding-right: var(--sl-spacing-2x-small);
-    }
-
-    .supporting-note {
-      color: var(--sl-color-neutral-600);
-      font-size: var(--sl-font-size-small);
-      margin-bottom: var(--sl-spacing-small);
-    }
-
-    .raw-event-container {
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      margin-top: var(--sl-spacing-small);
-      max-height: min(65vh, 680px);
-      overflow: auto;
-    }
-
-    .summary-card {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      padding: var(--sl-spacing-medium);
-    }
-
-    .summary-text {
-      color: var(--sl-color-neutral-800);
-      line-height: 1.5;
-      margin-top: var(--sl-spacing-small);
-    }
-
-    .summary-points {
-      color: var(--sl-color-neutral-700);
-      font-size: var(--sl-font-size-small);
-      margin-bottom: 0;
-      margin-top: var(--sl-spacing-small);
-      padding-left: var(--sl-spacing-large);
-    }
-
-    .replay-controls {
-      align-items: center;
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      justify-content: space-between;
-      padding: var(--sl-spacing-small);
-    }
-
-    .playback-bar {
-      align-items: center;
-      display: grid;
-      gap: var(--sl-spacing-x-small);
-      /* transport group | speed select | reverse | full-width scrubber */
-      grid-template-columns: auto auto auto 1fr;
-      width: 100%;
-    }
-
-    .playback-bar .timeline-wrap {
-      grid-column: 4;
-    }
-
-    .playback-bar sl-button-group,
-    .playback-bar .speed-select-native,
-    .playback-bar .reverse-button {
-      white-space: nowrap;
-    }
-
-    .transport-button sl-icon {
-      font-size: 1rem;
-    }
-
-    .speed-select-native {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-300);
-      border-radius: var(--sl-border-radius-small);
-      color: var(--sl-color-neutral-800);
-      font: inherit;
-      height: 30px;
-      padding: 0 4px;
-      width: 54px;
-    }
-
-    .reverse-button::part(base) {
-      min-height: 30px;
-      min-width: 30px;
-      padding-inline: 0;
-    }
-
-    .timeline-wrap {
-      display: grid;
-      gap: var(--sl-spacing-2x-small);
-      min-width: 0;
-      position: relative;
-      width: 100%;
-    }
-
-    .timeline-range {
-      accent-color: var(--sl-color-primary-600);
-      width: 100%;
-    }
-
-    .timeline-markers {
-      height: 36px;
-      position: relative;
-    }
-
-    .timeline-marker {
-      background: var(--sl-color-primary-500);
-      border: 1px solid var(--sl-color-neutral-0);
-      border-radius: 999px;
-      cursor: pointer;
-      height: 16px;
-      padding: 0;
-      position: absolute;
-      top: 0;
-      transform: translateX(-50%);
-      width: 4px;
-    }
-
-    .timeline-marker.current {
-      background: var(--sl-color-warning-500);
-      width: 8px;
-    }
-
-    .timeline-marker.failed {
-      box-shadow: 0 0 0 2px var(--sl-color-danger-500);
-    }
-
-    .timeline-datetime-label {
-      color: var(--console-meta-color);
-      font-size: 0.62rem;
-      position: absolute;
-      top: 20px;
-      transform: translateX(-50%);
-      white-space: nowrap;
-    }
-
-    /* End labels sit inside the track so they never collide. */
-    .timeline-datetime-label.edge-start {
-      transform: none;
-    }
-
-    .timeline-datetime-label.edge-end {
-      transform: translateX(-100%);
-    }
-
-    .timeline-marker.user,
-    .legend-swatch.user {
-      background: var(--sl-color-primary-500);
-    }
-
-    .timeline-marker.agent,
-    .legend-swatch.agent {
-      background: var(--sl-color-success-500);
-    }
-
-    .timeline-marker.system,
-    .legend-swatch.system {
-      background: var(--sl-color-neutral-500);
-    }
-
-    .timeline-marker.developer,
-    .legend-swatch.developer {
-      background: #8b5cf6;
-    }
-
-    .timeline-marker.tool,
-    .legend-swatch.tool {
-      background: var(--sl-color-warning-500);
-    }
-
-    .timeline-legend {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-2x-small);
-      justify-content: flex-end;
-    }
-
-    .legend-item {
-      align-items: center;
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: 999px;
-      color: var(--sl-color-neutral-600);
-      display: inline-flex;
-      font-size: var(--sl-font-size-x-small);
-      gap: 4px;
-      line-height: 1.4;
-      padding: 2px 8px;
-    }
-
-    .legend-item.toggle {
-      cursor: pointer;
-    }
-
-    .legend-item.off {
-      opacity: 0.42;
-    }
-
-    .legend-swatch {
-      border-radius: 999px;
-      display: inline-block;
-      height: 8px;
-      width: 8px;
-    }
-
-    .timeline-label-row {
-      align-items: center;
-      display: flex;
-      justify-content: space-between;
-    }
-
-    .replay-stage {
-      display: grid;
-      gap: var(--sl-spacing-large);
-      padding-bottom: var(--sl-spacing-medium);
-    }
-
-    .replay-spacer {
-      pointer-events: none;
-    }
-
-    .event-page-sentinel {
-      height: 1px;
-      pointer-events: none;
-    }
-
-    .summary-replacement {
-      background: var(--sl-color-primary-50);
-      border: 1px solid var(--sl-color-primary-200);
-      border-radius: var(--sl-border-radius-medium);
-      margin-top: var(--sl-spacing-small);
-      padding: var(--sl-spacing-small);
-    }
-
-    sl-dialog.replay-dialog::part(panel) {
-      --width: min(1120px, calc(100vw - 32px));
-      max-height: calc(100vh - 32px);
-    }
-
-    sl-dialog.replay-dialog::part(body) {
-      padding: 0;
-    }
-
-    .replay-dialog-body {
-      display: grid;
-      grid-template-rows: auto minmax(0, 1fr);
-      max-height: min(82vh, 860px);
-      min-height: min(72vh, 760px);
-    }
-
-    .replay-dialog-header {
-      background: var(--sl-color-neutral-0);
-      border-bottom: 1px solid var(--sl-color-neutral-200);
-      display: grid;
-      gap: var(--sl-spacing-small);
-      padding: var(--sl-spacing-medium);
-      position: sticky;
-      top: 0;
-      z-index: 2;
-    }
-
-    .replay-title-row {
-      align-items: center;
-      display: flex;
-      gap: var(--sl-spacing-small);
-      justify-content: space-between;
-    }
-
-    .replay-title {
-      color: var(--sl-color-neutral-900);
-      font-weight: 700;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .replay-dialog-actions {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      justify-content: flex-end;
-    }
-
-    .replay-control-row {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      justify-content: space-between;
-    }
-
-    .replay-control-cluster {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-    }
-
-    .time-select {
-      min-width: min(420px, 100%);
-    }
-
-    .replay-scrollport {
-      background: linear-gradient(
-        180deg,
-        var(--sl-color-neutral-50),
-        var(--sl-color-neutral-0)
-      );
-      min-height: 0;
-      overflow: auto;
-      padding: var(--sl-spacing-large);
-    }
-
-    .replay-detail-placeholder {
-      align-items: center;
-      color: var(--sl-color-neutral-600);
-      display: flex;
-      gap: var(--sl-spacing-small);
-      min-height: 76px;
-    }
-
-    .transcript-filter-bar {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-      justify-content: space-between;
-    }
-
-    .chat-control-bar {
-      align-items: center;
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      justify-content: space-between;
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
-
-    .chat-control-cluster {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-    }
-
-    .chat-control-label {
-      color: var(--sl-color-neutral-600);
-      font-size: var(--sl-font-size-x-small);
-      font-weight: var(--sl-font-weight-semibold);
-    }
-
-    .chat-threshold-input {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-300);
-      border-radius: var(--sl-border-radius-small);
-      color: var(--sl-color-neutral-800);
-      font: inherit;
-      height: 30px;
-      padding: 0 6px;
-      width: 96px;
-    }
-
-    .chat-threshold-slider {
-      --track-color-active: var(--sl-color-primary-500);
-      min-width: 120px;
-      width: clamp(120px, 18vw, 200px);
-    }
-
-    .chat-threshold-slider::part(form-control-label) {
-      color: var(--console-meta-color);
-      font-size: var(--sl-font-size-x-small);
-    }
-
-    .chat-search-input {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-300);
-      border-radius: var(--sl-border-radius-small);
-      color: var(--sl-color-neutral-800);
-      font: inherit;
-      height: 30px;
-      min-width: min(100%, 12rem);
-      padding: 0 6px;
-    }
-
-    .chat-select {
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-300);
-      border-radius: var(--sl-border-radius-small);
-      color: var(--sl-color-neutral-800);
-      font: inherit;
-      height: 30px;
-      padding: 0 4px;
-    }
-
-    /* Whole-session cost picture: a quiet dashboard strip, not a banner. Muted
-       secondary metadata in neutral tokens, consistent with the chat styling. */
-    .chat-summary-bar {
-      align-items: center;
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      color: var(--sl-color-neutral-600);
-      display: flex;
-      flex-wrap: wrap;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
-
-    .chat-summary-item {
-      align-items: baseline;
-      display: inline-flex;
-      gap: var(--sl-spacing-2x-small);
-      white-space: nowrap;
-    }
-
-    .chat-summary-label {
-      color: var(--console-meta-color);
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-    }
-
-    .chat-summary-value {
-      color: var(--sl-color-neutral-800);
-      font-weight: var(--sl-font-weight-semibold);
-    }
-
-    .chat-summary-value.has-tools {
-      color: var(--sl-color-warning-700);
-    }
-
-    .chat-summary-value.has-failures {
-      color: var(--sl-color-danger-700);
-    }
-
-    /* Clickable summary stats: visually identical to the plain spans so the
-       bar stays a quiet dashboard, with only cursor + hover underline hinting
-       at the jump affordance. */
-    .chat-summary-link {
-      background: transparent;
-      border: none;
-      color: inherit;
-      cursor: pointer;
-      font: inherit;
-      padding: 0;
-    }
-
-    .chat-summary-link:hover .chat-summary-value {
-      text-decoration: underline;
-    }
-
-    .chat-summary-sub {
-      color: var(--console-meta-color);
-    }
-
-    .chat-window-controls {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-      margin-block: var(--sl-spacing-medium);
-      font-size: var(--sl-font-size-small);
-      color: var(--console-meta-color);
-    }
-
-    .chat-thread {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-medium);
-    }
-
-    .chat-turn {
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-x-small);
-      padding: var(--sl-spacing-small);
-    }
-
-    /* Keyboard navigation target: turns are focusable (j/k navigation), so
-       they need a visible focus ring that doesn't fire on mouse clicks. */
-    .chat-turn:focus-visible {
-      outline: 2px solid var(--sl-color-primary-400);
-      outline-offset: 1px;
-    }
-
-    /* Transient landing marker for summary-bar jumps. Outline (not
-       box-shadow) so it composes with the inset failed/most-expensive
-       accents — those are exactly the turns being jumped to. The fade-out is
-       animated only for users who have not asked for reduced motion. */
-    [data-activity-id],
-    [data-recording-activity] {
-      scroll-margin-top: 80px;
-    }
-    .jump-highlight {
-      outline: 3px solid var(--sl-color-primary-300);
-      outline-offset: 1px;
-    }
-
-    @media (prefers-reduced-motion: no-preference) {
-      .chat-turn {
-        transition: outline-color 0.6s ease;
+      .example-optimization {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-medium);
       }
-    }
 
-    .chat-turn.failed {
-      border-color: var(--sl-color-danger-300);
-      box-shadow: inset 3px 0 0 var(--sl-color-danger-500);
-    }
+      .example-banner {
+        align-items: flex-start;
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-left: 3px solid var(--sl-color-cyan-500, #30c9e8);
+        border-radius: 4px;
+        color: var(--sl-color-neutral-700);
+        display: flex;
+        font-size: var(--sl-font-size-small);
+        gap: var(--sl-spacing-small);
+        line-height: 1.5;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
 
-    /* Most-expensive request turn: a subtle warning-toned left accent so the
-       cost story is visible without sorting. Failed turns keep their danger
-       accent (the .failed rule wins by source order if both apply). */
-    .chat-turn.most-expensive {
-      border-color: var(--sl-color-warning-300);
-      box-shadow: inset 3px 0 0 var(--sl-color-warning-500);
-    }
+      .example-banner-body {
+        flex: 1;
+        min-width: 0;
+      }
 
-    .chat-turn-cost-chip {
-      align-items: center;
-      background: var(--sl-color-warning-50);
-      border: 1px solid var(--sl-color-warning-200);
-      border-radius: 999px;
-      color: var(--sl-color-warning-700);
-      display: inline-flex;
-      font-size: var(--sl-font-size-x-small);
-      font-weight: var(--sl-font-weight-semibold);
-      gap: var(--sl-spacing-2x-small);
-      padding: 1px 8px;
-      white-space: nowrap;
-    }
+      .example-banner-title {
+        color: var(--sl-color-neutral-900);
+        font-weight: var(--sl-font-weight-semibold);
+      }
 
-    .chat-turn-idle-expiry {
-      align-items: center;
-      background: var(--sl-color-warning-50);
-      border: 1px solid var(--sl-color-warning-200);
-      border-radius: var(--sl-border-radius-medium);
-      color: var(--sl-color-warning-800);
-      display: flex;
-      flex-wrap: wrap;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-2x-small);
-      line-height: 1.4;
-      margin-top: var(--sl-spacing-x-small);
-      padding: var(--sl-spacing-2x-small) var(--sl-spacing-small);
-    }
+      .example-provenance {
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-x-small);
+        line-height: 1.5;
+      }
 
-    .chat-turn-header {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-      justify-content: space-between;
-    }
+      .timeline-event,
+      .chat-message,
+      .chat-turn.browser-step-turn {
+        padding: 0;
+        border: none;
+        background: transparent;
+        box-shadow: none;
+      }
+      .activity-event {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-medium);
+      }
 
-    .chat-turn-header-main {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-      min-width: 0;
-    }
+      .activity-event {
+        border-left: 3px solid var(--sl-color-neutral-400);
+      }
 
-    .chat-turn-title {
-      color: var(--sl-color-neutral-900);
-      font-size: var(--sl-font-size-small);
-      font-weight: var(--sl-font-weight-semibold);
-    }
+      .event-header,
+      .event-meta-row {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+      }
 
-    .chat-turn-time {
-      color: var(--console-meta-color);
-      font-size: var(--sl-font-size-x-small);
-      font-weight: var(--sl-font-weight-normal);
-    }
+      .event-title {
+        color: var(--sl-color-neutral-900);
+        font-weight: 700;
+      }
 
-    .chat-turn-badges {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-    }
+      .event-meta,
+      .preview,
+      .segment-title {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-small);
+        overflow-wrap: anywhere;
+      }
 
-    /* Per-turn token/cost/tool counts are secondary metadata: quiet, muted,
-       lighter weight and a touch smaller than the conversation text. */
-    .chat-turn-stat {
-      color: var(--console-meta-color);
-      font-size: var(--sl-font-size-x-small);
-      font-weight: var(--sl-font-weight-normal);
-      letter-spacing: 0.01em;
-      white-space: nowrap;
-    }
+      .preview {
+        color: var(--sl-color-neutral-800);
+        margin-top: var(--sl-spacing-small);
+        max-height: min(28vh, 220px);
+        overflow: auto;
+        white-space: pre-wrap;
+      }
 
-    .chat-turn-stat.has-tools {
-      color: var(--sl-color-warning-700);
-    }
+      .message-list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-small);
+      }
 
-    .chat-turn-bubbles {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-x-small);
-    }
+      /* Collapsed re-sent context: a quiet secondary strip, not a content card —
+       it hides repetition, so it must not compete with the fresh messages. */
+      .cached-prefix-details::part(base) {
+        background: var(--sl-color-neutral-50);
+        border: 1px dashed var(--sl-color-neutral-300);
+      }
 
-    .chat-turn-empty {
-      color: var(--console-meta-color);
-      font-size: var(--sl-font-size-x-small);
-      font-style: italic;
-    }
+      .cached-prefix-details::part(header) {
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
 
-    .chat-turn-detail {
-      border-top: 1px dashed var(--sl-color-neutral-200);
-      display: grid;
-      gap: var(--sl-spacing-small);
-      margin-top: var(--sl-spacing-x-small);
-      padding-top: var(--sl-spacing-small);
-    }
+      .chat-message.user {
+        border-color: var(--sl-color-primary-200);
+        margin-left: clamp(0px, 10%, 72px);
+      }
 
-    .tool-row {
-      align-items: center;
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-left: 3px solid var(--sl-color-amber-400);
-      border-radius: var(--sl-border-radius-medium);
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-      justify-content: space-between;
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
+      .chat-message.assistant {
+        border-color: var(--sl-color-success-200);
+        margin-right: clamp(0px, 10%, 72px);
+      }
 
-    .tool-row-main {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-      min-width: 0;
-    }
+      .chat-message.failed {
+        border-color: var(--sl-color-danger-300);
+        box-shadow: inset 3px 0 0 var(--sl-color-danger-500);
+      }
 
-    .tool-row-name {
-      font-weight: var(--sl-font-weight-semibold);
-      font-size: var(--sl-font-size-small);
-    }
+      .message-role {
+        color: var(--sl-color-neutral-900);
+        font-weight: 700;
+        margin-bottom: var(--sl-spacing-2x-small);
+      }
 
-    .tool-row-chips {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-2x-small);
-    }
+      .message-text {
+        color: var(--sl-color-neutral-800);
+        font-size: var(--sl-font-size-small);
+        line-height: 1.5;
+        max-height: min(40vh, 360px);
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+      /* Rendered Markdown spaces its own blocks. */
+      .message-text.markdown-body {
+        white-space: normal;
+      }
 
-    .optimize-drawer {
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: var(--sl-border-radius-medium);
-      display: grid;
-      gap: var(--sl-spacing-small);
-      margin-top: var(--sl-spacing-small);
-      padding: var(--sl-spacing-small);
-    }
+      .message-footer {
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-x-small);
+        margin-top: var(--sl-spacing-x-small);
+        text-transform: none;
+      }
 
-    .optimize-controls {
-      background: var(--sl-color-neutral-50);
-      border-radius: var(--sl-border-radius-medium);
-      display: grid;
-      gap: var(--sl-spacing-small);
-      padding: var(--sl-spacing-small);
-    }
+      .message-metrics {
+        align-items: center;
+        color: var(--sl-color-neutral-600);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-2x-small);
+        margin-top: var(--sl-spacing-x-small);
+      }
 
-    .optimize-control-row {
-      align-items: end;
-      display: grid;
-      gap: var(--sl-spacing-small);
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    }
+      .metric-pill {
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: 999px;
+        padding: 1px 7px;
+      }
 
-    .optimization-model-select {
-      max-width: 320px;
-      min-width: 220px;
-      width: 100%;
-    }
+      .metric-pill.danger {
+        background: var(--sl-color-danger-50);
+        border-color: var(--sl-color-danger-200);
+        color: var(--sl-color-danger-700);
+      }
 
-    .optimize-range {
-      display: grid;
-      gap: var(--sl-spacing-2x-small);
-    }
+      .metric-pill.warning {
+        background: var(--sl-color-warning-50);
+        border-color: var(--sl-color-warning-200);
+        color: var(--sl-color-warning-700);
+      }
 
-    /* Two range inputs overlaid on one shared track so the scope reads as a
-       single bar with two thumbs instead of two stacked sliders. */
-    .optimize-range-dual {
-      position: relative;
-      height: 24px;
-    }
+      .metric-pill.success {
+        background: var(--sl-color-success-50);
+        border-color: var(--sl-color-success-200);
+        color: var(--sl-color-success-700);
+      }
 
-    .optimize-range-dual::before {
-      content: '';
-      position: absolute;
-      top: 50%;
-      left: 0;
-      right: 0;
-      height: 4px;
-      transform: translateY(-50%);
-      background: var(--sl-color-neutral-200);
-      border-radius: 999px;
-    }
+      .segment-grid {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-small);
+      }
 
-    .optimize-range-fill {
-      position: absolute;
-      top: 50%;
-      height: 4px;
-      transform: translateY(-50%);
-      background: var(--sl-color-primary-500);
-      border-radius: 999px;
-      pointer-events: none;
-    }
+      .segment {
+        background: var(--sl-color-neutral-50);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-small);
+      }
 
-    .optimize-range-dual input[type='range'] {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 24px;
-      margin: 0;
-      -webkit-appearance: none;
-      appearance: none;
-      background: transparent;
-      pointer-events: none;
-    }
+      .detail-actions {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: var(--sl-spacing-small);
+      }
 
-    .optimize-range-dual input[type='range']::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      appearance: none;
-      pointer-events: auto;
-      height: 16px;
-      width: 16px;
-      border-radius: 50%;
-      background: var(--sl-color-primary-600);
-      border: 2px solid var(--sl-color-neutral-0);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-      cursor: pointer;
-    }
+      .activity-group::part(base) {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        overflow: hidden;
+      }
 
-    .optimize-range-dual input[type='range']::-moz-range-thumb {
-      pointer-events: auto;
-      height: 16px;
-      width: 16px;
-      border-radius: 50%;
-      background: var(--sl-color-primary-600);
-      border: 2px solid var(--sl-color-neutral-0);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-      cursor: pointer;
-    }
+      .activity-group::part(header) {
+        background: var(--sl-color-neutral-50);
+        color: var(--sl-color-neutral-900);
+        font-weight: 700;
+      }
 
-    .optimize-range-dual input[type='range']::-moz-range-track {
-      background: transparent;
-    }
+      .activity-group-summary {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+        width: 100%;
+      }
 
-    .optimize-range-markers {
-      height: 30px;
-      position: relative;
-    }
+      .activity-list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+        max-height: min(55vh, 520px);
+        overflow: auto;
+        padding-right: var(--sl-spacing-2x-small);
+      }
 
-    .optimize-range-marker {
-      background: var(--sl-color-primary-500);
-      border: 1px solid var(--sl-color-neutral-0);
-      border-radius: 999px;
-      height: 12px;
-      padding: 0;
-      position: absolute;
-      top: 0;
-      transform: translateX(-50%);
-      width: 4px;
-    }
+      .supporting-note {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-small);
+        margin-bottom: var(--sl-spacing-small);
+      }
 
-    .optimize-range-label {
-      color: var(--console-meta-color);
-      font-size: 0.58rem;
-      position: absolute;
-      top: 16px;
-      transform: translateX(-50%);
-      white-space: nowrap;
-    }
+      .raw-event-container {
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        margin-top: var(--sl-spacing-small);
+        max-height: min(65vh, 680px);
+        overflow: auto;
+      }
 
-    .optimize-range-marker.user {
-      background: var(--sl-color-primary-500);
-    }
+      .summary-card {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-medium);
+      }
 
-    .optimize-range-marker.agent {
-      background: var(--sl-color-success-500);
-    }
+      .summary-text {
+        color: var(--sl-color-neutral-800);
+        line-height: 1.5;
+        margin-top: var(--sl-spacing-small);
+      }
 
-    .optimize-range-marker.system {
-      background: var(--sl-color-neutral-500);
-    }
+      .summary-points {
+        color: var(--sl-color-neutral-700);
+        font-size: var(--sl-font-size-small);
+        margin-bottom: 0;
+        margin-top: var(--sl-spacing-small);
+        padding-left: var(--sl-spacing-large);
+      }
 
-    .optimize-range-marker.developer {
-      background: #8b5cf6;
-    }
+      .replay-controls {
+        align-items: center;
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+        padding: var(--sl-spacing-small);
+      }
 
-    .optimize-range-marker.tool {
-      background: var(--sl-color-warning-500);
-    }
-
-    .optimize-range-marker.failed {
-      box-shadow: 0 0 0 2px var(--sl-color-danger-500);
-    }
-
-    .source-toggle-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-2x-small);
-    }
-
-    .replay-transcript {
-      display: grid;
-      gap: var(--sl-spacing-large);
-      margin: 0 auto;
-      max-width: 920px;
-    }
-
-    .transcript-header {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-    }
-
-    .transcript-header .clear-filter-button::part(base) {
-      padding-inline: var(--sl-spacing-x-small);
-    }
-
-    .replay-message {
-      opacity: 0.62;
-      scroll-margin: var(--sl-spacing-2x-large);
-      transition:
-        opacity 120ms ease,
-        transform 120ms ease;
-    }
-
-    .replay-message.played {
-      opacity: 1;
-    }
-
-    .replay-message.current .chat-message,
-    .replay-message.current .summary-card {
-      box-shadow: 0 0 0 3px var(--sl-color-primary-100);
-      transform: translateY(-1px);
-    }
-
-    .character-row {
-      align-items: center;
-      display: flex;
-      gap: var(--sl-spacing-small);
-      margin-bottom: var(--sl-spacing-x-small);
-    }
-
-    .character-avatar {
-      align-items: center;
-      background: var(--sl-color-neutral-100);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-radius: 999px;
-      display: inline-flex;
-      font-size: 0.72rem;
-      font-weight: 800;
-      height: 28px;
-      justify-content: center;
-      text-transform: uppercase;
-      width: 28px;
-    }
-
-    @media (max-width: 560px) {
       .playback-bar {
-        grid-template-columns: auto auto auto;
-        overflow-x: auto;
+        align-items: center;
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+        /* transport group | speed select | reverse | full-width scrubber */
+        grid-template-columns: auto auto auto 1fr;
+        width: 100%;
+      }
+
+      .playback-bar .timeline-wrap {
+        grid-column: 4;
+      }
+
+      .playback-bar sl-button-group,
+      .playback-bar .speed-select-native,
+      .playback-bar .reverse-button {
+        white-space: nowrap;
+      }
+
+      .transport-button sl-icon {
+        font-size: 1rem;
+      }
+
+      .speed-select-native {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-small);
+        color: var(--sl-color-neutral-800);
+        font: inherit;
+        height: 30px;
+        padding: 0 4px;
+        width: 54px;
+      }
+
+      .reverse-button::part(base) {
+        min-height: 30px;
+        min-width: 30px;
+        padding-inline: 0;
       }
 
       .timeline-wrap {
-        grid-column: 1 / -1;
-        min-width: 260px;
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+        min-width: 0;
+        position: relative;
+        width: 100%;
       }
-    }
-  `;
+
+      .timeline-range {
+        accent-color: var(--sl-color-primary-600);
+        width: 100%;
+      }
+
+      .timeline-markers {
+        height: 36px;
+        position: relative;
+      }
+
+      .timeline-marker {
+        background: var(--sl-color-primary-500);
+        border: 1px solid var(--sl-color-neutral-0);
+        border-radius: 999px;
+        cursor: pointer;
+        height: 16px;
+        padding: 0;
+        position: absolute;
+        top: 0;
+        transform: translateX(-50%);
+        width: 4px;
+      }
+
+      .timeline-marker.current {
+        background: var(--sl-color-warning-500);
+        width: 8px;
+      }
+
+      .timeline-marker.failed {
+        box-shadow: 0 0 0 2px var(--sl-color-danger-500);
+      }
+
+      .timeline-datetime-label {
+        color: var(--console-meta-color);
+        font-size: 0.62rem;
+        position: absolute;
+        top: 20px;
+        transform: translateX(-50%);
+        white-space: nowrap;
+      }
+
+      /* End labels sit inside the track so they never collide. */
+      .timeline-datetime-label.edge-start {
+        transform: none;
+      }
+
+      .timeline-datetime-label.edge-end {
+        transform: translateX(-100%);
+      }
+
+      .timeline-marker.user,
+      .legend-swatch.user {
+        background: var(--sl-color-primary-500);
+      }
+
+      .timeline-marker.agent,
+      .legend-swatch.agent {
+        background: var(--sl-color-success-500);
+      }
+
+      .timeline-marker.system,
+      .legend-swatch.system {
+        background: var(--sl-color-neutral-500);
+      }
+
+      .timeline-marker.developer,
+      .legend-swatch.developer {
+        background: #8b5cf6;
+      }
+
+      .timeline-marker.tool,
+      .legend-swatch.tool {
+        background: var(--sl-color-warning-500);
+      }
+
+      .timeline-legend {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small);
+        justify-content: flex-end;
+      }
+
+      .legend-item {
+        align-items: center;
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: 999px;
+        color: var(--sl-color-neutral-600);
+        display: inline-flex;
+        font-size: var(--sl-font-size-x-small);
+        gap: 4px;
+        line-height: 1.4;
+        padding: 2px 8px;
+      }
+
+      .legend-item.toggle {
+        cursor: pointer;
+      }
+
+      .legend-item.off {
+        opacity: 0.42;
+      }
+
+      .legend-swatch {
+        border-radius: 999px;
+        display: inline-block;
+        height: 8px;
+        width: 8px;
+      }
+
+      .timeline-label-row {
+        align-items: center;
+        display: flex;
+        justify-content: space-between;
+      }
+
+      .replay-stage {
+        display: grid;
+        gap: var(--sl-spacing-large);
+        padding-bottom: var(--sl-spacing-medium);
+      }
+
+      .replay-spacer {
+        pointer-events: none;
+      }
+
+      .event-page-sentinel {
+        height: 1px;
+        pointer-events: none;
+      }
+
+      .summary-replacement {
+        background: var(--sl-color-primary-50);
+        border: 1px solid var(--sl-color-primary-200);
+        border-radius: var(--sl-border-radius-medium);
+        margin-top: var(--sl-spacing-small);
+        padding: var(--sl-spacing-small);
+      }
+
+      sl-dialog.replay-dialog::part(panel) {
+        --width: min(1120px, calc(100vw - 32px));
+        max-height: calc(100vh - 32px);
+      }
+
+      sl-dialog.replay-dialog::part(body) {
+        padding: 0;
+      }
+
+      .replay-dialog-body {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        max-height: min(82vh, 860px);
+        min-height: min(72vh, 760px);
+      }
+
+      .replay-dialog-header {
+        background: var(--sl-color-neutral-0);
+        border-bottom: 1px solid var(--sl-color-neutral-200);
+        display: grid;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-medium);
+        position: sticky;
+        top: 0;
+        z-index: 2;
+      }
+
+      .replay-title-row {
+        align-items: center;
+        display: flex;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+      }
+
+      .replay-title {
+        color: var(--sl-color-neutral-900);
+        font-weight: 700;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .replay-dialog-actions {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: flex-end;
+      }
+
+      .replay-control-row {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+      }
+
+      .replay-control-cluster {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+      }
+
+      .time-select {
+        min-width: min(420px, 100%);
+      }
+
+      .replay-scrollport {
+        background: linear-gradient(
+          180deg,
+          var(--sl-color-neutral-50),
+          var(--sl-color-neutral-0)
+        );
+        min-height: 0;
+        overflow: auto;
+        padding: var(--sl-spacing-large);
+      }
+
+      .replay-detail-placeholder {
+        align-items: center;
+        color: var(--sl-color-neutral-600);
+        display: flex;
+        gap: var(--sl-spacing-small);
+        min-height: 76px;
+      }
+
+      .transcript-filter-bar {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        justify-content: space-between;
+      }
+
+      .chat-control-bar {
+        align-items: center;
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
+
+      .chat-control-cluster {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+      }
+
+      .chat-control-label {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-x-small);
+        font-weight: var(--sl-font-weight-semibold);
+      }
+
+      .chat-threshold-input {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-small);
+        color: var(--sl-color-neutral-800);
+        font: inherit;
+        height: 30px;
+        padding: 0 6px;
+        width: 96px;
+      }
+
+      .chat-threshold-slider {
+        --track-color-active: var(--sl-color-primary-500);
+        min-width: 120px;
+        width: clamp(120px, 18vw, 200px);
+      }
+
+      .chat-threshold-slider::part(form-control-label) {
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-x-small);
+      }
+
+      .chat-search-input {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-small);
+        color: var(--sl-color-neutral-800);
+        font: inherit;
+        height: 30px;
+        min-width: min(100%, 12rem);
+        padding: 0 6px;
+      }
+
+      .chat-select {
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-small);
+        color: var(--sl-color-neutral-800);
+        font: inherit;
+        height: 30px;
+        padding: 0 4px;
+      }
+
+      /* Whole-session cost picture: a quiet dashboard strip, not a banner. Muted
+       secondary metadata in neutral tokens, consistent with the chat styling. */
+      .chat-summary-bar {
+        align-items: center;
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        color: var(--sl-color-neutral-600);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
+
+      .chat-summary-item {
+        align-items: baseline;
+        display: inline-flex;
+        gap: var(--sl-spacing-2x-small);
+        white-space: nowrap;
+      }
+
+      .chat-summary-label {
+        color: var(--console-meta-color);
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+      }
+
+      .chat-summary-value {
+        color: var(--sl-color-neutral-800);
+        font-weight: var(--sl-font-weight-semibold);
+      }
+
+      .chat-summary-value.has-tools {
+        color: var(--sl-color-warning-700);
+      }
+
+      .chat-summary-value.has-failures {
+        color: var(--sl-color-danger-700);
+      }
+
+      /* Clickable summary stats: visually identical to the plain spans so the
+       bar stays a quiet dashboard, with only cursor + hover underline hinting
+       at the jump affordance. */
+      .chat-summary-link {
+        background: transparent;
+        border: none;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+        padding: 0;
+      }
+
+      .chat-summary-link:hover .chat-summary-value {
+        text-decoration: underline;
+      }
+
+      .chat-summary-sub {
+        color: var(--console-meta-color);
+      }
+
+      .chat-window-controls {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        margin-block: var(--sl-spacing-medium);
+        font-size: var(--sl-font-size-small);
+        color: var(--console-meta-color);
+      }
+
+      .chat-thread {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-medium);
+      }
+
+      .chat-turn {
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-x-small);
+        padding: var(--sl-spacing-small);
+      }
+
+      /* Keyboard navigation target: turns are focusable (j/k navigation), so
+       they need a visible focus ring that doesn't fire on mouse clicks. */
+      .chat-turn:focus-visible {
+        outline: 2px solid var(--sl-color-primary-400);
+        outline-offset: 1px;
+      }
+
+      /* Transient landing marker for summary-bar jumps. Outline (not
+       box-shadow) so it composes with the inset failed/most-expensive
+       accents — those are exactly the turns being jumped to. The fade-out is
+       animated only for users who have not asked for reduced motion. */
+      [data-activity-id],
+      [data-recording-activity] {
+        scroll-margin-top: 80px;
+      }
+      .jump-highlight {
+        outline: 3px solid var(--sl-color-primary-300);
+        outline-offset: 1px;
+      }
+
+      @media (prefers-reduced-motion: no-preference) {
+        .chat-turn {
+          transition: outline-color 0.6s ease;
+        }
+      }
+
+      .chat-turn.failed {
+        border-color: var(--sl-color-danger-300);
+        box-shadow: inset 3px 0 0 var(--sl-color-danger-500);
+      }
+
+      /* Most-expensive request turn: a subtle warning-toned left accent so the
+       cost story is visible without sorting. Failed turns keep their danger
+       accent (the .failed rule wins by source order if both apply). */
+      .chat-turn.most-expensive {
+        border-color: var(--sl-color-warning-300);
+        box-shadow: inset 3px 0 0 var(--sl-color-warning-500);
+      }
+
+      .chat-turn-cost-chip {
+        align-items: center;
+        background: var(--sl-color-warning-50);
+        border: 1px solid var(--sl-color-warning-200);
+        border-radius: 999px;
+        color: var(--sl-color-warning-700);
+        display: inline-flex;
+        font-size: var(--sl-font-size-x-small);
+        font-weight: var(--sl-font-weight-semibold);
+        gap: var(--sl-spacing-2x-small);
+        padding: 1px 8px;
+        white-space: nowrap;
+      }
+
+      .chat-turn-idle-expiry {
+        align-items: center;
+        background: var(--sl-color-warning-50);
+        border: 1px solid var(--sl-color-warning-200);
+        border-radius: var(--sl-border-radius-medium);
+        color: var(--sl-color-warning-800);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-2x-small);
+        line-height: 1.4;
+        margin-top: var(--sl-spacing-x-small);
+        padding: var(--sl-spacing-2x-small) var(--sl-spacing-small);
+      }
+
+      .chat-turn-header {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        justify-content: space-between;
+      }
+
+      .chat-turn-header-main {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        min-width: 0;
+      }
+
+      .chat-turn-title {
+        color: var(--sl-color-neutral-900);
+        font-size: var(--sl-font-size-small);
+        font-weight: var(--sl-font-weight-semibold);
+      }
+
+      .chat-turn-time {
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-x-small);
+        font-weight: var(--sl-font-weight-normal);
+      }
+
+      .chat-turn-badges {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+      }
+
+      /* Per-turn token/cost/tool counts are secondary metadata: quiet, muted,
+       lighter weight and a touch smaller than the conversation text. */
+      .chat-turn-stat {
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-x-small);
+        font-weight: var(--sl-font-weight-normal);
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+      }
+
+      .chat-turn-stat.has-tools {
+        color: var(--sl-color-warning-700);
+      }
+
+      .chat-turn-bubbles {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-x-small);
+      }
+
+      .chat-turn-empty {
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-x-small);
+        font-style: italic;
+      }
+
+      .chat-turn-detail {
+        border-top: 1px dashed var(--sl-color-neutral-200);
+        display: grid;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-x-small);
+        padding-top: var(--sl-spacing-small);
+      }
+
+      .tool-row {
+        align-items: center;
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-left: 3px solid var(--sl-color-amber-400);
+        border-radius: var(--sl-border-radius-medium);
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        justify-content: space-between;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
+
+      .tool-row-main {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        min-width: 0;
+      }
+
+      .tool-row-name {
+        font-weight: var(--sl-font-weight-semibold);
+        font-size: var(--sl-font-size-small);
+      }
+
+      .tool-row-chips {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small);
+      }
+
+      .optimize-drawer {
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        display: grid;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-small);
+        padding: var(--sl-spacing-small);
+      }
+
+      .optimize-controls {
+        background: var(--sl-color-neutral-50);
+        border-radius: var(--sl-border-radius-medium);
+        display: grid;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-small);
+      }
+
+      .optimize-control-row {
+        align-items: end;
+        display: grid;
+        gap: var(--sl-spacing-small);
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      }
+
+      .optimization-model-select {
+        max-width: 320px;
+        min-width: 220px;
+        width: 100%;
+      }
+
+      .optimize-range {
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+      }
+
+      /* Two range inputs overlaid on one shared track so the scope reads as a
+       single bar with two thumbs instead of two stacked sliders. */
+      .optimize-range-dual {
+        position: relative;
+        height: 24px;
+      }
+
+      .optimize-range-dual::before {
+        content: '';
+        position: absolute;
+        top: 50%;
+        left: 0;
+        right: 0;
+        height: 4px;
+        transform: translateY(-50%);
+        background: var(--sl-color-neutral-200);
+        border-radius: 999px;
+      }
+
+      .optimize-range-fill {
+        position: absolute;
+        top: 50%;
+        height: 4px;
+        transform: translateY(-50%);
+        background: var(--sl-color-primary-500);
+        border-radius: 999px;
+        pointer-events: none;
+      }
+
+      .optimize-range-dual input[type='range'] {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 24px;
+        margin: 0;
+        -webkit-appearance: none;
+        appearance: none;
+        background: transparent;
+        pointer-events: none;
+      }
+
+      .optimize-range-dual input[type='range']::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        pointer-events: auto;
+        height: 16px;
+        width: 16px;
+        border-radius: 50%;
+        background: var(--sl-color-primary-600);
+        border: 2px solid var(--sl-color-neutral-0);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+        cursor: pointer;
+      }
+
+      .optimize-range-dual input[type='range']::-moz-range-thumb {
+        pointer-events: auto;
+        height: 16px;
+        width: 16px;
+        border-radius: 50%;
+        background: var(--sl-color-primary-600);
+        border: 2px solid var(--sl-color-neutral-0);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+        cursor: pointer;
+      }
+
+      .optimize-range-dual input[type='range']::-moz-range-track {
+        background: transparent;
+      }
+
+      .optimize-range-markers {
+        height: 30px;
+        position: relative;
+      }
+
+      .optimize-range-marker {
+        background: var(--sl-color-primary-500);
+        border: 1px solid var(--sl-color-neutral-0);
+        border-radius: 999px;
+        height: 12px;
+        padding: 0;
+        position: absolute;
+        top: 0;
+        transform: translateX(-50%);
+        width: 4px;
+      }
+
+      .optimize-range-label {
+        color: var(--console-meta-color);
+        font-size: 0.58rem;
+        position: absolute;
+        top: 16px;
+        transform: translateX(-50%);
+        white-space: nowrap;
+      }
+
+      .optimize-range-marker.user {
+        background: var(--sl-color-primary-500);
+      }
+
+      .optimize-range-marker.agent {
+        background: var(--sl-color-success-500);
+      }
+
+      .optimize-range-marker.system {
+        background: var(--sl-color-neutral-500);
+      }
+
+      .optimize-range-marker.developer {
+        background: #8b5cf6;
+      }
+
+      .optimize-range-marker.tool {
+        background: var(--sl-color-warning-500);
+      }
+
+      .optimize-range-marker.failed {
+        box-shadow: 0 0 0 2px var(--sl-color-danger-500);
+      }
+
+      .source-toggle-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small);
+      }
+
+      .replay-transcript {
+        display: grid;
+        gap: var(--sl-spacing-large);
+        margin: 0 auto;
+        max-width: 920px;
+      }
+
+      .transcript-header {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+      }
+
+      .transcript-header .clear-filter-button::part(base) {
+        padding-inline: var(--sl-spacing-x-small);
+      }
+
+      .replay-message {
+        opacity: 0.62;
+        scroll-margin: var(--sl-spacing-2x-large);
+        transition:
+          opacity 120ms ease,
+          transform 120ms ease;
+      }
+
+      .replay-message.played {
+        opacity: 1;
+      }
+
+      .replay-message.current .chat-message,
+      .replay-message.current .summary-card {
+        box-shadow: 0 0 0 3px var(--sl-color-primary-100);
+        transform: translateY(-1px);
+      }
+
+      .character-row {
+        align-items: center;
+        display: flex;
+        gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-x-small);
+      }
+
+      .character-avatar {
+        align-items: center;
+        background: var(--sl-color-neutral-100);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: 999px;
+        display: inline-flex;
+        font-size: 0.72rem;
+        font-weight: 800;
+        height: 28px;
+        justify-content: center;
+        text-transform: uppercase;
+        width: 28px;
+      }
+
+      @media (max-width: 560px) {
+        .playback-bar {
+          grid-template-columns: auto auto auto;
+          overflow-x: auto;
+        }
+
+        .timeline-wrap {
+          grid-column: 1 / -1;
+          min-width: 260px;
+        }
+      }
+    `,
+  ];
 
   // #5 inspect contract: the child optimization panel dispatches
   // 'optimization-inspect-events' (bubbles + composed). Pin the transcript to
@@ -1972,14 +1987,21 @@ export class SessionReplayPanel extends LitElement {
     return event.type.replace(/_/g, ' ');
   }
 
-  private requestEventDetail(event: FlowGatewayEvent): void {
-    this.dispatchEvent(
-      new CustomEvent('session-event-detail-requested', {
-        detail: { eventId: event.id },
-        bubbles: true,
-        composed: true,
-      })
+  constructor() {
+    super();
+    this.addEventListener(
+      TOOL_DETAIL_REQUESTED,
+      requestToolDetails(this, () => this.toolEvents)
     );
+  }
+
+  /** Events whose tool texts are whole once their detail was read. */
+  private get toolEvents(): FlowGatewayEvent[] {
+    return withFullContent(this.events, this.eventDetails);
+  }
+
+  private requestEventDetail(event: FlowGatewayEvent): void {
+    requestEventDetail(this, event.id);
   }
 
   private requestMoreEvents(): void {
@@ -3229,7 +3251,7 @@ export class SessionReplayPanel extends LitElement {
               : nothing
           }
         </div>
-        <div class="message-text">${text}</div>
+        ${this.renderMessageText(text, message)}
         ${
           channelLabel
             ? html`<div class="message-footer">${channelLabel}</div>`
@@ -3624,7 +3646,7 @@ export class SessionReplayPanel extends LitElement {
                       ${this.renderMessageMetrics(message)}
                     </div>
                   </div>
-                  <div class="message-text">${visibleText}</div>
+                  ${this.renderMessageText(visibleText, message)}
                   ${
                     summary || shouldTruncate || showFull
                       ? html`
@@ -4788,7 +4810,7 @@ export class SessionReplayPanel extends LitElement {
   private getChatTurns(): ChatTurn[] {
     if (this.renderedChatTurns) return this.renderedChatTurns;
     const events = this.getChatEvents();
-    const tools = sessionTools(this.events, this.activity);
+    const tools = sessionTools(this.toolEvents, this.activity);
     const seenSignatures = new Set<string>();
     const eventTurns: ChatTurn[] = [];
     const idleExpiryById = this.getIdleExpiryByEventId();
@@ -5087,7 +5109,7 @@ export class SessionReplayPanel extends LitElement {
         : null;
     // Count tools the way the Conversation shows them: one row per call.
     toolCallCount = countToolRows(
-      sessionTools(this.events, this.activity).map((tool) => ({
+      sessionTools(this.toolEvents, this.activity).map((tool) => ({
         type: 'tool' as const,
         key: tool.id,
         tool,
@@ -5473,7 +5495,7 @@ export class SessionReplayPanel extends LitElement {
               : nothing
           }
         </div>
-        <div class="message-text">${text}</div>
+        ${this.renderMessageText(text, message)}
         ${
           isLong
             ? html`
@@ -5855,6 +5877,16 @@ export class SessionReplayPanel extends LitElement {
         .tool=${tool}
       ></session-tool-card>
     </div>`;
+  }
+
+  /** Only the agent's own words are Markdown; the rest shows as sent. */
+  private renderMessageText(
+    text: string,
+    message: FlowGatewayConversationPreviewMessage
+  ) {
+    return this.getChatRoleKind(message) === 'agent'
+      ? agentText(text, 'message-text')
+      : html`<div class="message-text">${text}</div>`;
   }
 
   private renderChatTurn(
@@ -6351,7 +6383,7 @@ export class SessionReplayPanel extends LitElement {
         timestamp: turn.timestamp,
         turn,
       })),
-      ...sessionTools(this.events, this.activity).map((tool) => ({
+      ...sessionTools(this.toolEvents, this.activity).map((tool) => ({
         id: tool.id,
         timestamp: tool.timestamp,
         tool,

@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.runtime_session_turn_state import holds_agent_up
 from preloop.models.crud import session_discovery
 
 from preloop.models.crud import (
@@ -37,6 +38,7 @@ from preloop.services.analytics_history import (
     require_session_history,
     restrict_history_window,
 )
+from preloop.services.gateway_call_body import last_user_excerpt
 from preloop.services.litellm_routing import to_litellm_model
 from preloop.services.model_credentials import (
     build_aux_kwargs,
@@ -555,7 +557,11 @@ class RuntimeSessionExplorerService:
         items: list[RuntimeSessionSummary],
         session_ids: list[str],
     ) -> None:
-        """Count the approval requests on each session still waiting for a human."""
+        """Count the requests on each session that hold its agent up.
+
+        A call whose agent has gone cannot run any more, so it does not count.
+        A human item does: the agent collects its answer later.
+        """
         rows = (
             self.db.query(
                 ApprovalRequest.runtime_session_id, func.count(ApprovalRequest.id)
@@ -563,7 +569,7 @@ class RuntimeSessionExplorerService:
             .filter(
                 ApprovalRequest.account_id == account.id,
                 ApprovalRequest.runtime_session_id.in_(session_ids),
-                ApprovalRequest.status == "pending",
+                holds_agent_up(),
             )
             .group_by(ApprovalRequest.runtime_session_id)
             .all()
@@ -1214,7 +1220,8 @@ class RuntimeSessionExplorerService:
                 for message in reversed(messages)
                 if message["role"] == "user" and message["text"]
             ),
-            None,
+            # Only an excerpt is left when the call that sent it is gone.
+            last_user_excerpt(payload),
         )
         model = payload.get("model_alias") or payload.get("requested_model")
         endpoint = payload.get("endpoint_kind") or payload.get("endpoint") or "request"

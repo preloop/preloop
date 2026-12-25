@@ -1404,6 +1404,44 @@ describe('Scoped model directory and budgets', () => {
     ]);
   });
 
+  it('never states a cost of zero for covered use', async () => {
+    const cost = { cost: 0, cost_withheld: false };
+    entries = [
+      { ...row, ...cost, zero_cost: 'covered' },
+      { ...row, ...cost, id: 'many', alias: 'many', zero_cost: 'unclear' },
+      { ...row, ...cost, id: 'free', needs_price: true, zero_cost: null },
+    ] as Partial<ModelRow>[];
+    totals = { ...cost, prior_cost: 0, zero_cost: 'covered' };
+    pageFacts = { cost_withheld: false };
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    const list = () =>
+      directory.shadowRoot!.querySelector('console-windowed-list')?.shadowRoot;
+    await waitUntil(() => list()?.querySelector('explained-value'));
+    const values = [...list()!.querySelectorAll('explained-value')].map(
+      (item) => item.value
+    );
+    expect(values).to.deep.equal(['Covered by subscription', '$0.00']);
+    const link = [...list()!.querySelectorAll('a')].find(
+      (a) => a.textContent === 'Not shown here'
+    )!;
+    const target = new URL(link.href);
+    expect(target.pathname).to.equal('/console/spend');
+    expect(target.searchParams.get('model')).to.equal('many');
+    expect(content(list()!.host)).not.to.include('$');
+    const figures = () =>
+      directory.shadowRoot!.querySelector('.figures')?.textContent ?? '';
+    await waitUntil(() => figures().includes('Covered by subscription'));
+    expect(figures()).not.to.include('$');
+    totals = { ...totals, zero_cost: 'unclear' };
+    [...directory.shadowRoot!.querySelectorAll('button')]
+      .find((button) => button.textContent?.trim() === 'Refresh')!
+      .click();
+    await waitUntil(() => figures().includes('Cost not shown here'));
+    expect(figures()).not.to.include('$');
+  });
+
   it('shows the account figures and says once why a cost is missing', async () => {
     entries = [
       { ...row, cost: null, known_cost: 16.78, cost_withheld: false },

@@ -30,6 +30,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_project, crud_tracker
+from preloop.models.models import Project, Tracker
 from preloop.models.schemas.flow import (
     RepositoryBinding,
     validate_repository_bindings,
@@ -194,6 +195,52 @@ def _load_bindings(
     )
 
 
+def bound_repository(
+    db: Session, binding: RepositoryBinding, *, account_id: str, where: str
+) -> Tuple[Tracker, Project]:
+    """Find the code-host tracker and synced repository a binding names.
+
+    Args:
+        db: Database session.
+        binding: The binding to check.
+        account_id: Account that must own the code-host tracker.
+        where: Human-readable location for the error message.
+
+    Returns:
+        The code-host tracker and its synced repository project.
+
+    Raises:
+        RepositoryBindingError: The tracker is unknown, inactive or hosts no
+            repositories, or it has not synced the repository.
+    """
+    host = crud_tracker.get_by_id_and_account(
+        db, id=str(binding.tracker_id), account_id=str(account_id)
+    )
+    if host is None or not getattr(host, "is_active", True):
+        raise RepositoryBindingError(
+            f"Repository binding in {where} names tracker {binding.tracker_id}, "
+            "which is not an active tracker of this account"
+        )
+    host_type = str(host.tracker_type or "").lower()
+    if not tracker_hosts_repositories(host_type):
+        raise RepositoryBindingError(
+            f"Repository binding in {where} names a {host_type or 'unknown'} "
+            "tracker, which does not host git repositories"
+        )
+    project = crud_project.get_for_tracker_by_path(
+        db,
+        tracker_id=str(host.id),
+        account_id=str(account_id),
+        path=binding.repository,
+    )
+    if project is None:
+        raise RepositoryBindingError(
+            f"Repository {binding.repository} is not synced under the bound "
+            f"{host_type} tracker. Sync the tracker or fix the binding in {where}."
+        )
+    return host, project
+
+
 def resolve_repository_binding(
     db: Session,
     *,
@@ -244,31 +291,8 @@ def resolve_repository_binding(
 
     if not account_id:
         raise RepositoryBindingError("Repository binding requires an account")
-    host = crud_tracker.get_by_id_and_account(
-        db, id=str(binding.tracker_id), account_id=str(account_id)
-    )
-    if host is None or not getattr(host, "is_active", True):
-        raise RepositoryBindingError(
-            f"Repository binding in {where} names tracker {binding.tracker_id}, "
-            "which is not an active tracker of this account"
-        )
+    host, project = bound_repository(db, binding, account_id=account_id, where=where)
     host_type = str(host.tracker_type or "").lower()
-    if not tracker_hosts_repositories(host_type):
-        raise RepositoryBindingError(
-            f"Repository binding in {where} names a {host_type or 'unknown'} "
-            "tracker, which does not host git repositories"
-        )
-    project = crud_project.get_for_tracker_by_path(
-        db,
-        tracker_id=str(host.id),
-        account_id=str(account_id),
-        path=binding.repository,
-    )
-    if project is None:
-        raise RepositoryBindingError(
-            f"Repository {binding.repository} is not synced under the bound "
-            f"{host_type} tracker. Sync the tracker or fix the binding in {where}."
-        )
 
     project_meta = project.meta_data if isinstance(project.meta_data, dict) else {}
     base_branch = (

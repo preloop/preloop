@@ -41,6 +41,31 @@ Open **Settings > Account** (`/console/settings/account`) and select the
 Owners keep emergency access to the account while enforcement is on; that
 access is audited and notified.
 
+### Session length
+
+**Session length in hours**, under **Require single sign-on**, makes members
+sign in through the identity provider again after that time, in the console and
+the CLI. It accepts 5 minutes to 720 hours; empty uses the server default. API
+keys and the owners' emergency sign-in are not affected.
+
+### Directory sync
+
+The **Directory sync** section appears only when the server supports it for a
+Google Workspace or SAML connection. Preloop (open source) stores the settings
+but does not read a directory, so the section stays hidden there.
+
+1. Upload the JSON key of a Google service account that can read users and
+   groups, and enter the Google customer ID. The key is write-only.
+2. Run **Test connection**, then **Show preview** after the first check. In
+   preview mode nothing is changed.
+3. Choose **Turn on automatic removal** once the preview is right. From then on
+   people suspended, archived or deleted in Google lose access at the next
+   check. Account owners are never removed.
+
+A check that would remove unusually many people is put on hold until an
+administrator chooses **Apply held changes**. With a key saved, group mappings
+offer the groups read from Google instead of a text field.
+
 ## Sign-in page
 
 The login page asks for an email first only when single sign-on is actually

@@ -44,6 +44,7 @@ import {
 import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import { confirmAgentRemoval } from '../../components/agent-remove-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
 import {
   CLAUDE_PROMPT_CHOICES,
@@ -70,7 +71,7 @@ import {
   watchAgentAccess,
   forgetAgentSnapshots,
 } from './agent-spend';
-import { subscriptionEstimate } from '../../utils/subscription-estimate';
+import { costLabel, type CostLabel } from '../../utils/cost-label';
 import {
   LitElement,
   css,
@@ -195,7 +196,6 @@ import {
 } from '../../utils/model-allowlist';
 import { hasInAppHistory } from '../../utils/in-app-history';
 import {
-  REMOVE_AGENT_CONSEQUENCE,
   getAgentLifecycleLabel,
   getAgentLifecycleVariant,
   getAgentSourceLabel,
@@ -1178,6 +1178,12 @@ export class AgentDetailView extends LitElement {
         font-size: var(--console-text-card-title);
         font-weight: 600;
         font-variant-numeric: tabular-nums;
+      }
+      .ap-fact small {
+        display: block;
+        font-size: var(--console-text-meta);
+        font-weight: 400;
+        color: var(--console-meta-color);
       }
       .ap-fact sl-skeleton {
         width: 4rem;
@@ -2727,43 +2733,39 @@ export class AgentDetailView extends LitElement {
   }
 
   /**
-   * D-05: subscription requests are $0 spend, so the strip also says what the
-   * spend would have been at pay-per-use prices, as an estimate with the
-   * coverage the Cost page uses. Nothing for an agent with no subscription use.
+   * Subscription requests are not billed one by one, so the strip also says
+   * what they would have cost at list price. Nothing for an agent with none.
    */
   /** The strip's spend: a lower bound or "Unpriced", never a false zero. */
   private renderAggregateSpend(aggregate: ManagedAgentUsageAggregate) {
-    const words = spendWords(
-      aggregateSpend(aggregate),
-      formatUsd,
-      formatUsdExact
-    );
+    const words = this.spendLabel(aggregate);
     return html`<span data-testid="agent-spend" title=${words.title}
       >${words.text}</span
     >`;
   }
 
+  /** Billed, covered by a subscription, or without a price. */
+  private spendLabel(aggregate: ManagedAgentUsageAggregate): CostLabel {
+    return costLabel({
+      amount: aggregate.estimated_cost,
+      requests: aggregate.total_requests,
+      unpriced: aggregate.unpriced_requests,
+      covered: this.spendWithheld ? undefined : aggregate.subscription_usage,
+    });
+  }
+
   private renderWithoutSubscriptions(
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
-    if (
-      !aggregate?.subscription_usage?.request_count ||
-      this.spendWithheld ||
-      aggregate.unpriced_requests === null ||
-      aggregate.unpriced_requests ||
-      !Number.isFinite(aggregate.estimated_cost) ||
-      aggregate.estimated_cost == null
-    )
+    if (!aggregate?.subscription_usage?.request_count || this.spendWithheld)
       return nothing;
-    const estimate = subscriptionEstimate(
-      aggregate.estimated_cost,
-      aggregate.subscription_usage
-    );
+    const { note, title } = this.spendLabel(aggregate);
+    if (!note) return nothing;
     return html`<span
       class="strip-estimate"
       data-testid="agent-without-subscriptions"
-      title=${estimate.title}
-      >Without subscriptions: ${estimate.text} (estimate)</span
+      title=${title}
+      >${note}</span
     >`;
   }
 
@@ -4467,13 +4469,10 @@ export class AgentDetailView extends LitElement {
     if (!this.agentId || !this.agent) {
       return;
     }
-    const confirmed = await confirmDialog({
-      title: 'Remove agent',
-      message: `Remove ${this.agent.display_name} from the managed agents list?`,
-      detail: REMOVE_AGENT_CONSEQUENCE,
-      confirmLabel: 'Remove agent',
-      variant: 'danger',
-    });
+    const confirmed = await confirmAgentRemoval(
+      this.agent.display_name,
+      this.agent.agent_kind || this.agent.session_source_type
+    );
     if (!confirmed) {
       return;
     }
@@ -6281,9 +6280,7 @@ export class AgentDetailView extends LitElement {
       !!aggregate &&
       aggregate.total_requests === 0 &&
       aggregate.session_count > 0;
-    const factSpend = aggregate
-      ? spendWords(aggregateSpend(aggregate), formatUsd, formatUsdExact)
-      : null;
+    const factSpend = aggregate ? this.spendLabel(aggregate) : null;
     const fact = (label: string, value: unknown, title = '') =>
       html`<div class="ap-fact">
         <dt>${label}</dt>
@@ -6309,13 +6306,12 @@ export class AgentDetailView extends LitElement {
         ${fact('Held', count(activity?.totals.held, canSeeCases))}
         ${fact('Denied', count(activity?.totals.denied, canSeeSessions && canSeeCases))}
         ${fact(
-          'Estimated cost',
+          'Cost',
           !aggregate
             ? '—'
             : notMetered
               ? 'Cost not metered'
-              : factSpend!.text +
-                (factSpend!.text === 'Unpriced' ? '' : ' est.'),
+              : html`${factSpend!.text}${factSpend!.note ? html`<small>${factSpend!.note}</small>` : nothing}`,
           factSpend ? factSpend.title : ''
         )}
         ${fact(
@@ -6597,7 +6593,7 @@ export class AgentDetailView extends LitElement {
             'Tool calls',
             'Held',
             'Denied',
-            'Estimated cost',
+            'Cost',
             'Last seen',
           ].map(
             (label) =>

@@ -429,7 +429,7 @@ export const directoryColumns: Record<
     { label: 'Rule', sort: 'name' },
     { label: 'State' },
     { label: 'Applies to', sort: 'source', wrap: true },
-    { label: 'Outcome', sort: 'action' },
+    { label: 'Outcome', sort: 'action', wrap: true },
     { label: 'Route' },
     { label: 'Order per tool', sort: 'order', numeric: true },
     { label: 'Last match' },

@@ -1,6 +1,6 @@
 """CRUD operations for Webhook model."""
 
-from typing import List, Optional
+from typing import Any, List, Optional
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, or_, select
@@ -65,6 +65,34 @@ class CRUDWebhook(CRUDBase[Webhook]):
     def get_for_tracker(self, db: Session, *, tracker_id: str) -> List[models.Webhook]:
         """Return webhooks wholly owned by a tracker; empty scopes return none."""
         return self._for_tracker(db, tracker_id=tracker_id).all()
+
+    def is_shared(
+        self, db: Session, *, webhook: models.Webhook, removing: List[Any]
+    ) -> bool:
+        """Whether another record still relies on the same provider webhook.
+
+        A callback URL carries the organization id, so this is only true for
+        records that name one provider webhook twice.
+
+        Args:
+            db: Database session.
+            webhook: The stored webhook about to be removed.
+            removing: Ids of every record removed with it. One provider
+                webhook can serve several projects of the same tracker.
+
+        Returns:
+            True when removing it at the provider would silence another record.
+        """
+        return (
+            db.query(models.Webhook.id)
+            .filter(
+                models.Webhook.id.not_in(removing),
+                models.Webhook.external_id == webhook.external_id,
+                models.Webhook.url == webhook.url,
+            )
+            .first()
+            is not None
+        )
 
     def remove_for_tracker(self, db: Session, *, id: str, tracker_id: str) -> int:
         """Remove one webhook only while it still belongs to the target scope."""

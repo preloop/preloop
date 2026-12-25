@@ -26,6 +26,7 @@ from preloop.services.account_realtime import (
 )
 from preloop.services.cache_accounting import reported_cache_miss_tokens
 from preloop.services.gateway_activity_body import slim_gateway_payload
+from preloop.services.gateway_stored_payload import stored_response
 from preloop.services.gateway_tool_activity import normalize_tool_activity
 from preloop.services.model_allowlist import is_model_not_allowed_detail
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG, publish_realtime
@@ -549,6 +550,13 @@ class ModelGatewayEventEmitter:
                 commit=True,
             )
 
+        # Nothing renders the raw bodies of a live event in full.
+        event["payload"].update(
+            {
+                key: self._cap_activity_body(event["payload"][key])
+                for key in ("request", "response")
+            }
+        )
         if execution_id and usage.account_id:
             self._publish_to_nats(event)
 
@@ -684,6 +692,7 @@ class ModelGatewayEventEmitter:
         )
         if strict:
             request_payload = response_payload = None
+        response_payload = stored_response(response_payload)
         error_detail = None if strict else meta_data.get("error_detail")
         conversation_preview = self._build_conversation_preview(
             request_payload=request_payload,
@@ -697,11 +706,18 @@ class ModelGatewayEventEmitter:
         # Sanitize once, then derive structure from the sanitized bodies: tool
         # arguments and results are content, so this module must never be the
         # path that recovers what the capture policy withheld upstream of it.
+        # The stored body is the one full copy of the text, so its strings are
+        # as long as a preview message may be. emit_for_usage shortens them for
+        # the live event.
+        body_chars = max(
+            settings.model_gateway_activity_max_body_chars,
+            settings.model_gateway_max_preview_chars,
+        )
         sanitized_request = self._cap_activity_body(
-            self._sanitize_payload(request_payload)
+            self._sanitize_payload(request_payload), max_chars=body_chars
         )
         sanitized_response = self._cap_activity_body(
-            self._sanitize_payload(response_payload)
+            self._sanitize_payload(response_payload), max_chars=body_chars
         )
         return {
             "topic": "flow_executions",
@@ -827,10 +843,9 @@ class ModelGatewayEventEmitter:
                     capture_content=settings.model_gateway_capture_content,
                     redact_text=self._redact_for_tool_activity,
                 ),
-                # These two bodies are the ones that carried 533KB of binary
-                # content in the 2026-08-05 incident. Cap them here, at the
-                # point they enter the activity payload, so the JSONB row stays
-                # a bounded size regardless of what the upstream returned.
+                # An upstream once returned 533KB of binary content here. Every
+                # string is capped before it enters the payload, so the stored
+                # row stays bounded whatever the upstream returned.
                 "request": sanitized_request,
                 "response": sanitized_response,
             },
@@ -896,16 +911,19 @@ class ModelGatewayEventEmitter:
         return "success"
 
     @staticmethod
-    def _cap_activity_body(value: Any) -> Any:
-        """Bound one request/response body before it is stored as JSONB.
+    def _cap_activity_body(value: Any, max_chars: Optional[int] = None) -> Any:
+        """Bound every string of a request or response body for JSONB.
 
-        Separate from the preview cap on purpose. Previews feed the transcript
-        UI and are tuned for readability; these bodies are archival and are
-        never rendered in full, so they get the tighter activity cap.
+        Args:
+            value: The body, or a value from it.
+            max_chars: Longest string kept. Defaults to
+                ``MODEL_GATEWAY_ACTIVITY_MAX_BODY_CHARS``, the limit for live
+                events and tool entries.
         """
         return sanitize_for_jsonb(
             value,
-            max_string_chars=settings.model_gateway_activity_max_body_chars,
+            max_string_chars=max_chars
+            or settings.model_gateway_activity_max_body_chars,
         )
 
     def _sanitize_payload(self, value: Any) -> Any:

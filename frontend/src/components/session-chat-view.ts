@@ -1,3 +1,5 @@
+import { agentText } from '../utils/agent-text';
+import { agentMarkdownCss } from '../utils/markdown';
 import type { RecordingSync } from '../types';
 import {
   recordingCue,
@@ -28,7 +30,7 @@ import type { ApprovalRequest } from '../types';
  * live controller fetches permission-gated session approvals and reconciles
  * websocket updates without replacing the scroll container.
  */
-import { LitElement, css, html, nothing } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -51,6 +53,12 @@ import type {
   TranscriptStepGroupItem,
 } from '../utils/transcript';
 import { buildConversation, hasTruncationMarker } from '../utils/transcript';
+import {
+  TOOL_DETAIL_REQUESTED,
+  requestEventDetail,
+  requestToolDetails,
+  withFullContent,
+} from '../utils/event-details';
 import { noteAuthorLabel } from '../utils/note-author';
 import {
   buildSessionTurns,
@@ -213,7 +221,7 @@ export class SessionChatView extends LitElement {
     | { type: 'tool'; key: string; tool: SessionTool }
     | { type: 'approval'; key: string; request: ApprovalRequest }
   > {
-    const tools = sessionTools(this.events, this.activity, {
+    const tools = sessionTools(this.fullEvents, this.activity, {
       useArgumentSummary: !isNewConsole(),
     });
     const items: Array<
@@ -304,6 +312,16 @@ export class SessionChatView extends LitElement {
   }
   @property({ attribute: false })
   events: FlowGatewayEvent[] = [];
+
+  /**
+   * Events read in full, by id. A page has long texts shortened; opening one
+   * asks the host for its event with `session-event-detail-requested`.
+   */
+  @property({ attribute: false })
+  eventDetails: Record<string, FlowGatewayEvent> = {};
+
+  /** `events` with the full texts of `eventDetails` put back. */
+  private fullEvents: FlowGatewayEvent[] = [];
 
   @property({ attribute: false })
   activity: RuntimeSessionActivityItem[] = [];
@@ -497,365 +515,380 @@ export class SessionChatView extends LitElement {
   @state()
   private liveAnnouncement = '';
 
-  static styles = css`
-    .recording-current {
-      outline: 2px solid var(--sl-color-primary-500, #3b82f6);
-      outline-offset: 2px;
-    }
-    .recording-cue {
-      font: inherit;
-      font-size: 0.75rem;
-      cursor: pointer;
-    }
-    :host {
-      display: block;
-      min-height: 0;
-    }
+  static styles = [
+    unsafeCSS(agentMarkdownCss),
+    css`
+      .recording-current {
+        outline: 2px solid var(--sl-color-primary-500, #3b82f6);
+        outline-offset: 2px;
+      }
+      .recording-cue {
+        font: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      :host {
+        display: block;
+        min-height: 0;
+      }
 
-    :host([scrollable]) {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      overflow: hidden;
-      position: relative;
-    }
+      :host([scrollable]) {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+        position: relative;
+      }
 
-    /*
+      /*
      * Two elements, not one: the thread is the scroll viewport and the
      * content inside it is the thing whose height changes. A ResizeObserver
      * on a scroll container never fires for content growth, and content
      * growth after an update is exactly what used to leave the talk window
      * short of the bottom.
      */
-    .thread {
-      display: block;
-    }
+      .thread {
+        display: block;
+      }
 
-    .thread-content {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-medium);
-      padding: var(--sl-spacing-small) 0;
-    }
+      .thread-content {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-small) 0;
+      }
 
-    :host([scrollable]) .thread {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
+      :host([scrollable]) .thread {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
 
-    :host([scrollable]) .thread-content {
-      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-    }
+      :host([scrollable]) .thread-content {
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
 
-    .jump-latest {
-      bottom: var(--sl-spacing-small);
-      left: 50%;
-      position: absolute;
-      transform: translateX(-50%);
-      z-index: 1;
-      --console-button-face: var(--sl-panel-background-color);
-      --console-button-face-hover: var(--sl-color-neutral-100);
-    }
+      .jump-latest {
+        bottom: var(--sl-spacing-small);
+        left: 50%;
+        position: absolute;
+        transform: translateX(-50%);
+        z-index: 1;
+        --console-button-face: var(--sl-panel-background-color);
+        --console-button-face-hover: var(--sl-color-neutral-100);
+      }
 
-    .jump-latest::part(base) {
-      border-radius: 999px;
-    }
+      .jump-latest::part(base) {
+        border-radius: 999px;
+      }
 
-    .pending-error {
-      align-items: center;
-      color: var(--sl-color-danger-700);
-      display: flex;
-      flex-wrap: wrap;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-x-small);
-      margin-top: var(--sl-spacing-2x-small);
-    }
+      .pending-error {
+        align-items: center;
+        color: var(--sl-color-danger-700);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-2x-small);
+      }
 
-    .bubble.pending {
-      opacity: 0.72;
-    }
+      .bubble.pending {
+        opacity: 0.72;
+      }
 
-    .live-region {
-      clip: rect(0 0 0 0);
-      clip-path: inset(50%);
-      height: 1px;
-      overflow: hidden;
-      position: absolute;
-      white-space: nowrap;
-      width: 1px;
-    }
+      .live-region {
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        height: 1px;
+        overflow: hidden;
+        position: absolute;
+        white-space: nowrap;
+        width: 1px;
+      }
 
-    .empty,
-    .loading {
-      color: var(--sl-color-neutral-600);
-      padding: var(--sl-spacing-x-large);
-      text-align: center;
-    }
+      .empty,
+      .loading {
+        color: var(--sl-color-neutral-600);
+        padding: var(--sl-spacing-x-large);
+        text-align: center;
+      }
 
-    .coverage-note {
-      background: var(--sl-color-neutral-50);
-      border: 1px solid var(--sl-color-neutral-200);
-      border-left: 3px solid var(--sl-color-amber-400, #f5c518);
-      border-radius: 4px;
-      color: var(--sl-color-neutral-700);
-      font-size: var(--sl-font-size-x-small);
-      line-height: 1.5;
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
+      .coverage-note {
+        background: var(--sl-color-neutral-50);
+        border: 1px solid var(--sl-color-neutral-200);
+        border-left: 3px solid var(--sl-color-amber-400, #f5c518);
+        border-radius: 4px;
+        color: var(--sl-color-neutral-700);
+        font-size: var(--sl-font-size-x-small);
+        line-height: 1.5;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
 
-    .bubble {
-      border-radius: var(--sl-border-radius-large);
-      max-width: 88%;
-      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-    }
+      .bubble {
+        border-radius: var(--sl-border-radius-large);
+        max-width: 88%;
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
 
-    .bubble.user {
-      align-self: flex-end;
-      background: var(--sl-color-primary-100);
-      border: 1px solid var(--sl-color-primary-200);
-    }
+      .bubble.user {
+        align-self: flex-end;
+        background: var(--sl-color-primary-100);
+        border: 1px solid var(--sl-color-primary-200);
+      }
 
-    .bubble.agent {
-      align-self: flex-start;
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-200);
-    }
+      .bubble.agent {
+        align-self: flex-start;
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-200);
+      }
 
-    .queue-cancel {
-      font: inherit;
-      font-size: var(--console-text-meta, 13px);
-      color: var(--console-link-color, var(--sl-color-primary-600));
-      background: none;
-      border: none;
-      padding: 0;
-      cursor: pointer;
-    }
-    .bubble-thumb-name {
-      font-size: var(--console-text-meta, 13px);
-      color: var(--console-meta-color);
-    }
-    .bubble-attachments {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-      margin-top: var(--sl-spacing-x-small);
-    }
-    .bubble-thumb {
-      max-width: 160px;
-      max-height: 160px;
-      border-radius: var(--sl-border-radius-medium);
-      object-fit: cover;
-    }
-    .bubble.operator {
-      align-self: flex-end;
-      background: var(--sl-color-success-100, #e6f6ec);
-      border: 1px solid var(--sl-color-success-200, #bfe8cd);
-    }
+      .queue-cancel {
+        font: inherit;
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-link-color, var(--sl-color-primary-600));
+        background: none;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+      }
+      .bubble-thumb-name {
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color);
+      }
+      .bubble-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-x-small);
+      }
+      .bubble-thumb {
+        max-width: 160px;
+        max-height: 160px;
+        border-radius: var(--sl-border-radius-medium);
+        object-fit: cover;
+      }
+      .bubble.operator {
+        align-self: flex-end;
+        background: var(--sl-color-success-100, #e6f6ec);
+        border: 1px solid var(--sl-color-success-200, #bfe8cd);
+      }
 
-    .bubble.failed {
-      border-color: var(--sl-color-danger-300);
-    }
+      .bubble.failed {
+        border-color: var(--sl-color-danger-300);
+      }
 
-    .queue-chip {
-      background: rgba(242, 169, 59, 0.15);
-      border: 1px solid #f2a93b;
-      border-radius: 999px;
-      color: #f2a93b;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 1px 8px;
-    }
+      .queue-chip {
+        background: rgba(242, 169, 59, 0.15);
+        border: 1px solid #f2a93b;
+        border-radius: 999px;
+        color: #f2a93b;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 1px 8px;
+      }
 
-    .bubble-meta {
-      align-items: center;
-      color: var(--sl-color-neutral-600);
-      display: flex;
-      flex-wrap: wrap;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-x-small);
-      margin-bottom: var(--sl-spacing-2x-small);
-    }
+      .bubble-meta {
+        align-items: center;
+        color: var(--sl-color-neutral-600);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-x-small);
+        margin-bottom: var(--sl-spacing-2x-small);
+      }
 
-    .bubble-role {
-      font-weight: var(--sl-font-weight-semibold);
-      text-transform: capitalize;
-    }
+      .bubble-role {
+        font-weight: var(--sl-font-weight-semibold);
+        text-transform: capitalize;
+      }
 
-    .bubble-text {
-      color: var(--sl-color-neutral-900);
-      /* Prose is body face; mono is for commands and telemetry only. */
-      font-family: inherit;
-      font-size: var(--sl-font-size-small);
-      line-height: 1.55;
-      margin: 0;
-      overflow-wrap: anywhere;
-      white-space: pre-wrap;
-    }
+      .bubble-text {
+        color: var(--sl-color-neutral-900);
+        /* Prose is body face; mono is for commands and telemetry only. */
+        font-family: inherit;
+        font-size: var(--sl-font-size-small);
+        line-height: 1.55;
+        margin: 0;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      /* Rendered Markdown spaces its own blocks. */
+      .bubble-text.markdown-body {
+        white-space: normal;
+      }
 
-    .steps {
-      align-self: stretch;
-      border: 1px dashed var(--sl-color-neutral-300);
-      border-radius: var(--sl-border-radius-medium);
-      background: var(--sl-color-neutral-50);
-      margin: 0 var(--sl-spacing-medium);
-    }
+      .steps {
+        align-self: stretch;
+        border: 1px dashed var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-medium);
+        background: var(--sl-color-neutral-50);
+        margin: 0 var(--sl-spacing-medium);
+      }
 
-    .steps::part(summary) {
-      color: var(--sl-color-neutral-600);
-      font-size: var(--sl-font-size-x-small);
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
-    }
+      .steps::part(summary) {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-x-small);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
 
-    .steps::part(content) {
-      padding: var(--sl-spacing-x-small) var(--sl-spacing-small)
-        var(--sl-spacing-small);
-    }
+      .steps::part(content) {
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small)
+          var(--sl-spacing-small);
+      }
 
-    .steps-summary {
-      align-items: center;
-      display: inline-flex;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-x-small);
-    }
+      .steps-summary {
+        align-items: center;
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+      }
 
-    .step {
-      border-left: 2px solid var(--sl-color-neutral-300);
-      margin: var(--sl-spacing-x-small) 0;
-      padding: var(--sl-spacing-2x-small) var(--sl-spacing-small);
-    }
+      .step {
+        border-left: 2px solid var(--sl-color-neutral-300);
+        margin: var(--sl-spacing-x-small) 0;
+        padding: var(--sl-spacing-2x-small) var(--sl-spacing-small);
+      }
 
-    .step-header {
-      align-items: center;
-      color: var(--sl-color-neutral-700);
-      display: flex;
-      flex-wrap: wrap;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-x-small);
-    }
+      .step-header {
+        align-items: center;
+        color: var(--sl-color-neutral-700);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-x-small);
+      }
 
-    .step-label {
-      font-weight: var(--sl-font-weight-semibold);
-    }
+      .step-label {
+        font-weight: var(--sl-font-weight-semibold);
+      }
 
-    .step-kind-tool_call .step-label,
-    .step-kind-tool_result .step-label {
-      color: var(--sl-color-primary-700);
-    }
+      .step-kind-tool_call .step-label,
+      .step-kind-tool_result .step-label {
+        color: var(--sl-color-primary-700);
+      }
 
-    .step-kind-injected .step-label {
-      color: var(--sl-color-warning-700);
-    }
+      .step-kind-injected .step-label {
+        color: var(--sl-color-warning-700);
+      }
 
-    .step-text {
-      color: var(--sl-color-neutral-700);
-      font-family: var(--sl-font-mono);
-      font-size: var(--sl-font-size-x-small);
-      line-height: 1.5;
-      margin: var(--sl-spacing-2x-small) 0 0;
-      overflow-wrap: anywhere;
-      white-space: pre-wrap;
-    }
+      .step-text {
+        color: var(--sl-color-neutral-700);
+        font-family: var(--sl-font-mono);
+        font-size: var(--sl-font-size-x-small);
+        line-height: 1.5;
+        margin: var(--sl-spacing-2x-small) 0 0;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
 
-    .artifact-item {
-      margin: 0.25rem 0;
-    }
-    [data-focus-id] {
-      scroll-margin-top: 80px;
-    }
-    .jump-highlight {
-      outline: 3px solid var(--sl-color-primary-300);
-      outline-offset: 1px;
-    }
-    .turn {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sl-spacing-small);
-    }
-    .turn-footer {
-      color: var(--sl-color-neutral-600);
-      font-size: var(--sl-font-size-x-small);
-      margin: 0 var(--sl-spacing-medium);
-    }
-    .turn-footer.interrupted {
-      color: var(--sl-color-warning-700);
-    }
-    .session-context {
-      align-self: stretch;
-      margin: 0 var(--sl-spacing-medium);
-    }
-    .session-context::part(summary) {
-      color: var(--sl-color-neutral-600);
-      font-size: var(--sl-font-size-x-small);
-    }
-    .artifact-filter-note {
-      font-size: 0.8rem;
-      color: var(--sl-color-neutral-600);
-      margin: 0.25rem 0 0.5rem;
-    }
-    .browser-step-item {
-      margin: 0.25rem 0;
-      border-radius: 8px;
-    }
-    .browser-step-item:focus {
-      outline: 2px solid var(--sl-color-primary-400, #60a5fa);
-      outline-offset: 2px;
-    }
-    .thread-intro {
-      align-self: center;
-      color: var(--console-meta-color);
-      font-size: var(--console-text-meta, 13px);
-      text-align: center;
-    }
+      .artifact-item {
+        margin: 0.25rem 0;
+      }
+      [data-focus-id] {
+        scroll-margin-top: 80px;
+      }
+      .jump-highlight {
+        outline: 3px solid var(--sl-color-primary-300);
+        outline-offset: 1px;
+      }
+      .turn {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+      }
+      .turn-footer {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-x-small);
+        margin: 0 var(--sl-spacing-medium);
+      }
+      .turn-footer.interrupted {
+        color: var(--sl-color-warning-700);
+      }
+      .session-context {
+        align-self: stretch;
+        margin: 0 var(--sl-spacing-medium);
+      }
+      .session-context::part(summary) {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-x-small);
+      }
+      .artifact-filter-note {
+        font-size: 0.8rem;
+        color: var(--sl-color-neutral-600);
+        margin: 0.25rem 0 0.5rem;
+      }
+      .browser-step-item {
+        margin: 0.25rem 0;
+        border-radius: 8px;
+      }
+      .browser-step-item:focus {
+        outline: 2px solid var(--sl-color-primary-400, #60a5fa);
+        outline-offset: 2px;
+      }
+      .thread-intro {
+        align-self: center;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta, 13px);
+        text-align: center;
+      }
 
-    .divider {
-      align-items: center;
-      color: var(--console-meta-color);
-      display: flex;
-      font-size: var(--sl-font-size-x-small);
-      gap: var(--sl-spacing-small);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
+      .divider {
+        align-items: center;
+        color: var(--console-meta-color);
+        display: flex;
+        font-size: var(--sl-font-size-x-small);
+        gap: var(--sl-spacing-small);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
 
-    .divider::before,
-    .divider::after {
-      background: var(--sl-color-neutral-200);
-      content: '';
-      flex: 1;
-      height: 1px;
-    }
+      .divider::before,
+      .divider::after {
+        background: var(--sl-color-neutral-200);
+        content: '';
+        flex: 1;
+        height: 1px;
+      }
 
-    /* A one-line link, not a button row: it must not push the first turn
+      /* A one-line link, not a button row: it must not push the first turn
        below the fold (#1689). */
-    .load-earlier {
-      align-self: center;
-      background: none;
-      border: none;
-      color: var(--sl-color-primary-600);
-      cursor: pointer;
-      font: inherit;
-      font-size: var(--sl-font-size-x-small);
-      line-height: 1.2;
-      padding: 0;
-    }
-    .load-earlier[disabled] {
-      color: var(--console-meta-color);
-      cursor: progress;
-    }
+      .load-earlier {
+        align-self: center;
+        background: none;
+        border: none;
+        color: var(--sl-color-primary-600);
+        cursor: pointer;
+        font: inherit;
+        font-size: var(--sl-font-size-x-small);
+        line-height: 1.2;
+        padding: 0;
+      }
+      .load-earlier[disabled] {
+        color: var(--console-meta-color);
+        cursor: progress;
+      }
 
-    .inline-toggle {
-      background: none;
-      border: none;
-      color: var(--sl-color-primary-600);
-      cursor: pointer;
-      font: inherit;
-      font-size: var(--sl-font-size-x-small);
-      padding: 0;
-      text-decoration: underline;
-    }
-  `;
+      .inline-toggle {
+        background: none;
+        border: none;
+        color: var(--sl-color-primary-600);
+        cursor: pointer;
+        font: inherit;
+        font-size: var(--sl-font-size-x-small);
+        padding: 0;
+        text-decoration: underline;
+      }
+    `,
+  ];
+
+  constructor() {
+    super();
+    this.addEventListener(
+      TOOL_DETAIL_REQUESTED,
+      requestToolDetails(this, () => this.fullEvents)
+    );
+  }
 
   willUpdate(changed: PropertyValues<this>): void {
     if (changed.has('sessionId'))
@@ -871,8 +904,13 @@ export class SessionChatView extends LitElement {
     if (changed.has('sessionId') && changed.get('sessionId') !== undefined) {
       this.atBottom = true;
     }
-    if (changed.has('events') || changed.has('activity')) {
-      this.conversation = buildConversation(this.events, this.activity);
+    if (
+      changed.has('events') ||
+      changed.has('activity') ||
+      changed.has('eventDetails')
+    ) {
+      this.fullEvents = withFullContent(this.events, this.eventDetails);
+      this.conversation = buildConversation(this.fullEvents, this.activity);
       // Screen readers get the agent's reply, not the whole thread: the last
       // message is the only thing that changed for the person listening.
       const messages = this.conversation.items.filter(
@@ -1165,20 +1203,30 @@ export class SessionChatView extends LitElement {
     return parsed.toLocaleTimeString();
   }
 
-  private toggleMessage(key: string): void {
+  private toggleMessage(item: TranscriptMessageItem): void {
     this.pauseSticking();
     const next = new Set(this.expandedMessageKeys);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
+    if (next.has(item.key)) next.delete(item.key);
+    else {
+      next.add(item.key);
+      this.requestFullText(item.text, item.event?.id);
+    }
     this.expandedMessageKeys = next;
   }
 
-  private toggleStep(key: string): void {
+  private toggleStep(step: TranscriptStep): void {
     this.pauseSticking();
     const next = new Set(this.expandedStepKeys);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
+    if (next.has(step.key)) next.delete(step.key);
+    else {
+      next.add(step.key);
+      this.requestFullText(step.text, step.eventId);
+    }
     this.expandedStepKeys = next;
+  }
+
+  private requestFullText(text: string, eventId: string | undefined): void {
+    if (eventId && hasTruncationMarker(text)) requestEventDetail(this, eventId);
   }
 
   /**
@@ -1201,22 +1249,25 @@ export class SessionChatView extends LitElement {
 
   private renderClampedText(
     text: string,
-    key: string,
+    item: TranscriptMessageItem,
     limit: number,
     expanded: boolean,
-    className: string
+    className: string,
+    markdown = false
   ) {
-    const isLong = text.length > limit;
-    const shown = isLong && !expanded ? `${text.slice(0, limit)}…` : text;
+    const isLong =
+      text.length > limit || Boolean(item.event && hasTruncationMarker(text));
+    const shown =
+      text.length > limit && !expanded ? `${text.slice(0, limit)}…` : text;
     return html`
-      <pre class=${className}>${shown}</pre>
+      ${markdown ? agentText(shown, className) : html`<pre class=${className}>${shown}</pre>`}
       ${
         isLong
           ? html`
               <button
                 class="inline-toggle"
                 type="button"
-                @click=${() => this.toggleMessage(key)}
+                @click=${() => this.toggleMessage(item)}
               >
                 ${expanded ? 'Show less' : 'Show full message'}
               </button>
@@ -1322,10 +1373,11 @@ export class SessionChatView extends LitElement {
         </div>
         ${this.renderClampedText(
           displayText,
-          item.key,
+          item,
           MESSAGE_PREVIEW_CHARS,
           this.expandedMessageKeys.has(item.key),
-          'bubble-text'
+          'bubble-text',
+          bubbleClass === 'agent' && !!item.text
         )}
         ${
           item.attachments?.some((a) => a.contentType.startsWith('image/'))
@@ -1468,12 +1520,13 @@ export class SessionChatView extends LitElement {
               : nothing
           }
           ${
-            displayText.length > STEP_PREVIEW_CHARS
+            displayText.length > STEP_PREVIEW_CHARS ||
+            (step.eventId && hasTruncationMarker(step.text))
               ? html`
                   <button
                     class="inline-toggle"
                     type="button"
-                    @click=${() => this.toggleStep(step.key)}
+                    @click=${() => this.toggleStep(step)}
                   >
                     ${expanded ? 'Show less' : 'Show all'}
                   </button>
@@ -1684,6 +1737,10 @@ ${
     return html`<sl-details
       class="session-context"
       data-testid="session-context"
+      @sl-show=${() =>
+        context.forEach((item) =>
+          this.requestFullText(item.text, item.event?.id)
+        )}
     >
       <span slot="summary"
         >Session context · ${context.length}
@@ -1723,7 +1780,7 @@ ${item.text}</pre>`
       </div>
       ${
         this.liveReply
-          ? html`<pre class="bubble-text">${this.liveReply}</pre>`
+          ? html`${agentText(this.liveReply, 'bubble-text')}`
           : nothing
       }
     </div>`;

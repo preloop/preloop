@@ -233,7 +233,7 @@ func TestDeferredFailedReonboardRestoresActiveRun(t *testing.T) {
 		if f.home.agent.deferredProbe.finish == nil {
 			t.Fatal("deferred probe has no recovery for this run")
 		}
-		recoverDeferredGatewayValidationFailure(io.Discard, deferredLiveValidationResult{Agent: f.home.agent, Outcome: &managedLiveValidationOutcome{Attempted: true, ValidationResult: map[string]any{"live_validation_status": "failed"}}, Err: errors.New("route refused")})
+		finishFailedDeferredProbe(deferredLiveValidationResult{Agent: f.home.agent, Outcome: &managedLiveValidationOutcome{Attempted: true, ValidationResult: map[string]any{"live_validation_status": "failed"}}, Err: errors.New("route refused")})
 		if changes, err := before.writes(); err != nil || len(changes) > 0 {
 			t.Fatal("deferred failure changed prior working configuration")
 		}
