@@ -728,6 +728,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The cost estimate in review setup no longer assumes that 96% of the input is
   cached. It uses the share your account's recent requests on that model read
   from cache, and shows the cost without caching when there are too few to tell.
+- A run whose changes fail the flow's required checks leaves one comment on the
+  ticket that started it, with the check that stopped the pull request and what
+  to do. It said nothing there before.
 
 ### Added
 

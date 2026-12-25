@@ -11850,6 +11850,62 @@ class FlowExecutionOrchestrator:
             )
             return False
 
+    async def _comment_verification_refusal(
+        self, status: str, result: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        """Tell the triggering ticket why the gate refused to publish.
+
+        Runs once per execution, behind the terminal effects claim. Never
+        raises.
+
+        Args:
+            status: Terminal status written on the execution.
+            result: Terminal result, when the caller has it.
+
+        Returns:
+            True when the comment was posted.
+        """
+        try:
+            from preloop.services.verification_refusal_comment import (
+                REFUSAL_CATEGORIES,
+                format_refusal_comment,
+                post_refusal_comment,
+                refusal_comment_target,
+            )
+
+            category = getattr(self.execution_log, "failure_category", None)
+            if status != "FAILED" or category not in REFUSAL_CATEGORIES:
+                return False
+            trigger = (
+                getattr(self.execution_log, "trigger_event_details", None)
+                or self.trigger_event_data
+            )
+            if not refusal_comment_target(trigger):
+                return False
+            execution_id = self.execution_log.id
+            base_url = settings.preloop_url.rstrip("/")
+            body = format_refusal_comment(
+                git_config=getattr(self.flow, "git_clone_config", None),
+                result=result
+                if isinstance(result, dict)
+                else getattr(self.execution_log, "result", None),
+                error_message=getattr(self.execution_log, "error_message", None),
+                failure_category=category,
+                execution_url=f"{base_url}/console/flows/executions/{execution_id}",
+            )
+            return await post_refusal_comment(
+                tracker_client=await self._get_tracker_client_for_status(),
+                trigger=trigger,
+                body=body,
+                execution_id=execution_id,
+            )
+        except Exception:
+            logger.warning(
+                "Verification refusal comment failed for execution %s",
+                getattr(self.execution_log, "id", "unknown"),
+            )
+            return False
+
     async def _notify_terminal(
         self,
         status: str,
@@ -11857,9 +11913,10 @@ class FlowExecutionOrchestrator:
     ) -> None:
         """Post the configured tracker comment after a terminal status write.
 
-        The only comment left is "PR opened: <url>" on a successful run; the
-        failure comment was removed (a failed run is an attention item on
-        Overview, not a log tail on someone's issue).
+        A successful run posts "PR opened: <url>". A failed run posts nothing
+        (it is an attention item on Overview, not a log tail on someone's
+        issue), except when the verification gate refused its changes: the
+        ticket is waiting for a pull request, so it is told why none came.
 
         Never raises: a notification failure must not rewrite the execution
         status that was just persisted.
@@ -11968,6 +12025,8 @@ class FlowExecutionOrchestrator:
             # A work item triggered run links the opened pull request on the
             # Azure Boards work item (Development section).
             await self._link_pull_request_to_azure_work_item(result)
+            # Whatever flow.notifications says, like the write-back above.
+            refusal_posted = await self._comment_verification_refusal(status, result)
             # The consecutive-failure alert runs for every terminal run,
             # independently of the tracker-comment notifications below, so a
             # flow with no ``notifications`` blob still has the safety net
@@ -11979,7 +12038,7 @@ class FlowExecutionOrchestrator:
                 skip_email=bool((report_notice or {}).get("sent_to")),
             )
             notifications = getattr(self.flow, "notifications", None)
-            if not notifications:
+            if not notifications or refusal_posted:
                 return
 
             result_payload = (
