@@ -254,7 +254,12 @@ describe('Run investigation', () => {
     let fail = true;
     api = mockApi({
       routes: [
-        { path, body: { items: [{ ...row, total_requests: 2 }] } },
+        {
+          path,
+          body: {
+            items: [{ ...row, supervision_state: null, total_requests: 2 }],
+          },
+        },
         {
           path: path + '/session-1',
           get status() {
