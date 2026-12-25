@@ -1354,11 +1354,13 @@ export class AgentDetailView extends LitElement {
           padding-left: 14px;
           padding-right: 14px;
         }
+        .ap-row[data-testid='agent-case'],
         .ap-row[data-testid='agent-session'] {
           flex-direction: column;
           align-items: stretch;
           gap: 8px;
         }
+        .ap-row[data-testid='agent-case'] .ap-row-side,
         .ap-row[data-testid='agent-session'] .ap-row-side {
           justify-content: flex-start;
         }
