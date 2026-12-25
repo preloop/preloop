@@ -1435,6 +1435,7 @@ class RuntimeSessionExplorerService:
     @staticmethod
     def _summary_row_to_schema(row: dict) -> RuntimeSessionSummary:
         from preloop.services.agent_session_lineage import title_from_prompt
+        from preloop.services.runtime_session_summary import readable_refusal_reason
 
         return RuntimeSessionSummary(
             id=row["id"],
@@ -1458,7 +1459,10 @@ class RuntimeSessionExplorerService:
             first_prompt=row.get("first_prompt"),
             summary=row.get("summary"),
             summary_updated_at=row.get("summary_updated_at"),
-            summary_failure_reason=row.get("summary_failure_reason"),
+            # Built without a reader, so it names no list the reader may not see.
+            summary_failure_reason=readable_refusal_reason(
+                row.get("summary_failure_reason")
+            ),
             started_at=row["started_at"],
             last_activity_at=row["last_activity_at"],
             ended_at=row["ended_at"],

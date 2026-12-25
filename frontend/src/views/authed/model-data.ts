@@ -63,6 +63,15 @@ export type ZeroCost = 'covered' | 'unclear' | null;
 export interface ModelPeriod {
   period_start: string;
   period_end: string;
+  summary_refusals?: SummaryRefusals | null;
+}
+
+/** Agents without session summaries: their list lacks the default model. */
+export interface SummaryRefusals {
+  model_id: string;
+  model_name: string;
+  count: number;
+  agents: { id: string; name: string }[];
 }
 
 /** Counts belong to one acknowledgement in the current console session. */
@@ -342,6 +351,7 @@ export function modelSource(
         nextCursor: response.next_cursor,
         period_start: response.period_start,
         period_end: response.period_end,
+        summary_refusals: response.summary_refusals,
         cost_withheld: withheld,
       };
     },

@@ -45,6 +45,7 @@ from preloop.services.subject_governance import (
     SUBJECT_TYPE_MANAGED_AGENTS,
     build_subject_context_from_api_key,
     get_subject_governance,
+    allows_session_summary,
     subject_scope_chain,
 )
 
@@ -127,9 +128,24 @@ class ModelGatewayBudgetService:
         self.auth_context = auth_context
 
     def preflight_check(
-        self, ai_model: AIModel, payload: Dict[str, Any]
+        self,
+        ai_model: AIModel,
+        payload: Dict[str, Any],
+        *,
+        session_summary: bool = False,
     ) -> BudgetCheckResult:
-        """Check whether a gateway request can proceed within configured budgets."""
+        """Check whether a gateway request can proceed within configured budgets.
+
+        Args:
+            ai_model: Model the gateway resolved the request to.
+            payload: The gateway request body.
+            session_summary: Whether Preloop itself makes this call to write a
+                session summary. The agent's model list may allow a model for
+                that alone; every other list and limit still applies.
+
+        Returns:
+            The outcome of every check.
+        """
         account = crud_account.get(self.db, id=self.auth_context.account_id)
         subject_context = (
             build_subject_context_from_api_key(self.auth_context.api_key)
@@ -196,6 +212,12 @@ class ModelGatewayBudgetService:
                     else None
                 )
                 if not allowed_models:
+                    continue
+                if (
+                    session_summary
+                    and subject_type == SUBJECT_TYPE_MANAGED_AGENTS
+                    and allows_session_summary(config, ai_model.id)
+                ):
                     continue
                 if not allowlist_permits_model(
                     allowed_models,

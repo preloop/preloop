@@ -5081,6 +5081,25 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .all()
         )
 
+    def latest_session_api_key_id(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        runtime_session_id: Union[uuid.UUID, str],
+    ) -> Optional[uuid.UUID]:
+        """Return the API key of a session's newest gateway request, if any."""
+        return db.scalar(
+            select(self.model.api_key_id)
+            .where(
+                self.model.action_type == "model_gateway",
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+            )
+            .order_by(self.model.timestamp.desc(), self.model.id.desc())
+            .limit(1)
+        )
+
     def list_session_request_keys(
         self,
         db: Session,

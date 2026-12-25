@@ -253,6 +253,8 @@ Before dispatching upstream, Preloop evaluates:
 
 Soft limits can annotate responses; hard limits deny the call before it reaches the provider.
 
+The account's default model writes session summaries, and an agent's list applies to that call too. If the list does not name the default model, the agent's sessions get no summary and say why. To get them without letting the agent use the model, open the agent, choose **Models & spend** and check **Allow ... for session summaries only**. It is off by default, needs the same permission as the model list, and is recorded in the audit log. It covers that one model: after a change of the default model you choose again. The lists of an API key, a flow or the owner of a shared agent still apply. **Models** names the agents that do not allow the default model.
+
 Open-source Preloop includes account, flow, API-key and managed-agent budgets with soft and hard limits, plus spend summaries and budget-health alerts.
 
 !!! cloud "Cloud and Enterprise"

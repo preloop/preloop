@@ -37,6 +37,15 @@ class AIModelAgentLink(BaseModel):
     agent_kind: str
 
 
+class SummaryRefusals(BaseModel):
+    """Agents without session summaries because their list lacks the default model."""
+
+    model_id: str
+    model_name: str
+    count: int = Field(description="Agents the reader may see")
+    agents: list[AIModelAgentLink] = Field(description="The first of them, by name")
+
+
 class AIModelFlowLink(BaseModel):
     """A flow whose saved model selection names this model."""
 

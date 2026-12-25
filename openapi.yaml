@@ -62063,6 +62063,24 @@ components:
       - onboarded
       title: AgentSighting
       description: One device where an agent type was seen.
+    AgentSummaryModel:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        refused:
+          type: boolean
+          title: Refused
+      type: object
+      required:
+      - id
+      - name
+      - refused
+      title: AgentSummaryModel
+      description: The model that writes an agent's session summaries.
     AgentToolLimitView:
       properties:
         sets:
@@ -76776,6 +76794,10 @@ components:
         cost_withheld:
           type: boolean
           title: Cost Withheld
+        summary_refusals:
+          anyOf:
+          - $ref: '#/components/schemas/SummaryRefusals'
+          - type: 'null'
       type: object
       required:
       - items
@@ -83678,6 +83700,10 @@ components:
           type: boolean
           title: Tool Limit Unknown
           default: false
+        summary_model:
+          anyOf:
+          - $ref: '#/components/schemas/AgentSummaryModel'
+          - type: 'null'
         has_override:
           type: boolean
           title: Has Override
@@ -113903,6 +113929,15 @@ components:
             type: string
           type: array
           title: Allowed Models
+        session_summary_models:
+          items:
+            type: string
+          type: array
+          title: Session Summary Models
+          description: Ids of models that may write this agent's session summaries
+            although allowed_models does not name them. The agent itself still may
+            not use them. Kept for managed agents with a model list only. An update
+            that omits the field keeps the stored value.
         model_budgets:
           additionalProperties:
             additionalProperties: true
@@ -113990,6 +114025,10 @@ components:
           type: boolean
           title: Tool Limit Unknown
           default: false
+        summary_model:
+          anyOf:
+          - $ref: '#/components/schemas/AgentSummaryModel'
+          - type: 'null'
       type: object
       required:
       - subject_type
@@ -114727,6 +114766,33 @@ components:
       - tool
       title: SuggestionCheck
       description: An example call and the rules it matches, through the evaluator.
+    SummaryRefusals:
+      properties:
+        model_id:
+          type: string
+          title: Model Id
+        model_name:
+          type: string
+          title: Model Name
+        count:
+          type: integer
+          title: Count
+          description: Agents the reader may see
+        agents:
+          items:
+            $ref: '#/components/schemas/AIModelAgentLink'
+          type: array
+          title: Agents
+          description: The first of them, by name
+      type: object
+      required:
+      - model_id
+      - model_name
+      - count
+      - agents
+      title: SummaryRefusals
+      description: Agents without session summaries because their list lacks the default
+        model.
     SupervisorHandoff:
       properties:
         handoff:

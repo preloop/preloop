@@ -38,6 +38,9 @@ SUBJECT_TYPES = (
 # read serves both resolution steps.
 ACCOUNT_DEFAULTS_KEY = "account_defaults"
 
+#: Models that may write an agent's session summaries and nothing else.
+SESSION_SUMMARY_MODELS_KEY = "session_summary_models"
+
 
 def empty_subject_governance_store() -> dict[str, Any]:
     return {
@@ -104,7 +107,10 @@ def set_subject_governance(
     store = normalize_subject_governance_store(normalized_meta)
     subject_bucket = store.setdefault(subject_type, {})
     if config:
-        subject_bucket[str(subject_id)] = sanitize_subject_governance_config(config)
+        stored = sanitize_subject_governance_config(config)
+        if subject_type != SUBJECT_TYPE_MANAGED_AGENTS:
+            stored.pop(SESSION_SUMMARY_MODELS_KEY, None)
+        subject_bucket[str(subject_id)] = stored
     else:
         subject_bucket.pop(str(subject_id), None)
     normalized_meta[SUBJECT_GOVERNANCE_KEY] = store
@@ -191,6 +197,13 @@ def sanitize_subject_governance_config(config: dict[str, Any]) -> dict[str, Any]
         sanitized["allowed_models"] = [
             str(item).strip() for item in allowed_models if str(item).strip()
         ]
+    # Absent unless it says something, so a config that never used it keeps its
+    # revision. Without a model list there is nothing to make an exception from.
+    summary_models = config.get(SESSION_SUMMARY_MODELS_KEY)
+    if sanitized["allowed_models"] and isinstance(summary_models, list):
+        ids = sorted({str(item).strip() for item in summary_models} - {""})
+        if ids:
+            sanitized[SESSION_SUMMARY_MODELS_KEY] = ids
     model_budgets = config.get("model_budgets")
     if isinstance(model_budgets, dict):
         sanitized["model_budgets"] = deepcopy(model_budgets)
@@ -220,6 +233,23 @@ def sanitize_subject_governance_config(config: dict[str, Any]) -> dict[str, Any]
         config.get("claude_code_prompts")
     )
     return sanitized
+
+
+def allows_session_summary(config: dict[str, Any], model_id: Any) -> bool:
+    """Say whether an agent's config lets one model write session summaries.
+
+    Only the id counts, never a name or an alias, so a changed default model is
+    not covered by the choice made for another one.
+
+    Args:
+        config: Stored governance config of a managed agent.
+        model_id: Id of the model that would write the summary.
+
+    Returns:
+        True when the choice was made for this model.
+    """
+    chosen = config.get(SESSION_SUMMARY_MODELS_KEY)
+    return bool(model_id) and isinstance(chosen, list) and str(model_id) in chosen
 
 
 def build_subject_context_from_api_key(api_key: Any) -> dict[str, Optional[str]]:

@@ -145,6 +145,7 @@ from preloop.services.deepseek_responses_reasoning import (
 )
 from preloop.services.model_gateway_auth import (
     ModelGatewayAuthContext,
+    agent_allows_session_summary,
     collect_scoped_model_allowlists,
     collect_subject_model_allowlists,
     compute_authorized_model_ids,
@@ -13648,11 +13649,18 @@ class OpenAIGatewayService:
                 requested_spellings=spellings,
             )
         ]
-        if not refusing:
+        agent_list = SUBJECT_TYPE_MANAGED_AGENTS in refusing
+        others = [scope for scope in refusing if scope != SUBJECT_TYPE_MANAGED_AGENTS]
+        if agent_list and agent_allows_session_summary(
+            self.db, self.auth_context, summary_model.id
+        ):
+            agent_list = False
+        if not agent_list and not others:
             return None
         return summary_job.model_refusal_reason(
             requested_model_label(summary_model, None),
-            agent_list=SUBJECT_TYPE_MANAGED_AGENTS in refusing,
+            agent_list=agent_list,
+            other_list=others[0] if others else None,
         )
 
     def _record_runtime_session_summary_outcome(
@@ -13843,6 +13851,7 @@ class OpenAIGatewayService:
                     summary_model,
                     {**payload, "messages": messages},
                     gateway_provider=summary_provider,
+                    session_summary=True,
                 )
             except ModelGatewayAPIError as exc:
                 # The plan or an extension enforcer refused the call. Record
@@ -14337,8 +14346,13 @@ class OpenAIGatewayService:
         payload: Dict[str, Any],
         *,
         gateway_provider: GatewayProvider = "openai",
+        session_summary: bool = False,
     ) -> Optional[BudgetCheckResult]:
-        """Check configured gateway budgets before the upstream call."""
+        """Check configured gateway budgets before the upstream call.
+
+        ``session_summary`` is for Preloop's own summary call and never set for
+        a request an agent sent.
+        """
         self._check_context_failure(gateway_provider=gateway_provider)
         # The run's own per-execution ceiling is independent of the account
         # budget policies below: it applies even when no BudgetPolicy exists,
@@ -14362,7 +14376,9 @@ class OpenAIGatewayService:
                 ) from exc
 
         result = ModelGatewayBudgetService(self.db, self.auth_context).preflight_check(
-            ai_model, payload
+            ai_model,
+            payload,
+            **({"session_summary": True} if session_summary else {}),
         )
         if (
             result is not None

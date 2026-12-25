@@ -116,6 +116,8 @@ const number = (n: number | null): string =>
   n == null ? 'Unknown' : formatCount(n);
 /** Account totals change slowly: renew them this often on a busy account. */
 const TOTALS_MS = 300_000;
+/** Agents the summary notice names before the rest is asked for. */
+const REFUSED_SHOWN = 3;
 type CostAccess = 'pending' | 'allowed' | 'withheld';
 type MarkerBatch = {
   period: ModelPeriod;
@@ -220,6 +222,7 @@ export class ModelDirectory extends LitElement {
   private markerCounts = new Map<string, number>();
   private spend?: ModelSpend;
   @state() private connectionWithheld = false;
+  @state() private allRefused = false;
   private cleanup: Array<() => void> = [];
   private debounce?: number;
   private launch?: AbortSignal;
@@ -1599,6 +1602,38 @@ export class ModelDirectory extends LitElement {
           : nothing
       }`;
   }
+  /** Say which agents get no session summaries, beside the default model. */
+  private summaryNotice(): unknown {
+    const page = this.pager?.pages[0] as ModelPeriod | undefined;
+    const refused = page?.summary_refusals;
+    if (this.providers || this.embedded || !refused?.count) return nothing;
+    const one = refused.count === 1;
+    const shown = this.allRefused
+      ? refused.agents
+      : refused.agents.slice(0, REFUSED_SHOWN);
+    const more = refused.count - shown.length;
+    return html`<p class="summary-notice" role="status">
+      ${refused.model_name} is the default model and writes the session
+      summaries. ${refused.count.toLocaleString()}
+      ${one ? 'agent does' : 'agents do'} not allow it and
+      ${one ? 'gets' : 'get'} none:
+      ${shown.map(
+        (agent, index) =>
+          html`${index ? ', ' : ''}<a
+              href=${'/console/agents/' + encodeURIComponent(agent.id) + '?tab=models'}
+              >${agent.name}</a
+            >`
+      )}${
+        !more
+          ? '.'
+          : refused.agents.length > shown.length
+            ? html` <button @click=${() => (this.allRefused = true)}>
+                and ${more.toLocaleString()} more
+              </button>`
+            : html` and ${more.toLocaleString()} more.`
+      }
+    </p>`;
+  }
   private listColumns(): {
     label: string;
     sort: string | undefined;
@@ -1690,6 +1725,7 @@ export class ModelDirectory extends LitElement {
     }
     ${!this.embedded && !empty ? this.toolbar(count) : nothing}
     ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
+    ${this.summaryNotice()}
     ${
       pager.pageFailed || pager.countFailed || partial
         ? html`<p role="alert">
@@ -1766,6 +1802,20 @@ export class ModelDirectory extends LitElement {
         margin-inline-end: var(--sl-spacing-x-small);
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
+      }
+      .summary-notice {
+        margin: 0 0 var(--sl-spacing-small);
+        color: var(--console-meta-color);
+      }
+      .summary-notice button {
+        /* A full target without pushing the lines of the sentence apart. */
+        padding: var(--sl-spacing-x-small) 0;
+        margin-block: calc(-1 * var(--sl-spacing-x-small));
+        border: 0;
+        background: none;
+        color: var(--console-link-color);
+        font: inherit;
+        cursor: pointer;
       }
       fieldset.columns[disabled] {
         opacity: 0.6;

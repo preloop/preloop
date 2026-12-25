@@ -583,6 +583,43 @@ def collect_scoped_model_allowlists(
     return allowlists
 
 
+def agent_allows_session_summary(
+    db: Session, auth_context: ModelGatewayAuthContext, model_id: Any
+) -> bool:
+    """Say whether the calling agent's list lets a model write its summaries.
+
+    Args:
+        db: Active database session.
+        auth_context: Context of the request the summary follows.
+        model_id: Id of the model that would write the summary.
+
+    Returns:
+        True when "Allow for session summaries only" is set for this model.
+    """
+    from preloop.models.crud import crud_account
+    from preloop.services.subject_governance import (
+        SUBJECT_TYPE_MANAGED_AGENTS,
+        allows_session_summary,
+        build_subject_context_from_api_key,
+        get_subject_governance,
+    )
+
+    if not auth_context.api_key:
+        return False
+    agent_id = build_subject_context_from_api_key(auth_context.api_key)[
+        "managed_agent_id"
+    ]
+    account = crud_account.get(db, id=auth_context.account_id)
+    if not agent_id or account is None:
+        return False
+    config = get_subject_governance(
+        account.meta_data or {},
+        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+        subject_id=agent_id,
+    )
+    return allows_session_summary(config, model_id)
+
+
 def configured_agent_model_ids(
     bindings: Sequence[models.ManagedAgentAIModelBinding],
     account_models: Sequence[models.AIModel],

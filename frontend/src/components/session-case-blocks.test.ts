@@ -146,6 +146,15 @@ describe('session case blocks', () => {
     expect(
       await shown('model_not_allowed_elsewhere:openai/example-small')
     ).to.contain('No summary: another model list refuses openai/example-small');
+    expect(await shown('model_not_allowed_by_flow:m')).to.contain(
+      'No summary: the model list of the flow refuses m'
+    );
+    expect(await shown('model_not_allowed_by_key:m')).to.contain(
+      'No summary: the model list of your API key refuses m'
+    );
+    expect(await shown('model_not_allowed_also_elsewhere:m')).to.contain(
+      'No summary: m is not allowed for this agent, and another model list refuses it too'
+    );
     // An older summary stays, with the reason it is not newer.
     const both = await shown('model_not_allowed:m', 'Checked the form.');
     expect(both).to.contain('Checked the form.');

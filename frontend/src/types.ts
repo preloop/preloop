@@ -1308,6 +1308,11 @@ export interface ManagedAgentUpdateRequest {
 
 export interface SubjectGovernanceConfig {
   allowed_models: string[];
+  /**
+   * Ids of models that may write an agent's session summaries although
+   * allowed_models does not name them. The agent itself may not use them.
+   */
+  session_summary_models?: string[];
   model_budgets: Record<
     string,
     {
@@ -1346,6 +1351,15 @@ export interface SubjectGovernanceResponse {
   tool_limit?: AgentToolLimit | null;
   /** A limit may exist, but this reader or this read could not see it. */
   tool_limit_unknown?: boolean;
+  summary_model?: AgentSummaryModel | null;
+}
+
+/** The model that writes an agent's session summaries. */
+export interface AgentSummaryModel {
+  id: string;
+  name: string;
+  /** The agent's model list does not name it. */
+  refused: boolean;
 }
 
 /** The tool sets that limit an agent and every tool they still allow. */

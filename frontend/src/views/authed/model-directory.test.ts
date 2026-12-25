@@ -349,6 +349,47 @@ describe('Scoped model directory and budgets', () => {
     expect(location.search).to.equal('?q=demo');
   });
 
+  it('names the agents whose model list keeps the default model from writing summaries', async () => {
+    const agents = ['One', 'Two', 'Three', 'Four'].map((name) => ({
+      id: name.toLowerCase(),
+      name,
+    }));
+    const refusals = { model_id: 'model', model_name: 'Review model' };
+    const shown = async (facts: Payload | null, tag = 'models') => {
+      pageFacts = { summary_refusals: facts };
+      session();
+      at('/console/' + tag);
+      const el = await fixture(html`<model-directory></model-directory>`);
+      await waitUntil(() => (el as any).pager?.pages.length);
+      await (el as LitElement).updateComplete;
+      return el.shadowRoot!.querySelector<HTMLElement>('.summary-notice');
+    };
+    const text = (el: HTMLElement) =>
+      el.textContent!.replace(/\s+/g, ' ').trim();
+
+    const one = await shown({ ...refusals, count: 1, agents: [agents[0]] });
+    expect(text(one!)).to.equal(
+      'Review model is the default model and writes the session summaries. 1 agent does not allow it and gets none: One.'
+    );
+    expect(one!.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/agents/one?tab=models'
+    );
+
+    const many = await shown({ ...refusals, count: 6, agents });
+    expect(text(many!)).to.contain('6 agents do not allow it and get none:');
+    expect(many!.querySelectorAll('a')).to.have.length(3);
+    const more = many!.querySelector('button')!;
+    expect(text(more)).to.equal('and 3 more');
+    more.click();
+    await waitUntil(() => many!.querySelectorAll('a').length === 4);
+    // The server names a limited number. The rest is still counted.
+    expect(text(many!)).to.match(/Four and 2 more\.$/);
+
+    expect(await shown(null)).to.equal(null);
+    expect(
+      await shown({ ...refusals, count: 6, agents }, 'models/providers')
+    ).to.equal(null);
+  });
   it('counts independently, keeps last rows during refresh and erases them on a scope change', async () => {
     const host = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`

@@ -1936,6 +1936,19 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             query = query.filter(ManagedAgent.id > after_id)
         return query.order_by(ManagedAgent.id).limit(limit).all()
 
+    def list_active_by_ids(
+        self, db: Session, *, account_id: Any, ids: list[UUID]
+    ) -> list[ManagedAgent]:
+        """Return the account's active agents among ``ids``, by name."""
+        if not ids:
+            return []
+        return (
+            self._scope_to_account(db.query(ManagedAgent), account_id)
+            .filter(ManagedAgent.id.in_(ids), ManagedAgent.lifecycle_state == "active")
+            .order_by(ManagedAgent.display_name, ManagedAgent.id)
+            .all()
+        )
+
     def list_offboard_targets(
         self,
         db: Session,

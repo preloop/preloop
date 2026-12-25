@@ -846,6 +846,10 @@ def get_model_directory(
         prior_cost=prior,
         can_view_cost=can_view_cost,
     )
+    if isinstance(result, DirectoryPage) and not group and cursor is None:
+        from preloop.services.ai_model_usage_links import summary_refusals
+
+        result.summary_refusals = summary_refusals(db, current_user)
     if not include_usage and isinstance(result, DirectoryPage):
         # Health follows from the requests nobody counted here. Say nothing
         # rather than "Pending", which is an answer.

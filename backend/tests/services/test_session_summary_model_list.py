@@ -174,7 +174,7 @@ def test_a_list_without_the_model_sends_and_records_nothing(
 
 
 def test_another_list_is_not_blamed_on_the_agent(world: SimpleNamespace) -> None:
-    """The stored reason does not name a list the reader may not see."""
+    """The stored reason names the key; who may read that is decided later."""
     _set_lists(
         world.db,
         world.user.account_id,
@@ -186,7 +186,7 @@ def test_another_list_is_not_blamed_on_the_agent(world: SimpleNamespace) -> None
     world.db.refresh(world.session)
     assert (
         world.session.summary_failure_reason
-        == "model_not_allowed_elsewhere:openai/example-small"
+        == "model_not_allowed_by_key:openai/example-small"
     )
 
 
