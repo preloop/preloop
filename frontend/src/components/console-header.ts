@@ -1787,7 +1787,7 @@ export class ConsoleHeader extends LitElement {
     const statusMap: Record<string, { title: string; emoji: string }> = {
       approval_approved: { title: 'Approved', emoji: '✅' },
       approval_declined: { title: 'Declined', emoji: '❌' },
-      approval_expired: { title: 'Expired', emoji: '⏰' },
+      approval_expired: { title: 'Not answered', emoji: '⏰' },
       approval_cancelled: { title: 'Cancelled', emoji: '🚫' },
     };
 

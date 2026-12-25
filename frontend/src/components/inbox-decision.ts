@@ -1,7 +1,6 @@
 import type { ApprovalRuleContext } from '../types';
 import {
   approvalOutcomeLabel,
-  localPromptOutcome,
   type LocalPromptFacts,
 } from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
@@ -268,11 +267,7 @@ export function decisionChip(
       >`;
     case 'expired':
       return html`<sl-badge class="chip" variant="neutral" pill
-        >${
-          localPromptOutcome({ status, rule_context: evidence })
-            ? approvalOutcomeLabel({ status, rule_context: evidence })
-            : 'Expired'
-        }</sl-badge
+        >${approvalOutcomeLabel({ status, rule_context: evidence })}</sl-badge
       >`;
     case 'cancelled':
       return html`<sl-badge class="chip" variant="neutral" pill
@@ -298,7 +293,7 @@ export function timeLeft(deadline: string | null, now = Date.now()): string {
   if (!deadline) return '';
   const ms = Date.parse(deadline) - now;
   if (!Number.isFinite(ms)) return '';
-  if (ms <= 0) return 'Expired';
+  if (ms <= 0) return 'Not answered';
   const minutes = Math.ceil(ms / 60_000);
   if (minutes < 60) return `${minutes} min left`;
   const hours = Math.round(minutes / 60);

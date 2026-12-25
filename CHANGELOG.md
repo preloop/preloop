@@ -64,8 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it away. A decision that lost a race answers 409 instead of 200.
 - New console: a lower role takes effect on the next page.
 - New console, **Audit log**: the list shows the arguments, the key and who
-  decided, with the same access checks and masking as the event, and an expired
-  request says **Timed out**.
+  decided, with the same access checks and masking as the event.
 - New console, **Inbox**: a request names the API key when no agent stands
   behind it. A plan step handed to you is listed under **Requests** with its own
   kind, `steps`, and new discoveries are named instead of "Nothing needs your
@@ -291,6 +290,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers were noticed when the agent hung up.
 - **Ask agents why** in a rule draft no longer changes the whole account at once.
   It asks for a confirmation first.
+- A request nobody answered in time is called **Not answered** in the Inbox, the
+  case page and the audit log, in both consoles. Before, it was "Expired" or
+  "Timed out".
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.

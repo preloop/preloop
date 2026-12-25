@@ -212,7 +212,7 @@ export class ApprovalView extends AuthedElement {
 
   /**
    * Ticks once a second while the request is live, so the countdown moves and
-   * an expiry that passes while the page is open flips the page to timed out
+   * an expiry that passes while the page is open flips the page to not answered
    * instead of leaving dead buttons on screen.
    */
   @state()
@@ -1079,7 +1079,7 @@ export class ApprovalView extends AuthedElement {
       } else if (message.type === 'approval_declined') {
         showToast('This request was denied.', 'neutral');
       } else if (message.type === 'approval_expired') {
-        showToast('This request timed out.', 'warning');
+        showToast('Nobody answered this request in time.', 'warning');
       }
 
       // A state transition just landed; refresh the workflow timeline.
@@ -2380,7 +2380,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                         ></sl-icon>
                         <div class="timeline-body">
                           <p class="timeline-detail">
-                            ${this.undeliveredNotification(event) ?? event.detail}
+                            ${this.undeliveredNotification(event) ?? event.detail?.replace(/^Expired:/, 'Not answered:')}
                           </p>
                           <p class="timeline-meta">
                             ${
