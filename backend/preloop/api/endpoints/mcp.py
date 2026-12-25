@@ -1564,6 +1564,9 @@ async def _apply_authorized_issue_triage(
     from preloop.schemas.issue_triage import IssueTriageApply
     from preloop.services.issue_triage_controller import apply_controlled_triage
 
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "edit_issues"), session=db
+    )
     execution_id = _triage_execution_id(db, current_user)
     issue_obj, provider = await _triage_provider(db, current_user, issue)
     try:
@@ -2650,9 +2653,12 @@ async def add_comment(
             path=target.rsplit("#", 1)[0],
             tracker_types=["github", "gitlab"],
         )
-        if len(candidates) > 1:
-            raise HTTPException(409, "Issue project is ambiguous; pass an issue URL.")
         if candidates or _azure_work_item_target(db, target, current_user.account_id):
+            await _require_issue_edit(db=db, current_user=current_user)
+            if len(candidates) > 1:
+                raise HTTPException(
+                    409, "Issue project is ambiguous; pass an issue URL."
+                )
             try:
                 resolved_issue = await _find_or_sync_issue(db, target, current_user)
                 project_path = pr_mr_number = None
@@ -2954,15 +2960,15 @@ async def add_comment(
     else:
         # This is a regular issue. The lookup parses tracker URLs (GitHub,
         # GitLab /-/issues/ and /-/work_items/, Jira) to an exact key itself.
-        await _require_issue_edit(db=db, current_user=current_user)
-        try:
-            issue_obj = resolved_issue or await _find_or_sync_issue(
-                db, target, current_user
-            )
-        except IssueAmbiguousError as e:
-            raise HTTPException(status_code=409, detail=str(e)) from e
-        except IssueNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+        issue_obj = resolved_issue
+        if issue_obj is None:
+            await _require_issue_edit(db=db, current_user=current_user)
+            try:
+                issue_obj = await _find_or_sync_issue(db, target, current_user)
+            except IssueAmbiguousError as e:
+                raise HTTPException(status_code=409, detail=str(e)) from e
+            except IssueNotFoundError as e:
+                raise HTTPException(status_code=404, detail=str(e)) from e
 
         # Get tracker client
         tracker_client = await get_tracker_client(
