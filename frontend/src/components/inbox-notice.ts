@@ -20,6 +20,10 @@ import {
 } from '../api';
 import type { AIModel } from '../types';
 import {
+  SESSION_SUMMARIES_HREF,
+  updateSessionSummarySetting,
+} from '../session-summary-api';
+import {
   callersText,
   causeText,
   dismissChoices,
@@ -1638,6 +1642,50 @@ export class InboxNotice extends LitElement {
     });
   }
 
+  /** Repeated failures turned the account's session summaries off. */
+  private renderSummariesOff(): unknown {
+    const e = this.evidence;
+    const detail = this.row.detail.replace(/\.$/, '');
+    return this.notice({
+      text: `${this.summaryInHeader ? '' : `${detail}. `}New sessions get no summary until someone turns them back on.`,
+      details: this.facts([
+        ['Off since', dated(e.off_since)],
+        ['Model', e.model ? String(e.model) : 'None'],
+      ]),
+      primary: this.may('edit_ai_models')
+        ? html`<sl-button
+            size="small"
+            ?loading=${this.busy}
+            @click=${() => void this.turnSummariesOn()}
+            >Turn on</sl-button
+          >`
+        : nothing,
+      evidence: { href: SESSION_SUMMARIES_HREF, label: 'Open setting' },
+    });
+  }
+
+  private async turnSummariesOn(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = '';
+    try {
+      await updateSessionSummarySetting({ enabled: true });
+      this.saved = 'Session summaries are on.';
+      currentConsoleSession()?.cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+      void refreshInboxCount();
+    } catch (error) {
+      this.error =
+        error instanceof Error ? error.message : 'Could not save the setting.';
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private renderReport(): unknown {
     const e = this.evidence;
     const proposals = (e.proposals ?? []) as Array<{
@@ -1914,6 +1962,8 @@ export class InboxNotice extends LitElement {
         return this.renderPolicy();
       case 'model':
         return this.renderModel();
+      case 'session_summaries':
+        return this.renderSummariesOff();
       case 'delivery_report':
         return this.renderReport();
       case 'mcp':

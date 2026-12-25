@@ -64,6 +64,38 @@ describe('PreloopSessionObserver', () => {
     expect(element.shadowRoot!.textContent).not.to.contain('Following live');
   });
 
+  it('says why a session has no summary while summaries are off', async () => {
+    fetchStub
+      .withArgs(sinon.match('/runtime-sessions/settings/summaries'))
+      .callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({
+              enabled: false,
+              off_since: '2026-01-02T05:10:00Z',
+              off_reason: 'turned off in the account settings',
+            })
+          )
+      );
+    const mount = (summary: string | null) =>
+      fixture<PreloopSessionObserver>(
+        html`<preloop-session-observer
+          .sessions=${[{ ...session, summary }]}
+        ></preloop-session-observer>`
+      );
+    const line = (element: PreloopSessionObserver) =>
+      element.shadowRoot!.querySelector('[data-testid="summaries-off"]');
+    const without = await mount(null);
+    await waitUntil(() => line(without));
+    expect(line(without)!.textContent).to.contain(
+      'turned off in the account settings'
+    );
+    const written = await mount('Reviewed the example change');
+    await waitUntil(() => (written as any).summarySetting);
+    await written.updateComplete;
+    expect(line(written)).to.equal(null);
+  });
+
   it('labels imported usage estimates in the detail header (#2425)', async () => {
     const element = await fixture<PreloopSessionObserver>(
       html` <preloop-session-observer

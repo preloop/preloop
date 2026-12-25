@@ -1,3 +1,7 @@
+import {
+  SESSION_SUMMARIES_HREF,
+  type SessionSummarySetting,
+} from '../session-summary-api';
 import { callLabel } from '../utils/tool-label';
 import type { PriceGap } from '../price-gap-api';
 import type { PolicyProposal } from '../policy-proposals-api';
@@ -385,6 +389,8 @@ export interface AttentionInputs {
   /** A report permalink can open its resolved evidence without adding alerts. */
   focusedItemId?: string;
   extensionItems?: PreparedExtensionAttentionItem[];
+  /** The account's summary setting. Null for people who may not change it. */
+  sessionSummaries?: SessionSummarySetting | null;
   /**
    * The account flow governor (#2542): whether it is on, its active holds
    * and after how many hours one is raised here. Null when it could not be
@@ -1289,6 +1295,30 @@ export function unpricedModelIsMarked(
   );
 }
 
+/** One item while failures keep session summaries off, as in the Inbox. */
+function summaryItems(
+  setting: SessionSummarySetting | null | undefined
+): AttentionItem[] {
+  if (!setting?.can_edit || setting.enabled || !setting.auto_disabled)
+    return [];
+  const reason = setting.off_reason ?? '';
+  return [
+    {
+      id: 'session_summaries:off',
+      kind: 'model',
+      severity: 'warning',
+      title: 'Session summaries turned themselves off',
+      detail: reason.charAt(0).toUpperCase() + reason.slice(1),
+      href: SESSION_SUMMARIES_HREF,
+      at: setting.off_since,
+      // Another switch-off after a dismissal shows the item again.
+      // The same text as the Inbox row, so one dismissal covers both.
+      fingerprint: `off:${timestampOf(setting.off_since)}`,
+      dismissable: true,
+    },
+  ];
+}
+
 function modelItems(
   failures: GatewayUsageSearchResultItem[],
   now: Date
@@ -1940,6 +1970,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
     ...flowItems(inputs.executions || [], now),
     ...governorHoldItems(inputs.flowGovernor, now),
     ...modelItems(inputs.gatewayFailures || [], now),
+    ...summaryItems(inputs.sessionSummaries),
     ...budgetItems(inputs.budgetPolicies || []),
     ...spendOutlierItems(inputs.spendOutliers || []),
     ...pricingItems(

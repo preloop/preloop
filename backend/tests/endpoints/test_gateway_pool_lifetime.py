@@ -29,6 +29,7 @@ from preloop.models.crud import (
     crud_user,
 )
 from preloop.models.db.session import get_db_session
+from preloop.services.session_summary_queue import get_session_summary_queue
 
 
 @dataclass
@@ -190,7 +191,7 @@ def _probe_pool(engine: Engine) -> None:
 
 async def _await_provider_event(
     event: Event,
-    tasks: list[asyncio.Task[httpx.Response]],
+    tasks: list[asyncio.Task[Any]],
     *,
     message: str,
     timeout: float = 10,
@@ -208,6 +209,8 @@ async def _await_provider_event(
             if exc is not None:
                 raise AssertionError(f"{message}; request raised {exc!r}") from exc
             response = task.result()
+            if not isinstance(response, httpx.Response):
+                raise AssertionError(f"{message}; it ended with {response!r}")
             raise AssertionError(
                 f"{message}; request finished HTTP {response.status_code}: "
                 f"{response.text[:400]!r}"
@@ -385,7 +388,9 @@ async def test_nested_session_summary_releases_pool_and_preserves_accounting(
             ),
             base_url="http://test",
         ) as client:
-            task = asyncio.create_task(
+            # The summary provider is still blocked, so an inline summary
+            # would keep this response from ever arriving.
+            response = await asyncio.wait_for(
                 client.post(
                     "/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {token}"},
@@ -393,27 +398,28 @@ async def test_nested_session_summary_releases_pool_and_preserves_accounting(
                         "model": "example-model",
                         "messages": [{"role": "user", "content": "Hello"}],
                     },
-                )
+                ),
+                timeout=10,
             )
-            try:
-                # Same bound as the other provider waits in this file. A
-                # three-second cutoff expired on a loaded CI shard after the
-                # request had already started and before the nested call.
-                await _await_provider_event(
-                    entered,
-                    [task],
-                    message="nested summary provider was never called",
-                )
-                assert not task.done()
-                await asyncio.to_thread(_probe_pool, gateway_pool.engine)
-            finally:
-                release.set()
-                response = await task
         assert response.status_code == 200
         assert response.json()["choices"][0]["message"]["content"] == "Hello"
+        assert len(calls) == 1
+        worker = asyncio.create_task(
+            asyncio.to_thread(get_session_summary_queue().drain)
+        )
+        try:
+            await _await_provider_event(
+                entered,
+                [worker],
+                message="nested summary provider was never called",
+            )
+            assert not worker.done()
+            await asyncio.to_thread(_probe_pool, gateway_pool.engine)
+        finally:
+            release.set()
+            assert await worker == 1
         assert len(calls) == 2
-        # Emission after nested generation reads both the outer RuntimeSession
-        # and ApiUsage objects, catching expiration/reattachment regressions.
+        # Open consoles hear about the agent's call and, later, the summary.
         assert account_events.called
     assert gateway_pool.engine.pool.checkedout() == 0
     with Session(gateway_pool.engine) as db:

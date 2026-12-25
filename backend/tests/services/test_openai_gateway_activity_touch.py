@@ -15,6 +15,7 @@ from preloop.models.crud.runtime_session import crud_runtime_session
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_pricing import CostEstimate
 from preloop.services.openai_gateway import OpenAIGatewayService
+from preloop.services.session_summary_queue import get_session_summary_queue
 
 
 def test_runtime_session_touch_skips_recent_activity_without_flush():
@@ -66,32 +67,40 @@ def test_runtime_session_summary_refreshes_when_missing():
         ),
     )
 
+    setting = MagicMock()
+    setting.is_enabled.return_value = True
+    setting.get_for_account.return_value = None
     with (
         patch(
             "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session",
             return_value=1,
         ),
+        patch("preloop.services.openai_gateway.crud_session_summary_setting", setting),
         patch(
-            "preloop.services.openai_gateway.crud_ai_model.get_default_active_model",
-            return_value=SimpleNamespace(name="Default model"),
+            "preloop.services.openai_gateway.GatewayModelSnapshot.from_model",
         ),
         patch.object(
-            service,
+            OpenAIGatewayService,
             "_runtime_session_summary_columns_available",
             return_value=True,
         ),
         patch.object(
-            service,
+            OpenAIGatewayService,
             "_runtime_session_summary_state",
             return_value={"summary": None, "summary_updated_at": None},
         ),
+        patch(
+            "preloop.services.openai_gateway.crud_runtime_session_activity.list_recent_model_gateway_call_payloads_for_session",
+            return_value=[],
+        ),
         patch.object(
-            service,
+            OpenAIGatewayService,
             "_generate_runtime_session_summary",
             return_value="Agent reviewed pricing changes",
         ),
         patch(
             "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome",
+            return_value=None,
         ) as record,
     ):
         service._maybe_refresh_runtime_session_summary(
@@ -101,6 +110,9 @@ def test_runtime_session_summary_refreshes_when_missing():
             response_payload={"choices": []},
             observed_at=observed_at,
         )
+        # The request that made the summary due has not waited for it.
+        record.assert_not_called()
+        assert get_session_summary_queue().drain() == 1
 
     record.assert_called_once()
     assert record.call_args.kwargs["summary"] == "Agent reviewed pricing changes"
@@ -126,33 +138,24 @@ def test_runtime_session_summary_skips_recent_refresh():
     )
 
     with (
-        patch.object(
-            service,
-            "_runtime_session_summary_columns_available",
-            return_value=True,
-        ),
-        patch.object(
-            service,
-            "_runtime_session_summary_state",
-            return_value={
-                "summary": "Existing summary",
-                "summary_updated_at": observed_at - timedelta(minutes=10),
-            },
+        patch(
+            "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session",
+            return_value=2,
         ),
         patch(
-            "preloop.services.openai_gateway.crud_ai_model.get_default_active_model"
-        ) as get_default,
+            "preloop.services.openai_gateway.crud_session_summary_setting"
+        ) as setting,
     ):
         service._maybe_refresh_runtime_session_summary(
             runtime_session=runtime_session,
-            usage=SimpleNamespace(),
+            usage=SimpleNamespace(status_code=200),
             request_payload=None,
             response_payload=None,
             observed_at=observed_at,
         )
 
-    get_default.assert_not_called()
-    service.db.execute.assert_not_called()
+    setting.is_enabled.assert_not_called()
+    assert get_session_summary_queue().pending == 0
 
 
 @pytest.mark.parametrize(

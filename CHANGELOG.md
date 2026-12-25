@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating a flow from an implementation preset asks for the repository's test
   or lint command, with a suggestion, or for **Docs only for now**. A run
   blocked because no checks are set links to the form.
+- Session summaries are an account setting. Turn them on or off and choose the
+  model that writes them under **Settings → Account**. After 5 failed attempts
+  in a row they turn themselves off, tell the people who manage the account's
+  models once, and stay off until someone turns them back on. Summaries are now
+  written in the background, so a slow summary model no longer delays an
+  agent's response.
 
 ### Changed
 

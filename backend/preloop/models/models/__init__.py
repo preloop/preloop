@@ -228,6 +228,7 @@ from .provider_subscription import (
 )
 from .subscription_quota import SubscriptionQuota
 from .session_embedding_setting import SessionEmbeddingSetting
+from .session_summary_setting import SessionSummarySetting
 from .delivery_definition import DeliveryDefinition
 from .delivery_report_policy import DeliveryReportPolicySetting
 from .session_search_backfill_state import SessionSearchBackfillState
@@ -567,6 +568,7 @@ __all__ = [
     "RuntimeSessionOptimizationResult",
     "SecretReference",
     "SessionEmbeddingSetting",
+    "SessionSummarySetting",
     "SessionSearchBackfillState",
     "SessionSavedSearch",
     "SessionSearchDocument",

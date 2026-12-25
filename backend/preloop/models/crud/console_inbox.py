@@ -196,6 +196,7 @@ class InboxAccess:
     view_projects: bool = False
     view_cost: bool = False
     manage_budgets: bool = False
+    manage_models: bool = False
     view_policies: bool = False
     private_approvals: bool = True
     view_owner_consent: bool = False

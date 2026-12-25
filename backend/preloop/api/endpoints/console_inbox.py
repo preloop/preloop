@@ -120,6 +120,7 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_projects=can("view_projects"),
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
+        manage_models=can("edit_ai_models"),
         view_policies=can("view_policies"),
         name_people=own_work_user_id(db, user) is None,
         # Only a signed-in person can connect a server a member asked for.

@@ -1694,6 +1694,10 @@
   read_session_embedding_setting_api_v1_runtime_sessions_settings_embedding_get
 - P PUT /api/v1/runtime-sessions/settings/embedding
   update_session_embedding_setting_api_v1_runtime_sessions_settings_embedding_put
+- P GET /api/v1/runtime-sessions/settings/summaries
+  read_session_summary_setting_api_v1_runtime_sessions_settings_summaries_get
+- P PUT /api/v1/runtime-sessions/settings/summaries
+  update_session_summary_setting_api_v1_runtime_sessions_settings_summaries_put
 - R GET /api/v1/runtime-sessions/workers/results
   list_worker_results_api_v1_runtime_sessions_workers_results_get
 - R GET /api/v1/search

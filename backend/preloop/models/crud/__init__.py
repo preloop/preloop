@@ -54,6 +54,7 @@ from ..models import (
     RuntimeSessionOptimizationResult,
     RuntimeSessionReplayRun,
     SessionEmbeddingSetting,
+    SessionSummarySetting,
     SessionSavedSearch,
     SessionSearchDocument,
     TrackerScopeRule,
@@ -267,6 +268,7 @@ from .runtime_session_replay_run import CRUDRuntimeSessionReplayRun
 from .secret_reference import CRUDSecretReference, crud_secret_reference
 from .subscription_quota import CRUDSubscriptionQuota, crud_subscription_quota
 from .security_maintenance import crud_security_maintenance
+from .session_summary_setting import CRUDSessionSummarySetting
 from .session_embedding_setting import (
     CRUDSessionEmbeddingSetting,
     SessionEmbeddingConfigError,
@@ -384,6 +386,7 @@ crud_runtime_session = CRUDRuntimeSession(RuntimeSession)
 crud_runtime_session_activity = CRUDRuntimeSessionActivity(RuntimeSessionActivity)
 crud_session_search_document = CRUDSessionSearchDocument(SessionSearchDocument)
 crud_session_embedding_setting = CRUDSessionEmbeddingSetting(SessionEmbeddingSetting)
+crud_session_summary_setting = CRUDSessionSummarySetting(SessionSummarySetting)
 crud_session_saved_search = CRUDSessionSavedSearch(SessionSavedSearch)
 crud_runtime_session_optimization_action = CRUDRuntimeSessionOptimizationAction(
     RuntimeSessionOptimizationAction
@@ -554,6 +557,7 @@ __all__ = [
     "crud_session_search_backfill_state",
     "crud_session_search_document",
     "crud_session_embedding_setting",
+    "crud_session_summary_setting",
     "crud_delivery_report_policy",
     "crud_session_saved_search",
     "SessionEmbeddingConfigError",
