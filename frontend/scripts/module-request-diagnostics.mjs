@@ -2,6 +2,7 @@
 //
 // Only Chromium net::ERR_* names from a fixed list and HTTP status classes are
 // recorded. URLs, paths, ports, headers, bodies and messages are never kept.
+// The runner's random session IDs of affected pages stay in memory only.
 
 export const KNOWN_NET_ERRORS = Object.freeze([
   'net::ERR_ABORTED',
@@ -52,9 +53,19 @@ export function httpStatusBucket(status) {
   return status < 500 ? 'http_4xx' : status < 600 ? 'http_5xx' : 'http_other';
 }
 
+/** The test runner's session ID of a page, or null for any other page. */
+function sessionId(page) {
+  try {
+    return new URL(page.url()).searchParams.get('wtr-session-id');
+  } catch {
+    return null;
+  }
+}
+
 export function createModuleRequestDiagnostics() {
   const counts = new Map();
   const add = bucket => counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+  const changedSessions = new Set();
   const summary = () =>
     Object.fromEntries([...counts].sort(([a], [b]) => a.localeCompare(b)));
   return {
@@ -73,10 +84,17 @@ export function createModuleRequestDiagnostics() {
       });
       page.on('requestfailed', request => {
         if (httpFailed.has(request) || !isTestModuleRequest(request)) return;
-        add(netErrorBucket(request.failure()?.errorText));
+        const bucket = netErrorBucket(request.failure()?.errorText);
+        add(bucket);
+        if (bucket === 'net::ERR_NETWORK_CHANGED') {
+          const session = sessionId(page);
+          if (session) changedSessions.add(session);
+        }
       });
       return page;
     },
+    /** Whether this test page lost a module script to a network change. */
+    lostModule: session => changedSessions.has(session),
     /** Sorted bucket counts; empty when nothing failed. */
     summary,
     /** WTR reporter printing one aggregate line, only when something failed. */

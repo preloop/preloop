@@ -884,6 +884,32 @@ def preview_flow_creation(
     return _creation_plan(db, current_user, flow)
 
 
+@router.post("/flows/creation/check-suggestion")
+@heavy_route
+@require_permission("create_flows")
+def suggest_flow_check(
+    flow: schemas.FlowCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, str | None]:
+    """Suggest a test command from the file names in the repository root.
+
+    Reads one directory listing from the code tracker. A repository that
+    cannot be read gives no suggestion, not an error.
+    """
+    import anyio.from_thread
+
+    from preloop.services import check_suggestion, flow_creation
+
+    flow_creation.prerequisites(db, current_user, flow)
+    repository = check_suggestion.target_repository(db, current_user, flow)
+    if repository is None:
+        return {"repository": None, "command": None, "detected_from": None}
+    account_id = str(current_user.account_id)
+    listing = check_suggestion.prepare(db, repository)
+    return anyio.from_thread.run(check_suggestion.suggest, listing, account_id)
+
+
 def _creation_result(
     db: Session, user: User, row: models.FlowCreation
 ) -> dict[str, Any]:
@@ -3893,6 +3919,10 @@ def get_flow_execution_result(
     ``flow.execution.finished`` event is delivered, so a caller notified of completion
     never receives 409 for that execution.
 
+    ``partial`` is true when the run was stopped by a turn, token or cost
+    ceiling, the tool loop detector, its time limit or a person. ``result`` is
+    then the last document the agent wrote before the stop, not a final one.
+
     ``evidence`` is the persisted receipt when one is bound, else derived
     from the same evidence record the download serves: bounded,
     account-scoped, no decrypt. Availability is not integrity proof; download
@@ -3900,7 +3930,7 @@ def get_flow_execution_result(
 
     A restricted CI credential (``execution:result:read``) reads only its own
     execution and gets the correlation fields of the status projection,
-    including ``startup_receipt``, plus ``result`` (the captured document
+    including ``startup_receipt``, plus ``partial``, ``result`` (the captured document
     without controller-private members), ``result_sha256`` (SHA-256 of that
     ``result`` in canonical form: keys sorted, separators ``,`` and ``:``,
     UTF-8 without ASCII escapes; the value the platform-review publish call
@@ -3911,6 +3941,7 @@ def get_flow_execution_result(
     """
     from preloop.services.review_completion_evidence import (
         result_availability,
+        result_is_partial,
         result_sha256,
     )
 
@@ -3934,6 +3965,7 @@ def get_flow_execution_result(
             "execution_id": str(execution.id),
             **projection,
             "result": public_ci_result(execution.result),
+            "partial": result_is_partial(execution),
             "timings": execution_timings(db, execution, current_user.account_id),
             "completion": completion_projection(
                 execution, publication=projection.get("platform_review")
@@ -3971,6 +4003,9 @@ def get_flow_execution_result(
         # Capture-time check against the flow result schema (#868); null
         # when the flow sets none.
         "schema_validation": _public_schema_validation(execution),
+        # The run was stopped by a ceiling, a loop, its time limit or a person,
+        # and this is the last result the agent had written by then.
+        "partial": result_is_partial(execution),
         # What Preloop posted on the pull request; null without the opt-in.
         "platform_review": _platform_review_of(
             db, execution, evidence=counts, with_evidence=True

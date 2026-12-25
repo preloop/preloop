@@ -906,6 +906,8 @@
   read_inbox_count_api_v1_console_inbox_count_get
 - R GET /api/v1/console/inbox/dismissed
   read_inbox_dismissed_api_v1_console_inbox_dismissed_get
+- H POST /api/v1/console/inbox/workers/{spawn_id}/answer
+  answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
 - R GET /api/v1/console/me
   read_preferences_api_v1_console_me_get
 - H PATCH /api/v1/console/me
@@ -1098,6 +1100,8 @@
   read_flow_creation_api_v1_flows_creation__request_id__get
 - R POST /api/v1/flows/creation/preview
   preview_flow_creation_api_v1_flows_creation_preview_post
+- R POST /api/v1/flows/creation/check-suggestion
+  suggest_flow_check_api_v1_flows_creation_check_suggestion_post
 - W POST /api/v1/flows/creation
   confirm_flow_creation_api_v1_flows_creation_post
 - W POST /api/v1/flows
@@ -1516,6 +1520,8 @@
   refresh_project_repository_api_v1_projects__project_id__refresh_post
 - R GET /api/v1/projects/{project_id}/reviewer-week
   get_reviewer_week_api_v1_projects__project_id__reviewer_week_get
+- P PUT /api/v1/projects/{project_id}/repository-binding
+  put_repository_binding_api_v1_projects__project_id__repository_binding_put
 - H POST /api/v1/projects/{project_id}/transfer
   transfer_project_api_v1_projects__project_id__transfer_post
 - R GET /api/v1/projects/discovery

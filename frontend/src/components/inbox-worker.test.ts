@@ -88,6 +88,8 @@ describe('inbox-worker', () => {
               name: 'Release conductor',
             },
             delivery: 'note',
+            queued: false,
+            reason: null,
             state: 'pending',
           })
         : Response.json({ waiting: 0, decided: 0, mine: 0, by_kind: {} })
@@ -108,7 +110,7 @@ describe('inbox-worker', () => {
     send.click();
     const { detail } = (await decided) as CustomEvent<InboxDecidedDetail>;
     expect(detail.text).to.equal(
-      'Answer sent to Release conductor. It is read at the next step of that session.'
+      'Answer sent to Release conductor. It is a note, read at the next step of that session.'
     );
     expect(detail.linkLabel).to.equal('Open session');
     expect(detail.href).to.contain('/parent-session');
@@ -169,7 +171,24 @@ describe('inbox-worker', () => {
     );
   });
 
-  it('warns when the question changes under a draft', async () => {
+  it('says how the answer will be read', async () => {
+    const lead =
+      'This worker has ended. Your answer goes to Release conductor, which can start it again.';
+    for (const [mode, queued, words] of [
+      ['prompt', false, 'It starts a turn there.'],
+      ['prompt', true, 'It is queued there as the next prompt.'],
+      ['note', false, 'It is a note, read at the next step of that session.'],
+    ] as const) {
+      const el = await mount(
+        workerRow({ answer_delivery: { mode, queued, reason: null } })
+      );
+      expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
+        `${lead} ${words}`
+      );
+    }
+  });
+
+  it('holds a draft back when the question changes', async () => {
     const el = await mount(workerRow());
     await type(el, 'main');
     el.row = workerRow({ outcome_id: 'outcome-2', question: 'Which day?' });
@@ -177,6 +196,11 @@ describe('inbox-worker', () => {
     expect($(el, '[role=alert]')!.textContent).to.contain(
       'The worker asked something else.'
     );
+    const send = $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!;
+    expect(send.disabled).to.equal(true);
+    await type(el, 'Monday');
+    expect(send.disabled).to.equal(false);
+    expect($(el, '[role=alert]')).to.equal(null);
   });
 
   it('offers no answer box when nobody can read an answer', async () => {

@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -587,6 +588,272 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
     # It is an answer, not a dismissal to restore.
     assert client.get(INBOX + "/dismissed").json()["items"] == []
     assert answer(client, worker).status_code == 409
+
+
+@pytest.fixture
+def sidecar(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., models.RuntimeSession]:
+    """A session of a managed agent whose control sidecar is connected."""
+    from preloop.api.endpoints import agent_control
+    from preloop.models.crud import crud_managed_agent_enrollment
+
+    monkeypatch.setattr(agent_control, "_publish_command", AsyncMock(return_value=None))
+
+    def build(
+        *, followups: bool = True, offline: bool = False, **values: Any
+    ) -> models.RuntimeSession:
+        connection = uuid4()
+        monkeypatch.setattr(
+            agent_control.agent_control_manager,
+            "send_to_agent",
+            AsyncMock(return_value=not offline),
+        )
+        agent = models.ManagedAgent(
+            account_id=test_user.account_id,
+            owner_user_id=test_user.id,
+            agent_kind="claude_code",
+            session_source_type="claude_code",
+            session_source_id="example-host",
+            display_name="Example host",
+            lifecycle_updated_at=utcnow(),
+            last_seen_at=utcnow(),
+            control_connection_id=connection,
+            control_last_heartbeat_at=None if offline else datetime.now(UTC),
+        )
+        db_session.add(agent)
+        db_session.flush()
+        crud_managed_agent_enrollment.create_for_agent(
+            db_session,
+            account_id=agent.account_id,
+            agent_id=agent.id,
+            created_by_user_id=test_user.id,
+            enrollment_type="runtime_plugin_control",
+            adapter_key="claude_code",
+            validation_result={
+                "control_channel_configured": True,
+                "talk_connection_id": str(connection),
+                "talk_capabilities": {
+                    "followup_prompts": followups,
+                    "start_directory": True,
+                },
+            },
+            commit=False,
+        )
+        fields = {
+            "title": "Release conductor",
+            "session_source_type": "claude_code",
+            "session_source_id": "example-host:native-1",
+            "runtime_principal_type": "claude_code",
+            "runtime_principal_id": "example-host",
+            "control_owned": True,
+            "start_directory": "/tmp/example",
+            "turn_state": "your_turn",
+            **values,
+        }
+        row = session(db_session, test_user, **fields)
+        agent.runtime_session_id = row.id
+        db_session.flush()
+        return row
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "state,values,queued,hooks",
+    [
+        ("idle", {}, False, False),
+        ("mid-turn", {"turn_state": "working"}, True, False),
+        (
+            "mid-turn, older sidecar",
+            {"turn_state": "working", "followups": False},
+            True,
+            False,
+        ),
+        ("offline", {"offline": True}, True, False),
+        ("terminal", {"control_owned": False, "turn_state": "working"}, True, True),
+        ("ended", {"ended_at": utcnow()}, False, False),
+    ],
+)
+def test_an_answer_is_a_prompt_where_an_agent_takes_prompts(
+    db_session: Session,
+    client: TestClient,
+    add: Callable[..., Worker],
+    sidecar: Callable[..., models.RuntimeSession],
+    state: str,
+    values: dict[str, Any],
+    queued: bool,
+    hooks: bool,
+) -> None:
+    """An answer is a follow-up: also mid-turn it is a prompt, never a note."""
+    from preloop.models.crud.agent_control_command import is_hook_prompt
+
+    host = sidecar(**values)
+    worker = add("needs_owner", under=host, alias="docs")
+    row = items(client)[key(worker[0])]
+    way = row["evidence"]["answer_delivery"]
+    assert (way["mode"], way["queued"]) == ("prompt", queued)
+
+    response = answer(client, worker)
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert receipt["delivered_to"]["session_id"] == str(host.id)
+    assert (receipt["delivery"], receipt["queued"]) == ("prompt", queued)
+    [sent] = db_session.query(models.AgentControlCommand).all()
+    # Terminal hooks read a prompt from a flagged note row.
+    assert sent.kind == ("note" if hooks else "command")
+    assert is_hook_prompt(sent) is hooks
+    text = sent.body or sent.envelope["payload"]["text"]
+    assert text.startswith('Answer for worker "docs"')
+    assert text.endswith("My answer: Use main")
+    assert items(client) == {}
+    [decided] = items(client, state="decided").values()
+    assert decided["evidence"]["comment"] == "Use main"
+    assert decided["evidence"]["answer_to"]["name"] == "Release conductor"
+    assert answer(client, worker).status_code == 409
+
+
+def test_a_failure_cannot_be_answered(
+    client: TestClient, db_session: Session, add: Callable[..., Worker]
+) -> None:
+    """A failure waits in the Inbox too, but it asked nothing."""
+    worker = add("failed")
+    before = items(client)
+    assert answer(client, worker).status_code == 409
+    assert db_session.query(models.AgentControlCommand).count() == 0
+    assert items(client) == before and set(before) == {key(worker[0])}
+    assert items(client, state="decided") == {}
+
+
+@pytest.mark.parametrize("hidden_by", ["owner", "private"])
+def test_hidden_rows_do_not_use_up_the_limit(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    monkeypatch: pytest.MonkeyPatch,
+    hidden_by: str,
+) -> None:
+    """Newer rows the person may not see neither displace nor hide theirs."""
+    monkeypatch.setattr(worker_inbox, "ROW_LIMIT", 2)
+    now = utcnow()
+    mine, _ = add("failed", created_at=now - timedelta(hours=1))
+    other = session(db_session, test_user)
+    for minute in range(7):
+        add("failed", under=other, created_at=now - timedelta(minutes=minute))
+    if hidden_by == "private":
+        monkeypatch.setattr(
+            session_supervision,
+            "_private_among",
+            lambda _db, _account, ids: {other.id} & set(ids),
+        )
+    else:
+        monkeypatch.setattr(
+            "preloop.services.member_scope.own_work_user_id", lambda *_: test_user.id
+        )
+        monkeypatch.setattr(
+            session_supervision,
+            "owned_sessions",
+            lambda *_: {mine.runtime_session_id, mine.parent_session_id},
+        )
+    assert set(items(client)) == {key(mine)}
+    counts = client.get(COUNT).json()
+    assert counts["by_kind"]["failures"] == 1 and counts["partial"] is False
+    # Past the last batch the count admits that it is not complete.
+    monkeypatch.setattr(worker_inbox, "MAX_BATCHES", 1)
+    assert client.get(COUNT).json()["partial"] is True
+
+
+def test_reading_answers_is_bounded(
+    db_session: Session, test_user: models.User, add: Callable[..., Worker]
+) -> None:
+    """Old answers do not make a page or a period read more."""
+    from preloop.models.crud import crud_attention_dismissal
+
+    asked = [add("needs_owner") for _ in range(4)]
+    for days, (spawn, outcome) in enumerate(asked):
+        row = crud_attention_dismissal.upsert(
+            db_session,
+            account_id=test_user.account_id,
+            item_id=key(spawn),
+            fingerprint=f"answer:{outcome.id}:note-{days}",
+            reason="fixed",
+        )
+        row.created_at = utcnow() - timedelta(days=days)
+    db_session.flush()
+
+    def read(**bounds: Any) -> list[str]:
+        account = str(test_user.account_id)
+        return list(session_supervision.worker_answers(db_session, account, **bounds))
+
+    ids = [key(spawn) for spawn, _ in asked]
+    assert read() == ids
+    assert read(item_ids=ids[2:3]) == ids[2:3]
+    assert read(item_ids=[]) == []
+    assert read(since=utcnow() - timedelta(hours=30)) == ids[:2]
+    assert read(limit=3) == ids[:3]
+
+
+def test_an_answer_without_a_managed_agent_is_a_note(
+    client: TestClient, add: Callable[..., Worker]
+) -> None:
+    """Without an agent that takes prompts the receipt says it is a note."""
+    worker = add("needs_owner")
+    way = items(client)[key(worker[0])]["evidence"]["answer_delivery"]
+    assert way["mode"] == "note" and way["queued"] is False
+    receipt = answer(client, worker).json()
+    assert (receipt["delivery"], receipt["queued"]) == ("note", False)
+    assert receipt["reason"] == way["reason"]
+    assert receipt["reason"]
+
+
+def test_a_refused_prompt_leaves_the_question_waiting(
+    client: TestClient,
+    db_session: Session,
+    add: Callable[..., Worker],
+    sidecar: Callable[..., models.RuntimeSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks of the prompt route apply, and a refusal hides nothing."""
+    from fastapi import HTTPException
+
+    from preloop.api.endpoints import agent_control
+
+    def refuse(*_: Any) -> None:
+        raise HTTPException(409, "Another person controls this session")
+
+    worker = add("needs_owner", under=sidecar())
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_control, "_check_controller", refuse)
+        assert answer(client, worker).status_code == 409
+    assert db_session.query(models.AgentControlCommand).count() == 0
+    assert set(items(client)) == {key(worker[0])}
+    assert answer(client, worker).status_code == 200
+
+
+def test_a_question_is_answered_once_while_an_answer_is_sent(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    add: Callable[..., Worker],
+) -> None:
+    """The claim blocks a second answer, and does not outlive a crash."""
+    from preloop.models.crud import crud_attention_dismissal
+
+    worker = add("needs_owner")
+    claim = crud_attention_dismissal.upsert(
+        db_session,
+        account_id=test_user.account_id,
+        item_id=key(worker[0]),
+        fingerprint=f"answer:{worker[1].id}:sending",
+        reason="fixed",
+    )
+    assert items(client) == {} and items(client, state="decided") == {}
+    assert answer(client, worker).status_code == 409
+    claim.created_at = utcnow() - timedelta(minutes=2)
+    db_session.flush()
+    assert set(items(client)) == {key(worker[0])}
+    assert answer(client, worker).status_code == 200
 
 
 def test_the_text_for_a_parent_quotes_the_worker_safely() -> None:

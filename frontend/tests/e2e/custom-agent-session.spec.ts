@@ -119,20 +119,23 @@ async function login(page: Page, creds: Creds): Promise<void> {
   // Auth stores the token and routes to /console.
   await page.waitForURL(/\/console/, { timeout: 30_000 });
   await expect
-    .poll(async () => page.evaluate(() => localStorage.getItem('accessToken')), {
-      timeout: 30_000,
-    })
+    .poll(
+      async () => page.evaluate(() => localStorage.getItem('accessToken')),
+      {
+        timeout: 30_000,
+      }
+    )
     .not.toBeNull();
   await dismissPlanChoiceIfShown(page);
 }
 
 /**
  * Read the `.value` of the <sl-copy-button> in the labelled `.command-step`
- * containing `labelSubstring`. The result screen renders three labelled steps
- * (base URL, credential, snippet), each mirroring its exact string onto a copy
- * button. Keying off the visible label is robust to step reordering, unlike
- * positional `.nth()` indexing. Playwright's CSS engine pierces the wizard's
- * open shadow root, so `.command-step` resolves inside it.
+ * containing `labelSubstring`. The result screen mirrors the exact base URL and
+ * snippet onto a copy button in each labelled step. Keying off the visible
+ * label is robust to step reordering, unlike positional `.nth()` indexing.
+ * Playwright's CSS engine pierces the wizard's open shadow root, so
+ * `.command-step` resolves inside it.
  */
 async function readCopyValueByLabel(
   wizard: Locator,
@@ -150,11 +153,43 @@ async function readCopyValueByLabel(
 }
 
 /**
+ * Copy the credential the way a person does and return what reached the
+ * clipboard. The page itself only ever shows the key masked, so there is no
+ * value to read from the DOM.
+ */
+async function copyCredential(page: Page, wizard: Locator): Promise<string> {
+  await page.evaluate(() => {
+    const store = window as unknown as { __copied: string[] };
+    store.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          store.__copied.push(text);
+        },
+      },
+    });
+  });
+  await wizard
+    .locator('.command-step')
+    .filter({ hasText: 'Gateway credential' })
+    .locator('sl-button[data-key]')
+    .click();
+  await expect(wizard.getByText('Key copied.', { exact: true })).toBeVisible();
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  );
+  expect(copied).toHaveLength(1);
+  await expect(wizard.getByText(copied[0], { exact: false })).toHaveCount(0);
+  return copied[0];
+}
+
+/**
  * Open the deploy wizard, take the "In my own application" path, register the
  * agent + mint a credential, and return the gateway base URL, minted token, and
  * copy-paste snippet read off the result screen. Also asserts the result screen
  * is internally consistent: base URL is the OpenAI-compatible gateway on THIS
- * origin, the credential is surfaced with a shown-once warning, and the snippet
+ * origin, the credential is surfaced with a copy-now warning, and the snippet
  * wires the exact base URL + per-run session header.
  */
 async function runCustomAgentWizard(
@@ -206,7 +241,9 @@ async function runCustomAgentWizard(
   await modelPicker.click();
   const modelOption = IS_STAGING
     ? modelPicker.locator('sl-option').first()
-    : modelPicker.locator('sl-option').filter({ hasText: `(${GATEWAY_MODEL})` });
+    : modelPicker
+        .locator('sl-option')
+        .filter({ hasText: `(${GATEWAY_MODEL})` });
   await modelOption.click();
   await page.keyboard.press('Escape');
 
@@ -216,17 +253,19 @@ async function runCustomAgentWizard(
     .click();
 
   // Result screen: "Agent registered" + base URL + token + snippet.
-  await expect(
-    wizard.getByText('Agent registered')
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(wizard.getByText('Agent registered')).toBeVisible({
+    timeout: 30_000,
+  });
 
-  // The credential is surfaced exactly once with an explicit shown-once warning.
-  await expect(wizard.getByText(/shown only once/i).first()).toBeVisible();
+  // The credential is surfaced once, with an explicit warning that it goes.
+  await expect(
+    wizard.getByText(/Copy this key now\. It disappears after/).first()
+  ).toBeVisible();
 
   // Read the exact values off each labelled step's copy button (robust to
   // ordering). See renderCustomResultState() in preloop-deploy-wizard.ts.
   const baseUrl = await readCopyValueByLabel(wizard, 'Gateway base URL');
-  const token = await readCopyValueByLabel(wizard, 'Gateway credential');
+  const token = await copyCredential(page, wizard);
   const snippet = await readCopyValueByLabel(wizard, 'Test request');
 
   // The gateway base URL must be the OpenAI-compatible endpoint on THIS origin
@@ -277,7 +316,13 @@ async function listSessions(
   request: APIRequestContext,
   accessToken: string,
   origin: string
-): Promise<Array<{ id: string; runtime_principal_id: string | null; session_source_id: string }>> {
+): Promise<
+  Array<{
+    id: string;
+    runtime_principal_id: string | null;
+    session_source_id: string;
+  }>
+> {
   const resp = await request.get(
     `${origin}/api/v1/runtime-sessions?session_source_type=custom&limit=100`,
     { headers: { Authorization: `Bearer ${accessToken}` } }

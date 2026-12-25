@@ -90,17 +90,23 @@ compose_env_assign() {
   printf '%s=%s\n' "$1" "$(compose_env_escape "$2")"
 }
 
+# Create (or empty) a file only its owner can read. .env and every temporary
+# copy of it hold the secret key and the database password.
+private_file() {
+  rm -f "$1"
+  (umask 077; : > "$1")
+}
+
 # Replace all Compose-supported assignments before appending a canonical line.
 set_env_value() {
   key="$1"
   value="$2"
   env_file="${INSTALL_DIR}/.env"
   tmp_file="${env_file}.set"
+  private_file "$tmp_file"
   if [ -f "$env_file" ]; then
     grep -v "^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}${key}[[:space:]]*[:=]" \
       "$env_file" > "$tmp_file" || true
-  else
-    : > "$tmp_file"
   fi
   compose_env_assign "$key" "$value" >> "$tmp_file"
   mv "$tmp_file" "$env_file"
@@ -206,6 +212,9 @@ PRELOOP_TLS_ENABLED=""
 load_existing_env() {
   env_file="${INSTALL_DIR}/.env"
   [ -f "$env_file" ] || return 0
+  # Installers before this one left the file readable by every local user.
+  chmod 600 "$env_file" 2>/dev/null \
+    || echo "  WARNING: could not restrict ${env_file} to its owner (chmod 600)." >&2
 
   PREVIOUS_VERSION="$(env_value PRELOOP_VERSION "$env_file")"
   PRELOOP_TLS_ENABLED="$(env_value PRELOOP_TLS_ENABLED "$env_file")"
@@ -442,6 +451,105 @@ wait_for_api() {
   return 1
 }
 
+# Seconds to wait for sign-in to work before giving up. First start on a small
+# machine (2 vCPU) takes several minutes: migrations, then a slow API import.
+PRELOOP_START_TIMEOUT="${PRELOOP_START_TIMEOUT:-600}"
+
+# Seconds between two readiness checks.
+READY_POLL_SECONDS=3
+
+# True once the API answers through the console, the path a browser takes. The
+# API port alone is not enough: sign-in goes through the console's proxy, which
+# returns 502 until the API is up.
+console_ready() {
+  curl --noproxy '*' -fsS --max-time 5 -o /dev/null \
+    http://127.0.0.1:3000/api/v1/health < /dev/null 2>/dev/null
+}
+
+# Containers exist minutes before the API answers. Wait for it here, so the
+# link in the footer works when it is printed.
+wait_for_console() {
+  echo ""
+  echo "Waiting for Preloop to answer (a first start takes 1 to 5 minutes) ..."
+  wait_started="$(date +%s)"
+  next_note=15
+  while ! console_ready; do
+    waited=$(($(date +%s) - wait_started))
+    if [ "$waited" -ge "$PRELOOP_START_TIMEOUT" ]; then
+      return 1
+    fi
+    if [ "$waited" -ge "$next_note" ]; then
+      echo "  still starting (${waited}s)"
+      next_note=$((waited + 15))
+    fi
+    sleep "$READY_POLL_SECONDS"
+  done
+  echo "  ready after $(($(date +%s) - wait_started))s"
+}
+
+# What to check when the console never became ready.
+explain_not_ready() {
+  echo "Preloop did NOT answer within ${PRELOOP_START_TIMEOUT} seconds."
+  echo "The containers are created, but signing in does not work yet. Check:"
+  echo "  1. Which service is not running:"
+  echo "       cd ${INSTALL_DIR} && docker compose ps -a"
+  echo "  2. The API and migration logs:"
+  echo "       cd ${INSTALL_DIR} && docker compose logs --tail 50 migrate api"
+  echo "  3. Memory: the stack needs about 4 GB (docker stats --no-stream)"
+  echo "  4. Whether another program uses port 3000 or 8000"
+  echo "Sign-in works once this command succeeds:"
+  echo "  curl -f http://127.0.0.1:3000/api/v1/health"
+  echo "On a slow machine, re-run the installer with a longer wait, for example"
+  echo "PRELOOP_START_TIMEOUT=1200. It keeps your settings and data."
+}
+
+# Persist the overlay set, so plain `docker compose` commands in INSTALL_DIR
+# manage the same project as this installer (#2812). Files the operator added
+# stay in the list, including an override file, which Compose stops loading
+# implicitly once COMPOSE_FILE is set.
+persist_compose_files() {
+  compose_files=""
+  for compose_word in $1; do
+    [ "$compose_word" = "-f" ] \
+      || compose_files="${compose_files:+${compose_files}:}${compose_word}"
+  done
+  extra_files="$(env_value COMPOSE_FILE "${INSTALL_DIR}/.env" | tr -d "\"'" | tr ':' '\n')"
+  for override_file in compose.override.yaml compose.override.yml \
+    docker-compose.override.yaml docker-compose.override.yml; do
+    if [ -f "${INSTALL_DIR}/${override_file}" ]; then
+      extra_files="${extra_files}
+${override_file}"
+      # Compose itself loads only the first one it finds.
+      break
+    fi
+  done
+  while IFS= read -r extra_file; do
+    case "$extra_file" in
+      "" | docker-compose.yaml | docker-compose.auth.yaml | docker-compose.tls.yaml)
+        continue
+        ;;
+    esac
+    # A file the operator has deleted would stop every command.
+    case "$extra_file" in
+      /*) [ -f "$extra_file" ] || continue ;;
+      *) [ -f "${INSTALL_DIR}/${extra_file}" ] || continue ;;
+    esac
+    case ":${compose_files}:" in
+      *":${extra_file}:"*) ;;
+      *) compose_files="${compose_files}:${extra_file}" ;;
+    esac
+  done <<FILES
+${extra_files}
+FILES
+  # Windows uses ';' unless told otherwise.
+  set_env_value COMPOSE_PATH_SEPARATOR ":"
+  set_env_value COMPOSE_FILE "$compose_files"
+  # From here the installer itself uses the same list. Exported, because a
+  # COMPOSE_FILE in the caller's shell would win over the one in .env.
+  export COMPOSE_PATH_SEPARATOR=":" COMPOSE_FILE="$compose_files"
+  COMPOSE_ARGS=""
+}
+
 # Create the operator's account, then close registration. In this order on
 # purpose: if user creation fails we leave signup open rather than locking the
 # operator out of their own instance. On failure the caller prints a loud
@@ -517,7 +625,7 @@ reset_registration_if_fresh_db() {
   ) || {
     echo "  WARNING: could not restart the API container;" >&2
     echo "  REGISTRATION_ENABLED=true may not be applied. Run manually:" >&2
-    echo "  cd ${INSTALL_DIR} && docker compose ${COMPOSE_ARGS} up -d api" >&2
+    echo "  cd ${INSTALL_DIR} && docker compose up -d api" >&2
   }
 }
 
@@ -867,8 +975,11 @@ activate_https() {
   cp "${INSTALL_DIR}/tls/https.conf" "${INSTALL_DIR}/tls/active.conf"
   (
     cd "$INSTALL_DIR"
-    docker compose -f docker-compose.yaml -f docker-compose.tls.yaml up -d proxy certbot < /dev/null >> "$LOG_FILE" 2>&1
-    docker compose -f docker-compose.yaml -f docker-compose.tls.yaml exec -T proxy nginx -s reload < /dev/null 2>/dev/null || true
+    # Every overlay, or Compose recreates the API without its auth settings.
+    # shellcheck disable=SC2086
+    docker compose $COMPOSE_ARGS up -d proxy certbot < /dev/null >> "$LOG_FILE" 2>&1
+    # shellcheck disable=SC2086
+    docker compose $COMPOSE_ARGS exec -T proxy nginx -s reload < /dev/null 2>/dev/null || true
   )
   echo "TLS is active for https://${host}"
 }
@@ -902,7 +1013,7 @@ issue_certificate() {
     # certbot"). It is an ordinary unused variable on macOS and Linux.
     export MSYS_NO_PATHCONV=1
     # shellcheck disable=SC2086
-    docker compose -f docker-compose.yaml -f docker-compose.tls.yaml run --rm \
+    docker compose $COMPOSE_ARGS run --rm \
       --entrypoint certbot certbot certonly \
       --webroot -w /var/www/certbot \
       -d "$host" $email_arg $staging_arg \
@@ -920,7 +1031,7 @@ issue_certificate() {
     echo "     *.googleusercontent.com can never be certified — use your own domain)"
     echo "  - Let's Encrypt rate limits (retry with PRELOOP_TLS_STAGING=1)"
     echo "Fix the cause and re-run:"
-    echo "  cd ${INSTALL_DIR} && MSYS_NO_PATHCONV=1 docker compose -f docker-compose.yaml -f docker-compose.tls.yaml run --rm --entrypoint certbot certbot certonly --webroot -w /var/www/certbot -d ${host} --agree-tos"
+    echo "  cd ${INSTALL_DIR} && MSYS_NO_PATHCONV=1 docker compose run --rm --entrypoint certbot certbot certonly --webroot -w /var/www/certbot -d ${host} --agree-tos"
     return 1
   fi
 
@@ -1023,6 +1134,7 @@ main() {
   fi
 
   if [ ! -f "${INSTALL_DIR}/.env" ]; then
+    private_file "${INSTALL_DIR}/.env"
     cat > "${INSTALL_DIR}/.env" <<EOF
 $(compose_env_assign PRELOOP_VERSION "$VERSION")
 $(compose_env_assign SECRET_KEY "$(generate_secret)")
@@ -1051,6 +1163,7 @@ EOF
   else
     # Keep an existing install's secrets, but refresh the public URL.
     tmp_env="${INSTALL_DIR}/.env.tmp"
+    private_file "$tmp_env"
     grep -v -e '^PRELOOP_VERSION=' -e '^PRELOOP_URL=' -e '^ALLOWED_ORIGINS=' \
       "${INSTALL_DIR}/.env" > "$tmp_env" || true
     {
@@ -1061,6 +1174,7 @@ EOF
     # Only rewrite SMTP when this run supplied it, so an existing configuration
     # is never silently wiped.
     if [ -n "$SMTP_HOST" ]; then
+      private_file "${tmp_env}.2"
       grep -v -e '^SMTP_' "$tmp_env" > "${tmp_env}.2" || true
       mv "${tmp_env}.2" "$tmp_env"
       {
@@ -1106,19 +1220,19 @@ EOF
 
   # Record what this install is, so the next run reproduces the same topology.
   if [ "$WANT_TLS" -eq 1 ] || [ "$HTTP_PROXY_ONLY" -eq 1 ] || [ -n "$PRELOOP_TLS_ENABLED" ]; then
-    grep -v '^PRELOOP_TLS_ENABLED=' "${INSTALL_DIR}/.env" > "${INSTALL_DIR}/.env.tls" || true
-    compose_env_assign PRELOOP_TLS_ENABLED 1 >> "${INSTALL_DIR}/.env.tls"
-    mv "${INSTALL_DIR}/.env.tls" "${INSTALL_DIR}/.env"
+    set_env_value PRELOOP_TLS_ENABLED 1
   fi
+  persist_compose_files "$COMPOSE_ARGS"
 
   # Back up the database before an upgrade touches the schema. Migrations run
-  # automatically (the `migrate` service runs `alembic upgrade head`), and some
+  # automatically (the `migrate` service runs scripts/init_db.py), and some
   # are irreversible, so a pre-upgrade dump is the cheap safety net.
   if [ -n "$PREVIOUS_VERSION" ] && [ "$PREVIOUS_VERSION" != "$VERSION" ]; then
     backup_dir="${INSTALL_DIR}/backups"
     mkdir -p "$backup_dir"
     backup_file="${backup_dir}/preloop-${PREVIOUS_VERSION}-$(date +%Y%m%d%H%M%S).sql"
     echo "Backing up the database before upgrading ..."
+    private_file "$backup_file"
     if (
       cd "$INSTALL_DIR"
       # shellcheck disable=SC2086
@@ -1172,8 +1286,20 @@ EOF
     fi
   fi
 
+  # After the first user: creating it restarts the API to close signups.
+  not_ready=0
+  if [ "$compose_status" -eq 0 ]; then
+    wait_for_console || not_ready=1
+  fi
+
   echo ""
-  echo "Preloop OSS ${VERSION} is starting in ${INSTALL_DIR}"
+  if [ "$not_ready" -eq 1 ]; then
+    echo "Preloop OSS ${VERSION} is installed in ${INSTALL_DIR} but does NOT answer yet"
+  elif [ "$compose_status" -eq 0 ]; then
+    echo "Preloop OSS ${VERSION} is running in ${INSTALL_DIR}"
+  else
+    echo "Preloop OSS ${VERSION} was NOT started. Its files are in ${INSTALL_DIR}"
+  fi
   if [ "$WANT_TLS" -eq 1 ] && [ "$tls_status" -eq 0 ]; then
     echo "Console + API: ${PRELOOP_URL}"
   else
@@ -1181,7 +1307,11 @@ EOF
     echo "API (direct): http://localhost:8000"
   fi
   echo ""
-  echo "Next steps:"
+  if [ "$compose_status" -ne 0 ] || [ "$not_ready" -eq 1 ]; then
+    echo "Next steps, once Preloop answers:"
+  else
+    echo "Next steps:"
+  fi
   if [ "$admin_created" -eq 1 ]; then
     echo "  1. Open ${PRELOOP_URL} and sign in as '${PRELOOP_ADMIN_USERNAME}'"
   elif [ -n "$PRELOOP_BOOTSTRAP_TOKEN" ]; then
@@ -1218,7 +1348,7 @@ EOF
   echo ""
   echo "Full install log: ${LOG_FILE}"
   echo "To stop it later:"
-  echo "  cd ${INSTALL_DIR} && docker compose ${COMPOSE_ARGS} down"
+  echo "  cd ${INSTALL_DIR} && docker compose down"
 
   if [ "$compose_status" -ne 0 ]; then
     echo ""
@@ -1226,7 +1356,7 @@ EOF
     tail -n 15 "$LOG_FILE" 2>/dev/null || true
     echo ""
     echo "Inspect further with:"
-    echo "  cd ${INSTALL_DIR} && docker compose ${COMPOSE_ARGS} logs"
+    echo "  cd ${INSTALL_DIR} && docker compose logs"
     exit "$compose_status"
   fi
 
@@ -1235,6 +1365,10 @@ EOF
   # kept public signups open and the admin the user typed a password for did
   # not exist.
   if [ "$admin_failed" -eq 1 ]; then
+    if [ "$not_ready" -eq 1 ]; then
+      echo ""
+      explain_not_ready
+    fi
     echo ""
     echo "!!! =================================================================="
     echo "!!!  FIRST USER WAS NOT CREATED"
@@ -1257,15 +1391,21 @@ EOF
       echo "!!!     first account), then set REGISTRATION_ENABLED=false in"
     fi
     echo "!!!     ${INSTALL_DIR}/.env and run:"
-    echo "!!!       cd ${INSTALL_DIR} && docker compose ${COMPOSE_ARGS} up -d api"
+    echo "!!!       cd ${INSTALL_DIR} && docker compose up -d api"
     echo "!!!  b) Retry from the terminal (use the password you chose):"
-    echo "!!!       cd ${INSTALL_DIR} && docker compose ${COMPOSE_ARGS} exec -T \\"
+    echo "!!!       cd ${INSTALL_DIR} && docker compose exec -T \\"
     echo "!!!         -e PRELOOP_ADMIN_USERNAME='${PRELOOP_ADMIN_USERNAME}' \\"
     echo "!!!         -e PRELOOP_ADMIN_EMAIL='${PRELOOP_ADMIN_EMAIL}' \\"
     echo "!!!         -e PRELOOP_ADMIN_PASSWORD='<your password>' \\"
     echo "!!!         api python scripts/create_first_user.py"
     echo "!!!     then close signups as in (a)."
     echo "!!! =================================================================="
+    exit 1
+  fi
+
+  if [ "$not_ready" -eq 1 ]; then
+    echo ""
+    explain_not_ready
     exit 1
   fi
 

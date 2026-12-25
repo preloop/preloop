@@ -29,6 +29,9 @@ rows must not issue four queries per row. Creation-time name backfill in
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import logging
 import uuid
 from contextlib import contextmanager
@@ -577,3 +580,30 @@ __all__: List[str] = [
     "current_caller_attribution",
     "resolve_managed_agent_name",
 ]
+
+
+def call_digest(account_id: Any, arguments: Any) -> str:
+    """Return a keyed digest that identifies the exact arguments of a call.
+
+    The loop-detection hash redacts sensitive values first, so calls that
+    differ only in such a value share it. Attribution must tell them apart:
+    the session it finds also selects that session's remembered approvals.
+    The server key keeps a stored digest from confirming a guessed value.
+
+    Args:
+        account_id: Account that owns the call.
+        arguments: Call arguments as they were sent.
+
+    Returns:
+        A hex digest that never reveals the arguments.
+    """
+    from preloop.config import settings
+
+    message = json.dumps(
+        ["call.attribution.v1", str(account_id), arguments],
+        sort_keys=True,
+        default=str,
+    )
+    return hmac.new(
+        settings.security.secret_key.encode(), message.encode(), hashlib.sha256
+    ).hexdigest()

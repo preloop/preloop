@@ -332,7 +332,7 @@ describe('AgentDetailView', () => {
         );
       }
 
-      if (url === '/api/v1/approval-routes') {
+      if (url === '/api/v1/approval-routes?include_generated=false') {
         return new Response(
           JSON.stringify([
             {
@@ -1353,17 +1353,18 @@ describe('AgentDetailView', () => {
       '[data-testid="agent-without-subscriptions"]'
     );
     expect(line.textContent.replace(/\s+/g, ' ').trim()).to.equal(
-      'Without subscriptions: $1.91 (estimate)'
+      'plus subscription, about $1.75 at list price'
     );
-    expect(line.getAttribute('title')).to.contain('Estimate, not a bill');
+    expect(line.getAttribute('title')).to.contain('an estimate, not a bill');
+    // A missing price makes the billed part a lower bound, nothing more.
     for (const unpriced_requests of [1, null]) {
       el.aggregate = { ...el.aggregate, unpriced_requests };
       await el.updateComplete;
       expect(
-        el.shadowRoot.querySelector(
-          '[data-testid="agent-without-subscriptions"]'
-        )
-      ).to.be.null;
+        el.shadowRoot
+          .querySelector('[data-testid="agent-spend"]')
+          .textContent.trim()
+      ).to.equal('≥ $0.16 est.');
     }
   });
 
@@ -1380,12 +1381,14 @@ describe('AgentDetailView', () => {
     };
     let spend = await strip({ estimated_cost: 0, unpriced_requests: 2 });
     expect(spend.textContent.trim()).to.equal('Unpriced');
-    expect(spend.getAttribute('title')).to.equal('2 requests have no price');
+    expect(spend.getAttribute('title')).to.equal('2 requests without a price.');
     spend = await strip({ estimated_cost: 0.16, unpriced_requests: 1 });
-    expect(spend.textContent.trim()).to.equal('≥ $0.16');
-    expect(spend.getAttribute('title')).to.contain('1 unpriced request');
+    expect(spend.textContent.trim()).to.equal('≥ $0.16 est.');
+    expect(spend.getAttribute('title')).to.contain(
+      '1 request that has no price'
+    );
     spend = await strip({ estimated_cost: 0, unpriced_requests: 0 });
-    expect(spend.textContent.trim()).to.equal('$0.00');
+    expect(spend.textContent.trim()).to.equal('$0.00 est.');
     // A live call without a price is counted, not added as zero.
     el.aggregate = { ...el.aggregate, estimated_cost: 0, unpriced_requests: 0 };
     el.handleGatewayActivity({
@@ -1915,7 +1918,7 @@ describe('AgentDetailView', () => {
           [
             '/api/v1/tools',
             '/api/v1/mcp-servers',
-            '/api/v1/approval-routes',
+            '/api/v1/approval-routes?include_generated=false',
             '/api/v1/users',
           ].includes(call.args[0].toString())
         )
@@ -2328,13 +2331,13 @@ describe('AgentDetailView', () => {
       ).to.be.false;
 
       for (const [amount, coverage, price, expected, estimate] of [
-        [null, 1, 1, 'Unpriced', null],
-        [null, null, 0, 'Unpriced', null],
-        [0, null, 0, 'Unpriced', null],
-        [0.25, null, 1, '≥ $1.25', null],
-        [0.25, 1, 1, '≥ $1.25', null],
-        [0, 0, 0, '$0.00', '$2.00'],
-        [0, undefined, 1, '$1.00', '$3.00'],
+        [null, 1, 1, 'Unpriced', 'plus subscription'],
+        [null, null, 0, 'Unpriced', 'plus subscription'],
+        [0, null, 0, 'Unpriced', 'plus subscription'],
+        [0.25, null, 1, '≥ $1.25 est.', 'plus subscription'],
+        [0.25, 1, 1, '≥ $1.25 est.', 'plus subscription'],
+        [0, 0, 0, 'Covered by subscription', 'about $2.00'],
+        [0, undefined, 1, '$1.00 est.', 'about $2.00'],
       ] as const) {
         element['aggregate'] = {
           ...original,
@@ -2475,10 +2478,10 @@ describe('AgentDetailView', () => {
       const value = () =>
         element.shadowRoot!.querySelector('.strip-value')!.textContent!.trim();
       await waitUntil(() => !(element as any).spendLoading);
-      expect(value()).to.equal('$0.57');
+      expect(value()).to.equal('$0.57 est.');
       const cases: [number, number | null, boolean, string][] = [
-        [0, 0, false, '$0.00'],
-        [0.25, 1, false, '≥ $0.25'],
+        [0, 0, false, '$0.00 est.'],
+        [0.25, 1, false, '≥ $0.25 est.'],
         [0, 2, false, 'Unpriced'],
         [0, null, false, 'Unpriced'],
         [7, 0, true, '—'],

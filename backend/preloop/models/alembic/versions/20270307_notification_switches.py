@@ -4,7 +4,7 @@ Existing rows keep what the person chose for the single switch these replace:
 each ``notify_*`` column starts from ``notify_when_needed``.
 
 Revision ID: 20270307_notification_switches
-Revises: 20270306_mcp_sign_in_recovery
+Revises: 20270306_sso_directory
 Create Date: 2026-12-25
 """
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270307_notification_switches"
-down_revision = "20270306_mcp_sign_in_recovery"
+down_revision = "20270306_sso_directory"
 branch_labels = None
 depends_on = None
 _ALEMBIC_IDENTIFIERS = (revision, down_revision, branch_labels, depends_on)

@@ -128,21 +128,30 @@ func maskHostAgentValue(value any, mask func(string) string) any {
 	return value
 }
 
-func applyHostAgentResultFile(outcome *leasedJobOutcome, workspace string, checkout *hostExecCheckout, prior hostAgentResultSnapshot) {
-	if outcome.status != "SUCCEEDED" {
-		return
+// attachHostAgentResult masks a document and keeps it when it fits the
+// completion message.
+func attachHostAgentResult(outcome *leasedJobOutcome, doc map[string]any) {
+	if outcome.logBuffer != nil {
+		maskHostAgentValue(doc, runnerCredentialMasker(outcome.logBuffer.secrets))
 	}
+	if encoded, err := json.Marshal(doc); err == nil && len(encoded) <= runnerResultLimit {
+		outcome.agentResult = doc
+	}
+}
+
+func applyHostAgentResultFile(outcome *leasedJobOutcome, workspace string, checkout *hostExecCheckout, prior hostAgentResultSnapshot) {
 	doc := selectHostAgentResult(workspace, checkout, prior)
 	if doc == nil {
 		return
 	}
+	if outcome.status != "SUCCEEDED" {
+		// A run stopped by a ceiling, a tool loop or a timeout still delivers
+		// what the agent wrote. Its status and error stay the runner's.
+		attachHostAgentResult(outcome, doc)
+		return
+	}
 	if !hostAgentResultFailed(doc) {
-		if outcome.logBuffer != nil {
-			maskHostAgentValue(doc, runnerCredentialMasker(outcome.logBuffer.secrets))
-		}
-		if encoded, err := json.Marshal(doc); err == nil && len(encoded) <= runnerResultLimit {
-			outcome.agentResult = doc
-		}
+		attachHostAgentResult(outcome, doc)
 		return
 	}
 	outcome.status = "FAILED"

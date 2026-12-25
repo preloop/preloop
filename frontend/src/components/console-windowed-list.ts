@@ -24,6 +24,21 @@ export interface ConsoleColumn {
   descendingFirst?: boolean;
 }
 
+/** The longest name two lines of a name column hold. */
+const NAME_LENGTH = 88;
+
+/**
+ * A name that is too long for its row loses its middle, never its end: names
+ * made from one template differ in their last part.
+ */
+export function shortName(name: string): string {
+  if (name.length <= NAME_LENGTH) return name;
+  // Cut between words where one ends nearby.
+  const start = name.slice(0, NAME_LENGTH - 30).replace(/\s+\S{0,11}$/, '');
+  const end = name.slice(-28).replace(/^\S{0,11}\s+/, '');
+  return `${start} … ${end}`;
+}
+
 export interface ListAnchor {
   id: string;
   offset: number;
@@ -412,7 +427,7 @@ export class ConsoleWindowedList<
           @pointerdown=${pressConsoleLink}
           @pointerenter=${row.warm ?? nothing}
           @focus=${row.warm ?? nothing}
-          >${row.name}</a
+          >${shortName(row.name)}</a
         >${row.annotation}
       </td>
       ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.wrap ? 'wrap' : ''} ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}${i === 1 && row.compactSummary ? html`<span class="compact-summary">${row.compactSummary}</span>` : nothing}</td>`)}
@@ -628,17 +643,31 @@ export class ConsoleWindowedList<
       .data:hover {
         background: var(--console-hover-tint);
       }
-      .name a,
       .fact {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      .name a {
+        overflow-wrap: anywhere;
+      }
       .fact.wrap {
         white-space: normal;
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
         line-height: 1.4;
         padding-block: var(--sl-spacing-x-small);
+      }
+      /* A second, quieter line of a wrapping fact. */
+      .fact.wrap small {
+        display: block;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .fact.wrap .line {
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .compact-summary {
         display: none;
@@ -654,7 +683,8 @@ export class ConsoleWindowedList<
         align-items: center;
       }
       .name a {
-        line-height: var(--hit);
+        line-height: 1.35;
+        padding-block: calc((var(--hit) - 1.35em) / 2);
         font-weight: var(--sl-font-weight-semibold);
       }
       :host([records]) .name {

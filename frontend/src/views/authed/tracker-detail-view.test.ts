@@ -4,6 +4,8 @@ import '../../components/view-header.ts';
 import { resetRunPresetDialogForTests } from '../../components/run-preset-dialog';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import './tracker-detail-view';
 import type { TrackerDetailView } from './tracker-detail-view';
 
@@ -937,6 +939,33 @@ describe('TrackerDetailView', () => {
     expect(tabs).to.not.include('Pull requests');
     expect(tabs).to.not.include('Merge requests');
     expect(el.shadowRoot?.textContent).to.not.contain('Run reviewer');
+  });
+
+  it('offers the repository of a Jira project only to people who may set it', async () => {
+    window.history.replaceState({}, '', `/console/trackers/${trackerId}`);
+    fetchStub = stubFetch({ trackerType: 'jira' });
+    const cache = new ConsoleReadCache({
+      person: 'viewer',
+      effectivePerson: 'viewer',
+      account: 'example',
+      scope: 'read',
+      accessRevision: '1',
+    });
+    const offered = async (permissions: string[] | null) => {
+      setConsoleSession({ enabled: false, cache, permissions });
+      const el = await mountView();
+      expect(el.shadowRoot!.querySelector('[data-action="report-policy"]')).to
+        .exist;
+      return !!el.shadowRoot!.querySelector('[data-action="repository"]');
+    };
+    try {
+      expect(await offered(null)).to.equal(true);
+      expect(await offered(['edit_projects', 'create_flows'])).to.equal(true);
+      expect(await offered(['edit_projects'])).to.equal(false);
+      expect(await offered(['view_projects', 'create_flows'])).to.equal(false);
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   for (const trackerType of ['github', 'azure_devops']) {

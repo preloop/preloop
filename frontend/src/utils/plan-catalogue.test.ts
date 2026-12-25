@@ -1,4 +1,5 @@
 import { expect } from '@open-wc/testing';
+import { CONSOLE_ROUTE_ALIASES } from '../console-route-aliases.js';
 import { stepAction, type PlanStep } from './plan-catalogue.js';
 
 const step = (key: string, state: string, href: string | null): PlanStep =>
@@ -17,6 +18,13 @@ describe('plan step buttons', () => {
       expect(stepAction(step(key, 'todo', sent)).href).to.equal(starts);
       expect(stepAction(step(key, 'todo', null)).href).to.equal(starts);
     });
+
+  it('schedules a report on a page that exists', () => {
+    const path = stepAction(step('reports', 'todo', null)).href;
+    expect(
+      CONSOLE_ROUTE_ALIASES.map((route) => '/console/' + route.path)
+    ).to.include(path);
+  });
 
   it('keeps the list once the step is done and a paused flow of its own', () => {
     expect(stepAction(step('presets', 'done', '/console/flows'))).to.deep.equal(

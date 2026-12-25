@@ -38,14 +38,31 @@ _REASONS = {
     "default_limit_reached": "the run reached a default limit",
 }
 
+_SETUP_REFUSED = re.compile(
+    r"Could not deliver repository setup for (\d+) repositories"
+)
 
-def failure_reason(category: str | None) -> str:
-    """The plain-language sentence for a failed report run's category."""
-    return (
-        "This Delivery Report could not finish because "
-        + _REASONS.get(category or "unknown", "the report run failed")
-        + "."
-    )
+
+def failure_reason(category: str | None, error_message: str | None = None) -> str:
+    """The plain-language sentence for a failed report run.
+
+    Args:
+        category: The run's failure category.
+        error_message: Its stored error. Only a refused repository setup is
+            recognized; runner output is never quoted.
+
+    Returns:
+        One sentence.
+    """
+    reason = _REASONS.get(category or "unknown", "the report run failed")
+    setup = _SETUP_REFUSED.match(error_message or "")
+    if setup:
+        status = re.search(r": HTTP (\d{3})\b", error_message or "")
+        reason = (
+            f"the runner could not store the setup file for {setup[1]} repositories"
+            + (f" (HTTP {status[1]})" if status else "")
+        )
+    return f"This Delivery Report could not finish because {reason}."
 
 
 def failure_report(execution: Any) -> dict[str, Any]:
@@ -56,7 +73,7 @@ def failure_report(execution: Any) -> dict[str, Any]:
         error_message=error,
         explicit_category=getattr(execution, "failure_category", None),
     )
-    reason = failure_reason(category)
+    reason = failure_reason(category, error)
     if category == "launch_payload_too_large":
         count = re.search(r"(\d+) repositories", error)
         size = re.search(r"(?:is |pass )(\d+) bytes", error)

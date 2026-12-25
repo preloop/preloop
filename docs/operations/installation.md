@@ -31,6 +31,9 @@ curl -fsSL https://preloop.ai/install/oss | sh
 3. Asks for **SMTP** settings: needed for approval emails, invitations, and password resets. Skippable (`PRELOOP_SKIP_SMTP=1`).
 4. Pulls images and starts the stack. Output is quiet; the full log is at `~/.preloop-oss/install.log`.
 5. Offers to create the **first user**, then **closes public registration** (`REGISTRATION_ENABLED=false`) so a freshly exposed instance is never open to whoever finds it first. The user is created *before* registration closes: a failure leaves signup open rather than locking you out.
+6. **Waits until Preloop answers** and shows the elapsed time, then prints the link. A first start usually takes 1 to 5 minutes. After 10 minutes the installer stops with a list of what to check; set `PRELOOP_START_TIMEOUT` (seconds) to wait longer on a slow machine.
+
+`~/.preloop-oss/.env` holds the secret key and the database password. The installer creates it readable only by you (mode `0600`) and restricts an existing file when you run it again.
 
 Default local ports:
 
@@ -72,6 +75,7 @@ curl -fsSL https://preloop.ai/install/oss | \
 | `SMTP_HOST`, `SMTP_PORT` (default `587`), `SMTP_SECURITY`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_FROM_NAME` (default `Preloop`), `PRELOOP_SKIP_SMTP=1` | Mail settings; see [Email (SMTP)](#email-smtp) |
 | `PRELOOP_DISABLE_TELEMETRY=true` | Disable the daily version check-in; saved in the install's `.env`. Set on every test/CI install |
 | `DISABLE_VERSION_CHECK=true` | Compatibility alias for the same opt-out; also saved in `.env` |
+| `PRELOOP_START_TIMEOUT` | Seconds to wait until Preloop answers (default `600`) |
 | `INSTALL_DIR` | Override `~/.preloop-oss` |
 
 The installer reports whether the version check-in is **ON** or **OFF** in its
@@ -151,6 +155,22 @@ The console says the email was not sent and why in one sentence (for
 example, that `SMTP_HOST` is empty or that the server rejected the
 credentials); fix the setting, then use **Resend invitation** on the pending invitation.
 
+## Run flows
+
+A Compose install does not start flow agents itself: its containers have no
+access to Docker on the host, because that access is equal to root on the
+machine. Flow agents run on a [private runner](../guide/runners/your-machine.md)
+instead. The runner can be the same machine:
+
+```bash
+preloop login --url http://localhost:3000
+preloop runner setup
+```
+
+Do this before the first flow run. Without a runner, a run fails and says that
+this server cannot start agents. For a shared or unattended machine, see the
+[Linux runner quickstart](../guide/runners/quickstart-linux.md).
+
 ## Manage the stack
 
 ```bash
@@ -162,19 +182,13 @@ docker compose down     # stop
 docker compose up -d    # start again
 ```
 
-The installer starts the stack with extra Compose files next to
-`docker-compose.yaml`: `docker-compose.auth.yaml` (always) and
-`docker-compose.tls.yaml` (when it set up the nginx + certbot proxy). Plain
-`docker compose` commands read only `docker-compose.yaml` and the `.env`
-file, so they do not manage the TLS proxy. To include every file, set
-`COMPOSE_FILE` in your shell first:
-
-```bash
-# With the installer's TLS proxy:
-export COMPOSE_FILE=docker-compose.yaml:docker-compose.auth.yaml:docker-compose.tls.yaml
-# Without it:
-export COMPOSE_FILE=docker-compose.yaml:docker-compose.auth.yaml
-```
+The installer uses extra Compose files next to `docker-compose.yaml`:
+`docker-compose.auth.yaml` (always) and `docker-compose.tls.yaml` (when it set
+up the nginx + certbot proxy). It saves the list as `COMPOSE_FILE` in `.env`,
+so plain `docker compose` commands in this directory manage the whole stack.
+Your own `docker-compose.override.yaml` is added to that list when you run the
+installer. An install from an older installer has no saved list until you run
+the installer again.
 
 Re-running the installer upgrades in place and keeps your configuration. See [Upgrade Preloop](upgrade.md) for details, including the pre-upgrade database dumps in `~/.preloop-oss/backups/`.
 

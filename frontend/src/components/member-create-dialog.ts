@@ -2,8 +2,9 @@ import { LitElement, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { createUser } from '../api';
+import { ApiError, createUser } from '../api';
 import { currentConsoleSession } from '../console-session';
+import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
 import { accessChanged } from '../services/people-access';
 import { accessStyles } from './access-request-dialog';
@@ -34,6 +35,7 @@ export class MemberCreateDialog extends LitElement {
   @state() private fullName = '';
   @state() private password = '';
   @state() private error = '';
+  @state() private planLimit = false;
   @state() private busy = false;
   private session = currentConsoleSession();
 
@@ -68,6 +70,7 @@ export class MemberCreateDialog extends LitElement {
     }
     this.busy = true;
     this.error = '';
+    this.planLimit = false;
     try {
       const user = await createUser({
         username: this.username.trim(),
@@ -81,6 +84,7 @@ export class MemberCreateDialog extends LitElement {
         new CustomEvent('member-created', { detail: user.id })
       );
     } catch (error) {
+      this.planLimit = error instanceof ApiError && error.status === 402;
       this.error =
         error instanceof Error
           ? error.message
@@ -128,7 +132,20 @@ export class MemberCreateDialog extends LitElement {
         For people who will sign in with a password. To let someone choose their
         own, invite them by email instead.
       </p>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${
+        this.error
+          ? html`<p role="alert">
+              ${this.error}
+              ${
+                this.planLimit
+                  ? html`<a href=${consoleHref('/console/settings/plan')}
+                      >Compare plans</a
+                    >`
+                  : nothing
+              }
+            </p>`
+          : nothing
+      }
       ${this.field('Username', 'username')}
       ${this.field('Email', 'email', 'email')}
       ${this.field('Full name', 'fullName', 'text', false)}

@@ -1026,6 +1026,7 @@ def finalize_runner_completion(
                 None,
             )
         status, error, result = validate_host_exec_completion(message)
+        interrupted = status != "SUCCEEDED"
         if status == "SUCCEEDED" and (result or {}).get("harness") != harness:
             return (
                 "FAILED",
@@ -1055,6 +1056,15 @@ def finalize_runner_completion(
                     status = "FAILED"
                     error = "Agent reported an explicit failure in result.json."
                 metadata = dict(result)
+                metadata.pop("status", None)
+                result = {**document, **metadata}
+        elif interrupted:
+            # A run stopped by a ceiling, a tool loop or a halt still delivers
+            # what the agent wrote. An unusable document changes nothing: the
+            # recorded stop reason is already the better explanation.
+            document = _host_agent_document(message)
+            if document:
+                metadata = dict(result or {})
                 metadata.pop("status", None)
                 result = {**document, **metadata}
         status, error, result = apply_host_publication_completion(
@@ -1120,6 +1130,49 @@ def _mark_not_gateway_metered(
     if result is None:
         return None
     return {**result, "gateway_metered": False}
+
+
+def attach_interrupted_runner_result(
+    db: Any,
+    execution: Any,
+    *,
+    flow: Any,
+    result: dict[str, Any],
+    validated_elsewhere: bool = False,
+) -> bool:
+    """Store the report of a run that a ceiling or a stop already ended.
+
+    The stop reason is on the row before the agent process exits, so the
+    completion that carries the agent's document always arrives second.
+
+    Args:
+        db: Database session; the caller holds the row lock and commits.
+        execution: The locked, terminal execution.
+        flow: The execution's flow, for its result schema.
+        result: The validated completion result.
+        validated_elsewhere: True when the compliance validator owns the
+            outcome of this document.
+
+    Returns:
+        Whether a document was stored.
+    """
+    from preloop.models.crud import crud_flow_execution
+    from preloop.services.flow_artifacts import sanitize_captured_result
+    from preloop.services.flow_result_schema import (
+        flow_result_schema,
+        validate_result_document,
+    )
+
+    cleaned = sanitize_captured_result(result)
+    if cleaned is None:
+        return False
+    schema = None if validated_elsewhere else flow_result_schema(flow)
+    return crud_flow_execution.attach_interrupted_result(
+        db,
+        db_obj=execution,
+        result=cleaned,
+        validation=validate_result_document(cleaned, schema) if schema else None,
+    )
 
 
 def apply_runner_completion_to_execution(
