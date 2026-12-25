@@ -16,7 +16,11 @@ from urllib.parse import urljoin
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from preloop.utils.approval_origin import recorded_tool_source
+from preloop.utils.approval_origin import (
+    recorded_tool_source,
+    shown_tool_name,
+    with_tool_source,
+)
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.models.db.session import (
@@ -804,10 +808,18 @@ class ApprovalService:
                 else None,
                 "approval_workflow_id": str(approval_request.approval_workflow_id),
                 "execution_id": approval_request.execution_id,
-                "tool_name": approval_request.tool_name,
+                "tool_name": shown_tool_name(
+                    approval_request.tool_name,
+                    display_args,
+                    approval_request.rule_context,
+                ),
                 "summary": approval_request.summary,
                 "tool_args": display_args,
-                **approval_question_context(approval_request.tool_name, display_args),
+                **approval_question_context(
+                    approval_request.tool_name,
+                    display_args,
+                    approval_request.rule_context,
+                ),
                 "agent_reasoning": approval_request.agent_reasoning,
                 "managed_agent_name": approval_request.managed_agent_name,
                 # Attribution ids, so a live console row can link the caller
@@ -954,6 +966,7 @@ class ApprovalService:
 
         refuse_hidden_arguments(tool_args)
         tool_args = {**tool_args, **(server_args or {})}
+        rule_context = with_tool_source(tool_name, rule_context)
 
         # Generic tool gates may supply arbitrary names, arguments and policy
         # context. Only the desktop endpoint supplies these separate, trusted
@@ -1168,7 +1181,7 @@ class ApprovalService:
         requested_at = datetime.utcnow()
         auto_at_timeout = (
             can_approve_on_timeout(timeout_workflow, tool_name, timeout)
-            and not is_question_tool(tool_name)
+            and not is_question_tool(tool_name, tool_args, rule_context)
             and not (tool_args or {}).get("input_schema")
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
@@ -2953,7 +2966,9 @@ class ApprovalService:
         )
         rows = None
         question = approval_question_context(
-            approval_request.tool_name, approval_request.tool_args
+            approval_request.tool_name,
+            approval_request.tool_args,
+            approval_request.rule_context,
         )
         if (
             chat_webhook
@@ -3090,7 +3105,9 @@ class ApprovalService:
                 # Never null: receivers show this to a person.
                 "summary": ask_text
                 or fallback_approval_summary(
-                    approval_request.tool_name, approval_request.tool_args
+                    approval_request.tool_name,
+                    approval_request.tool_args,
+                    approval_request.rule_context,
                 ),
                 "tool_args": tool_args_redacted,
                 "agent_reasoning": approval_request.agent_reasoning,
@@ -3422,11 +3439,15 @@ class ApprovalService:
             # Claude Code waits for this answer and nobody is asked, so the
             # record does not wait for a model to phrase the question.
             summary = fallback_approval_summary(
-                tool_name, approval_request.tool_args or {}
+                tool_name,
+                approval_request.tool_args or {},
+                approval_request.rule_context,
             )
         else:
             summary = fallback_approval_summary(
-                tool_name, approval_request.tool_args or {}
+                tool_name,
+                approval_request.tool_args or {},
+                approval_request.rule_context,
             )
             try:
                 from preloop.models.db.session import get_session_factory
@@ -3443,6 +3464,7 @@ class ApprovalService:
                         tool_args=approval_request.tool_args or {},
                         agent_reasoning=agent_reasoning,
                         managed_agent_name=managed_agent_name,
+                        rule_context=approval_request.rule_context,
                     )
                 finally:
                     # Rollback during close is database I/O too. The summary's

@@ -15,6 +15,7 @@ from preloop.services.push_notifications.whole_call import (
     SUMMARY_NOTE,
     shows_whole_call,
 )
+from preloop.utils.approval_origin import shown_tool_name
 from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
 from preloop.utils.visible_text import visible_text
 
@@ -319,7 +320,7 @@ class NotificationPayloadBuilder:
             APNs payload dictionary.
         """
         args = tool_args or {}
-        is_question = is_question_tool(tool_name)
+        is_question = is_question_tool(tool_name, args, rule_context)
         options = args.get("options", args.get("question_options"))
         question_options = (
             [option for option in options if isinstance(option, str) and option.strip()]
@@ -368,6 +369,8 @@ class NotificationPayloadBuilder:
             interruption_level = "active"
 
         risk_level = classify_approval_risk(tool_name, args, rule_context)
+        # The apps draw a question for the bare name, whatever the kind says.
+        tool_name = shown_tool_name(tool_name, args, rule_context)
         category = "APPROVAL_REQUEST"
         if is_question:
             if not requires_open and 2 <= len(question_options) <= 4:

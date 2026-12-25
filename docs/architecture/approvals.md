@@ -55,8 +55,13 @@ decide on less than the tool receives.
   server passes its own stamps in `server_args`, never in `tool_args`.
 - Clients hide only the exact names on the list. Nested names, a tool's own `_`
   names and unknown `_preloop_*` names on older requests are shown.
-- A request is a question only when its tool is `ask_user`. An `is_question`
-  argument is an ordinary argument.
+- A request is a question only when its tool is Preloop's own `ask_user`. An
+  `is_question` argument is an ordinary argument.
+- An agent's native tool or an MCP server's tool can also be named `ask_user`.
+  `create_approval_request` records whose tool it is in
+  `rule_context["tool_source"]`. Clients get such a call as `agent/ask_user` or
+  `mcp/ask_user`, with the real name in `called_name`: the phone apps take the
+  bare name for a question.
 
 Two names of one object that are the same name in another encoding (`é` as one
 character or as two) are refused in the same places, at any depth. The iOS app

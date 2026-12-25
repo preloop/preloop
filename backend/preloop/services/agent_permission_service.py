@@ -25,7 +25,7 @@ from typing import Any, Literal, Optional, Tuple, overload
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
+from preloop.utils.approval_origin import AGENT_TOOL_SOURCE, TOOL_ORIGIN_MARKER
 from preloop.utils.reserved_arguments import argument_name_error
 from preloop.models import models
 from preloop.models.crud.approval_workflow import (
@@ -65,10 +65,6 @@ from preloop.services.subject_governance import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Tool source recorded for native agent tools, distinct from "mcp"/"builtin"
-# so central-policy rules and analytics can target them later.
-AGENT_TOOL_SOURCE = "agent"
 
 #: Tool source for calls decided for a Copilot Studio agent by an external
 #: runtime provider. Scoped rules and tool configurations use this value.

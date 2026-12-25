@@ -109,6 +109,16 @@ describe('approvalActions', () => {
     ).to.deep.equal(['details']);
   });
 
+  it('lets the server say that a tool named ask_user is a call', () => {
+    const call = makeRequest({ tool_name: 'ask_user', is_question: false });
+    expect(isApprovalQuestion(call)).to.be.false;
+    expect(isDecidableRequest(call, NOW)).to.be.true;
+    // An older server says nothing, and only stored its own tool so.
+    const older = makeRequest({ tool_name: 'ask_user' });
+    delete older.is_question;
+    expect(isApprovalQuestion(older)).to.be.true;
+  });
+
   it('names the link for what the row is for', () => {
     const waiting = approvalActions(makeRequest(), ctx);
     expect(waiting.find((a) => a.id === 'details')!.label).to.equal('Details');

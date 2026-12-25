@@ -1011,6 +1011,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A tool of an agent or an MCP server that is itself named `ask_user` is an
+  approval, not a question, in the API, the console, chat and push. The API
+  sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in
+  `called_name`.
 - Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
   and `/wp-admin` instead of the console single-page app.
 

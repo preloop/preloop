@@ -17,6 +17,7 @@ from pydantic import (
 
 from preloop.models.schemas.external_approval import ExternalApprovalResult
 from preloop.route_fields import RouteFields
+from preloop.utils.approval_origin import is_own_tool, shown_tool_name
 
 # `Notification via {channel} to {recipients} ({status})` as stored for the
 # authenticated console timeline. Recipients may be emails or usernames.
@@ -292,29 +293,35 @@ class ApprovalRequestUpdate(RouteFields):
 QUESTION_TOOL = "ask_user"
 
 
-def is_question_tool(tool_name: Any) -> bool:
+def is_question_tool(tool_name: Any, tool_args: Any, rule_context: Any) -> bool:
     """Tell whether a request is a question, not a call to approve.
 
-    The tool decides. An ``is_question`` argument does not: an agent could add
-    one to any call, and an answer would then approve the call.
+    Preloop's own ``ask_user`` decides. An ``is_question`` argument does not,
+    nor does another program's tool of that name: an answer would then approve
+    the call.
 
     Args:
         tool_name: The request's tool name.
+        tool_args: Its stored arguments, with the server's stamps.
+        rule_context: Its stored rule context.
 
     Returns:
-        True for the question tool only.
+        True for Preloop's question tool only.
     """
-    return tool_name == QUESTION_TOOL
+    return tool_name == QUESTION_TOOL and is_own_tool(tool_args, rule_context)
 
 
 def approval_question_context(
-    tool_name: str, tool_args: Optional[Dict[str, Any]]
+    tool_name: str,
+    tool_args: Optional[Dict[str, Any]],
+    rule_context: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Describe the question or form carried by an approval request.
 
     Args:
         tool_name: The request's builtin or tool name.
-        tool_args: Its display-safe arguments.
+        tool_args: Its display-safe arguments, with the server's stamps.
+        rule_context: Its stored rule context, which says whose tool it is.
 
     Returns:
         The question fields shared by the read API and realtime messages.
@@ -327,7 +334,7 @@ def approval_question_context(
     options = args.get("options")
     items = args.get("items")
     return {
-        "is_question": is_question_tool(tool_name),
+        "is_question": is_question_tool(tool_name, tool_args, rule_context),
         "question": prompt if isinstance(prompt, str) else None,
         "question_options": [str(option) for option in options]
         if isinstance(options, list)
@@ -348,6 +355,15 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     account_id: UUID  # Changed from str to UUID for validation, serializer converts to str for JSON
     tool_configuration_id: Optional[UUID]
     tool_source: str | None = None
+    called_name: Optional[str] = Field(
+        None,
+        description=(
+            "The tool's own name, when tool_name is written differently. An "
+            "agent or MCP tool that is itself named ask_user is sent as "
+            "agent/ask_user or mcp/ask_user, so that no client takes the call "
+            "for a question."
+        ),
+    )
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
     # The agent already has the answer pending: the call runs when it asks again.
@@ -454,6 +470,15 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
         return effective_urgency(self.item_kind, self.last_polled_at, self.urgency)
 
+    @model_validator(mode="after")
+    def name_the_tool(self) -> "ApprovalRequestResponse":
+        """Keep a tool that is not Preloop's from passing for a question."""
+        shown = shown_tool_name(self.tool_name, self.tool_args, self.rule_context)
+        if shown != self.tool_name:
+            self.called_name = self.tool_name
+            self.tool_name = shown
+        return self
+
     @field_validator("timeout_decision", mode="before")
     @classmethod
     def default_unset_timeout_decision(cls, value: Any) -> Any:
@@ -463,7 +488,9 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     @computed_field
     def risk_level(self) -> str:
         """Display risk for the request, including unassessed hook escalations."""
-        return classify_approval_risk(self.tool_name, self.tool_args, self.rule_context)
+        return classify_approval_risk(
+            self.called_name or self.tool_name, self.tool_args, self.rule_context
+        )
 
     @computed_field
     def was_bypassed(self) -> bool:
@@ -495,7 +522,9 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # approve/decline gate.
     @property
     def _question_context(self) -> Dict[str, Any]:
-        return approval_question_context(self.tool_name, self.tool_args)
+        return approval_question_context(
+            self.called_name or self.tool_name, self.tool_args, self.rule_context
+        )
 
     @computed_field
     def is_question(self) -> bool:

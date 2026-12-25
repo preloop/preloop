@@ -42,10 +42,14 @@ SUMMARY_MAX_CHARS = 400
 
 
 def _ask_user_question(
-    tool_name: str, tool_args: Optional[dict[str, Any]]
+    tool_name: str,
+    tool_args: Optional[dict[str, Any]],
+    rule_context: Optional[dict[str, Any]],
 ) -> Optional[str]:
     """Return ask_user question text when present."""
-    if not is_question_tool(tool_name) or not isinstance(tool_args, dict):
+    if not isinstance(tool_args, dict) or not is_question_tool(
+        tool_name, tool_args, rule_context
+    ):
         return None
     question = tool_args.get("question")
     if isinstance(question, str) and question.strip():
@@ -191,14 +195,16 @@ def _flatten_one_level(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def fallback_approval_summary(
-    tool_name: str, tool_args: Optional[dict[str, Any]] = None
+    tool_name: str,
+    tool_args: Optional[dict[str, Any]] = None,
+    rule_context: Optional[dict[str, Any]] = None,
 ) -> str:
     """Deterministic ask used when no model summary is available.
 
     Built from the tool name and redacted top-level arguments so receivers
     (the webhook ``summary`` field) always get a sentence, never null.
     """
-    question = _ask_user_question(tool_name, tool_args)
+    question = _ask_user_question(tool_name, tool_args, rule_context)
     if question:
         return question[:SUMMARY_MAX_CHARS]
     from preloop.services.mcp_catalog import action_phrase, amount_phrases
@@ -263,6 +269,7 @@ async def generate_approval_summary(
     tool_args: Optional[dict[str, Any]] = None,
     agent_reasoning: Optional[str] = None,
     managed_agent_name: Optional[str] = None,
+    rule_context: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """Produce a user-facing approval ask, or None when unavailable.
 
@@ -273,14 +280,14 @@ async def generate_approval_summary(
     so a stored request never keeps a null summary.
     """
     args = tool_args or {}
-    question = _ask_user_question(tool_name, args)
+    question = _ask_user_question(tool_name, args, rule_context)
     if question:
         return question[:SUMMARY_MAX_CHARS]
 
     # Numbers with no declared unit must stay attached to their argument name.
     # This includes nested provider arguments encoded as JSON strings.
     if any(ch.isnumeric() for ch in json.dumps(args, ensure_ascii=False, default=str)):
-        return fallback_approval_summary(tool_name, args)
+        return fallback_approval_summary(tool_name, args, rule_context)
 
     try:
         # Approval notifications can include tool arguments and agent reasoning.
@@ -298,7 +305,7 @@ async def generate_approval_summary(
                 )
 
             if not await run_db_off_loop(permits_summary):
-                return fallback_approval_summary(tool_name, args)
+                return fallback_approval_summary(tool_name, args, rule_context)
         model = await run_db_off_loop(
             lambda: crud_ai_model.get_default_active_model(
                 db, account_id=str(account_id), model_kind="llm"

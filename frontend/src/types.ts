@@ -3110,6 +3110,11 @@ export interface ApprovalRequest {
   account_id: string;
   tool_configuration_id: string | null;
   tool_source?: string | null;
+  /**
+   * The tool's own name, when `tool_name` is written differently: a tool that
+   * is itself named `ask_user` arrives as `mcp/ask_user` or `agent/ask_user`.
+   */
+  called_name?: string | null;
   approval_workflow_id: string;
   execution_id: string | null;
   tool_name: string;

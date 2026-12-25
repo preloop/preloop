@@ -47,6 +47,7 @@ from preloop.config import settings
 from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
 from preloop.services.chain_replay import EarlierWork, describe, load_runs
 from preloop.services.native_result import NATIVE_RESULT_RECORD_KEY
+from preloop.utils.approval_origin import ASKING_TOOLS, is_own_tool
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +77,8 @@ DECIDED_STATUSES = frozenset({"approved", "declined", "cancelled", "expired"})
 
 _MAX_ANSWER_CHARS = 8000
 
-#: Tools whose approval IS the answer (nothing to replay). Mirrors
-#: ``approval_helper._QUESTION_TOOLS``; kept local so this module stays
-#: import-light.
-_QUESTION_TOOLS = frozenset({"ask_user", "request_approval"})
+#: Tools whose approval IS the answer (nothing to replay).
+_QUESTION_TOOLS = ASKING_TOOLS
 
 #: Tool a resumed agent calls to run an approved, gated call exactly once.
 APPROVAL_STATUS_TOOL = "get_approval_status"
@@ -218,6 +217,10 @@ def answer_from_request(
         answer["approval_outcome"] = outcome.model_dump()
     if isinstance(structured, dict) and structured:
         answer["structured_answer"] = structured
+    if answer["tool_name"] in _QUESTION_TOOLS and not is_own_tool(
+        tool_args, getattr(request, "rule_context", None)
+    ):
+        answer["is_call"] = True
     from preloop.services.native_flow_park import (
         command_text,
         is_native_park,
@@ -363,7 +366,9 @@ def answers_prompt_block(
             "command once more, unchanged; Preloop lets it through one time. "
             "A different or repeated command goes through the rules again."
         )
-    elif status == "approved" and answer.get("tool_name") not in _QUESTION_TOOLS:
+    elif status == "approved" and (
+        answer.get("is_call") or answer.get("tool_name") not in _QUESTION_TOOLS
+    ):
         # The gated call itself never ran: the session was killed while it
         # waited. Calling the tool again opens a fresh approval and parks the
         # run again, forever. get_approval_status executes the approved call

@@ -472,7 +472,7 @@ def _voted(user: models.User) -> Any:
 def _is_question() -> Any:
     """Questions and handed items, as the approvals list classifies them."""
     model = models.ApprovalRequest
-    return or_(model.item_kind.is_not(None), model.tool_name == "ask_user")
+    return or_(model.item_kind.is_not(None), crud_approval_request.asks_question())
 
 
 def waiting_recipient(db: Session, user: models.User, access: InboxAccess) -> Any:
@@ -806,8 +806,8 @@ def _approval_entry(
     )
 
     arguments, sealed = strip_sealed_original(row.tool_args or {})
-    asked = approval_question_context(row.tool_name, arguments)
-    question = bool(row.item_kind) or row.tool_name == "ask_user"
+    asked = approval_question_context(row.tool_name, arguments, row.rule_context)
+    question = bool(row.item_kind) or asked["is_question"]
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
     status = "expired" if expired else row.status

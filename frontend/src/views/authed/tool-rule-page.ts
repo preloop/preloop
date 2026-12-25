@@ -858,7 +858,7 @@ export class ToolRulePage extends LitElement {
       this.byKey = new Map(this.inventory.map((t) => [toolKey(t), t]));
       const matches = this.inventory.filter((t) =>
         request
-          ? t.name === request.tool_name &&
+          ? t.name === (request.called_name ?? request.tool_name) &&
             (!isUnmatchedHookCall(request) || t.source === 'agent') &&
             (request.tool_configuration_id
               ? t.config_id === request.tool_configuration_id

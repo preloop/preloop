@@ -64662,6 +64662,14 @@ components:
           - type: string
           - type: 'null'
           title: Tool Source
+        called_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Called Name
+          description: The tool's own name, when tool_name is written differently.
+            An agent or MCP tool that is itself named ask_user is sent as agent/ask_user
+            or mcp/ask_user, so that no client takes the call for a question.
         approval_workflow_id:
           anyOf: &id010
           - type: string
