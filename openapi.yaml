@@ -116777,6 +116777,17 @@ components:
         note:
           type: string
           title: Note
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+          description: Where the note says to go, if any.
+        href_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href Label
       type: object
       required:
       - provider

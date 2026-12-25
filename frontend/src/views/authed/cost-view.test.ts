@@ -525,6 +525,11 @@ describe('CostView', () => {
       );
       expect(root.querySelector('sl-tab-group') === null).to.equal(true);
       expect(root.querySelector('spend-chart') === null).to.equal(true);
+      // The button is as wide as its words, not as the form.
+      const form = root.querySelector<HTMLElement>('.connection-form')!;
+      expect(form.querySelector('sl-button')!.offsetWidth).to.be.below(
+        form.offsetWidth / 2
+      );
     } finally {
       resetConsolePreferencesForTest();
     }

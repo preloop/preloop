@@ -883,6 +883,23 @@ export class CostView extends AuthedElement {
           gap: var(--sl-spacing-medium);
         }
 
+        /* The button belongs to the two fields: it stands beside them. */
+        .connection-form {
+          grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 26rem) auto;
+          align-items: end;
+          justify-content: start;
+          margin-top: var(--sl-spacing-medium);
+        }
+        @media (max-width: 767px) {
+          .connection-form {
+            grid-template-columns: 1fr;
+            justify-content: stretch;
+          }
+          .connection-form sl-button {
+            justify-self: start;
+          }
+        }
+
         .empty {
           color: var(--sl-color-neutral-600);
           padding: var(--sl-spacing-large);
@@ -4001,7 +4018,7 @@ export class CostView extends AuthedElement {
           organization <strong>admin</strong> API key (not an inference key);
           the key is stored encrypted and never shown again.
         </sl-alert>
-        <div class="form-grid" style="margin-top: var(--sl-spacing-medium);">
+        <div class="form-grid connection-form">
           <sl-select
             label="Provider"
             .value=${this.connectionProvider}

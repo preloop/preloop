@@ -82,15 +82,17 @@ _TRACKED_NOTES = {
 }
 
 _COPILOT_NOTE_CONNECTED = (
-    "GitHub reports Copilot premium requests per day through the usage import "
-    "on the Cost page. It does not expose a per-seat remaining allowance, so "
+    "GitHub reports Copilot premium requests per day through the Copilot usage "
+    "import. It does not expose a per-seat remaining allowance, so "
     "no quota window is shown here."
 )
 _COPILOT_NOTE = (
     "Copilot requests do not pass through the gateway, so their allowance is "
-    "never seen. Connect the Copilot usage import on the Cost page to see "
-    "premium requests used per day."
+    "never seen. Connect the Copilot usage import to see premium requests used "
+    "per day."
 )
+#: The page of the Copilot import. Both consoles answer this address.
+_COPILOT_IMPORT_HREF = "/console/spend/imports"
 _CURSOR_NOTE = "Fee tracked when you add the subscription. Remaining usage is shown only in the editor and its dashboard. Cursor provides no API for this usage."
 
 
@@ -500,6 +502,10 @@ def _project(
             tracked=False,
             subscriptions=0,
             note=_COPILOT_NOTE_CONNECTED if copilot else _COPILOT_NOTE,
+            href=_COPILOT_IMPORT_HREF,
+            href_label=(
+                "Open the Copilot import" if copilot else "Connect the Copilot import"
+            ),
         ),
         SubscriptionProviderNote(
             provider="cursor",

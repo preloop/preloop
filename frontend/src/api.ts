@@ -12675,6 +12675,9 @@ export interface SubscriptionProviderNote {
   tracked: boolean;
   subscriptions: number;
   note: string;
+  /** Where the note says to go, and what the link is called. */
+  href?: string | null;
+  href_label?: string | null;
 }
 
 export interface SubscriptionListResponse {

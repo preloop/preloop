@@ -193,6 +193,8 @@ class SubscriptionProviderNote(BaseModel):
     )
     subscriptions: int
     note: str
+    href: str | None = Field(None, description="Where the note says to go, if any.")
+    href_label: str | None = None
 
 
 class ParentHint(BaseModel):
