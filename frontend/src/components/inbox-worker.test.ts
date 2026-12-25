@@ -295,6 +295,13 @@ describe('inbox-worker', () => {
     expect($(el, '[data-link=results]')!.getAttribute('href')).to.contain(
       'worker-results?parent=parent-session'
     );
+    // Whose queue it clears, and the way back, are said before the press.
+    expect($(el, '[data-handled]')!.textContent!.trim()).to.equal(
+      'Mark as handled for everyone'
+    );
+    expect($(el, '[data-scope]')!.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'everyone in this account. You can undo it'
+    );
     const event = oneEvent(el, 'inbox-notice-dismiss');
     $(el, '[data-handled]')!.click();
     const { detail } = (await event) as CustomEvent<NoticeDismissDetail>;
@@ -306,7 +313,9 @@ describe('inbox-worker', () => {
     expect(dismissedText(row, detail.reason)).to.equal(
       'Worker docs-1 failed: marked as handled for everyone.'
     );
-    expect(dismissChoices(row)).to.deep.equal([['fixed', 'Mark as handled']]);
+    expect(dismissChoices(row)).to.deep.equal([
+      ['fixed', 'Mark as handled for everyone'],
+    ]);
   });
 
   it('does not offer Mark as handled without the right to do it', async () => {

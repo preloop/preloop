@@ -527,7 +527,7 @@ describe('Needs you and the Inbox badge', () => {
       [...failure.querySelectorAll('sl-menu-item')].map((i) =>
         i.textContent!.trim()
       )
-    ).to.deep.equal(['Hide from Home', 'Mark as handled']);
+    ).to.deep.equal(['Hide from Home', 'Mark as handled for everyone']);
     const worker = question.querySelector('inbox-worker')!.shadowRoot!;
     worker.querySelector<HTMLElement>('[data-open]')!.click();
     await waitUntil(() => worker.querySelector('sl-textarea'));

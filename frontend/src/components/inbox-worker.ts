@@ -189,6 +189,9 @@ export class InboxWorker extends LitElement {
         gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
         align-items: center;
       }
+      .scope {
+        margin: 0;
+      }
       :host([compact]) p {
         margin-bottom: var(--sl-spacing-x-small);
       }
@@ -323,12 +326,16 @@ export class InboxWorker extends LitElement {
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'manage_agents')
       ? html`<sl-button
-          size="small"
-          data-handled
-          ?disabled=${this.busy}
-          @click=${() => this.handled()}
-          >Mark as handled</sl-button
-        >`
+            size="small"
+            data-handled
+            ?disabled=${this.busy}
+            @click=${() => this.handled()}
+            >Mark as handled for everyone</sl-button
+          >
+          <p class="note scope" data-scope>
+            Takes it off the Inbox of everyone in this account. You can undo it
+            here, or restore it later under Dismissed.
+          </p>`
       : nothing;
   }
 
@@ -449,7 +456,7 @@ export class InboxWorker extends LitElement {
               >`
             : nothing
         }
-        ${this.handledButton()}${this.links(evidence)}
+        ${this.links(evidence)}${this.handledButton()}
       </div>`;
   }
 
@@ -543,7 +550,7 @@ export class InboxWorker extends LitElement {
         )}
       </dl>
       <div class="actions">
-        ${this.handledButton()}${this.links(evidence)}
+        ${this.links(evidence)}${this.handledButton()}
       </div>`;
   }
 
