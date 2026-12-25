@@ -283,25 +283,71 @@ def parse(raw: str | None) -> Reading | None:
 
 # Words a request may open with, and words that may stand between the
 # person's verb and the name, or after the name. Nothing else may.
-_LEAD = (
-    r"(?:(?:please|kindly|now|ok|okay|hi|hey|hello|can you|could you|"
-    r"would you|will you|go ahead and)[\s,]+)*"
+_LEADS: tuple[tuple[str, ...], ...] = (
+    ("can", "you"),
+    ("could", "you"),
+    ("would", "you"),
+    ("will", "you"),
+    ("please",),
+    ("kindly",),
+    ("now",),
+    ("ok",),
+    ("okay",),
+    ("hi",),
+    ("hey",),
+    ("hello",),
 )
-_ARTICLE = r"(?:(?:the|my|our|this|that|a|an|flow|user|person|called|named)\s+)*"
-_TAIL = (
-    r"(?:[\s,]+(?:flow|please|now|right now|for me|thanks|thank you|"
-    r"to (?:the|my|our) (?:team|account|workspace|organization)))*"
+_ARTICLES = frozenset("the my our this that a an flow user person called named".split())
+_TAILS: tuple[tuple[str, ...], ...] = (
+    *(
+        ("to", whose, what)
+        for whose in ("the", "my", "our")
+        for what in ("team", "account", "workspace", "organization")
+    ),
+    ("right", "now"),
+    ("for", "me"),
+    ("thank", "you"),
+    ("flow",),
+    ("please",),
+    ("now",),
+    ("thanks",),
 )
-_SENTENCE = re.compile(r"[.;:!?\n]+")
-_JOIN = re.compile(r"\s*,\s*|\s+(?:and|then|but|also|or)\s+", re.I)
+_JOINERS = frozenset({",", "and", "then", "but", "also", "or"})
 # A sentence that refuses, limits or conditions anything names no change.
-_LIMITING = re.compile(
-    r"(?<!\w)(?:no|not|never|neither|nor|without|unless|except|avoid|instead|"
-    r"rather|stop|cannot|dont|wont|cant|\w+n['’]t|if|when|whenever|once|"
-    r"after|before|until|while|later|tomorrow)(?!\w)",
-    re.I,
+_LIMITS = frozenset(
+    "no not never neither nor without unless except avoid instead rather stop "
+    "cannot dont wont cant if when whenever once after before until while "
+    "later tomorrow".split()
 )
+_SENTENCE_ENDS = ".;:!?\n"
+_QUOTES = "\"'“”"
 _MARK = "\x00"
+
+
+def _phrases(words: list[str], at: int, phrases: tuple[tuple[str, ...], ...]) -> int:
+    """Step over every listed phrase that starts at ``at``."""
+    moved = True
+    while moved:
+        moved = False
+        for phrase in phrases:
+            if tuple(words[at : at + len(phrase)]) == phrase:
+                at += len(phrase)
+                moved = True
+                break
+    return at
+
+
+def _asks(words: list[str], verbs: frozenset[str]) -> bool:
+    """Whether one clause is the verb, the name, and nothing that changes them."""
+    at = _phrases(words, 0, _LEADS)
+    if at >= len(words) or words[at] not in verbs:
+        return False
+    at += 1
+    while at < len(words) and words[at] in _ARTICLES:
+        at += 1
+    if at >= len(words) or words[at] != _MARK:
+        return False
+    return _phrases(words, at + 1, _TAILS) == len(words)
 
 
 def _named(text: str, action: str, target: str) -> bool:
@@ -316,24 +362,30 @@ def _named(text: str, action: str, target: str) -> bool:
     Every place the name appears has to pass.
     """
     spot = re.compile(rf"(?<![\w-]){re.escape(target)}(?![\w-])")
-    verbs = "|".join(
-        re.escape(verb)
-        for verb in sorted(_VERBS.get(action, ()), key=len, reverse=True)
-    )
+    verbs = _VERBS.get(action, frozenset())
     if not verbs or _MARK in text or not spot.search(text):
         return False
-    asked = re.compile(
-        rf"{_LEAD}(?:{verbs})\s+{_ARTICLE}[\"'“”]?{_MARK}[\"'“”]?{_TAIL}[\s,]*",
-        re.I,
-    )
-    for sentence in _SENTENCE.split(spot.sub(_MARK, text)):
+    marked = spot.sub(f" {_MARK} ", text)
+    for end in _SENTENCE_ENDS:
+        marked = marked.replace(end, "\n")
+    for sentence in marked.split("\n"):
         if _MARK not in sentence:
             continue
-        if _LIMITING.search(sentence):
+        words = [
+            word
+            for raw in sentence.replace(",", " , ").lower().split()
+            if (word := raw.strip(_QUOTES))
+        ]
+        if any(word in _LIMITS or word.endswith(("n't", "n’t")) for word in words):
             return False
-        for clause in _JOIN.split(sentence):
-            if _MARK in clause and not asked.fullmatch(clause.strip()):
+        clause: list[str] = []
+        for word in [*words, ","]:
+            if word not in _JOINERS:
+                clause.append(word)
+                continue
+            if _MARK in clause and not _asks(clause, verbs):
                 return False
+            clause = []
     return True
 
 
