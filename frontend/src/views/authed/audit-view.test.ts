@@ -130,6 +130,27 @@ describe('AuditView', () => {
     }
   });
 
+  it('says when an approved call has not run', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    for (const [facts, label] of [
+      [{ awaiting_poll: true }, 'Approved, not run yet'],
+      [{ did_not_run: true }, 'Approved, did not run'],
+      [{}, 'Approved'],
+    ] as const) {
+      render(
+        view.eventBadge({
+          action: 'tool_call',
+          status: 'pending_approval',
+          details: {},
+          approval: { status: 'approved', ...facts },
+        }),
+        container
+      );
+      expect(container.textContent!.trim()).to.equal(label);
+    }
+  });
+
   it('names the recorded step or choice on all six rollout Audit rows', () => {
     const view = document.createElement('audit-view') as any;
     const container = document.createElement('div');

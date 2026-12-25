@@ -174,6 +174,8 @@ def describe_event(
         approval_info = {
             "id": str(approval.id),
             "status": state,
+            "did_not_run": approval.did_not_run,
+            "awaiting_poll": approval.awaiting_poll,
             "tool": approval.tool_name,
             "execution_id": approval.execution_id,
             "agent": approval.managed_agent_name,

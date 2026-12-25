@@ -299,8 +299,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Menu**, **Emergency stop** needs no scrolling, and a session's replay stays
   within the page.
 - The reason for a denial stands next to **Denied** on the case page and in the
-  Decided list. The agent page, a session and Classic also say **Approved, not run
-  yet** or **Approved, did not run** when an approved call has not run.
+  Decided list. The agent page, a session, the audit log and Classic also say
+  **Approved, not run yet** or **Approved, did not run** when the call has not run.
 - New console, Home: requests are no longer cut in the middle of a line; **Show N
   more** opens the rest. With notices only, the heading is **Problems**, without
   the warning colour, and a failure title names its cause.

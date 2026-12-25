@@ -104,6 +104,7 @@ import '../../components/permission-denied';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import {
   approvalOutcomeLabel,
+  approvedCallLabel,
   approvalStatusLabel,
   approvalStatusVariant,
   localPromptOutcome,
@@ -127,6 +128,8 @@ interface AuditEvent extends AuditLog {
     id: string;
     /** Where the request stands now, not when the event was written. */
     status?: string;
+    did_not_run?: boolean;
+    awaiting_poll?: boolean;
     workflow: string;
     connection?: string;
     requested_at?: string;
@@ -952,6 +955,10 @@ export class AuditView extends AuthedElement {
     const state = gatewayOutcome(outcome, row.details);
     const local = state === 'expired' && this.localOutcome(row);
     if (local) return badge(local, 'neutral');
+    const notRun =
+      row.action === 'tool_call' &&
+      approvedCallLabel({ ...row.approval, status: state });
+    if (notRun) return badge(notRun, 'warning');
     const label =
       (
         {
