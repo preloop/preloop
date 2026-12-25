@@ -314,7 +314,7 @@ describe('inbox-needs-you on Home', () => {
     expect(needsYouLabel(3, 3)).to.equal('3 waiting');
   });
 
-  it('keeps actionable price facts on one compact line on wide screens', async () => {
+  it('keeps a price notice to two lines, with its links beside them, on wide screens', async () => {
     await setViewport({ width: 1440, height: 900 });
     await loadShoelaceTokens();
     waiting = 3;
@@ -327,11 +327,12 @@ describe('inbox-needs-you on Home', () => {
     }));
     const el = await mount();
     expect(el.shadowRoot!.textContent).to.contain('17 unpriced requests');
-    expect(el.offsetHeight).to.be.at.most(180);
+    // A header and three rows. Every row has the same two columns.
+    expect(el.offsetHeight).to.be.at.most(230);
   });
 
   for (const [viewport, width, maxHeight] of [
-    [1440, 1080, 180],
+    [1440, 1080, 230],
     [820, 760, 230],
     [390, 358, 400],
   ] as const)
