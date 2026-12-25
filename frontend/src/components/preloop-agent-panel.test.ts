@@ -19,6 +19,7 @@ import {
   type PreloopAgentPanel,
   type AgentAccess,
   allowanceHint,
+  fallbackCopy,
   payerCopy,
   SET_ASIDE_LIMIT,
   unavailableCopy,
@@ -319,6 +320,53 @@ describe('Preloop agent panel', () => {
       await waitUntil(() => !!q(el, '[data-testid=agent-model-choice]'));
       expect(el.shadowRoot!.textContent).to.contain('Ask an account admin');
       expect(q(el, 'a[href="/console/models"]')).to.equal(null);
+    });
+
+    it('says why the built-in model replaces the account default', async () => {
+      const unpriced = {
+        model_source: 'built_in',
+        model_id: 'm1',
+        model_fallback_reason: 'unpriced',
+      } as const;
+      state = access(unpriced);
+      route = hostedRoute(5);
+      const el = await opened();
+      const text = (host: Element, id: string) =>
+        q(host, `[data-testid="${id}"]`)
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim();
+      expect(text(el, 'agent-payer')).to.equal(
+        'Uses the built-in model, paid from the account allowance.'
+      );
+      expect(text(el, 'agent-model-fallback')).to.equal(
+        'The account’s default model cannot be used here: its price or token limits are not set. Open Models to change it.'
+      );
+      expect(
+        q(el, '[data-testid=agent-model-fallback] a[href="/console/models"]')
+      ).to.exist;
+      expect(writes()).to.have.length(0);
+      state = access({ ...unpriced, can_choose_model: false });
+      const member = await opened();
+      expect(text(member, 'agent-model-fallback')).to.contain(
+        'An account admin can change it.'
+      );
+      expect(q(member, 'a[href="/console/models"]')).to.equal(null);
+    });
+
+    it('links to Models once when the allowance is also used up', async () => {
+      state = access({
+        model_source: 'built_in',
+        model_id: 'm1',
+        model_fallback_reason: 'no_key',
+      });
+      route = hostedRoute(0);
+      const el = await opened();
+      await waitUntil(() =>
+        q(el, '[data-testid="agent-payer"]')?.textContent?.includes('used up')
+      );
+      expect(
+        el.shadowRoot!.querySelectorAll('a[href="/console/models"]')
+      ).to.have.length(1);
     });
 
     it('tells holds apart from a spent allowance', async () => {
@@ -1799,6 +1847,19 @@ describe('who pays for a turn', () => {
       'in progress'
     );
     expect(payerCopy(access({ model_source: null }), 'open')).to.equal(null);
+  });
+
+  it('explains a fallback only when the built-in model is in use', () => {
+    const copy = (reason: string | null, source: 'built_in' | 'own') =>
+      fallbackCopy(
+        access({ model_source: source, model_fallback_reason: reason })
+      );
+    expect(copy('hidden', 'built_in')).to.contain('do not have access');
+    expect(copy('later_code', 'built_in')).to.equal(
+      'The account’s default model cannot be used here.'
+    );
+    expect(copy(null, 'built_in')).to.equal(null);
+    expect(copy('unpriced', 'own')).to.equal(null);
   });
 
   it('names the payer before the balance loads and leaves room for prepaid credit', () => {
