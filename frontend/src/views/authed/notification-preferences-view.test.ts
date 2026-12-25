@@ -77,6 +77,49 @@ describe('NotificationPreferencesView', () => {
     });
   }
 
+  for (const [frame, sends, on] of [
+    ['new', true, true],
+    ['new', false, false],
+    ['classic', false, true],
+  ] as const)
+    it(`shows email as ${on ? 'on' : 'off'} in ${frame} when the server ${sends ? 'can' : 'cannot'} send it`, async () => {
+      setNewConsoleForTest(frame === 'new');
+      try {
+        fetchStub = sinon
+          .stub(window, 'fetch')
+          .callsFake(async (input) =>
+            Response.json(
+              String(input).endsWith('/features')
+                ? { features: { email_delivery: sends } }
+                : { ...PREFS, enable_mobile_push: true }
+            )
+          );
+        const el = await fixture<NotificationPreferencesView>(
+          html`<notification-preferences-view></notification-preferences-view>`
+        );
+        const email = () =>
+          [...el.shadowRoot!.querySelectorAll('sl-switch')].find((s) =>
+            s.textContent!.includes('Email notifications')
+          )!;
+        await waitUntil(() => !!email());
+        await tick();
+        await el.updateComplete;
+        expect(email().checked).to.equal(on);
+        expect(email().disabled).to.equal(!on);
+        const said = el.shadowRoot!.textContent!;
+        expect(said.includes('This server cannot send email.')).to.equal(!on);
+        // Delaying an email that is never sent is no choice.
+        expect(said.includes('Quiet duplicate alerts')).to.equal(on);
+        expect(
+          fetchStub
+            .getCalls()
+            .every((c) => (c.args[1]?.method ?? 'GET') === 'GET')
+        ).to.equal(true);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+
   for (const enabled of [true, false]) {
     it(`keeps the Chat connections shortcut in the new frame (${enabled})`, async () => {
       setNewConsoleForTest(true);

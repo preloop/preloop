@@ -9666,7 +9666,8 @@ paths:
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
         \    request: Verified console operator context.\n    credential_id: Filter\
         \ cases by this agent credential.\n    count_only: Include totals without\
-        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ loading a case page.\n    parts: The parts to read, so that a slow one does\
+        \ not hold the others.\n\nReturns:\n    The facts and a page of cases. Cases\
         \ name an approver only when the\n    caller may read other people's work.\n\
         \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
@@ -9744,6 +9745,18 @@ paths:
             type: string
           - type: 'null'
           title: Case Status
+      - name: parts
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Comma list of facts, cost and cases. All three when omitted.
+            The answer names the parts it holds.
+          title: Parts
+        description: Comma list of facts, cost and cases. All three when omitted.
+          The answer names the parts it holds.
       responses:
         '200':
           description: Successful Response
@@ -26702,6 +26715,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26844,6 +26858,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26916,6 +26931,35 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/home:
+    get:
+      tags:
+      - Console
+      summary: Read Home Inbox
+      description: 'Return the first waiting rows, the notices behind them and the
+        counts.
+
+
+        The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+
+        cursor continues on ``/inbox``. Nothing is kept between requests.'
+      operationId: read_home_inbox_api_v1_console_inbox_home_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomeInbox'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/inbox/dismissed:
     get:
@@ -59944,6 +59988,15 @@ components:
           - type: string
           - type: 'null'
           title: Next Cursor
+        parts:
+          items:
+            type: string
+            enum:
+            - facts
+            - cost
+            - cases
+          type: array
+          title: Parts
       type: object
       required:
       - totals
@@ -61559,6 +61612,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         approver:
           anyOf:
           - type: string
@@ -88382,6 +88443,53 @@ components:
       - zero_model_requests
       title: HollowSuccesses
       description: Successful executions without tool calls or without model requests.
+    HomeInbox:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        page:
+          anyOf:
+          - $ref: '#/components/schemas/InboxPage'
+          - type: 'null'
+        behind:
+          anyOf:
+          - additionalProperties:
+              items:
+                additionalProperties: true
+                type: object
+              type: array
+            type: object
+          - type: 'null'
+          title: Behind
+        counts:
+          anyOf:
+          - $ref: '#/components/schemas/InboxCount'
+          - type: 'null'
+        failed:
+          items:
+            type: string
+            enum:
+            - notices
+            - workers
+            - items
+            - counts
+          type: array
+          title: Failed
+          default: []
+      type: object
+      required:
+      - scope
+      - page
+      - behind
+      - counts
+      title: HomeInbox
+      description: 'The waiting queue as Home shows it, from one evaluation.
+
+
+        A part that could not be read is null and named in ``failed``. The caller
+
+        can then ask for that part alone.'
     HostExecProfileAdvertisement:
       properties:
         name:
@@ -111047,6 +111155,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         agent_gone:
           type: boolean
           title: Agent Gone
@@ -119291,6 +119407,7 @@ components:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits

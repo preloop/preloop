@@ -69,6 +69,15 @@ export class WeeklyValueSection extends LitElement {
       font-size: 14px;
       line-height: 1.5;
     }
+    /* The method, the window and one line of result usually follow. */
+    .waiting {
+      min-height: 6.5rem;
+    }
+    @media (max-width: 767px) {
+      .waiting {
+        min-height: 13rem;
+      }
+    }
     .muted {
       color: var(--sl-color-neutral-600);
     }
@@ -138,7 +147,7 @@ export class WeeklyValueSection extends LitElement {
   render() {
     return html`<section aria-label="Most valuable work: recorded outcomes">
       <h2>Most valuable work: recorded outcomes</h2>
-      ${this.loading ? html`<p role="status">Loading recorded outcomes…</p>` : nothing}
+      ${this.loading ? html`<p role="status" class="waiting">Loading recorded outcomes…</p>` : nothing}
       ${this.error ? html`<p role="alert">${this.error} <button @click=${() => void this.load()}>Retry</button></p>` : nothing}
       ${
         this.result && !this.loading && !this.error

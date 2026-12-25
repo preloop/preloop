@@ -161,3 +161,72 @@ def test_unavailable_policy_coverage(
     assert result["coverage"]["outside-runner"] == "unsupported"
     assert result["coverage"]["policy-blocks"] == "unmeasured"
     assert result["headline"] is None and "series" not in result
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_runner_policies_are_read_once_for_the_roster(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    batched: bool,
+) -> None:
+    """One question covers every member. A provider without it is asked each."""
+    _save(client, new_console=True)
+    monkeypatch.setattr(
+        console_briefing.get_plugin_manager(),
+        "get_enabled_features",
+        lambda: {"features": {"runner_requirement_policy": True}},
+    )
+    people = [test_user]
+    for name in ("second", "third"):
+        person = models.User(
+            account_id=test_user.account_id,
+            username=name,
+            email=name + "@example.com",
+            membership_kind="direct",
+            is_active=True,
+        )
+        db_session.add(person)
+        people.append(person)
+    db_session.flush()
+    for person in people:
+        runner = _seed(db_session, test_user, "runner")
+        runner.registered_by_user_id = person.id
+        runner.harness_inventory = {"entries": [{"governance": "ungoverned"}]}
+    db_session.flush()
+    single: list[Any] = []
+    batches: list[set[Any]] = []
+
+    def provider(db: Session, account_id: Any, user: models.User) -> dict[str, str]:
+        single.append(user.id)
+        return {"requirement": "required"}
+
+    def batch(db: Session, account_id: Any, users: Any) -> dict[Any, dict[str, str]]:
+        assert account_id == test_user.account_id
+        batches.append({user.id for user in users})
+        return {
+            user.id: {"requirement": "required"}
+            for user in users
+            # The provider says nothing about this member.
+            if user.id != people[2].id
+        }
+
+    account_hooks.register_runner_policy_provider(
+        provider, batch=batch if batched else None
+    )
+    try:
+        result = client.get(URL).json()
+        values = {row["id"]: row["value"] for row in result["items"]}
+        everyone = {person.id for person in people}
+        if batched:
+            assert batches == [everyone]
+            assert values["outside-runner"] == 2
+        else:
+            assert everyone <= set(single)
+            assert values["outside-runner"] == 3
+    finally:
+        account_hooks.reset_account_hooks()
+    assert account_hooks.provided_runner_policies(
+        db_session, test_user.account_id, people
+    ) == [None, None, None]

@@ -87,7 +87,7 @@ describe('Role choices', () => {
       );
     for (const action of [
       'Use tools',
-      'Approve or decline requests',
+      'Approve or deny requests',
       'Create servers',
       'Manage tools',
       'View costs',

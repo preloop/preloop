@@ -116,10 +116,12 @@ def consent_examples(
 
     The requested scope is a preview boundary. OAuth itself does not apply the
     API key scope check, so do not claim a scope label enforces a runtime limit.
+    A request without a scope limits nothing: the person's access and the rules
+    then give the whole answer, the same one a call gets at runtime.
     """
     examples: list[Example] = []
     if not custom:
-        read = "mcp:read" in scopes
+        read = not scopes or "mcp:read" in scopes
         examples.append(
             Example(
                 "List available tools",
@@ -129,15 +131,13 @@ def consent_examples(
                     "Requested scope",
                     "Discovery within your access"
                     if read
-                    else "Outside the requested scope"
-                    if scopes
-                    else "No scope specified",
-                    "pass" if read else "block" if scopes else "unknown",
+                    else "Outside the requested scope",
+                    "pass" if read else "block",
                 ),
             )
         )
     # Reserve one sign-in example when no invocation is in the request.
-    requested_calls = "mcp:write" in scopes
+    requested_calls = not scopes or "mcp:write" in scopes
     tools = (
         _tool_calls(
             db,
@@ -168,7 +168,7 @@ def consent_examples(
         | _inherited(db, user.account_id)
     )
     for sample in tools:
-        if scopes and not requested_calls:
+        if not requested_calls:
             sample = replace(
                 sample,
                 preview=_check(
@@ -180,16 +180,6 @@ def consent_examples(
             )
         elif halted:
             sample = replace(sample, preview=_stopped())
-        elif not scopes and sample.preview.outcome != "blocked":
-            sample = replace(
-                sample,
-                preview=_check(
-                    "requested_scope",
-                    "Requested scope",
-                    "No scope specified",
-                    "unknown",
-                ),
-            )
         examples.append(sample)
     if (
         not custom

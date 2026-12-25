@@ -1,7 +1,7 @@
 """CRUD operations for ApprovalRequest model."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, List, Optional, Sequence, Union
+from typing import Any, List, Literal, Optional, Sequence, Union
 from uuid import UUID
 from sqlalchemy import (
     ColumnElement,
@@ -77,6 +77,22 @@ def ensure_note_approval_capacity(
         raise NoteApprovalLimitError(
             "Resolve an existing note approval for this target before asking again."
         )
+
+
+def local_prompt_outcome(row: Any) -> Optional[Literal["ran", "unknown"]]:
+    """What became of an expired request that its agent asked again itself.
+
+    Args:
+        row: Request with its status and rule context loaded.
+
+    Returns:
+        ``ran`` when the agent reported that the call ran, ``unknown`` when it
+        did not, or None when no agent asked again.
+    """
+    context = row.rule_context if isinstance(row.rule_context, dict) else {}
+    if row.status != "expired" or context.get("asked_locally_on_expiry") is not True:
+        return None
+    return "ran" if context.get("local_run") else "unknown"
 
 
 def _escape_like(text: str) -> str:

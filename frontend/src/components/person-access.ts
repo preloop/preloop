@@ -21,6 +21,7 @@ import {
 import { accessStyles, type AccessLaunch } from './access-request-dialog';
 import './access-request-dialog';
 import './what-this-allows';
+import type { WhatThisAllows } from './what-this-allows';
 import './role-assign-dialog';
 import { confirmDialog } from './confirm-dialog';
 import { type ConsoleRow } from './console-windowed-list';
@@ -203,7 +204,8 @@ export class PersonAccess extends LitElement {
     this.controller.abort();
     super.disconnectedCallback();
   }
-  private load(): void {
+  /** `changed` also re-reads the example calls the change may affect. */
+  private load(changed = false): void {
     if (!this.session?.enabled || this.session.cache.disposed) return;
     this.controller.abort();
     const signal = (this.controller = new AbortController()).signal;
@@ -222,6 +224,10 @@ export class PersonAccess extends LitElement {
           this.person = person;
           document.title = pageTitle(person.name);
           this.route();
+          if (changed)
+            void this.renderRoot
+              .querySelector<WhatThisAllows>('what-this-allows')
+              ?.refresh();
         }
       })
       .catch((e) => {
@@ -315,7 +321,7 @@ export class PersonAccess extends LitElement {
       if (signal.aborted) return;
       this.notice = remove ? 'Membership deactivated.' : 'Sessions revoked.';
       accessChanged();
-      this.load();
+      this.load(true);
     } catch {
       if (!signal.aborted)
         this.notice =
@@ -345,7 +351,7 @@ export class PersonAccess extends LitElement {
       if (signal.aborted) return;
       this.notice = 'Membership reactivated.';
       accessChanged();
-      this.load();
+      this.load(true);
     } catch {
       if (!signal.aborted)
         this.notice =
@@ -394,7 +400,7 @@ export class PersonAccess extends LitElement {
       .querySelector('console-route-skeleton')
       ?.shadowRoot?.querySelector<HTMLElement>('.primary')
       ?.focus();
-    this.load();
+    this.load(true);
   }
   /** Email, @username and Member since, as the classic page showed them. */
   private identity(person: Person): unknown {
@@ -560,12 +566,12 @@ export class PersonAccess extends LitElement {
         @click=${this.handle}
       >
         ${this.denied ? html`<p>You cannot view this member’s access. <a href="/console">Go Home</a></p>` : nothing}
-        ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${this.load}>Retry</sl-button></p>` : nothing}
+        ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.load()}>Retry</sl-button></p>` : nothing}
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${
           p
             ? html`${this.identity(p)}
-                ${this.tab === 'Access' ? keyed(p, this.details(p)) : html`<slot></slot>`}
+                ${this.tab === 'Access' ? keyed(p.id, this.details(p)) : html`<slot></slot>`}
                 <h2>Recent cases</h2>
                 ${p.can_view_activity === false ? html`<p>You cannot view this member’s activity.</p>` : nothing}
                 ${p.can_view_activity !== false && this.first ? html`<p class="first">First call · <a href=${this.row(this.first).href}>${this.row(this.first).name}</a> · ${this.first.connection || 'Member session'} · ${formatRelativeTime(this.first.timestamp)}</p>` : nothing}
@@ -597,7 +603,7 @@ export class PersonAccess extends LitElement {
         this.roleOpen && p
           ? html`<role-assign-dialog
               .subject=${{ kind: 'user', id: p.id, name: p.name }}
-              @role-assign-saved=${() => this.load()}
+              @role-assign-saved=${() => this.load(true)}
               @role-assign-close=${this.closeRole}
             ></role-assign-dialog>`
           : nothing

@@ -944,7 +944,7 @@ export class FleetMap extends LitElement {
             ? nothing
             : html`${metric('Approvals requested', totals.approvals_requested)}
               ${metric('Approvals approved', totals.approvals_approved)}
-              ${metric('Approvals declined', totals.approvals_declined)}
+              ${metric('Approvals denied', totals.approvals_declined)}
               ${metric('PRs opened', totals.prs_opened)}
               ${metric('PRs reviewed', totals.prs_reviewed)}
               ${metric('PRs merged', totals.prs_merged)}

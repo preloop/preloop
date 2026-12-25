@@ -1,3 +1,4 @@
+import { Router } from '../../router';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -197,6 +198,7 @@ describe('spend-console', () => {
   });
 
   afterEach(() => {
+    localStorage.removeItem('preloop.spend.chart');
     setConsoleSession(null);
     fetchStub.restore();
     history.replaceState({}, '', previous);
@@ -375,11 +377,67 @@ describe('spend-console', () => {
     expect(text(element)).to.contain('Spend over time');
   });
 
+  /** The running total is the second view of the chart. */
+  const total = async (element: SpendConsole): Promise<void> => {
+    [...element.shadowRoot!.querySelectorAll('sl-button')]
+      .find((button) => button.textContent!.trim() === 'Total so far')!
+      .click();
+    await element.updateComplete;
+  };
+
+  it('draws a bar per day first, without the limit of the whole period', async () => {
+    const element = await mount();
+    const root = element.shadowRoot!;
+    const spent = series().points.filter((point) => point.amount);
+    expect(root.querySelectorAll('rect.bar')).to.have.length(spent.length);
+    expect(root.querySelector('polyline.line')).to.not.exist;
+    expect(root.querySelector('.limit')).to.not.exist;
+    expect(root.querySelector('.graph')!.getAttribute('aria-label')).to.match(
+      /^Spend per day/
+    );
+    await total(element);
+    expect(root.querySelectorAll('rect.bar')).to.have.length(0);
+    expect(root.querySelector('polyline.line')).to.exist;
+    // The choice is kept for the next visit.
+    element.remove();
+    const next = await mount();
+    expect(next.shadowRoot!.querySelector('polyline.line')).to.exist;
+  });
+
+  it('opens the breakdown of one day from the list and from a bar', async () => {
+    const go = sinon.stub(Router, 'go');
+    try {
+      const element = await mount();
+      const day = series().points.find((point) => point.amount)!.date;
+      const until = new Date(day.slice(0, 10) + 'T00:00:00Z');
+      until.setUTCDate(until.getUTCDate() + 1);
+      const list =
+        element.shadowRoot!.querySelector<HTMLSelectElement>('select.days')!;
+      list.value = day;
+      list.dispatchEvent(new Event('change'));
+      const graph = element.shadowRoot!.querySelector<HTMLElement>('.graph')!;
+      graph.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+      graph.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(go.callCount).to.equal(2);
+      for (const call of go.getCalls()) {
+        const url = new URL(String(call.args[0]), location.origin);
+        expect(url.pathname).to.equal('/console/spend/breakdowns');
+        expect(url.searchParams.get('start_date')).to.equal(
+          day.slice(0, 10) + 'T00:00:00Z'
+        );
+        expect(url.searchParams.get('end_date')).to.equal(until.toISOString());
+      }
+    } finally {
+      go.restore();
+    }
+  });
+
   it('shows the estimate, the remaining amount and the matched limit', async () => {
     const element = await mount();
     const page = text(element);
     expect(page).to.contain('$1,284.00 est.');
     expect(page).to.contain('$216.00 left · Monthly limit $1,500.00');
+    await total(element);
     expect(element.shadowRoot!.querySelector('.limit')).to.exist;
   });
 
@@ -392,12 +450,14 @@ describe('spend-console', () => {
         limit_note: 'No account limit covers this period.',
       });
     const element = await mount();
+    await total(element);
     expect(text(element)).to.contain('No account limit covers this period.');
     expect(element.shadowRoot!.querySelector('.limit')).to.not.exist;
   });
 
   it('breaks the line on missing intervals and offers a text table', async () => {
     const element = await mount();
+    await total(element);
     // Day 5 has no value: two runs of the line.
     expect(
       element.shadowRoot!.querySelectorAll('polyline.line')
@@ -424,6 +484,7 @@ describe('spend-console', () => {
         })),
       });
     const element = await mount();
+    await total(element);
     expect(
       [...element.shadowRoot!.querySelectorAll('.axis')].map((label) =>
         label.textContent!.trim()

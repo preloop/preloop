@@ -327,6 +327,61 @@ describe('router', () => {
     });
   });
 
+  describe('building the same page again', () => {
+    it('replaces only the page when asked to, and keeps the frame around it', async () => {
+      const shell = defineTag('rt-rebuild-shell');
+      const page = defineTag('rt-rebuild-page');
+      await router.setRoutes(
+        [
+          {
+            path: '/rebuild',
+            component: shell,
+            children: [{ path: 'page', component: page }],
+          },
+        ],
+        true
+      );
+      await router.render('/rebuild/page?a=1');
+      const frame = outlet.querySelector(shell);
+      const first = outlet.querySelector(page);
+      await router.render('/rebuild/page?a=1');
+      expect(outlet.querySelector(page)).to.equal(first);
+      await router.render('/rebuild/page?a=1', { rebuild: true });
+      expect(outlet.querySelector(shell)).to.equal(frame);
+      expect(outlet.querySelectorAll(page)).to.have.length(1);
+      expect(outlet.querySelector(page)).not.to.equal(first);
+    });
+
+    it('lets a page with unsaved edits stay, and does not ask it twice', async () => {
+      const tag = `rt-rebuild-guard-${++tagSeq}`;
+      let stay = true;
+      const asked: unknown[] = [];
+      customElements.define(
+        tag,
+        class extends HTMLElement {
+          onBeforeLeave(to: RouterLocation, commands: { prevent(): unknown }) {
+            asked.push(to.route.reuseAcrossAliases);
+            return stay ? commands.prevent() : undefined;
+          }
+        }
+      );
+      await router.setRoutes(
+        [{ path: '/rebuild-edit', component: tag, reuseAcrossAliases: true }],
+        true
+      );
+      await router.render('/rebuild-edit');
+      const first = outlet.querySelector(tag);
+      expect(await router.mayRebuild()).to.equal(false);
+      stay = false;
+      expect(await router.mayRebuild()).to.equal(true);
+      expect(asked).to.eql([false, false]);
+      expect(outlet.querySelector(tag)).to.equal(first);
+      await router.render('/rebuild-edit', { rebuild: true, asked: true });
+      expect(asked).to.have.length(2);
+      expect(outlet.querySelector(tag)).not.to.equal(first);
+    });
+  });
+
   describe('guards', () => {
     it('runs onBeforeEnter before the element is connected', async () => {
       const tag = `rt-guard-${++tagSeq}`;
@@ -1193,6 +1248,63 @@ describe('router', () => {
     it('Router.go reports false when no router is listening', async () => {
       router.unsubscribe();
       expect(Router.go('/anywhere')).to.equal(false);
+    });
+  });
+
+  describe('before another page', () => {
+    it('keeps the page on screen until the look is over', async () => {
+      const from = defineTag('rt-look-from');
+      const to = defineTag('rt-look-to');
+      await router.setRoutes(
+        [
+          { path: '/look/from', component: from },
+          { path: '/look/to', component: to },
+        ],
+        true
+      );
+      await router.render('/look/from');
+      let done!: () => void;
+      router.beforePage = () => new Promise((resolve) => (done = resolve));
+      const move = router.render('/look/to');
+      await aTimeout(20);
+      expect(outlet.firstElementChild?.localName).to.equal(from);
+      done();
+      await move;
+      expect(outlet.firstElementChild?.localName).to.equal(to);
+    });
+
+    it('does not ask when only the query changes', async () => {
+      const page = defineTag('rt-look-same');
+      await router.setRoutes([{ path: '/look/same', component: page }], true);
+      await router.render('/look/same');
+      const ask = sinon.stub().returns(undefined);
+      router.beforePage = ask;
+      await router.render('/look/same?tab=two');
+      expect(ask.called).to.equal(false);
+    });
+
+    it('drops a page whose look ends after another one was opened', async () => {
+      const [from, slow, fast] = ['from', 'slow', 'fast'].map((name) =>
+        defineTag('rt-look-race-' + name)
+      );
+      await router.setRoutes(
+        [
+          { path: '/look/from', component: from },
+          { path: '/look/slow', component: slow },
+          { path: '/look/fast', component: fast },
+        ],
+        true
+      );
+      await router.render('/look/from');
+      let done!: () => void;
+      router.beforePage = () => new Promise((resolve) => (done = resolve));
+      const first = router.render('/look/slow');
+      await aTimeout(0);
+      router.beforePage = undefined;
+      await router.render('/look/fast');
+      done();
+      await first;
+      expect(outlet.firstElementChild?.localName).to.equal(fast);
     });
   });
 });

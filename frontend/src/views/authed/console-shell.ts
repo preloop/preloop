@@ -32,6 +32,7 @@ import {
 import { InboxCountEvent } from '../../console-inbox-item';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
+import '../../components/refused-decisions';
 import '../../components/usage-nudge-banner';
 import '../../components/console-reload-notice';
 import '../../components/capability-extension';
@@ -129,16 +130,20 @@ import {
   getConsolePreferences,
   getNavigation,
   invalidateConsoleFrame,
+  framePageChange,
+  forgetBadge,
+  getRememberedBadge,
   isNewConsole,
+  confirmAccess,
   loadNavigation,
   setConsoleFramesAvailable,
   prepareConsoleFrame,
   preparedConsoleFrame,
   readFrameAccount,
-  isNewHomePage,
   subscribeConsolePreferences,
   type PreferenceChange,
   openNewForVisit,
+  rememberBadge,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -158,6 +163,9 @@ import {
   type OpenOutcome,
   type OpenRequest,
 } from '../../components/agent-suggestion';
+
+/** Longest wait for `confirmAccess` before another page is built. */
+const ACCESS_PATIENCE_MS = 1000;
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -374,6 +382,8 @@ export class ConsoleShell extends LitElement {
   /** Waiting decisions within the count; the new frame's badge shows these. */
   private _pendingDecisions?: number;
   @state() private _partialInbox = false;
+  /** False until this scope's count arrived; the last number shows then. */
+  @state() private _waitingKnown = false;
 
   /** The person's frame choice (old or new chrome around the same page). */
   @state()
@@ -964,6 +974,9 @@ export class ConsoleShell extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    router.beforePage = this._beforePage;
+    this.addEventListener('pointerover', this._aheadOfPage);
+    this.addEventListener('pointerdown', this._aheadOfPage);
     installConsoleMotion();
     // Load the authenticated page layouts with their shell, off the public path.
     router.setLoadingRenderer(consoleRouteLoadingRenderer);
@@ -1080,7 +1093,7 @@ export class ConsoleShell extends LitElement {
     this._memberships = null;
     this._pendingApprovalsCount = 0;
     this._pendingDecisions = undefined;
-    this._partialInbox = false;
+    this._partialInbox = this._waitingKnown = false;
     this._ciSetupAvailable = false;
     this._drawerOpen = false;
     // A hidden child can keep polling with the replacement credentials.
@@ -1209,7 +1222,7 @@ export class ConsoleShell extends LitElement {
       this._memberships = null;
       this._pendingApprovalsCount = 0;
       this._pendingDecisions = undefined;
-      this._partialInbox = false;
+      this._partialInbox = this._waitingKnown = false;
       this._findTarget = undefined;
     }
     this._profile = profile;
@@ -1427,7 +1440,7 @@ export class ConsoleShell extends LitElement {
     ) {
       this._pendingApprovalsCount = 0;
       this._pendingDecisions = undefined;
-      this._partialInbox = false;
+      this._partialInbox = this._waitingKnown = false;
     }
     this._bindLaunchers(cache);
   }
@@ -2138,35 +2151,6 @@ export class ConsoleShell extends LitElement {
     this._currentSearch = window.location.search;
     // A bare Sessions address has a different default in each frame.
     // Pin the open list before a switch so reloading keeps the same reader.
-    let remountList = false;
-    // Classic Home must replace even a pending or failed Briefing.
-    const home = this.firstElementChild?.localName;
-    if (
-      /^\/console\/?$/.test(this._currentPath) &&
-      (next ? home === 'dashboard-view' : home !== 'dashboard-view')
-    )
-      remountList = true;
-    // A frame-only page (the rollout plan) is not found until then.
-    if (next && home === 'not-found-view') remountList = true;
-    // The same bookmark uses different leaf components in the two frames.
-    if (
-      /^\/console\/(?:(?:people|settings)\/roles|inbox(?:\/approvals)?|approvals|attention)\/?$/.test(
-        this._currentPath
-      )
-    ) {
-      const match = router.match(this._currentPath, this._currentSearch);
-      if (match && match.chain[match.chain.length - 1]?.component !== home)
-        remountList = true;
-    }
-    // Re-run the parent guard with the live query and fragment.
-    if (
-      !next &&
-      (home === 'roles-view' ||
-        isNewHomePage(this._currentPath) ||
-        home === 'session-case-view' ||
-        home === 'inbox-view')
-    )
-      remountList = true;
     if (change !== 'navigation' && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
@@ -2178,7 +2162,6 @@ export class ConsoleShell extends LitElement {
         const showConversations =
           url.searchParams.get('view') === 'continue' &&
           !url.searchParams.has('sessionId');
-        remountList = conversations !== showConversations;
         if (!showConversations) url.pathname = '/console/runtime-sessions';
       }
       window.history.replaceState(window.history.state, '', url);
@@ -2188,18 +2171,23 @@ export class ConsoleShell extends LitElement {
     this._newFrame = next;
     this._refreshSession();
     if (next) this._loadNavigation();
-    // Disconnect New readers immediately, even while the Classic chunk
-    // is in flight. A sibling change inside the route guard already has
-    // a navigation in progress, so never supersede it with the old URL.
-    if (!next && remountList) this.firstElementChild?.remove();
-    if (remountList && change !== 'navigation')
+    // Build the page again: most read the frame only when they start, and
+    // many draw another page for it at the same address. A navigation in
+    // progress already builds its page, so never supersede it with the old URL.
+    const page = framePageChange();
+    if (change !== 'navigation' && page !== 'moves' && router.location) {
+      // Disconnect New readers immediately, even while the Classic chunk
+      // is in flight.
+      const leaf = this.firstElementChild as
+        (Element & { onBeforeLeave?: unknown }) | null;
+      if (!next && (page === 'agreed' || !leaf?.onBeforeLeave)) leaf?.remove();
       void router.render(
         window.location.pathname +
           window.location.search +
           window.location.hash,
-        { history: 'replace' }
+        { history: 'replace', rebuild: true, asked: page === 'agreed' }
       );
-    else if (this.firstElementChild instanceof LitElement)
+    } else if (this.firstElementChild instanceof LitElement)
       this.firstElementChild.requestUpdate();
     this._drawerOpen = false;
     this._navigationAnnouncement = next
@@ -2787,14 +2775,38 @@ export class ConsoleShell extends LitElement {
 
   /** Notices never inflate the Inbox badge: it counts decisions only. */
   private get _newFrameBadge(): number {
+    if (!this._waitingKnown) return getRememberedBadge()?.waiting ?? 0;
     return this._pendingDecisions ?? this._pendingApprovalsCount;
   }
+
+  private get _newFramePartial(): boolean {
+    return this._waitingKnown
+      ? this._partialInbox
+      : (getRememberedBadge()?.partial ?? false);
+  }
+
+  /** An old number is for the wait only. Without an answer it goes. */
+  private _countFailed = (): void => {
+    if (this._waitingKnown) return;
+    forgetBadge();
+    this.requestUpdate();
+  };
 
   private _handlePendingApprovals = (event: Event) => {
     this._partialInbox = event instanceof InboxCountEvent && event.partial;
     this._pendingApprovalsCount = (event as CustomEvent<number>).detail ?? 0;
     this._pendingDecisions =
       event instanceof InboxCountEvent ? event.decisions : undefined;
+    if (event instanceof InboxCountEvent) {
+      this._waitingKnown = event.known;
+      // A count dropped with this person's access takes its last number along.
+      if (!event.known) forgetBadge();
+      else
+        rememberBadge({
+          waiting: this._newFrameBadge,
+          partial: this._partialInbox,
+        });
+    } else this._waitingKnown = true;
     if (this._newFrame) this.requestUpdate();
   };
 
@@ -2980,7 +2992,43 @@ export class ConsoleShell extends LitElement {
     this.style.setProperty('--console-main-offset', offset);
   }
 
+  /**
+   * Confirm the person's access before another page is built. The read
+   * usually started when the pointer reached the link. Without an answer in
+   * time the page is read anew.
+   */
+  private _beforePage = (): Promise<void> | undefined => {
+    const check = confirmAccess();
+    const cache = currentConsoleSession()?.cache;
+    if (!check || !cache) return undefined;
+    let timer: number | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = window.setTimeout(() => {
+        cache.dropSaved();
+        resolve();
+      }, ACCESS_PATIENCE_MS);
+    });
+    return Promise.race([check, late]).finally(() =>
+      window.clearTimeout(timer)
+    );
+  };
+
+  private _aheadOfPage = (event: Event): void => {
+    const link = event
+      .composedPath()
+      .find((node) => (node as Element).localName === 'a');
+    if (
+      link &&
+      (link as HTMLAnchorElement).pathname?.startsWith('/console') &&
+      (link as HTMLAnchorElement).pathname !== location.pathname
+    )
+      void confirmAccess();
+  };
+
   disconnectedCallback() {
+    if (router.beforePage === this._beforePage) router.beforePage = undefined;
+    this.removeEventListener('pointerover', this._aheadOfPage);
+    this.removeEventListener('pointerdown', this._aheadOfPage);
     window.clearTimeout(this._navMotion);
     window.clearTimeout(this._membershipRetry);
     this._navMoving = false;
@@ -3642,6 +3690,7 @@ export class ConsoleShell extends LitElement {
                     .canViewRuns=${this._canAccess('/console/flows')}
                     .canDecide=${this._navAccess().can(['decide_approvals'])}
                     @inbox-count=${this._handleWaiting}
+                    @inbox-count-failed=${this._countFailed}
                   >
                     ${
                       this._newFrame
@@ -3705,6 +3754,7 @@ export class ConsoleShell extends LitElement {
                        severe state and must be impossible to miss on any
                        console page (#157). -->
                   <kill-switch-banner></kill-switch-banner>
+                  ${this._newFrame ? html`<refused-decisions></refused-decisions>` : nothing}
                   <!-- A relaxed governance state is visible on every console
                        page, not just the approvals view. -->
                   <approval-bypass-banner></approval-bypass-banner>
@@ -3752,7 +3802,7 @@ export class ConsoleShell extends LitElement {
                   @focusin=${this._onBarFocus}
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${this._newFrameBadge}
-                  .partial=${this._partialInbox}
+                  .partial=${this._newFramePartial}
                   @console-nav-open=${this._openDrawer}
                   @console-find-open=${this._openFind}
                 ></console-bottom-bar>`
@@ -3817,7 +3867,7 @@ export class ConsoleShell extends LitElement {
       .owner=${denied ? null : navOwner(path, this._currentSearch)}
       .canStart=${access.can(['manage_account'])}
       .waiting=${this._newFrameBadge}
-      .partial=${this._partialInbox}
+      .partial=${this._newFramePartial}
       ?open=${this._drawerOpen}
       ?loading=${loading}
       .warm=${this._warmLink}
@@ -3831,7 +3881,7 @@ export class ConsoleShell extends LitElement {
   private _renderNavigationToggle(): TemplateResult {
     const hidden = this._navHidden;
     const waiting = hidden ? this._newFrameBadge : 0;
-    const more = this._partialInbox ? 'at least ' : '';
+    const more = this._newFramePartial ? 'at least ' : '';
     return html`<button
       class="frame-nav-toggle"
       slot="nav-toggle"
@@ -3849,7 +3899,7 @@ export class ConsoleShell extends LitElement {
       ${
         waiting
           ? html`<span class="count" aria-hidden="true"
-              >${waiting > 99 ? '99+' : `${waiting}${this._partialInbox ? '+' : ''}`}</span
+              >${waiting > 99 ? '99+' : `${waiting}${this._newFramePartial ? '+' : ''}`}</span
             >`
           : nothing
       }
