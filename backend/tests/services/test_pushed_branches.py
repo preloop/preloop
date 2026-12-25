@@ -55,6 +55,12 @@ NOW = datetime.now(UTC).replace(microsecond=0)
         ("pushd ../other && git push origin fix/total", "fix/total", None),
         ("git --git-dir=../other/.git push origin fix/total", None, None),
         ("GIT_DIR=../other/.git git push origin fix/total", None, None),
+        # git obeys the override whatever -C says, and an export lasts.
+        ("GIT_DIR=../o/.git git -C /work/storefront push origin fix/a", None, None),
+        ("git --git-dir=../o/.git -C /work/storefront push origin fix/a", None, None),
+        ("export GIT_DIR=../o/.git && git push origin fix/a", None, None),
+        ("export GIT_WORK_TREE=../o; git push origin fix/a", None, None),
+        ("git -C ../other -C . push origin fix/a", None, None),
         ("git -C ../other push; git push origin fix/total", None, "fix/total"),
         (
             "cd ../other && git checkout -b x && cd /work/storefront && git push",

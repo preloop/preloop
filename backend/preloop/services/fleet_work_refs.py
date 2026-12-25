@@ -769,6 +769,8 @@ _REDIRECT = re.compile(r"\d*[<>].*|&>.*")
 _PUSH_VALUE_FLAGS = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 _PUSH_SKIP = {"--delete", "-d", "--tags", "--all", "--branches", "--mirror"}
 _PUSH_SKIP |= {"--dry-run", "-n"}
+#: Git then uses the named repository, whatever directory the command runs in.
+_REPOSITORY_OVERRIDE = re.compile(r"GIT_DIR|GIT_WORK_TREE|--git-dir|--work-tree")
 #: Default branches: a pull request starts elsewhere, so no lookup is spent.
 _TRUNKS = {"main", "master"}
 
@@ -797,6 +799,8 @@ def classify_push(
     """
     if not isinstance(command, str) or "git" not in command or "push" not in command:
         return None
+    if _REPOSITORY_OVERRIDE.search(command):
+        return None
     repo, host = _remote_repo(remote)
     if repo is None or host is None:
         return None
@@ -811,7 +815,6 @@ def classify_push(
         words = [word for word in words if not _REDIRECT.fullmatch(word)]
         inside = True
         while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
-            inside = inside and not words[0].startswith(("GIT_DIR=", "GIT_WORK_TREE="))
             words = words[1:]
         if words and words[0].lstrip("(") in {"cd", "pushd", "popd"}:
             target = words[1].rstrip("/)") if len(words) > 1 else ""
@@ -822,9 +825,7 @@ def classify_push(
         while words and words[0].startswith("-"):
             if words[0] == "-C":
                 target = words[1].rstrip("/") if len(words) > 1 else ""
-                inside = target in known and (here or target != ".")
-            elif words[0].startswith(("--git-dir", "--work-tree")):
-                inside = False
+                inside = inside and target in known
             words = words[2 if words[0] in {"-C", "-c"} else 1 :]
         if not (here and inside):
             continue
