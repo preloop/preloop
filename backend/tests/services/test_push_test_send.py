@@ -224,6 +224,34 @@ class TestSendTestPush:
         assert "unsupported_platform" in reasons
         assert report.failed == 2
 
+    async def test_proxied_ios_test_has_the_buttons_of_a_real_push(self) -> None:
+        """The proxy builds the APNs payload, so it needs both fields."""
+        proxy = AsyncMock(return_value={"success": True})
+        with (
+            patch("preloop.services.push_notifications.get_apns_service", lambda: None),
+            patch(
+                "preloop.services.push_notifications.fcm_service.is_fcm_configured",
+                return_value=False,
+            ),
+            patch(
+                "preloop.services.push_proxy.is_push_proxy_configured",
+                return_value=True,
+            ),
+            patch("preloop.services.push_proxy.send_push_via_proxy", proxy),
+        ):
+            await send_test_push(
+                [
+                    {"platform": "ios", "token": VALID_APNS_TOKEN},
+                    {"platform": "android", "token": VALID_FCM_TOKEN},
+                ]
+            )
+        ios, android = (call.kwargs for call in proxy.await_args_list)
+        aps = build_test_payload("approval", str(uuid.uuid4()))["aps"]
+        assert ios["category"] == aps["category"]
+        assert ios["thread_id"] == aps["thread-id"] == "approval-requests"
+        assert android["category"] is None
+        assert android["thread_id"] is None
+
     async def test_report_is_json_serialisable(self) -> None:
         with (
             patch("preloop.services.push_notifications.get_apns_service", lambda: None),
