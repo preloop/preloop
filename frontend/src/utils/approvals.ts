@@ -189,6 +189,9 @@ export function callerStoppedWaiting(
 export const NOT_RUN_YET =
   'The call has not run yet: it runs when the agent asks again.';
 
+/** Ends the sentence about an approval that came after the agent had gone. */
+export const DID_NOT_RUN = ', did not run. The agent had stopped waiting.';
+
 /** The same request before the decision. */
 export const RUNS_WHEN_ASKED =
   'The agent is not waiting on the line. If you approve, the call runs when the agent asks again.';
@@ -219,23 +222,48 @@ export function callRunsWhenAsked(
   );
 }
 
-/** Live news about a held call: handed back to its agent, started or ended. */
-export function heldCallNews(
-  message: unknown
-): { id: string; awaitingPoll: boolean; ended?: string } | null {
-  const news = message as {
-    type?: string;
-    approval_request_id?: string;
-    awaiting_poll?: boolean;
-    call_state?: string;
-  } | null;
+/** What a live message says about a held call, as the server recorded it. */
+export interface HeldCallNews {
+  id: string;
+  /** The part of an Inbox row's evidence that the message renews. */
+  evidence: {
+    awaiting_poll: boolean;
+    caller_stopped: boolean;
+    did_not_run: boolean;
+  };
+  /** How the call ended, once it has. */
+  ended?: string;
+}
+
+/** News of a call handed back to its agent, left by it, started or ended. */
+export function heldCallNews(message: unknown): HeldCallNews | null {
+  const news = message as
+    | (Pick<ApprovalRequest, 'status' | 'tool_name' | 'rule_context'> & {
+        type?: string;
+        approval_request_id?: string;
+        awaiting_poll?: boolean;
+        call_state?: string;
+      })
+    | null;
   if (news?.type !== 'approval_updated' || !news.approval_request_id)
     return null;
   return {
     id: `approval:${news.approval_request_id}`,
-    awaitingPoll: !!news.awaiting_poll,
+    evidence: {
+      awaiting_poll: !!news.awaiting_poll,
+      caller_stopped: callerStoppedWaiting(news),
+      did_not_run: approvedButDidNotRun(news),
+    },
     ended: CALL_END[news.call_state ?? ''],
   };
+}
+
+/** The sentence kept after a decision, once the call ended or was left. */
+export function settledText(text: string, news: HeldCallNews): string {
+  if (news.ended) return text.replace(NOT_RUN_YET, news.ended);
+  // An answer or a denial says nothing about a call.
+  if (!news.evidence.did_not_run || !text.startsWith('Approved ')) return text;
+  return text.includes(DID_NOT_RUN) ? text : text.replace(/\.$/, DID_NOT_RUN);
 }
 
 /** Approved after the agent had gone: the call never ran. */
