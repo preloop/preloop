@@ -1944,6 +1944,36 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
+  it('names what a filtered history holds instead of calling it decided', async () => {
+    counts = { ...counts, decided: 9 };
+    pages = () => json({ items: [], next_cursor: null });
+    for (const [query, words] of [
+      ['?tab=decided', '9 closed in this range.'],
+      ['?tab=decided&status=expired', '9 not answered in this range.'],
+      ['?tab=decided&status=declined', '9 denied in this range.'],
+    ]) {
+      const view = await mount('/console/inbox', query);
+      await waitUntil(() =>
+        root(view).querySelector('.state')?.textContent?.includes(words)
+      );
+    }
+  });
+
+  it('says that waiting requests do not name you when none is routed', async () => {
+    counts = {
+      ...counts,
+      waiting: 4,
+      routed_to_me: 0,
+      by_kind: { approvals: 4 },
+    };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount('/console/inbox', '?routed=me');
+    await ready(view);
+    expect(
+      root(view).querySelector('[data-elsewhere]')!.textContent!.trim()
+    ).to.equal('See 4 requests that do not name you');
+  });
+
   it('opens the Decided alias without turning decided into a status filter', () => {
     for (const path of ['/console/approvals', '/console/inbox/approvals']) {
       const f = inboxFilters(path, '?status=decided&q=notes&tool=write');
@@ -1997,12 +2027,26 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).querySelector('.state')!.textContent).to.contain(
       'No approvals to decide.'
     );
-    expect(root(view).querySelector('.empty')!.textContent).to.contain(
-      '11 other items'
-    );
-    expect(root(view).querySelector('.empty a')!.getAttribute('href')).to.equal(
-      '/console/inbox'
-    );
+    // Each part goes by its own name and leads to its own rows.
+    const parts = () =>
+      [...root(view).querySelectorAll<HTMLAnchorElement>('.empty a')].map(
+        (a) => [a.textContent, a.getAttribute('href')]
+      );
+    expect(parts()).to.deep.equal([
+      ['11 problems', '/console/inbox?tab=problems'],
+    ]);
+    counts = {
+      ...counts,
+      waiting: 16,
+      by_kind: { approvals: 0, questions: 2, failures: 11, discoveries: 3 },
+    };
+    window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+    await waitUntil(() => parts().length === 3);
+    expect(parts().map(([text]) => text)).to.deep.equal([
+      '2 other requests',
+      '11 problems',
+      '3 new discoveries',
+    ]);
     expect(root(view).querySelector('header sl-button[variant=primary]')).not.to
       .exist;
     const search = await mount('/console/inbox/approvals', '?q=notes');
