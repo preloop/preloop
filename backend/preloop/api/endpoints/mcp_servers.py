@@ -1996,7 +1996,9 @@ async def _register_client_again(
                 registered,
                 user_id=user_id,
                 automatic=automatic,
-            )
+            ),
+            # Callers may hold a shared worker slot while they wait for this.
+            releasing_connection=True,
         )
     if not saved:
         raise OAuthContextError("Server settings changed. Start sign-in again.")
@@ -2047,7 +2049,7 @@ async def _with_accepted_client(
     },
 )
 @require_permission("edit_mcp_servers")
-async def register_mcp_oauth_client(
+def register_mcp_oauth_client(
     server_id: str,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -2059,35 +2061,36 @@ async def register_mcp_oauth_client(
     signed in stay signed in. A client ID an administrator entered is never
     replaced.
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(
-            db, current_user, "edit_mcp_servers", server_id=server_id
-        )
-    )
+    ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=server_id)
     server = _oauth_server(db, server_id, current_user)
     if getattr(server, "connection_mode", None) == "per_member":
         from .upstream_connections import require_admin
 
-        await run_db_off_loop(lambda: require_admin(db, current_user))
+        require_admin(db, current_user)
     target, account_id, user_id = server.id, current_user.account_id, current_user.id
     try:
-        snapshot = await run_db_off_loop(
-            lambda: crud_upstream_mcp_oauth.setup(db, target, account_id)
-        )
+        snapshot = crud_upstream_mcp_oauth.setup(db, target, account_id)
     except OAuthContextError:
         raise HTTPException(404, "OAuth server not found or unavailable") from None
     try:
         http = OAuthHTTP()
-        metadata = await discover(snapshot.url, snapshot.config, http)
-        claim = await run_db_off_loop(
-            lambda: crud_upstream_mcp_oauth.claim_client(
-                db, target, account_id, forced=True
-            )
+        metadata = from_thread.run(discover, snapshot.url, snapshot.config, http)
+        claim = crud_upstream_mcp_oauth.claim_client(
+            db, target, account_id, forced=True
         )
         if claim is None:
             raise HTTPException(409, "A registration is already in progress.")
-        await _register_client_again(
-            db, snapshot, metadata, http, claim, user_id, automatic=False
+        from_thread.run(
+            partial(
+                _register_client_again,
+                db,
+                snapshot,
+                metadata,
+                http,
+                claim,
+                user_id,
+                automatic=False,
+            )
         )
     except OAuthContextError as error:
         raise HTTPException(409, str(error)) from None
