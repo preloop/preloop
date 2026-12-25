@@ -315,13 +315,21 @@ export class BriefingUsage extends LitElement {
     const budgets = (d.budgets ?? []).filter((b) => !b.subject_id);
     // Spend explains the same gap: a price set later changes the estimate,
     // not what a limit has already counted.
-    const countedLess = budgets.some(
-      (b) =>
-        b.spend != null &&
-        b.start != null &&
-        Date.parse(b.start) <= Date.parse(data.since) &&
-        (current?.dollars ?? 0) - b.spend >= 0.01
-    );
+    const estimates = usageSeries(data, 'dollars');
+    // The days that both cover, so a shorter range cannot hide the gap.
+    const countedLess = budgets.some((b) => {
+      const start = Date.parse(b.start ?? '');
+      if (b.spend == null || Number.isNaN(start)) return false;
+      const estimate =
+        start <= Date.parse(data.since) && current?.dollars != null
+          ? current.dollars
+          : data.buckets.reduce(
+              (sum, at, i) =>
+                Date.parse(at) >= start ? sum + (estimates?.[i] ?? 0) : sum,
+              0
+            );
+      return estimate - b.spend >= 0.01;
+    });
     const separate = budgets.filter((b) => !b.matches_range);
     const sharedMissing =
       budgets.length > 1 && budgets.every((b) => b.spend == null);

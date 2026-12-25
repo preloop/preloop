@@ -16,6 +16,8 @@ from preloop.schemas.ai_model import AIModelAliasFailure, SummaryRefusals
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.services.ai_model_pricing import provider_label
+from preloop.services.local_model_pricing import uses_local_inference
+from preloop.services.model_pricing import _get_configured_pricing
 from preloop.services.model_runtime_resolver import effective_gateway_alias
 
 
@@ -142,6 +144,17 @@ def is_zero_cost(usage: dict[str, Any]) -> bool:
     )
 
 
+def _price_source(model: models.AIModel, rate: AIModelPricingResponse) -> str:
+    """Tell a price somebody set on the model from the zero of a local model."""
+    if (
+        rate.source == "model_config"
+        and _get_configured_pricing(model) is None
+        and uses_local_inference(model)
+    ):
+        return "local"
+    return rate.source
+
+
 def registration(
     model: models.AIModel,
     *,
@@ -210,7 +223,7 @@ def registration(
         and (owned or model.model_kind not in default_kinds),
         health=health,
         failures=failures,
-        price=rate.source,
+        price=_price_source(model, rate),
         needs_price=rate.source == "none",
         quote=owned and rate.fetch_supported,
         route="Through a runner"

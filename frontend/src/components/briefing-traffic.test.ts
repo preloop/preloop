@@ -531,6 +531,24 @@ describe('Home Usage and Gateway bodies', () => {
     });
     await el.updateComplete;
     expect(note()).to.equal(null);
+    // A period that began inside the range is compared over its own days.
+    for (const [spend, shown] of [
+      [5, true],
+      [30, false],
+    ] as const) {
+      el.data = usage(
+        {
+          current: { ...facts, dollars: 40, dollars_series: [10, 30] },
+          budgets: [{ ...budget, start: '2026-12-01T00:00:00Z', spend }],
+        },
+        {
+          since: '2026-11-30T00:00:00Z',
+          buckets: ['2026-11-30T00:00:00Z', '2026-12-01T00:00:00Z'],
+        }
+      );
+      await el.updateComplete;
+      expect(!!note()).to.equal(shown);
+    }
   });
   it('keeps all observed limits reachable and the copy fallback explicit', async () => {
     const limits = Array.from({ length: 7 }, (_, i) => ({

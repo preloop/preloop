@@ -15,6 +15,7 @@ import {
   argumentsBesideTitle,
   commandLine,
   isGeneratedSummary,
+  summaryAmounts,
   titleSaysCommand,
 } from '../utils/call-title';
 import './bounded-content';
@@ -411,9 +412,8 @@ const names = (text: string, name: string): boolean =>
   text.toLowerCase().includes(name.trim().toLowerCase());
 
 /**
- * Who wants to do what. Only a generated title is reworded, and the server's
- * list of arguments only for the agent's own words: any other summary is the
- * agent's text.
+ * Who wants to do what. Only a title the server generated is reworded: any
+ * other summary is the agent's text. The arguments stand in the line below.
  */
 export function requestTitle(row: InboxRow): string {
   // One flow can fail for several reasons, each a row of its own.
@@ -428,7 +428,12 @@ export function requestTitle(row: InboxRow): string {
   const tool = inboxToolLabel(evidence);
   return (
     agentCallTitle(who, tool, evidence.arguments) ??
-    (listed ? row.title : `${who} asks to run ${tool}`)
+    [
+      `${who} asks to run ${tool}`,
+      listed ? summaryAmounts(row.title, evidence.tool) : '',
+    ]
+      .filter(Boolean)
+      .join(': ')
   );
 }
 

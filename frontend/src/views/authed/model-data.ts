@@ -163,6 +163,7 @@ export function withoutPrice(row: ModelRow): boolean {
 export const priceLabels: Record<string, string> = {
   override: 'Account override',
   model_config: 'Set on the model',
+  local: 'Local model, $0',
   catalog: 'Provider catalog',
   none: 'No price',
   shared: 'Shared price',

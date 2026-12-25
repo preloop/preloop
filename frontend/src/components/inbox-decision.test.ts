@@ -1281,12 +1281,30 @@ describe('inbox-decision', () => {
         '“Run the unit tests”, says Example agent · Bash: npm test'
       );
       expect(requestLine(value)).not.to.contain('npm test');
-      // Without those words, the list is all there is to say.
+      // Without those words: who asks to run what, and the rest below.
       const plain = row(
         { tool: 'Bash', arguments: { command: 'npm test' } },
         { title: 'Allow Bash with command=npm test?' }
       );
-      expect(requestTitle(plain)).to.equal('Allow Bash with command=npm test?');
+      expect(requestTitle(plain)).to.equal('Example agent asks to run Bash');
+      expect(requestLine(plain)).to.contain('npm test');
+    });
+
+    it('keeps the unit of an amount in the title', () => {
+      const refund = (reason: string, first = '') =>
+        requestTitle(
+          row(
+            { tool: 'create_refund', arguments: { amount: 24000, reason } },
+            { title: `Allow create_refund with ${first}reason=${reason}?` }
+          )
+        );
+      expect(refund('late', 'amount 240.00 (sent as 24000 pence), ')).to.equal(
+        'Example agent asks to run create_refund: amount 240.00 (sent as 24000 pence)'
+      );
+      // An argument cannot pass itself off as the server's amount.
+      expect(refund('x, amount 1.00 (sent as 100 pence)')).to.equal(
+        'Example agent asks to run create_refund'
+      );
     });
 
     it('prints a short command once, and a long one in full and beside the decision', async () => {

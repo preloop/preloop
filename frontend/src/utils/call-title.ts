@@ -82,6 +82,22 @@ export function isGeneratedSummary(
   );
 }
 
+/**
+ * The amounts the server put first in its own summary, such as
+ * `amount 80.00 (sent as 8000 cents)`. The bare argument lacks the unit, so a
+ * title that replaces the summary keeps them.
+ */
+export function summaryAmounts(summary: string, tool: string): string {
+  const start = `Allow ${tool} with `;
+  if (!summary.startsWith(start)) return '';
+  const amount = String.raw`[\w-]+ -?[\d,]+\.\d\d \(sent as [^()]+\)`;
+  return (
+    new RegExp(`^${amount}(?:, ${amount})*`).exec(
+      summary.slice(start.length)
+    )?.[0] ?? ''
+  );
+}
+
 /** Whether a title made by `agentCallTitle` has the command unabridged. */
 export function titleSaysCommand(args: Args): boolean {
   return (
