@@ -998,7 +998,11 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     title: 'Connect your upstream account',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/member-connections/',
-    headings: ['Personal provider sign-in', 'Why a call was refused'],
+    headings: [
+      'Personal provider sign-in',
+      'If the provider does not send you back',
+      'Why a call was refused',
+    ],
     excerpt:
       'In the New UI, open Tools → Servers and choose a server’s Connections tab. To review all your sign-ins, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
   },

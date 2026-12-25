@@ -42,6 +42,21 @@ class UpstreamMCPOAuthConnection(Base):
     lease_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A sign-in that replaces a working grant. The grant serves calls until it
+    # completes, so the row's own state and version do not change.
+    attempt_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # Why the last refresh was refused, from a fixed list of codes.
+    sign_in_error: Mapped[str | None] = mapped_column(String(64))
+    # Where the saved client came from ("dcr" or "manual"). Each digest names a
+    # URL and client, so it stops applying when either one changes.
+    client_origin: Mapped[str | None] = mapped_column(String(16))
+    client_digest: Mapped[str | None] = mapped_column(String(64))
+    rejected_client_digest: Mapped[str | None] = mapped_column(String(64))
+    # The client for new sign-ins once the saved one was registered again.
+    # Kept apart from the saved one, which existing grants still refresh with.
+    replaced_client_digest: Mapped[str | None] = mapped_column(String(64))
+    replacement_encrypted: Mapped[str | None] = mapped_column(Text, deferred=True)
+    registration_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     def to_dict(self) -> dict[str, Any]:
         """Only connection state is public; no fingerprints or secret handles."""
