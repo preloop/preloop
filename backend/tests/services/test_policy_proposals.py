@@ -1508,7 +1508,13 @@ def test_review_effect_and_feedback(
     from preloop.models.crud import crud_approval_workflow
     from tests.api.test_effective_access import _server
     from tests.api.test_console_inbox import workflow
+    from tests.api.test_console_rules import _grant
 
+    # Apply the same role checks to route recipients in the core-only suite.
+    monkeypatch.setattr(
+        "preloop.models.crud.approval_readiness.members_have_full_access",
+        lambda: False,
+    )
     vars(test_user)["_auth_session_digest"] = "console"
     route = workflow(db_session, test_user, users=[test_user.id])
     db_session.commit()
@@ -1539,10 +1545,13 @@ def test_review_effect_and_feedback(
     assert group["server"] == "Payments"
     assert group["before"] == "Allowed by default"
     assert sorted(group["tools"]) == ["lookup", "refund"]
+    _grant(db_session, policy_reviewer, "view_approvals", "decide_approvals")
     crud_approval_workflow.update(
         db_session, db_obj=route, obj_in={"approver_user_ids": [policy_reviewer.id]}
     )
-    assert client.post(f"{ROOT}/{pid}/apply").status_code == 409
+    conflict = client.post(f"{ROOT}/{pid}/apply")
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["detail"] == "The caller rule or its destination changed."
     [stale] = client.get(ROOT).json()
     assert stale["status"] == "conflict"
     assert stale["current_effect"]["recipient"] != effect["recipient"]
