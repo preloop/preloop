@@ -341,5 +341,7 @@ def audit_admitted_release(
                 commit=False,
             )
         db.commit()
-    except Exception:  # noqa: BLE001 - an audit fault must not fail the request
-        logger.warning("Audit of an admitted release failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - an audit fault must not fail the request
+        logger.warning(
+            "Audit of an admitted release failed error_type=%s", type(exc).__name__
+        )

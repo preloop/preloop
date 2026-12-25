@@ -66,11 +66,12 @@ def update_limits(
     user: models.User,
     key_id: UUID,
     config: dict[str, Any],
-    sent: set[str],
+    sent: set[str] | None = None,
 ) -> models.Account:
     """Serialize concurrent settings edits and refuse changes to retired keys.
 
-    ``sent`` names the fields the client sent; see ``keep_omitted_fields``.
+    ``sent`` names the fields the client sent, by default the keys of
+    ``config``; see ``keep_omitted_fields``.
     """
     account = crud_account.lock_for_update(db, account_id=user.account_id)
     key = crud_api_key.get_by_id_and_user(
@@ -86,7 +87,10 @@ def update_limits(
         account.meta_data or {},
         **subject,
         config=keep_omitted_fields(
-            account.meta_data or {}, **subject, config=config, sent=sent
+            account.meta_data or {},
+            **subject,
+            config=config,
+            sent=set(config) if sent is None else sent,
         ),
     )
     db.commit()

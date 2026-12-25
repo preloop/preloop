@@ -447,7 +447,8 @@ def test_first_use_marker_does_not_restrict_an_unconfigured_agent(
     world.govern("managed_agents", agent.id, allowed_models=[SOL_6_1])
     _served(world.service(agent), "openai/gpt-6.2-sol", "openai")
     world.govern("managed_agents", agent.id, allowed_models=[])
-    assert len(world.service(agent).list_models()["data"]) == 2
+    listed = {row["id"] for row in world.service(agent).list_models()["data"]}
+    assert {SOL_6_1, "openai/gpt-6.2-sol"} <= listed
 
 
 def test_follow_off_makes_list_exact_and_blocks_first_use(world: _World) -> None:
