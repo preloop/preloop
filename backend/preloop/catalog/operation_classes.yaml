@@ -608,7 +608,7 @@
 - H POST /api/v1/approvals/{approval_id}/expire
   expire_approval_by_hook_api_v1_approvals__approval_id__expire_post
 - R GET /api/v1/artifacts
-  search_artifacts_api_v1_artifacts_get plain
+  search_artifacts_api_v1_artifacts_get content
 - R POST /api/v1/artifacts/records/{mode}
   file_records_api_v1_artifacts_records__mode__post closed
 - R GET /api/v1/attention/dismissals
@@ -618,9 +618,9 @@
 - W PUT /api/v1/attention/dismissals/{item_id}
   upsert_attention_dismissal_api_v1_attention_dismissals__item_id__put
 - R GET /api/v1/attention/extension-items
-  list_extension_attention_items_api_v1_attention_extension_items_get plain
+  list_extension_attention_items_api_v1_attention_extension_items_get content
 - R GET /api/v1/attention/spend-outliers
-  list_spend_outliers_api_v1_attention_spend_outliers_get plain
+  list_spend_outliers_api_v1_attention_spend_outliers_get content
 - R GET /api/v1/attention/spend-outliers/settings
   get_spend_outlier_settings_api_v1_attention_spend_outliers_settings_get plain
 - P PUT /api/v1/attention/spend-outliers/settings
@@ -900,7 +900,7 @@
 - P DELETE /api/v1/connected-mcp-clients/{user_id}/{client_id}
   revoke_client_api_v1_connected_mcp_clients__user_id___client_id__delete
 - R GET /api/v1/console/briefing/activity
-  briefing_activity_page_api_v1_console_briefing_activity_get plain
+  briefing_activity_page_api_v1_console_briefing_activity_get content
 - R GET /api/v1/console/briefing/compliance
   briefing_compliance_api_v1_console_briefing_compliance_get plain
 - R GET /api/v1/console/briefing/delivery
@@ -980,7 +980,7 @@
 - R GET /api/v1/cost/pull-requests/summary
   pull_request_summary_api_v1_cost_pull_requests_summary_get plain
 - R GET /api/v1/cost/report-items
-  get_weekly_report_items_api_v1_cost_report_items_get plain
+  get_weekly_report_items_api_v1_cost_report_items_get content
 - W POST /api/v1/cost/reprice
   reprice_account_gateway_usage_api_v1_cost_reprice_post
 - H POST /api/v1/cost/reprice/reviewed
@@ -1074,7 +1074,7 @@
 - R GET /api/v1/exports/incident-candidates
   export_incident_candidates_api_v1_exports_incident_candidates_get closed
 - R GET /api/v1/fleet/code-activity
-  read_fleet_code_activity_api_v1_fleet_code_activity_get plain
+  read_fleet_code_activity_api_v1_fleet_code_activity_get content
 - P POST /api/v1/fleet/identities
   read_fleet_identities_api_v1_fleet_identities_post
 - R GET /api/v1/fleet/map

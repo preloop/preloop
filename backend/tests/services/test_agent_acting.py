@@ -8,10 +8,12 @@ real model, provider or tracker.
 """
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -41,6 +43,7 @@ from preloop.models.crud import agent_reservation as ledger
 from preloop.models.crud import flow_conversation as threads
 from preloop.models.schemas.flow import FlowCreate
 from preloop.services import (
+    agent_guard,
     agent_holds,
     agent_plans,
     agent_reads,
@@ -54,7 +57,7 @@ from preloop.services.management_tools import ManagementBridge
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
 from preloop.services.model_gateway_denials import BudgetDenialError
-from preloop.services.operation_classifier import CORE_ROUTES, OperationClass
+from preloop.services.operation_classifier import CORE_ROUTES, OperationClass, ReadKind
 from sqlalchemy.orm import Session
 
 from .test_agent_injection import CANARY, INJECTION, Fixture, build_rig
@@ -1359,6 +1362,7 @@ def _table() -> SimpleNamespace:
             kind=row[1],
             reviewed=True,
             read_kind=kinds.get(row[0]),
+            title=row[0],
         )
         for (method, template), row in CORE_ROUTES.items()
     }
@@ -1669,3 +1673,133 @@ async def test_the_agent_cannot_propose_a_change_to_its_own_flow(desk: Desk) -> 
         result = {"status": "refused"}
     assert result["status"] in {"refused", "form"}
     assert not desk.hold(request["request_id"])
+
+
+def test_artifact_search_is_labelled_and_carries_no_session_text() -> None:
+    """An artifact row travels as outside content, without its excerpt."""
+    op = _table().operations[_op("GET", "artifacts")]
+    assert operation_classifier.read_kind(op.operation_id) is ReadKind.CONTENT
+    shown = agent_reads.present(
+        op,
+        ReadKind.CONTENT,
+        {"query": {"q": "login"}},
+        {
+            "items": [
+                {
+                    "id": "a1",
+                    "name": "notes.txt",
+                    "session_title": "Fix the login page",
+                    "excerpt": {"text": TRANSCRIPT, "highlights": [[0, 5]]},
+                }
+            ],
+            "facets": {"kind": {"file": 1}},
+        },
+    )
+    assert TRANSCRIPT not in json.dumps(shown) and "data" not in shown
+    wrapped = shown["outside_content"]
+    assert wrapped["source"]["operation_id"] == op.operation_id
+    assert wrapped["data"]["items"] == [
+        {"id": "a1", "name": "notes.txt", "session_title": "Fix the login page"}
+    ]
+    assert shown["open_in_console"] == "/console/sessions"
+
+
+@pytest.mark.parametrize(
+    ("message", "action", "target", "named"),
+    [
+        ("Please pause the Review flow.", "flow.pause", "Review", True),
+        ("Can you pause the Alpha flow, please?", "flow.pause", "Alpha", True),
+        ("Pause Build and deploy", "flow.pause", "Build and deploy", True),
+        (
+            "Invite jane@example.com to the team",
+            "person.invite",
+            "jane@example.com",
+            True,
+        ),
+        ("Pause One, pause Two and pause Three.", "flow.pause", "Two", True),
+        # Each clause names its own change, and only that one.
+        ("Pause Alpha and resume Beta.", "flow.pause", "Alpha", True),
+        ("Pause Alpha and resume Beta.", "flow.resume", "Beta", True),
+        ("Pause Alpha and resume Beta.", "flow.resume", "Alpha", False),
+        ("Pause Alpha and resume Beta.", "flow.pause", "Beta", False),
+        # A verb in another clause, or a sentence that says no, names nothing.
+        ("Don't resume Beta; pause Alpha.", "flow.resume", "Beta", False),
+        ("Don't resume Beta; pause Alpha.", "flow.pause", "Alpha", True),
+        ("Do not pause Alpha and resume Beta.", "flow.resume", "Beta", False),
+        ("Don't, under any circumstances, pause Alpha", "flow.pause", "Alpha", False),
+        ("Pause Alpha, not Beta", "flow.pause", "Beta", False),
+        ("I paused Alpha yesterday, resume it", "flow.resume", "Alpha", False),
+        # More than the request: a condition, a question, a second thought.
+        ("Pause Alpha if it fails again.", "flow.pause", "Alpha", False),
+        ("If Beta fails, pause Alpha", "flow.pause", "Alpha", False),
+        ("Pause Alpha tomorrow", "flow.pause", "Alpha", False),
+        ("Should I pause Alpha?", "flow.pause", "Alpha", False),
+        ("Pause Alpha. Actually leave Alpha running.", "flow.pause", "Alpha", False),
+    ],
+)
+def test_the_verb_must_stand_with_its_target(
+    message: str, action: str, target: str, named: bool
+) -> None:
+    """The person's verb counts only in the clause that names the target."""
+    assert agent_request._named(message, action, target) is named
+
+
+@pytest.mark.asyncio
+async def test_a_verb_from_another_clause_grants_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that pairs one clause's verb with another's target is refused."""
+    _direct(monkeypatch)
+    alpha = _flow(desk.rig, name="Alpha")
+    beta = _flow(desk.rig, name="Beta", enabled=False)
+    _reader(
+        monkeypatch,
+        {
+            "kind": "change",
+            "changes": [
+                _change("flow.resume", "Beta"),
+                _change("flow.pause", "Alpha"),
+            ],
+        },
+    )
+    desk.open("Don't resume Beta; pause Alpha.")
+    grant = broker.admission(desk.rig.db, desk.caller)
+    assert grant and len(grant.plans) == 1
+    held = await desk.call(UPDATE_FLOW, **_pause(beta, enabled=True))
+    assert held["status"] == "held" and held["proposer"] == "agent"
+    assert not desk.rig.enabled(beta)
+    done = await desk.call(UPDATE_FLOW, **_pause(alpha))
+    assert done["status"] == "committed" and not desk.rig.enabled(alpha)
+
+
+def test_refused_input_names_only_kinds_the_console_knows() -> None:
+    """A form offer for refused input uses the one list of kinds, or none."""
+    cases = {
+        "url": (agent_guard.ADDRESS_KIND,),
+        "callback_url": (agent_guard.ADDRESS_KIND,),
+        "api_key": (agent_guard.CREDENTIAL_KIND,),
+        "headers": (agent_guard.CREDENTIAL_KIND,),
+        "acting_user": (),
+        "_internal": (),
+    }
+    for key, kinds in cases.items():
+        with pytest.raises(agent_guard.FormRequiredError) as refused:
+            agent_guard.validate_input({"body": {key: "x"}})
+        assert refused.value.withheld == kinds, key
+    with pytest.raises(agent_guard.FormRequiredError) as both:
+        agent_guard.validate_input({"body": {"url": "x", "token": "y", "proof": "z"}})
+    assert set(both.value.withheld) == {
+        agent_guard.ADDRESS_KIND,
+        agent_guard.CREDENTIAL_KIND,
+    }
+    # Anything outside the list is dropped where the offer is made.
+    odd = agent_guard.FormRequiredError(withheld=("a made-up kind", "a credential"))
+    assert odd.withheld == (agent_guard.CREDENTIAL_KIND,)
+    # The console draws an offer only when it knows every kind on it.
+    source = (
+        Path(__file__).parents[3] / "frontend/src/components/agent-suggestion.ts"
+    ).read_text()
+    listed = source.split("WITHHELD_KINDS: readonly string[] = [", 1)[1].split("]", 1)[
+        0
+    ]
+    assert tuple(re.findall(r"'([^']+)'", listed)) == agent_guard.WITHHELD_KINDS

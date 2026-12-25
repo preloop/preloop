@@ -35,9 +35,11 @@ import { AgentDictation } from './agent-dictation';
 import { resetSessionWindowsForTests } from '../utils/session-window';
 import { installFakeRecorder, removeRecognition } from '../utils/test-speech';
 import {
-  SUGGESTION_OPEN_EVENT,
+  checkForm,
   type OpenOutcome,
   type OpenRequest,
+  SUGGESTION_OPEN_EVENT,
+  WITHHELD_KINDS,
 } from './agent-suggestion';
 
 const THREAD = '11111111-2222-4333-8444-555555555555';
@@ -884,6 +886,43 @@ describe('Preloop agent panel', () => {
         revision: FORM.revision,
       });
       expect(writes()).to.have.length(sent);
+    });
+
+    it('offers a form for input the server refused, with the kinds it names or none', async () => {
+      snapshot = events({
+        forms: [
+          {
+            ...FORM,
+            id: 'b'.repeat(32),
+            withheld: ['a web address', 'a credential'],
+          },
+          { ...FORM, id: 'd'.repeat(32), withheld: [] },
+        ],
+      });
+      const el = await withCard();
+      const offers = q<HTMLElement>(
+        el,
+        '[data-testid=agent-forms]'
+      )!.querySelectorAll('agent-suggestion');
+      expect(offers).to.have.length(2);
+      const texts = [...offers].map((offer) =>
+        offer.shadowRoot!.textContent!.replace(/\s+/g, ' ')
+      );
+      expect(texts[0]).to.contain(
+        'You type a web address, a credential yourself.'
+      );
+      expect(texts[1]).to.contain('Only a person can make it.');
+      // The server's five kinds and no other wording.
+      expect([...WITHHELD_KINDS]).to.deep.equal([
+        'an email address',
+        'a web address',
+        'a person, team or role',
+        'an amount or limit',
+        'a credential',
+      ]);
+      expect(
+        checkForm({ ...FORM, withheld: ['a secret, address or identity'] })
+      ).to.equal(null);
     });
 
     it('drops a form offer that carries a value, an address or an unknown kind', async () => {

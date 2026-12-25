@@ -129,6 +129,10 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             "drops a form offer that carries a value, an address or an unknown kind",
         ),
         (BROWSER_SUITES[1], "refuses a form offer that is gone after a reread"),
+        (
+            BROWSER_SUITES[1],
+            "offers a form for input the server refused, with the kinds it names or none",
+        ),
     ),
     "limits: spent, reserved and estimate are told apart": (
         (
@@ -267,10 +271,13 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "other people's content: a row and a link, no transcript text": (
         (ACTING, "test_colleague_session_is_row_and_link"),
+        (ACTING, "test_artifact_search_is_labelled_and_carries_no_session_text"),
     ),
     "request reading: only the person's message, one grant for one flow": (
         (ACTING, "test_request_reading_sees_only_the_message"),
         (ACTING, "test_reader_answer_is_checked_not_trusted"),
+        (ACTING, "test_the_verb_must_stand_with_its_target"),
+        (ACTING, "test_a_verb_from_another_clause_grants_nothing"),
         (ACTING, "test_reading_on_a_built_in_model_goes_through_the_allowance_meter"),
     ),
     "pasted request: no direct grant, at most a card": (
@@ -294,6 +301,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_typed_rule_matches_whole_values_only"),
         (ACTING, "test_typed_rule_is_not_fooled_by_spelling"),
         (ACTING, "test_a_value_inside_a_pasted_block_was_not_typed"),
+        (ACTING, "test_refused_input_names_only_kinds_the_console_knows"),
     ),
     "outside delivery: a card with the full text, nothing sent before": (
         (ACTING, "test_outside_delivery_is_always_a_card"),

@@ -281,19 +281,60 @@ def parse(raw: str | None) -> Reading | None:
         return None
 
 
+# Words a request may open with, and words that may stand between the
+# person's verb and the name, or after the name. Nothing else may.
+_LEAD = (
+    r"(?:(?:please|kindly|now|ok|okay|hi|hey|hello|can you|could you|"
+    r"would you|will you|go ahead and)[\s,]+)*"
+)
+_ARTICLE = r"(?:(?:the|my|our|this|that|a|an|flow|user|person|called|named)\s+)*"
+_TAIL = (
+    r"(?:[\s,]+(?:flow|please|now|right now|for me|thanks|thank you|"
+    r"to (?:the|my|our) (?:team|account|workspace|organization)))*"
+)
+_SENTENCE = re.compile(r"[.;:!?\n]+")
+_JOIN = re.compile(r"\s*,\s*|\s+(?:and|then|but|also|or)\s+", re.I)
+# A sentence that refuses, limits or conditions anything names no change.
+_LIMITING = re.compile(
+    r"(?<!\w)(?:no|not|never|neither|nor|without|unless|except|avoid|instead|"
+    r"rather|stop|cannot|dont|wont|cant|\w+n['’]t|if|when|whenever|once|"
+    r"after|before|until|while|later|tomorrow)(?!\w)",
+    re.I,
+)
+_MARK = "\x00"
+
+
 def _named(text: str, action: str, target: str) -> bool:
-    """Whether the message quotes the target and states the action outside it.
+    """Whether the message asks for this action on this target, in so many words.
 
     The quote has to be whole words of the message. Part of a longer name
-    is a different name.
+    is a different name. The person's own verb for the action must stand
+    directly before the name, in the same clause, with nothing but a few
+    fixed words around them. A verb elsewhere in the message belongs to
+    another clause and names nothing here, and a sentence that says no,
+    sets a condition or says more than the request names nothing at all.
+    Every place the name appears has to pass.
     """
-    if not re.search(rf"(?<![\w-]){re.escape(target)}(?![\w-])", text):
-        return False
-    rest = text.replace(target, " ").casefold()
-    return any(
-        re.search(rf"(?<!\w){re.escape(verb)}(?!\w)", rest)
-        for verb in _VERBS.get(action, ())
+    spot = re.compile(rf"(?<![\w-]){re.escape(target)}(?![\w-])")
+    verbs = "|".join(
+        re.escape(verb)
+        for verb in sorted(_VERBS.get(action, ()), key=len, reverse=True)
     )
+    if not verbs or _MARK in text or not spot.search(text):
+        return False
+    asked = re.compile(
+        rf"{_LEAD}(?:{verbs})\s+{_ARTICLE}[\"'“”]?{_MARK}[\"'“”]?{_TAIL}[\s,]*",
+        re.I,
+    )
+    for sentence in _SENTENCE.split(spot.sub(_MARK, text)):
+        if _MARK not in sentence:
+            continue
+        if _LIMITING.search(sentence):
+            return False
+        for clause in _JOIN.split(sentence):
+            if _MARK in clause and not asked.fullmatch(clause.strip()):
+                return False
+    return True
 
 
 def _flow(

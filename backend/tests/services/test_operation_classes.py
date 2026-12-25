@@ -136,6 +136,13 @@ def test_closed_areas_and_search_bodies_are_never_sent() -> None:
         ("flows/{flow_id}", ReadKind.CONTENT),
         ("approval-requests/{request_id}", ReadKind.CONTENT),
         ("audit-logs", ReadKind.CONTENT),
+        # Names and details that come from sessions, runs or outside systems.
+        ("artifacts", ReadKind.CONTENT),
+        ("attention/extension-items", ReadKind.CONTENT),
+        ("attention/spend-outliers", ReadKind.CONTENT),
+        ("console/briefing/activity", ReadKind.CONTENT),
+        ("cost/report-items", ReadKind.CONTENT),
+        ("fleet/code-activity", ReadKind.CONTENT),
         ("flow-conversations/{conversation_id}/turns", ReadKind.CONTENT),
         ("flows/executions/{execution_id}/logs", ReadKind.CLOSED),
         ("runtime-sessions/{runtime_session_id}/turns", ReadKind.CLOSED),

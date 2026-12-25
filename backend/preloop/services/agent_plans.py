@@ -39,7 +39,16 @@ from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.invitation import InvitationCreate
 from preloop.services import agent_reads
 from preloop.services.action_catalogue import definitions
-from preloop.services.agent_guard import Change, Effect, FormRequiredError
+from preloop.services.agent_guard import (
+    ADDRESS_KIND,
+    CREDENTIAL_KIND,
+    EMAIL_KIND,
+    MONEY_KIND,
+    PEOPLE_KIND,
+    Change,
+    Effect,
+    FormRequiredError,
+)
 from preloop.services.agent_holds import Projection, WritePlan, digest
 from preloop.services.operation_classifier import (
     CORE_ROUTES,
@@ -186,11 +195,6 @@ _CREDENTIAL = frozenset(
     "connection connections installation installations certificate vault "
     "keypair provider_account".split()
 )
-EMAIL_KIND = "an email address"
-ADDRESS_KIND = "a web address"
-PEOPLE_KIND = "a person, team or role"
-MONEY_KIND = "an amount or limit"
-CREDENTIAL_KIND = "a credential"
 
 
 def _tokens(key: str) -> set[str]:

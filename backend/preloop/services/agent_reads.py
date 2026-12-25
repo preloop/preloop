@@ -156,6 +156,8 @@ ROW_ONLY: frozenset[str] = frozenset(
         "sessions/resolve",
         "flow-conversations",
         "ai-models/{model_id}/runtime-sessions",
+        # An artifact row keeps its name. The matching excerpt is session text.
+        "artifacts",
     )
 )
 CONVERSATION = _route("GET", "flow-conversations/{conversation_id}")
@@ -186,6 +188,7 @@ _PAGES = (
     ("/api/v1/flow-conversations", "/console/sessions"),
     ("/api/v1/sessions", "/console/sessions"),
     ("/api/v1/agent-sessions", "/console/sessions"),
+    ("/api/v1/artifacts", "/console/sessions"),
     ("/api/v1/cases", "/console/sessions"),
     ("/api/v1/flows", "/console/flows"),
     ("/api/v1/agents", "/console/agents"),

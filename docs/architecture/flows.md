@@ -1140,8 +1140,10 @@ one metered call to the default model (`services/agent_request.py`,
 `PRELOOP_AGENT_REQUEST_READING=off` disables it). That call sees fixed
 instructions, the list of action ids and titles, and the message. It sees no
 earlier reply, tool result or object name. The server checks that every
-quoted target is literally in the message, that the person's own verb is
-there, and that the name resolves to exactly one object the person can see.
+quoted target is literally in the message, that the person's own verb for
+the action stands directly before that name in the same clause, that the
+sentence neither refuses nor sets a condition, and that the name resolves to
+exactly one object the person can see.
 What passes is the turn's grant, fixed before any reading starts. A long
 message, one with a quoted or code block, and a bare "yes" grant nothing.
 On a built-in model the call goes through the hosted meter or is not made.
