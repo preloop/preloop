@@ -185,6 +185,49 @@ async def test_proxy_request_carries_subtitle_only_when_given(
     assert titled == {**plain, "subtitle": "S"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer,dead",
+    [
+        ({"should_prune": True}, True),
+        ({"should_prune": False}, False),
+        ({"should_prune": None}, False),
+        ({"should_prune": "true"}, False),
+        ({}, False),
+    ],
+)
+async def test_proxy_verdict_on_the_token_is_passed_on(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], dead: bool
+) -> None:
+    """An older proxy sends no verdict, which means that the token stays."""
+    monkeypatch.setattr(push_proxy, "PUSH_PROXY_URL", "https://push.example.com")
+    monkeypatch.setattr(push_proxy, "PUSH_PROXY_API_KEY", "key")
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"success": False, "error": "E", **answer}
+    with patch("httpx.AsyncClient.post", AsyncMock(return_value=response)):
+        result = await push_proxy.send_push_via_proxy(
+            platform="android", device_token=ANDROID, title="T", body="B"
+        )
+    assert result == {"success": False, "error": "E", "should_prune": dead}
+
+
+def test_ios_behind_the_proxy_gets_category_and_thread_id(
+    db_session: Session, owner: models.User
+) -> None:
+    """Without them the push has no action buttons and is not grouped."""
+
+    def proxy(**_: Any) -> dict[str, Any]:
+        return {"success": True}
+
+    calls = send(db_session, owner, proxy=proxy, thread_id="t", category="C")[3]
+    sent = {c.kwargs["device_token"]: c.kwargs for c in calls.await_args_list}
+    for token in (IPHONE, IPAD):
+        assert (sent[token]["category"], sent[token]["thread_id"]) == ("C", "t")
+    # Android reads its category from the data.
+    assert not {"category", "thread_id"} & sent[ANDROID].keys()
+    assert sent[ANDROID]["data"]["category"] == "C"
+
+
 @pytest.mark.parametrize(
     "status,reason,environment,dead",
     [
@@ -233,6 +276,32 @@ def test_dead_fcm_token_is_removed_but_an_outage_is_not(
     assert crud_preferences.get_device_tokens(db_session, owner.id) == [IPHONE, IPAD]
 
 
+@pytest.mark.parametrize("answer", [{"should_prune": True}, {}])
+def test_dead_android_token_behind_the_proxy(
+    db_session: Session,
+    owner: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: dict[str, Any],
+) -> None:
+    """From the HTTP answer of the proxy to the stored tokens."""
+    monkeypatch.setattr(push_proxy, "PUSH_PROXY_URL", "https://push.example.com")
+    monkeypatch.setattr(push_proxy, "PUSH_PROXY_API_KEY", "key")
+    real_send = push_proxy.send_push_via_proxy
+
+    async def post(_client: Any, _url: str, **request: Any) -> MagicMock:
+        failed = request["json"]["platform"] == "android"
+        response = MagicMock(status_code=200)
+        response.json.return_value = (
+            {"success": False, "error": "E", **answer} if failed else {"success": True}
+        )
+        return response
+
+    monkeypatch.setattr("httpx.AsyncClient.post", post)
+    assert send(db_session, owner, proxy=real_send)[0] == 2
+    kept = crud_preferences.get_device_tokens(db_session, owner.id)
+    assert kept == ([IPHONE, IPAD] if answer else [IPHONE, IPAD, ANDROID])
+
+
 @pytest.mark.asyncio
 async def test_escalation_removes_dead_tokens() -> None:
     """An escalation contact may never get a normal approval push."""
@@ -272,6 +341,41 @@ async def test_escalation_removes_dead_tokens() -> None:
     assert loop.run_in_executor.await_args.args[1:] == (
         dead_tokens.remove_dead_tokens,
         [(user_id, IPAD), (user_id, ANDROID)],
+    )
+
+
+@pytest.mark.asyncio
+async def test_escalation_behind_the_proxy() -> None:
+    """iPhones get buttons and grouping; a dead Android token is removed."""
+    from tests.services.test_apns_environment_routing import _approval_fixtures
+
+    service = approval_service.ApprovalService(AsyncMock(), "https://app.test")
+    service._record_event = AsyncMock()  # type: ignore[method-assign]
+    request, workflow = _approval_fixtures()
+    request.external_url = None
+    user_id = uuid.uuid4()
+    workflow.escalation_user_ids = [user_id]
+    workflow.escalation_team_ids = None
+    loop = MagicMock()
+    loop.run_in_executor = AsyncMock(
+        return_value=({user_id}, [(user_id, IPHONE, None)], [(user_id, ANDROID)])
+    )
+    dead = {"success": False, "error": "E", "should_prune": True}
+    proxy = AsyncMock(side_effect=[{"success": True}, dead])
+    with (
+        patch("asyncio.get_event_loop", return_value=loop),
+        patch.object(push_notifications, "get_apns_service", return_value=None),
+        patch.object(push_notifications, "is_fcm_configured", return_value=False),
+        patch.object(push_proxy, "is_push_proxy_configured", return_value=True),
+        patch.object(push_proxy, "send_push_via_proxy", proxy),
+    ):
+        await service._send_escalation_notifications(request, workflow)
+    ios = proxy.await_args_list[0].kwargs
+    assert ios["category"]
+    assert ios["thread_id"] == "approval-requests"
+    assert loop.run_in_executor.await_args.args[1:] == (
+        dead_tokens.remove_dead_tokens,
+        [(user_id, ANDROID)],
     )
 
 

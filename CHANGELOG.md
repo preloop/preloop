@@ -413,17 +413,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console on a phone: agent cards show owner and device, there is one
   **Menu**, **Emergency stop** needs no scrolling, and a session's replay stays
   within the page.
-- A second iPhone, iPad or Android phone no longer takes the push notifications
-  away from the first. Each device keeps its own registration, a changed push
-  token replaces only that device's old one, and logging out also revokes the key
-  of a device whose token had changed. Every kind of push now removes tokens that
-  Apple or Google report as dead; before, only approval pushes did.
-- Notification preferences: **notify when needed** and **notify when a Talk turn
-  finishes** are now saved. The update API accepted both and dropped them, so
-  the switches in the mobile apps had no effect.
-- The link in a worker alert shows the worker's result in both consoles. It said
-  "Worker result not found in this session" for every worker that had registered
-  a session, and the New console did not show the result at all.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - Creating an account for an invited person is refused when the invitation was
@@ -444,6 +433,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, adding an agent: **Treat as read** lists the tools a server does
   not mark, so you can let the ones you know run without approval. If a
   server marks a chosen tool differently meanwhile, the choice is dropped by name.
+- Self-hosted servers that push through the hosted push proxy: iPhone and iPad
+  notifications now carry their action buttons and are grouped by subject, and
+  an Android phone that Google reports as gone is removed. The last part needs a
+  proxy that returns the verdict; without it the phone stays registered.
+- A second iPhone, iPad or Android phone no longer takes the push notifications
+  away from the first. Each device keeps its own registration, a changed push
+  token replaces only that device's old one, and logging out also revokes the key
+  of a device whose token had changed. Every kind of push now removes tokens that
+  Apple or Google report as dead; before, only approval pushes did.
+- Notification preferences: **notify when needed** and **notify when a Talk turn
+  finishes** are now saved. The update API accepted both and dropped them, so
+  the switches in the mobile apps had no effect.
+- The link in a worker alert shows the worker's result in both consoles. It said
+  "Worker result not found in this session" for every worker that had registered
+  a session, and the New console did not show the result at all.
 - New console: going back to **Classic** asks only when you have work that would
   stop, and says what ends. Classic pages load their list after the switch.
 - New console: **Map** opens from **Agents**, and the name of a discovered agent
