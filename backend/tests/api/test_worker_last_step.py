@@ -257,6 +257,78 @@ def test_a_runner_session_keeps_both_parts_itself(
     assert step["output"] == answered
 
 
+def test_a_result_is_found_behind_many_others(
+    db_session: Session, client: TestClient, add: Callable[..., Worker]
+) -> None:
+    """Parallel calls may put any number of results before the right one."""
+    spawn, _ = add("failed")
+    now = datetime.now(UTC)
+    rows: list[tuple[str, dict[str, Any]]] = [
+        ("tool_call", {"id": "mine", "input": {"command": "make docs"}}),
+        *(("tool_result", {"id": f"other-{n}", "content": "no"}) for n in range(15)),
+        ("tool_result", {"tool_use_id": "mine", "content": "exit 2"}),
+    ]
+    for offset, (kind, data) in enumerate(rows):
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=spawn.account_id,
+                runtime_session_id=spawn.runtime_session_id,
+                activity_type=kind,
+                tool_name="Bash" if kind == "tool_call" else None,
+                metadata_={"payload": {"data": data}},
+                timestamp=now + timedelta(seconds=offset),
+            )
+        )
+    db_session.flush()
+    assert last_step(client, spawn)["output"] == "exit 2"
+
+
+@pytest.mark.parametrize(
+    ("server", "tool", "metadata", "expected"),
+    [
+        # The server tells the two apart.
+        ("alpha", "search", {}, "from alpha"),
+        ("beta", "search", {}, "from beta"),
+        # So does the harness's id, whatever the name.
+        ("native", "search", {"tool_use_id": "a"}, "from alpha"),
+        # Governed tools reach the agent through one server.
+        ("tracker", "update_issue", {}, "from preloop"),
+        # A third server's tool is none of these. Its own row is shown.
+        ("gamma", "search", {}, "row summary"),
+    ],
+)
+def test_a_tool_of_the_same_name_on_another_server_is_not_mixed_up(
+    db_session: Session,
+    client: TestClient,
+    add: Callable[..., Worker],
+    server: str,
+    tool: str,
+    metadata: dict[str, Any],
+    expected: str,
+) -> None:
+    """One answer may call the same short name on two servers."""
+    spawn, _ = add("failed")
+    calls = [
+        ("a", "mcp__alpha__search", {"q": "one"}),
+        ("p", "mcp__preloop__update_issue", {"q": "two"}),
+        ("b", "mcp__beta__search", {"q": "three"}),
+    ]
+    results = [("a", "from alpha"), ("p", "from preloop"), ("b", "from beta")]
+    capture(db_session, spawn, calls=calls, ago=20)
+    capture(db_session, spawn, results=results, ago=10)
+    crud_runtime_session_activity.log_tool_call(
+        db_session,
+        account_id=spawn.account_id,
+        runtime_session_id=spawn.runtime_session_id,
+        server_name=server,
+        tool_name=tool,
+        status="failed",
+        summary="row summary",
+        metadata=metadata,
+    )
+    assert last_step(client, spawn)["output"] == expected
+
+
 def test_a_governed_call_takes_its_input_from_the_audit_log(
     db_session: Session,
     client: TestClient,

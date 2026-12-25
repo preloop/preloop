@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Collection, Optional, Sequence
 from uuid import UUID
 
 from sqlalchemy import (
@@ -2648,16 +2648,32 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             return None
         return newest[0]
 
-    def tool_results_after(
+    def runner_tool_result(
         self,
         db: Session,
         *,
         account_id: Any,
         runtime_session_id: Any,
         after: datetime,
-        limit: int = 10,
-    ) -> list[RuntimeSessionActivity]:
-        """Return the first results a runner session recorded from ``after`` on."""
+        call_ids: Collection[str],
+        id_keys: Collection[str],
+    ) -> Optional[RuntimeSessionActivity]:
+        """Return the result a runner session recorded for one tool call.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            runtime_session_id: Runtime session id.
+            after: Time of the call, which bounds the scan.
+            call_ids: The harness's ids of the call.
+            id_keys: Names under which the harnesses store such an id.
+
+        Returns:
+            The first result with one of the ids, or None.
+        """
+        if not call_ids:
+            return None
+        data = self.model.metadata_["payload"]["data"]
         return (
             db.query(self.model)
             .filter(
@@ -2665,10 +2681,10 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 self.model.runtime_session_id == runtime_session_id,
                 self.model.activity_type == "tool_result",
                 self.model.timestamp >= after,
+                or_(*(data[key].astext.in_(call_ids) for key in id_keys)),
             )
             .order_by(self.model.timestamp, self.model.id)
-            .limit(limit)
-            .all()
+            .first()
         )
 
     def list_model_gateway_calls_for_session(

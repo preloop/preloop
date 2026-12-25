@@ -68,6 +68,7 @@ class _Call:
     tool: str | None
     input: Any = None
     output: Any = None
+    call_id: str | None = None
 
 
 def _parsed(value: Any) -> Any:
@@ -162,6 +163,7 @@ def _captured(rows: Iterable[tuple[datetime, Any]]) -> list[_Call]:
                     tool=entry.get("name"),
                     input=_text(entry),
                     output=results.get(entry.get("call_id") or ""),
+                    call_id=entry.get("call_id"),
                 )
                 for entry in reversed(asked)
             ]
@@ -175,6 +177,11 @@ def _runner_data(metadata: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _call_ids(source: Mapping[str, Any]) -> set[str]:
+    """The ids a harness gave this call, under any of the known names."""
+    return {str(source[key]) for key in ID_KEYS if source.get(key)}
+
+
 def _recorded(
     db: Session,
     user: models.User,
@@ -185,18 +192,19 @@ def _recorded(
     metadata = row.metadata_ or {}
     data = _runner_data(metadata)
     if data:
-        ids = {str(data[key]) for key in ID_KEYS if data.get(key)}
-        output = None
-        for result in crud_runtime_session_activity.tool_results_after(
+        result = crud_runtime_session_activity.runner_tool_result(
             db,
             account_id=user.account_id,
             runtime_session_id=session_id,
             after=row.timestamp,
-        ):
-            found = _runner_data(result.metadata_)
-            if ids & {str(found[key]) for key in ID_KEYS if found.get(key)}:
-                output = _content(_first(found, OUTPUT_KEYS))
-                break
+            call_ids=_call_ids(data),
+            id_keys=ID_KEYS,
+        )
+        output = (
+            _content(_first(_runner_data(result.metadata_), OUTPUT_KEYS))
+            if result is not None
+            else None
+        )
         return _Call(
             at=_utc(row.timestamp),
             tool=row.tool_name,
@@ -222,11 +230,28 @@ def _recorded(
     )
 
 
-def _same_tool(left: str | None, right: str | None) -> bool:
-    """Compare names with and without an ``mcp__server__`` prefix."""
-    return bool(left and right) and (
-        str(left).rsplit("__", 1)[-1] == str(right).rsplit("__", 1)[-1]
-    )
+def _same_call(
+    captured: Iterable[_Call], row: models.RuntimeSessionActivity
+) -> _Call | None:
+    """Find the captured call that a timeline row is about.
+
+    The id decides when both have the same one. A governed call has an id of
+    its own, so the name decides then, with its server: two servers may offer a
+    tool of the same name. An agent sees every governed tool on the server it
+    knows as ``preloop``.
+    """
+    calls = list(captured)
+    metadata = row.metadata_ or {}
+    ids = _call_ids(metadata) | _call_ids(_runner_data(metadata))
+    for call in calls:
+        if call.call_id and call.call_id in ids:
+            return call
+    names = {
+        row.tool_name,
+        f"mcp__{row.server_name}__{row.tool_name}",
+        f"mcp__preloop__{row.tool_name}",
+    }
+    return next((call for call in calls if call.tool and call.tool in names), None)
 
 
 def read_last_step(
@@ -268,9 +293,7 @@ def read_last_step(
     if row is not None and (step is None or _utc(row.timestamp) >= step.at):
         # The timeline row of a call follows the model answer that asked for
         # it. The capture then has the same call with its result.
-        step = next(
-            (call for call in captured if _same_tool(call.tool, row.tool_name)), None
-        ) or _recorded(db, user, session_id, row)
+        step = _same_call(captured, row) or _recorded(db, user, session_id, row)
     if step is None:
         return None
     return LastStep(
