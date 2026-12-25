@@ -206,6 +206,7 @@ class InboxAccess:
     decide_owner_consent: bool = False
     view_mcp_findings: bool = False
     connect_servers: bool = False
+    answer_workers: bool = False
     # Under the own-work rule nobody else is named, as on the approval case.
     name_people: bool = False
 
@@ -2116,6 +2117,51 @@ def _server_requests(
     return [entry for entry in entries if _matches(entry, search)]
 
 
+def _workers(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    state: str,
+    *,
+    kind: str | None,
+    search: str | None,
+    since: datetime | None,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Questions and failures of supervised workers, and answered questions."""
+    from preloop.services import worker_inbox
+
+    if kind not in (None, "questions", "failures"):
+        return []
+    if state == DECIDED:
+        entries = (
+            []
+            if kind == "failures"
+            else worker_inbox.answered_entries(db, user, access, since, now, coverage)
+        )
+    else:
+        entries = worker_inbox.waiting_entries(
+            db, user, access, now, kind=kind, coverage=coverage
+        )
+        if entries:
+            entries = _without_dismissed(db, user, entries, now)
+    return [entry for entry in entries if _matches(entry, search)]
+
+
+def waiting_workers(
+    db: Session, user: models.User, access: InboxAccess, spawn_ids: Sequence[UUID]
+) -> set[str]:
+    """Which of these invocations wait in the caller's Inbox, by item id."""
+    from preloop.services import worker_inbox
+
+    if not spawn_ids:
+        return set()
+    now = datetime.now(UTC)
+    entries = worker_inbox.waiting_entries(db, user, access, now, spawn_ids=spawn_ids)
+    return {entry.id for entry in _without_dismissed(db, user, entries, now)}
+
+
 def read_page(
     db: Session,
     user: models.User,
@@ -2255,6 +2301,20 @@ def read_page(
                 )
     # Only approvals and questions have a route.
     routed_to_me = routed_to_me or for_others
+    worker_kinds = [name for name in ("questions", "failures") if name in kinds]
+    if not routed_to_me and not history_filter and worker_kinds:
+        candidates.extend(
+            _workers(
+                db,
+                user,
+                access,
+                state,
+                kind=worker_kinds[0] if len(worker_kinds) == 1 else None,
+                search=search,
+                since=since,
+                now=moment,
+            )
+        )
     if not routed_to_me and not history_filter and "access" in kinds:
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
@@ -2282,6 +2342,10 @@ def read_page(
     if after is not None:
         candidates = [e for e in candidates if tuple(e.key(state)) > tuple(after)]
     page = candidates[:limit]
+    if state == WAITING:
+        from preloop.services import worker_inbox
+
+        worker_inbox.mark_delivery(db, user, page)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None
@@ -2358,7 +2422,8 @@ def read_counts(
     requests), so a page can count it apart from notices. ``routed_to_me`` is
     the part of the waiting approvals and questions whose rule names the
     caller or one of their teams. ``outcomes`` splits the approvals and
-    questions within ``decided`` and is read only with ``history``.
+    questions within ``decided``, counts the answered workers beside them, and
+    is read only with ``history``.
     ``for_others`` counts what other people decide, in the state asked for, and
     is never part of the other numbers.
     """
@@ -2480,6 +2545,35 @@ def read_counts(
         db, user, access, kind=None, search=search, now=moment, coverage=coverage
     ):
         by_kind[entry.kind] += 1
+    for entry in _workers(
+        db,
+        user,
+        access,
+        WAITING,
+        kind=None,
+        search=search,
+        since=None,
+        now=moment,
+        coverage=coverage,
+    ):
+        by_kind[entry.kind] += 1
+    if not status and not tool:
+        answered = len(
+            _workers(
+                db,
+                user,
+                access,
+                DECIDED,
+                kind=kind,
+                search=search,
+                since=since,
+                now=moment,
+                coverage=coverage,
+            )
+        )
+        decided += answered
+        if history:
+            outcomes["worker_answers"] = answered
     for tab in (WAITING, DECIDED):
         if tab == DECIDED and (kind not in (None, "access") or status or tool):
             continue
@@ -2546,6 +2640,10 @@ def read_dismissed(
         )
     if "governor-hold" in prefixes:
         entries.extend(_governor_entries(db, user, access, moment))
+    if "worker" in prefixes:
+        from preloop.services import worker_inbox
+
+        entries.extend(worker_inbox.waiting_entries(db, user, access, moment))
     entries.extend(notice_entries(db, user, access, moment, prefixes=prefixes))
     by_id = {entry.id: entry for entry in entries}
     hidden = []

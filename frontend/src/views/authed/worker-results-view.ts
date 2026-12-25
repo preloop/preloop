@@ -8,6 +8,7 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { getNavigation } from '../../utils/console-preferences';
+import { pullRequestLink } from '../../utils/pull-request-link';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -38,6 +39,8 @@ interface WorkerNode {
   exited: boolean;
   exit_code?: number | null;
   exit_signal?: number | null;
+  /** Set while the result waits in the reader's Inbox. */
+  inbox_item_id?: string | null;
   outcome?: {
     state: 'clean' | 'needs_owner' | 'failed';
     summary?: string | null;
@@ -51,23 +54,6 @@ function resultState(row: WorkerNode): keyof typeof labels | null {
   if (row.outcome) return row.outcome.state;
   if (row.supervision_state === 'failed') return 'failed';
   return row.exited ? 'ended_without_outcome' : null;
-}
-
-function pullRequest(reference: string) {
-  try {
-    const url = new URL(reference);
-    if (
-      !['https:', 'http:'].includes(url.protocol) ||
-      url.username ||
-      url.password
-    )
-      return nothing;
-    return html`<a href=${url.href} target="_blank" rel="noopener noreferrer"
-      >${url.host}${url.pathname}</a
-    >`;
-  } catch {
-    return nothing;
-  }
 }
 
 @customElement('worker-summary')
@@ -440,8 +426,11 @@ export class WorkerResultsView extends LitElement {
         const node = (nodes as WorkerNode[]).find((row) =>
           this.spawnId !== null
             ? row.spawn_id === this.spawnId &&
-              row.parent_session_id === this.sessionId &&
-              row.id === row.spawn_id
+              // Alerts open the worker's own session; a worker that never
+              // registered has none and is shown under its parent.
+              (row.id === this.sessionId ||
+                (row.parent_session_id === this.sessionId &&
+                  row.id === row.spawn_id))
             : row.id === this.sessionId && row.spawn_id
         );
         if (node && resultState(node)) this.rows = [node];
@@ -470,6 +459,31 @@ export class WorkerResultsView extends LitElement {
     >`;
   }
 
+  /** The waiting Inbox item of this result. Classic has no unified Inbox. */
+  private inboxLink(row: WorkerNode) {
+    if (!row.inbox_item_id || !currentConsoleSession()?.enabled) return nothing;
+    const question = row.supervision_state === 'needs_owner';
+    const params = new URLSearchParams({
+      kind: question ? 'questions' : 'failures',
+      q: row.inbox_item_id,
+      item: row.inbox_item_id,
+    });
+    return html`<a data-inbox href=${`/console/inbox?${params}`}
+      >${question ? 'Answer in Inbox' : 'Open in Inbox'}</a
+    >`;
+  }
+
+  /** On one session's page, the way to the session that started it. */
+  private parentLink(row: WorkerNode) {
+    const parent = row.parent_session_id;
+    if (!this.sessionId || !parent || parent === this.sessionId) return nothing;
+    return html`<a
+      data-parent
+      href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(parent)}`)}
+      >Open parent session</a
+    >`;
+  }
+
   private card(row: WorkerNode) {
     const status = resultState(row);
     if (!status) return nothing;
@@ -490,7 +504,8 @@ export class WorkerResultsView extends LitElement {
       ${!outcome && status !== 'stopped' ? html`<p>No outcome was declared.</p>` : nothing}
       <footer>
         ${this.sessionId ? html`<a href=${consoleHref('/console/worker-results')}>Worker results</a>` : target ? html`<a href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(target)}${suffix}`)}>${unclaimed ? 'Open parent session' : 'Open session'}</a>${this.windowLink(target, row.task || row.alias || 'session')}` : 'Session unavailable'}
-        ${outcome?.pull_requests.map(pullRequest)}
+        ${this.parentLink(row)}${this.inboxLink(row)}
+        ${outcome?.pull_requests.map(pullRequestLink)}
         ${row.exit_code != null ? html`<small>Exit code ${row.exit_code}</small>` : nothing}
         ${row.exit_signal != null ? html`<small>Signal ${row.exit_signal}</small>` : nothing}
       </footer>

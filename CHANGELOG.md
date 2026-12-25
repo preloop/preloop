@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Push notifications have one switch per kind: worker questions, worker failures,
+  flow failures, budgets and delivery reports, next to the existing ones for
+  approvals and replies. One more switch hides worker names and questions from
+  the push text. The API stores all of them; existing choices are kept. Budget
+  and flow failure pushes respect theirs from now on.
+- The flow failure push opens the newest failed run. Budget pushes carry the
+  budget's name, spend, limit and reset time, and every push names its account.
+- New console: supervised workers that need you are in the Inbox and on Home. A
+  worker's question can be answered in the row. The answer goes to the worker
+  while it runs, and to the session that started it after that; the row says
+  which. A failed worker, or one that ended without a report, is listed with its
+  evidence and **Mark as handled**. Rows leave on their own when the worker is
+  restarted, stopped on purpose or reports something newer. The Inbox and Worker
+  results link to each other.
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)
@@ -282,6 +296,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A second iPhone, iPad or Android phone no longer takes the push notifications
+  away from the first. Each device keeps its own registration, a changed push
+  token replaces only that device's old one, and logging out also revokes the key
+  of a device whose token had changed. Every kind of push now removes tokens that
+  Apple or Google report as dead; before, only approval pushes did.
+- Notification preferences: **notify when needed** and **notify when a Talk turn
+  finishes** are now saved. The update API accepted both and dropped them, so
+  the switches in the mobile apps had no effect.
+- The link in a worker alert shows the worker's result in both consoles. It said
+  "Worker result not found in this session" for every worker that had registered
+  a session, and the New console did not show the result at all.
 - Landing page: the Inter typeface it was designed in now reaches every
   visitor. The page named Inter but no font file was served, so most people
   saw their system font (Arial on Windows, with no light weight for the

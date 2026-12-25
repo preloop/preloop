@@ -25064,9 +25064,12 @@ paths:
       tags:
       - Notification Preferences
       summary: Register Mobile Device
-      description: "Register a mobile device for push notifications.\n\nArgs:\n  \
-        \  device_in: Device registration data.\n\nReturns:\n    Updated notification\
-        \ preferences."
+      description: "Register a mobile device for push notifications.\n\nA person can\
+        \ register several devices. A device that signed in by pairing\nis known by\
+        \ its key, so a new token replaces the one it had. After a\npassword sign-in\
+        \ only the token identifies the device; its previous token\nis removed when\
+        \ the push service reports it dead.\n\nArgs:\n    device_in: Device registration\
+        \ data.\n\nReturns:\n    Updated notification preferences."
       operationId: register_mobile_device_api_v1_notification_preferences_me_register_device_post
       requestBody:
         content:
@@ -26892,6 +26895,58 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/inbox/workers/{spawn_id}/answer:
+    post:
+      tags:
+      - Console
+      summary: Answer Worker
+      description: 'Send the owner''s answer to the agent that can continue the work.
+
+
+        A running worker reads it itself. A worker that has exited is not resumed:
+
+        the answer goes to the session that started it. It is delivered as a prompt,
+
+        also in the middle of a turn, and as an operator note only when no managed
+
+        agent can take a prompt for that session.'
+      operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkerAnswerRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerAnswerReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
@@ -94330,6 +94385,36 @@ components:
           title: Notify Talk Turn Finished
           description: Push when a turn sent from a remote Talk client finishes
           default: true
+        notify_worker_questions:
+          type: boolean
+          title: Notify Worker Questions
+          description: Push when a supervised worker has a question
+          default: true
+        notify_worker_failures:
+          type: boolean
+          title: Notify Worker Failures
+          description: Push when a supervised worker fails or ends without a report
+          default: true
+        notify_flow_failures:
+          type: boolean
+          title: Notify Flow Failures
+          description: Push when a flow keeps failing
+          default: true
+        notify_budgets:
+          type: boolean
+          title: Notify Budgets
+          description: Push when a budget reaches a warning or its limit
+          default: true
+        notify_reports:
+          type: boolean
+          title: Notify Reports
+          description: Push when a delivery report is ready
+          default: true
+        show_worker_text:
+          type: boolean
+          title: Show Worker Text
+          description: Show worker names and questions in the push text
+          default: true
         id:
           type: string
           format: uuid
@@ -94401,6 +94486,42 @@ components:
           - type: 'null'
           title: Notify Talk Turn Finished
           description: Push when a turn sent from a remote Talk client finishes
+        notify_worker_questions:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Worker Questions
+          description: Push when a supervised worker has a question
+        notify_worker_failures:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Worker Failures
+          description: Push when a supervised worker fails or ends without a report
+        notify_flow_failures:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Flow Failures
+          description: Push when a flow keeps failing
+        notify_budgets:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Budgets
+          description: Push when a budget reaches a warning or its limit
+        notify_reports:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Reports
+          description: Push when a delivery report is ready
+        show_worker_text:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Show Worker Text
+          description: Show worker names and questions in the push text
       type: object
       title: NotificationPreferencesUpdate
       description: Schema for updating notification preferences.
@@ -117859,6 +117980,12 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Outcome'
           - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
       type: object
       required:
       - id
@@ -120253,6 +120380,85 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkerAnswerReceipt:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        delivered_to:
+          $ref: '#/components/schemas/WorkerAnswerTarget'
+        delivery:
+          type: string
+          enum:
+          - prompt
+          - note
+          title: Delivery
+          description: 'prompt: runs as a turn of that session. note: read at the
+            session''s next step, because no managed agent can take a prompt for it.'
+        queued:
+          type: boolean
+          title: Queued
+          description: The prompt waits for the running turn or a reconnect.
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why it is queued, or why it is a note.
+        state:
+          type: string
+          title: State
+          description: Delivery state of the note or prompt.
+      type: object
+      required:
+      - item_id
+      - delivered_to
+      - delivery
+      - queued
+      - state
+      title: WorkerAnswerReceipt
+      description: Where an answer went and how it will be read.
+    WorkerAnswerRequest:
+      properties:
+        answer:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Answer
+        outcome_id:
+          type: string
+          format: uuid
+          title: Outcome Id
+          description: The declaration being answered (`evidence.outcome_id`).
+      type: object
+      required:
+      - answer
+      - outcome_id
+      title: WorkerAnswerRequest
+      description: An answer to the question a worker asked when it declared its result.
+    WorkerAnswerTarget:
+      properties:
+        kind:
+          type: string
+          enum:
+          - worker
+          - parent
+          title: Kind
+        session_id:
+          type: string
+          format: uuid
+          title: Session Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+      type: object
+      required:
+      - kind
+      - session_id
+      title: WorkerAnswerTarget
+      description: The session an answer was sent to.
     WorkerResultCounts:
       properties:
         counts:
