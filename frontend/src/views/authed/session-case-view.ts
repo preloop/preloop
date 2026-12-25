@@ -1089,16 +1089,7 @@ export class SessionCaseView extends LitElement {
   /** End and runner stop for a recorded session that is still running. */
   private get endable(): { end: boolean; runner: boolean } {
     const row = this.row;
-    // Requests and Replay draw the reader's own toolbar, which has both.
-    const reader =
-      this.query.mode === 'replay' ||
-      (this.query.mode === 'live' && this.query.requests);
-    if (
-      !row?.runtime_session_id ||
-      this.hosted ||
-      row.state === 'ended' ||
-      reader
-    )
+    if (!row?.runtime_session_id || this.hosted || row.state === 'ended')
       return { end: false, runner: false };
     const permissions = currentConsoleSession()?.permissions ?? null;
     return {
@@ -1755,7 +1746,8 @@ export class SessionCaseView extends LitElement {
                 optimization: this.optimize,
                 auditLinks: true,
                 liveFollow: live && row.state !== 'ended',
-                endSession: true,
+                // More has it in every mode, away from the playback bar.
+                endSession: false,
                 similarSessions: true,
                 liveDesktop: true,
               }}

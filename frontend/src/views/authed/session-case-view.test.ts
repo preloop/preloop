@@ -410,7 +410,6 @@ describe('session-case-view', () => {
       { source: 'runner_session' },
     ],
     ['once it ended', '?mode=live', null, { state: 'ended' }],
-    ['where the reader has its own toolbar', '?mode=replay', null, {}],
   ] as [string, string, string[] | null, Partial<SessionRow>][]) {
     it(`offers no second way to end a session ${why}`, async () => {
       summary = () => json(row(overrides));
@@ -420,6 +419,18 @@ describe('session-case-view', () => {
         expect(Boolean(shadow(el, `[data-testid="${id}"]`))).to.equal(false);
     });
   }
+
+  for (const search of ['?mode=replay', '?mode=live&replay=timeline'])
+    it(`keeps ending a session in More, not beside the timeline, at ${search}`, async () => {
+      const el = await mount(search, null);
+      await waitUntil(() =>
+        Boolean(shadow(el, '[data-testid="case-end-session"]'))
+      );
+      const reader = () =>
+        el.shadowRoot!.querySelector('preloop-session-observer')!;
+      await waitUntil(() => reader());
+      expect(reader().features?.endSession).to.equal(false);
+    });
 
   it('says why a session could not be ended', async () => {
     extra = (url, init) =>
