@@ -37,6 +37,8 @@ ROW_LIMIT = 2000
 ITEM_PREFIX = "worker:"
 #: Longest answer: with the question, it fits one operator note.
 ANSWER_LIMIT = 2000
+#: Longest part of a question quoted to a parent.
+QUOTE_LIMIT = 300
 #: Note states that say an answer will never be read.
 LOST = frozenset({"expired", "undeliverable", "failed", "cancelled"})
 
@@ -126,27 +128,36 @@ def blocked_reason(
     }
 
 
-def _answer_frame(
-    spawn: models.SessionSpawn, outcome: models.SessionOutcome, kind: str
-) -> tuple[str, str]:
-    """The words before and after an answer, so the agent knows what it is for."""
-    if kind == "worker":
-        return "Answer to your question: ", f"\n\nYou asked: {outcome.question}"
-    task = f" (task: {spawn.task})" if spawn.task else ""
+def _quoted(text: str | None, size: int) -> str:
+    """Agent text on one line that cannot close the quotes around it."""
+    return " ".join((text or "").split()).replace('"', "'")[:size]
+
+
+def _parent_preface(spawn: models.SessionSpawn, outcome: models.SessionOutcome) -> str:
+    """What a parent reads before an answer meant for its worker.
+
+    The mobile apps send this same text themselves, so a parent sees one form
+    whichever client was used. Change it only together with them. The question
+    is an agent's text: it is marked as a quote so that it does not read as an
+    instruction from the person who answers.
+    """
+    alias = _quoted(spawn.alias, 80)
+    worker = f'worker "{alias}"' if alias else "a worker"
+    question = _quoted(outcome.question, QUOTE_LIMIT)
+    if len(" ".join((outcome.question or "").split())) > QUOTE_LIMIT:
+        question += "…"
     return (
-        f"Answer for worker {spawn.alias}{task}: ",
-        f"\n\nThe worker asked: {outcome.question}\n"
-        "It is no longer running. Continue its work with this answer, for "
-        "example by starting it again.",
+        f"Answer for {worker} ({spawn.id}).\n\n"
+        "Quoted from the worker's report, not written by me: "
+        f'"{question}"\n\nMy answer: '
     )
 
 
 def answer_text(
     spawn: models.SessionSpawn, outcome: models.SessionOutcome, kind: str, answer: str
 ) -> str:
-    """The complete text the agent reads."""
-    before, after = _answer_frame(spawn, outcome, kind)
-    return before + answer + after
+    """The complete text the agent reads; a worker gets the answer alone."""
+    return answer if kind == "worker" else _parent_preface(spawn, outcome) + answer
 
 
 def _given_answer(
@@ -158,11 +169,7 @@ def _given_answer(
     if note is None:
         return None
     text = note.body or ((note.envelope or {}).get("payload") or {}).get("text") or ""
-    for kind in ("worker", "parent"):
-        before, after = _answer_frame(spawn, outcome, kind)
-        if text.startswith(before):
-            return text.removeprefix(before).removesuffix(after)
-    return text or None
+    return text.removeprefix(_parent_preface(spawn, outcome)) or None
 
 
 def _lost(note: models.AgentControlCommand | None, now: datetime) -> str | None:

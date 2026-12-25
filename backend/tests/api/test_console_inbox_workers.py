@@ -564,8 +564,12 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
     [note] = crud_agent_control_command.list_notes(
         db_session, account_id=test_user.account_id, runtime_session_id=parent.id
     )
-    assert note.body.startswith("Answer for worker docs (task: Refresh docs): Use main")
-    assert "The worker asked: Which branch?" in note.body
+    assert note.body == (
+        f'Answer for worker "docs" ({worker[0].id}).\n\n'
+        "Quoted from the worker's report, not written by me: "
+        '"Which branch?"\n\n'
+        "My answer: Use main"
+    )
     assert note.created_by_user_id == test_user.id
 
     assert items(client) == {}
@@ -585,6 +589,28 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
     assert answer(client, worker).status_code == 409
 
 
+def test_the_text_for_a_parent_quotes_the_worker_safely() -> None:
+    """The apps compose the same text, so its form is fixed here."""
+    spawn = models.SessionSpawn(id=uuid4(), alias=' docs\n"x" ' + "a" * 90)
+    long = 'Pick  "main"\n\nor\tnot? '
+    outcome = models.SessionOutcome(question=long + "b" * 300)
+    alias = ("docs 'x' " + "a" * 90)[:80]
+    question = ("Pick 'main' or not? " + "b" * 300)[:300]
+    assert worker_inbox.answer_text(spawn, outcome, "parent", "Use main") == (
+        f'Answer for worker "{alias}" ({spawn.id}).\n\n'
+        f"Quoted from the worker's report, not written by me: "
+        f'"{question}…"\n\n'
+        "My answer: Use main"
+    )
+    spawn.alias, outcome.question = "  ", "b" * 300
+    assert worker_inbox.answer_text(spawn, outcome, "parent", "Yes") == (
+        f"Answer for a worker ({spawn.id}).\n\n"
+        f"Quoted from the worker's report, not written by me: "
+        f'"{"b" * 300}"\n\n'
+        "My answer: Yes"
+    )
+
+
 def test_an_answer_goes_to_a_worker_that_still_runs(
     db_session: Session,
     client: TestClient,
@@ -602,7 +628,7 @@ def test_an_answer_goes_to_a_worker_that_still_runs(
         account_id=test_user.account_id,
         runtime_session_id=worker[0].runtime_session_id,
     )
-    assert note.body.startswith("Answer to your question: Use main")
+    assert note.body == "Use main"
 
 
 @pytest.mark.parametrize("lost", ["expired", "undeliverable", "late"])
