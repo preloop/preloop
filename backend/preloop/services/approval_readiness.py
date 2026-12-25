@@ -89,8 +89,11 @@ def describe_readiness(
         if pending or fallback_user_id is None:
             return result
         workflow = new_native_approval_workflow(str(account.id), fallback_user_id)
-    result.workflow_name = workflow_label(workflow)
-    result.workflow_id = str(workflow.id) if workflow.id else None
+    # A preview of a route that does not exist yet has no name either: a client
+    # that sees one would report the route as set up.
+    if workflow.id:
+        result.workflow_name = workflow_label(workflow)
+        result.workflow_id = str(workflow.id)
     # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(
         requested_seconds=workflow.timeout_seconds, account=account

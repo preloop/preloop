@@ -966,6 +966,9 @@ async def agent_permission_check(
         fallback = (
             "approval_pending"
             if result.parked
+            else "approval_not_answered"
+            if result.timed_out
+            and is_claude_code_prompt(payload.source, payload.hook_event_name)
             else "approval_expired"
             if result.timed_out
             else "approval_denied"
@@ -1542,6 +1545,15 @@ class ApprovalExpireRequest(BaseModel):
 
     reason: Literal["hook_deadline"] = "hook_deadline"
     waited_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    tool_use_id: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "The harness's id of the held call. For a prompt the harness also "
+            "asks itself, a recorded end of this call shows that it ran."
+        ),
+    )
 
 
 class ApprovalExpireResponse(BaseModel):
@@ -1617,6 +1629,9 @@ async def expire_approval_by_hook(
         comment = agent_visible_comment(updated) if updated is not None else None
     if updated is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
+    if payload.tool_use_id:
+        tool_use_id = payload.tool_use_id
+        await run_db_off_loop(lambda: _link_local_call(approval_id, tool_use_id))
     outcome, decided_by = await run_db_off_loop(
         lambda: _native_approval_details(identity, str(updated.id))
     )
@@ -1627,6 +1642,17 @@ async def expire_approval_by_hook(
         decided_by=decided_by,
         approval_outcome=outcome,
     )
+
+
+def _link_local_call(approval_id: UUID, tool_use_id: str) -> None:
+    """Remember which call an unanswered prompt was about; never raises."""
+    from preloop.services.local_prompt_run import link_local_call
+
+    try:
+        with get_session_factory()() as db:
+            link_local_call(db, approval_id=approval_id, tool_use_id=tool_use_id)
+    except Exception as exc:
+        logger.warning("Could not link the held call: %s", type(exc).__name__)
 
 
 def _flow_approval_grant(

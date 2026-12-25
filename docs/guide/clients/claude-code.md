@@ -335,6 +335,7 @@ shows in the terminal, so read the command.
 | Main conversation | The terminal prompt and the approval are open together. The first answer wins. A terminal answer closes the approval. In bypass mode Claude Code blocks the call itself after its two minute countdown. |
 | Background agent | Claude Code shows no terminal prompt until the hook ends. During that wait the prompt can be answered **only in Preloop**. |
 | Nobody answers in time | The approval expires, the call is not denied, and Claude Code asks in the terminal. |
+| How that is recorded | "Not answered in Preloop", because Preloop does not see the terminal's answer. When Claude Code reports that the call ran, the approval says "Allowed in the terminal". This needs a CLI and a server that both have this feature. |
 | Preloop unreachable, or the connection is lost while waiting | No decision. Claude Code asks in the terminal. |
 | Native approvals off, on the agent or for the account | Still asked in Preloop. Other calls are approved automatically, as before. |
 | **Claude Code's own prompts** set to **Leave in the terminal** | Asked in Preloop only if one of your rules requires approval for the call. Otherwise Claude Code asks in the terminal. |

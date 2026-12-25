@@ -26,6 +26,7 @@ from preloop.services.account_realtime import (
     build_account_event,
     emit_account_event,
 )
+from preloop.services.local_prompt_run import record_local_run
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +252,8 @@ def record_session_event(
         )
         if activity is not None:
             _emit(activity, session, EVENT_TOOL_ENDED, actor_user_id, tool)
+            if source == "claude_code" and tool.get("tool_use_id"):
+                record_local_run(db, activity)
         return activity
     if hook_event_name in NOTIFICATION_HOOK_EVENTS:
         kind = details.get("notification_type")
