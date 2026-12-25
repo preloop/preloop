@@ -193,9 +193,9 @@ func TestRefreshClaudeMovesFablePinWhenAllowlistAdmitsNewRelease(t *testing.T) {
 		fableRefreshDoc(),
 		fableRefreshModels(),
 		nil,
-		claudeRefreshOptions{Allowed: []string{
+		claudeRefreshOptions{Policy: agentModelPolicy{Allowed: []string{
 			"anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5",
-		}},
+		}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func TestRefreshClaudeKeepsConfigWhenAllowlistAdmitsNothing(t *testing.T) {
 		fableRefreshDoc(),
 		fableRefreshModels(),
 		nil,
-		claudeRefreshOptions{Allowed: []string{"openai/gpt-5.4"}},
+		claudeRefreshOptions{Policy: agentModelPolicy{Allowed: []string{"openai/gpt-5.4"}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +328,7 @@ func TestManagedAgentClaudeReleases(t *testing.T) {
 		}
 	}
 	allowed := []string{"anthropic/claude-opus-5-5"}
-	for _, id := range []string{"claude-opus-5-4", "claude-opus-5-5-20261101", "claude-sonnet-5-6", "vendor/claude-opus-5-6", "claude-opus-5-6-extra", "gpt-6"} {
+	for _, id := range []string{"claude-opus-5-4", "claude-opus-5-6-preview", "claude-sonnet-5-6", "vendor/claude-opus-5-6", "claude-opus-5-6-extra", "gpt-6"} {
 		if allowedModelsCoverSelection(allowed, id, nil) {
 			t.Errorf("unexpected admission of %s", id)
 		}
