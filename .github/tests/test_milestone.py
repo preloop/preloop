@@ -208,15 +208,30 @@ def test_release_leaves_milestone_open_if_sweep_fails(
     assert all(method == "GET" for method, _, _ in api.requests)
 
 
+def test_workflow_uses_public_repo_triggers() -> None:
+    """Keep automatic triggers compatible with GitHub's public repo policy."""
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/milestone.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    triggers = workflow["on"]
+    assert set(triggers) == {"pull_request", "issues", "schedule", "workflow_dispatch"}
+    assert triggers["pull_request"] == {"types": ["closed"]}
+    assert triggers["issues"] == {"types": ["closed"]}
+    assert "github.event.pull_request.merged == true" in workflow["jobs"]["stamp"]["if"]
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository"
+        in workflow["jobs"]["stamp"]["if"]
+    )
+
+
 def test_workflow_uses_default_branch_and_job_scoped_token() -> None:
-    """Keep write permissions on trusted code even for stacked and fork PRs."""
+    """Give the trusted script the permissions needed to stamp milestones."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/milestone.yml").read_text())
     job = workflow["jobs"]["stamp"]
     assert workflow["permissions"] == {"contents": "read"}
     assert job["permissions"] == {
         "contents": "read",
         "issues": "write",
-        "pull-requests": "write",
     }
     checkout = job["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")

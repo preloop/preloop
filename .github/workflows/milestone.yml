@@ -1,7 +1,8 @@
 name: Release Milestone
 
 on:
-  pull_request_target:
+  # GitHub blocks pull_request_target by default in public repositories.
+  pull_request:
     types: [closed]
   issues:
     types: [closed]
@@ -23,15 +24,16 @@ permissions:
 jobs:
   stamp:
     if: >-
-      ${{ github.event.pull_request.merged == true
-          || github.event.issue.state_reason == 'completed'
+      ${{ (github.event_name == 'pull_request'
+           && github.event.pull_request.merged == true
+           && github.event.pull_request.head.repo.full_name == github.repository)
+          || (github.event_name == 'issues' && github.event.issue.state_reason == 'completed')
           || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,8 +45,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ITEM_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-          SINCE: ${{ inputs.since }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          SINCE: ${{ github.event.inputs.since }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
           set -euo pipefail
           if [[ -n "$ITEM_NUMBER" ]]; then
