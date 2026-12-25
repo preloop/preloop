@@ -23,7 +23,7 @@ import html
 import logging
 import threading
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar, get_args
 from urllib.parse import urljoin
 
 from sqlalchemy.orm import Session
@@ -36,6 +36,7 @@ from preloop.models.crud import (
     crud_user,
     notification_preferences,
 )
+from preloop.models.models.notification_preferences import NotificationSwitch
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +216,7 @@ def build_push_payload(hit: models.PolicyNoticeHit) -> Dict[str, Any]:
         "rule_id": hit.rule_id,
         "hit_id": str(hit.id),
         "url": "/console/attention",
+        "account_id": str(hit.account_id),
     }
     return {
         "aps": {
@@ -250,13 +252,15 @@ def send_push_to_owners(
     data: Dict[str, Any],
     thread_id: Optional[str] = None,
     category: Optional[str] = None,
-    respect_notify_when_needed: bool = True,
+    subtitle: Optional[str] = None,
+    preference: NotificationSwitch = "notify_when_needed",
 ) -> int:
     """Push one message to every owner device with mobile push on.
 
     Generic form of :func:`send_push_notices` so other per-owner alerts (for
     example the flow consecutive-failure alert) reuse the same device-token
-    lookup, preference checks and transports.
+    lookup, preference checks and transports. Tokens that the push service
+    reports as dead are removed.
 
     Args:
         db: Database session.
@@ -269,41 +273,53 @@ def send_push_to_owners(
         thread_id: Optional APNs thread id that groups related pushes.
         category: Optional notification category, set as the APNs
             ``category`` and as ``data.category`` for FCM.
-        respect_notify_when_needed: Skip owners who turned off "notify when
-            needed". False for pushes gated by their own preference.
+        subtitle: Optional line between title and body. Truncated like the
+            body. Android gets it as ``data.subtitle``.
+        preference: The switch for this kind of push. Owners who turned it
+            off are skipped.
 
     Returns:
         The number of successful deliveries.
+
+    Raises:
+        ValueError: If ``preference`` is not a switch. A misspelled name
+            would otherwise push people who opted out.
     """
+    if preference not in get_args(NotificationSwitch):
+        raise ValueError(f"Unknown notification switch: {preference}")
     from preloop.services.approval_service import _send_android_push_transport
     from preloop.services.push_notifications import (
         get_apns_service,
         is_fcm_configured,
         select_apns_service,
     )
+    from preloop.services.push_notifications.dead_tokens import (
+        is_dead_apns_token,
+        remove_dead_tokens,
+    )
     from preloop.services.push_proxy import (
         is_push_proxy_configured,
         send_push_via_proxy,
     )
 
-    targets: List[tuple[str, str, Optional[str]]] = []
+    targets: List[tuple[Any, str, str, Optional[str]]] = []
+    dead: List[tuple[Any, str]] = []
     for owner in owners:
         prefs = notification_preferences.get_by_user(db, owner.id)
         if prefs is None or not prefs.enable_mobile_push:
             continue
-        if (
-            respect_notify_when_needed
-            and getattr(prefs, "notify_when_needed", True) is False
-        ):
+        if getattr(prefs, preference, True) is False:
             continue
         for platform in ("ios", "android"):
             for token, apns_env in prefs.get_device_entries(platform=platform):
                 if token and token.strip():
-                    targets.append((platform, token.strip(), apns_env))
+                    targets.append((owner.id, platform, token.strip(), apns_env))
     if not targets:
         return 0
 
     body = body[:PUSH_BODY_LIMIT]
+    # Passed on only when given, so other pushes keep their exact payload.
+    extra = {"subtitle": subtitle[:PUSH_BODY_LIMIT]} if subtitle else {}
     if category:
         data = {**data, "category": category}
     apns = get_apns_service()
@@ -311,7 +327,7 @@ def send_push_to_owners(
     use_proxy = apns is None and is_push_proxy_configured()
     payload = {
         "aps": {
-            "alert": {"title": title, "body": body},
+            "alert": {"title": title, **extra, "body": body},
             "sound": "default",
             **({"thread-id": thread_id} if thread_id else {}),
             **({"category": category} if category else {}),
@@ -321,15 +337,17 @@ def send_push_to_owners(
 
     async def _send_all() -> int:
         sent = 0
-        for platform, token, apns_env in targets:
+        for owner_id, platform, token, apns_env in targets:
+            is_dead = False
             try:
                 token_apns = (
                     select_apns_service(apns, apns_env) if platform == "ios" else None
                 )
                 if platform == "ios" and token_apns is not None:
-                    ok, _status, _reason = await token_apns.send_notification(
+                    ok, status, reason = await token_apns.send_notification(
                         device_token=token, payload=payload, priority=5
                     )
+                    is_dead = not ok and is_dead_apns_token(status, reason, apns_env)
                 elif platform == "ios" and use_proxy:
                     result = await send_push_via_proxy(
                         platform="ios",
@@ -339,8 +357,13 @@ def send_push_to_owners(
                         data=data,
                         priority="normal",
                         apns_environment=apns_env,
+                        **extra,
                     )
                     ok = bool(result.get("success"))
+                    # The proxy passes the APNs reason on as its error.
+                    is_dead = not ok and is_dead_apns_token(
+                        None, result.get("error"), apns_env
+                    )
                 elif platform == "android":
                     result = await _send_android_push_transport(
                         token=token,
@@ -350,17 +373,23 @@ def send_push_to_owners(
                         priority="normal",
                         fcm_available=fcm_available,
                         use_proxy=use_proxy,
+                        **extra,
                     )
                     ok = bool(result.get("success"))
+                    is_dead = not ok and result.get("should_prune") is True
                 else:
                     ok = False
             except Exception:  # noqa: BLE001 - keep going with the next device
                 logger.warning("Policy notice push failed")
                 ok = False
             sent += int(ok)
+            if is_dead:
+                dead.append((owner_id, token))
         return sent
 
-    return _run_async(_send_all)
+    sent = _run_async(_send_all)
+    remove_dead_tokens(dead)
+    return sent
 
 
 def _resolve_workflow(

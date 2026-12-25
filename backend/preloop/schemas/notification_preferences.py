@@ -34,6 +34,24 @@ class NotificationPreferencesBase(BaseModel):
         True,
         description="Push when a turn sent from a remote Talk client finishes",
     )
+    notify_worker_questions: bool = Field(
+        True, description="Push when a supervised worker has a question"
+    )
+    notify_worker_failures: bool = Field(
+        True, description="Push when a supervised worker fails or ends without a report"
+    )
+    notify_flow_failures: bool = Field(
+        True, description="Push when a flow keeps failing"
+    )
+    notify_budgets: bool = Field(
+        True, description="Push when a budget reaches a warning or its limit"
+    )
+    notify_reports: bool = Field(
+        True, description="Push when a delivery report is ready"
+    )
+    show_worker_text: bool = Field(
+        True, description="Show worker names and questions in the push text"
+    )
 
 
 class NotificationPreferencesUpdate(NotificationPreferencesBase):
@@ -60,6 +78,24 @@ class NotificationPreferencesUpdate(NotificationPreferencesBase):
     notify_talk_turn_finished: Optional[bool] = Field(
         None,
         description="Push when a turn sent from a remote Talk client finishes",
+    )
+    notify_worker_questions: Optional[bool] = Field(
+        None, description="Push when a supervised worker has a question"
+    )
+    notify_worker_failures: Optional[bool] = Field(
+        None, description="Push when a supervised worker fails or ends without a report"
+    )
+    notify_flow_failures: Optional[bool] = Field(
+        None, description="Push when a flow keeps failing"
+    )
+    notify_budgets: Optional[bool] = Field(
+        None, description="Push when a budget reaches a warning or its limit"
+    )
+    notify_reports: Optional[bool] = Field(
+        None, description="Push when a delivery report is ready"
+    )
+    show_worker_text: Optional[bool] = Field(
+        None, description="Show worker names and questions in the push text"
     )
 
 

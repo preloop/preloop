@@ -17,6 +17,12 @@ CHANGES: dict[str, Any] = {
     "stagger_email": False,
     "notify_when_needed": False,
     "notify_talk_turn_finished": False,
+    "notify_worker_questions": False,
+    "notify_worker_failures": False,
+    "notify_flow_failures": False,
+    "notify_budgets": False,
+    "notify_reports": False,
+    "show_worker_text": False,
 }
 
 
@@ -44,3 +50,23 @@ def test_an_updated_preference_is_stored(client: TestClient, field: str) -> None
     assert client.put(URL, json={field: None}).json()[field] == value
     assert client.put(URL, json={field: before[field]}).status_code == 200
     assert client.get(URL).json()[field] == before[field]
+
+
+def test_an_older_app_changes_none_of_the_newer_switches(client: TestClient) -> None:
+    """An app that does not know a switch leaves the person's choice alone."""
+    older = {
+        "preferred_channel",
+        "enable_email",
+        "enable_mobile_push",
+        "stagger_email",
+        "notify_when_needed",
+        "notify_talk_turn_finished",
+    }
+    newer = {name: value for name, value in CHANGES.items() if name not in older}
+    assert client.put(URL, json=newer).status_code == 200
+
+    sent = {name: CHANGES[name] for name in older}
+    assert client.put(URL, json=sent).status_code == 200
+
+    after = client.get(URL).json()
+    assert {name: after[name] for name in newer} == newer

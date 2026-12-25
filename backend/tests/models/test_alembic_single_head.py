@@ -1012,6 +1012,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270306_mcp_sign_in_recovery",
         # Two new tables, two nullable columns and a wider source check.
         "20270306_sso_directory",
+        # Constant defaults; updates only people who had switched pushes off.
+        "20270307_notification_switches",
         # One constant-default flag, set from a few audit rows; no rewrite.
         "20270307_timeout_choice",
     ):

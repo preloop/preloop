@@ -84,6 +84,35 @@ Preloop includes comprehensive infrastructure for managing tool configurations a
   - Optional webhook integration for external approval systems
   - Supports route-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`, `close_on_decline`)
 
+### Push notifications
+
+`notification_preferences` holds one row per person. `enable_mobile_push` applies
+to every push; after that each kind has its own switch:
+
+| Push | Switch |
+| --- | --- |
+| Approval, agent question, session waiting for input, policy notice | `notify_when_needed` |
+| Reply finished | `notify_talk_turn_finished` |
+| Worker question, worker failure | `notify_worker_questions`, `notify_worker_failures` |
+| Flow failure | `notify_flow_failures` |
+| Budget | `notify_budgets` |
+| Delivery report | `notify_reports` |
+
+`send_push_to_owners` takes the switch as `preference` and falls back to
+`notify_when_needed`. Worker and report pushes come from extensions, which have
+to name theirs. An escalated approval goes to every escalation contact with
+mobile push on. `show_worker_text` says whether a push may show worker names and
+questions.
+
+`mobile_device_tokens` lists one entry per device. A device paired by QR code is
+known by its API key, whose scopes name its push token: when the token changes,
+the new one replaces the old one in the list and on the key, so removing the
+device also revokes the key. After a password sign-in only the token identifies
+the device. A token that APNs or FCM report as dead is removed by the send that
+finds out, except for a token that APNs rejects although the app reported its
+environment, which points at the server's configuration. The list keeps the 20
+most recently registered tokens.
+
 ### Approval request lifecycle
 
 ```mermaid
