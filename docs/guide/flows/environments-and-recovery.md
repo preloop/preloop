@@ -78,7 +78,7 @@ agent-sandbox files and log markers cannot authorize isolated publication.
 
 `environments/universal/Dockerfile` builds `preloop-codex-universal` from
 `ghcr.io/openai/codex-universal` pinned by digest, and adds the distro Perl
-linters and shellcheck. The Publish Universal Image workflow
+linters, shellcheck and `poppler-utils` (`pdfinfo`, `pdftotext`, `pdftoppm`). The Publish Universal Image workflow
 (`.github/workflows/publish-universal-image.yml`) builds linux/amd64 and
 linux/arm64, smokes amd64 with `environments/universal/run-smoke.sh`, and
 publishes the multi-arch index to `ghcr.io/preloop/preloop-codex-universal`.
@@ -93,7 +93,7 @@ the recipe publish. Tags are `sha-<12 hex chars of the commit>` and
 `ghcr.io/preloop/preloop-codex-universal@sha256:<digest>`, and the workflow
 attests that digest. The hosted default is that published digest, pinned in
 `backend/preloop/agents/images.py` as
-`ghcr.io/preloop/preloop-codex-universal@sha256:191dc7e2ef84b7a05c2b3d6403df59c9b2e51e890b0853eae1935ccc4417dd78`.
+`ghcr.io/preloop/preloop-codex-universal@sha256:7c25e2f1f6e9c760bd4d88eddaa0edf626d593312ffc5fd44f87fbc18e1e8d05`.
 Helm `agents.codexImage` sets `CODEX_IMAGE` on the API and worker pods when
 an operator overrides it. Leave it empty to use the core default. A
 tag-valued `CODEX_IMAGE` logs one warning at startup. Private runners can

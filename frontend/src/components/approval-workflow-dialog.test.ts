@@ -77,6 +77,14 @@ describe('ApprovalWorkflowDialog', () => {
     expect(select.value).to.equal('optional');
     select.value = 'required';
     select.dispatchEvent(new Event('sl-change'));
+    await field!.updateComplete;
+    // Choosing is a draft: the account changes on its own button only.
+    expect(
+      fetchStub.getCalls().some((c) => c.args[1]?.method === 'PATCH')
+    ).to.equal(false);
+    field!
+      .shadowRoot!.querySelector<HTMLElement>('sl-button[data-confirm]')!
+      .click();
     await waitUntil(() =>
       fetchStub
         .getCalls()

@@ -795,7 +795,7 @@ describe('ApprovalsView', () => {
 
       expect((element as any).waitingRequests.length).to.equal(0);
       expect(element.shadowRoot?.querySelector('.row-approve')).to.not.exist;
-      expect(element.shadowRoot?.textContent).to.contain('Timed out');
+      expect(element.shadowRoot?.textContent).to.contain('Not answered');
     });
 
     it('moves a pending row to history when it expires while the list is open', async () => {
@@ -820,7 +820,7 @@ describe('ApprovalsView', () => {
       await element.updateComplete;
 
       expect(element.shadowRoot?.querySelector('.row-approve')).to.not.exist;
-      expect(element.shadowRoot?.textContent).to.contain('Timed out');
+      expect(element.shadowRoot?.textContent).to.contain('Not answered');
       expect(
         (element as any).historyRequests.map((r: { id: string }) => r.id)
       ).to.deep.equal(['about-to-expire']);

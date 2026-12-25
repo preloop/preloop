@@ -14,6 +14,7 @@ import {
   revokeRunnerFlowGrant,
   type RunnerFlowGrant,
 } from '../api';
+import type { InboxCounts } from '../console-inbox-item';
 import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import { REST_API_PREFIX } from '../api-path';
@@ -90,13 +91,15 @@ export function averageResponse(minutes: number | null): string | null {
  *
  * On Waiting: whether notices reach people (chat delivery failures and
  * native approvals with nowhere to go), since a request nobody hears about
- * waits until it expires. On Decided: the account's decision counts and the
+ * waits until it expires. On Decided: how the listed decisions ended and the
  * standing "always allow on my runner" grants, which are decisions too and
  * are revoked here.
  */
 @customElement('inbox-summary')
 export class InboxSummary extends LitElement {
   @property() mode: 'waiting' | 'decided' = 'waiting';
+  /** The counts of the list beside it, so every total shares one scope. */
+  @property({ attribute: false }) counts?: InboxCounts;
   /** A waiting row carries the native delivery warning in its arguments. */
   @property({ type: Boolean, attribute: 'native-warning' })
   nativeWarning = false;
@@ -136,7 +139,7 @@ export class InboxSummary extends LitElement {
         display: flex;
         flex-wrap: wrap;
         gap: 2px var(--sl-spacing-x-small);
-        margin: var(--sl-spacing-small) 0 0;
+        margin: var(--sl-spacing-small) 0;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
@@ -290,38 +293,43 @@ export class InboxSummary extends LitElement {
     }`;
   }
 
+  /** How the listed decisions ended: the same rows, range and filters. */
   private renderStrip(): unknown {
-    const stats = this.stats;
-    if (!stats || stats.total === 0) return nothing;
+    const ends = this.counts?.outcomes;
+    if (!ends || !this.counts?.decided) return nothing;
+    const { approved = 0, declined = 0, expired = 0, cancelled = 0 } = ends;
+    const { pending = 0, did_not_run = 0, by_person = 0, auto = 0 } = ends;
     const count = (value: number) =>
       html`<strong title=${formatCountExact(value)}
         >${formatCount(value)}</strong
       >`;
-    const facts: unknown[] = [
-      html`${count(stats.total)} requests across the account`,
-      html`${count(Math.max(0, stats.approved - (stats.auto_approved_by_bypass || 0)))}
-      approved`,
-      html`${count(stats.declined)} denied`,
-      html`${count(stats.expired)} not answered`,
-    ];
-    if (stats.auto_approved_by_bypass > 0)
+    const other =
+      this.counts.decided -
+      (approved + declined + expired + cancelled + pending);
+    const facts = (
+      [
+        [approved, 'approved'],
+        [declined, 'denied'],
+        [expired, 'not answered'],
+        [cancelled, 'cancelled'],
+        [pending, 'waiting on others'],
+        [other, 'access and extension decisions'],
+      ] as const
+    )
+      .filter(([value]) => value > 0)
+      .map(([value, word]) => html`${count(value)} ${word}`);
+    // A part of the numbers before it, so it says which.
+    if (did_not_run)
+      facts.push(html`${count(did_not_run)} of the approved did not run`);
+    if (auto)
       facts.push(
-        html`<span
-          title="Allowed by a bypass or an auto-approve rule without waiting for anyone"
-          >${count(stats.auto_approved_by_bypass)} auto-approved</span
+        html`<span title="Approved at the deadline, by a bypass or by a setting"
+          >${count(auto)} approved without a person</span
         >`
       );
-    const decided = stats.human_approved + stats.human_declined;
-    if (decided > 0)
-      facts.push(
-        html`<span
-          title="Share of the requests a person decided that were approved. Timeouts and auto-approvals are not decisions."
-          >${count(stats.human_approved)} of ${count(decided)} decided by a
-          person approved</span
-        >`
-      );
-    const avg = averageResponse(stats.avg_response_minutes);
-    if (avg) facts.push(html`avg response <strong>${avg}</strong>`);
+    if (by_person) facts.push(html`${count(by_person)} decided by a person`);
+    const avg = averageResponse(ends.avg_response_minutes ?? null);
+    if (avg) facts.push(html`answered in <strong>${avg}</strong> on average`);
     return html`<div class="strip" data-stat-strip aria-label="Decision counts">
       ${facts.map(
         (fact, index) =>
