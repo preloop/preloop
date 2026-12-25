@@ -14,6 +14,7 @@ import { costLabel } from '../utils/cost-label';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
+import { NO_LONGER_WAITING } from '../utils/approvals';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
@@ -37,7 +38,11 @@ const HELD_WORDS: Record<string, string> = {
 };
 
 /** Held-call chip; literal variants keep the chip palette reviewable. */
-function heldChip(status: string) {
+function heldChip(status: string, agentGone = false) {
+  if (agentGone)
+    return html`<sl-badge pill variant="neutral"
+      >${NO_LONGER_WAITING}</sl-badge
+    >`;
   const label = HELD_WORDS[status] ?? status;
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
@@ -68,6 +73,8 @@ export function rulesText(rules: SessionCase['rules']): string {
   if (rules.approved) parts.push(rules.approved.toLocaleString() + ' approved');
   if (rules.declined) parts.push(rules.declined.toLocaleString() + ' denied');
   if (rules.pending) parts.push(rules.pending.toLocaleString() + ' waiting');
+  if (rules.agent_gone)
+    parts.push(rules.agent_gone.toLocaleString() + ' no longer waiting');
   if (rules.other)
     parts.push(rules.other.toLocaleString() + ' not answered or cancelled');
   return parts.join(' · ');
@@ -264,7 +271,7 @@ export class SessionCaseBlocks extends LitElement {
                         <a href=${row.href}
                           >${row.tool_name}${row.rule_name ? ' · ' + row.rule_name : ''}</a
                         >
-                        ${heldChip(row.status)}
+                        ${heldChip(row.status, row.agent_gone)}
                       </li>`
                   )}
                 </ul>`

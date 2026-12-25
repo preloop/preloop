@@ -273,6 +273,37 @@ describe('session-case-view', () => {
     expect(frame(el)!.facts).to.include('$0.0123 est.');
   });
 
+  it('shows the result of the worker an alert points at', async () => {
+    extra = (url) =>
+      url.pathname.endsWith('/runtime-sessions/workers/spawns/spawn-1')
+        ? json({
+            id: ID,
+            spawn_id: 'spawn-1',
+            parent_session_id: 'parent',
+            task: 'Refresh docs',
+            exited: true,
+            supervision_state: 'failed',
+            inbox_item_id: 'worker:spawn-1',
+            outcome: {
+              state: 'failed',
+              summary: 'The build could not finish.',
+              pull_requests: [],
+            },
+          })
+        : null;
+    const el = await mount('?spawn_id=spawn-1');
+    await waitUntil(() =>
+      shadow(el, 'worker-results-view')?.shadowRoot?.querySelector('article')
+    );
+    const card = shadow(el, 'worker-results-view')!.shadowRoot!;
+    expect(card.textContent).to.contain('Refresh docs');
+    expect(card.querySelector('a[data-inbox]')!.textContent).to.equal(
+      'Open in Inbox'
+    );
+    const plain = await mount('?mode=live');
+    expect(shadow(plain, 'worker-results-view')).to.equal(null);
+  });
+
   it('shows a session skeleton while the case module loads without a session read', async () => {
     setConsoleSession({ enabled: true, permissions: null, cache });
     const parent = await fixture<HTMLElement>(html`<div></div>`);
@@ -905,6 +936,38 @@ describe('session-case-view', () => {
     await el.updateComplete;
     expect(getComputedStyle(list).display).not.to.equal('none');
   });
+
+  for (const mode of ['optimize', 'replay'] as const)
+    it(`shows the whole header and the subagents in ${mode} after a folded Live`, async () => {
+      summary = () =>
+        json(row({ subagents: { total: 2, running: 1, finished: 1 } }));
+      const el = await mount();
+      await setViewport({ width: 390, height: 844 });
+      await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+      const folded = () => ({
+        header: (frame(el) as HTMLElement & { condensed: boolean }).condensed,
+        subagents:
+          getComputedStyle(shadow(el, '[data-testid="case-subagents"]')!)
+            .display === 'none',
+      });
+      const show = async (next: string) => {
+        frame(el)!.dispatchEvent(
+          new CustomEvent('case-tab', { detail: { tab: next } })
+        );
+        await el.updateComplete;
+      };
+      shadow(el, 'session-live-transcript')!.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, composed: true })
+      );
+      await el.updateComplete;
+      expect(folded()).to.deep.equal({ header: true, subagents: true });
+      await show(mode);
+      expect(el['query'].mode).to.equal(mode);
+      expect(folded()).to.deep.equal({ header: false, subagents: false });
+      // Back in Live, "Details" is there to open both again.
+      await show('live');
+      expect(folded()).to.deep.equal({ header: true, subagents: true });
+    });
 
   it('follows Live with the turn window and mounts requests on intent', async () => {
     const el = await mount();

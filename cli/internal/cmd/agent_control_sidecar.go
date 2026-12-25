@@ -522,7 +522,10 @@ var errAgentControlSidecarServiceStart = errors.New("sidecar service was install
 
 // runSidecarServiceManager runs launchctl or systemctl. It is a variable so
 // tests never touch the real user session.
-var runSidecarServiceManager = func(name string, args ...string) error {
+var runSidecarServiceManager = runServiceManagerCommand
+
+// runServiceManagerCommand returns what the command printed with its error.
+func runServiceManagerCommand(name string, args ...string) error {
 	output, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
 		detail := strings.TrimSpace(string(output))

@@ -7,6 +7,7 @@ import {
   type PersonalNotice,
 } from '../utils/personal-notices';
 import { callLabel } from '../utils/tool-label';
+import { isAbandoned, NO_LONGER_WAITING } from '../utils/approvals';
 import { onLiveReturn } from '../utils/live-return';
 import './live-notice';
 import { tabPoll } from '../services/tab-poll';
@@ -2056,10 +2057,12 @@ export class ConsoleHeader extends LitElement {
                   ${approvalRequesterName(approval)} •
                   ${formatRelativeTime(approval.requested_at)}
                   ${
-                    approval.expires_at
-                      ? html` • Expires
-                        ${formatFutureRelativeTime(approval.expires_at)}`
-                      : ''
+                    isAbandoned(approval)
+                      ? ` • ${NO_LONGER_WAITING}`
+                      : approval.expires_at
+                        ? html` • Expires
+                          ${formatFutureRelativeTime(approval.expires_at)}`
+                        : ''
                   }
                 </div>
                 <div class="approval-actions">

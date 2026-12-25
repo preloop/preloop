@@ -1,10 +1,15 @@
 """New flow, from a read-only draft to the first non-skipped event."""
 
+import threading
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -17,10 +22,12 @@ from preloop.models.crud import (
 )
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.services import check_suggestion
 from preloop.services import flow_creation as creation
 from tests.endpoints.test_review_setup import _project, _tracker
 
 ROOT = "/api/v1/flows/creation"
+PRESETS_DIR = Path(__file__).resolve().parents[2] / "presets"
 
 
 @pytest.fixture
@@ -353,3 +360,153 @@ def test_preset_copy_and_hidden_settings(
     assert flow and not flow.webhook_config
     assert str(flow.source_preset_id) == draft["source_preset_id"]
     assert flow.trigger_event_source == "manual"
+
+
+@pytest.fixture
+def implementation(draft: dict[str, Any]) -> dict[str, Any]:
+    """A paused draft with the shipped implementation preset's gate."""
+    preset = yaml.safe_load(
+        (PRESETS_DIR / "011-automated-issue-implementation.yaml").read_text()
+    )
+    clone = preset["git_clone_config"]
+    return {
+        **draft,
+        "git_clone_config": {"enabled": True, "verification": clone["verification"]},
+    }
+
+
+def test_unchecked_repository_needs_a_command_or_an_explicit_choice(
+    client: TestClient, implementation: dict[str, Any], db_session: Session
+) -> None:
+    """The preset's placeholder check cannot be saved unread, even paused."""
+    plan = client.post(ROOT + "/preview", json=implementation).json()
+    assert plan["checks_required"] is True
+    assert plan["blockers"] == [creation.CHECKS_REQUIRED]
+    body = dict(
+        request_id=str(uuid4()), plan_digest=plan["plan_digest"], flow=implementation
+    )
+    refused = client.post(ROOT, json=body)
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == creation.CHECKS_REQUIRED
+
+    policy = implementation["git_clone_config"]["verification"]
+    docs = {**policy, "docs_only": True}
+    command = {
+        "id": "repository-tests",
+        "command": "npm ci && npm test",
+        "reason": "Repository tests",
+    }
+    checked = {**policy, "profile": {**policy["profile"], "unknown_default": [command]}}
+    for index, choice in enumerate((docs, checked)):
+        flow = {
+            **implementation,
+            "name": f"Implement tickets {index}",
+            "git_clone_config": {"enabled": True, "verification": choice},
+        }
+        plan = client.post(ROOT + "/preview", json=flow).json()
+        assert plan["checks_required"] is False and not plan["blockers"]
+        saved = client.post(
+            ROOT,
+            json=dict(
+                request_id=str(uuid4()), plan_digest=plan["plan_digest"], flow=flow
+            ),
+        )
+        assert saved.status_code == 200, saved.text
+        row = crud_flow.get(db=db_session, id=UUID(saved.json()["flow_id"]))
+        assert row
+        stored = row.git_clone_config["verification"]
+        assert stored["docs_only"] is (choice is docs)
+
+
+def test_check_suggestion_reads_the_bound_repository(
+    client: TestClient,
+    implementation: dict[str, Any],
+    test_user: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A Jira flow gets a suggestion from the repository bound to its project."""
+    jira = _project(db_session, _tracker(db_session, test_user, "jira"), "APP")
+    repository = _project(
+        db_session, _tracker(db_session, test_user, "bitbucket"), "app"
+    )
+    repository.meta_data = {"default_branch": "main"}
+    db_session.flush()
+    reads: list[str] = []
+
+    class Forge:
+        async def conditional_get(self, path: str, etag: str | None) -> Any:
+            reads.append(path)
+            rows = [{"path": "README.md"}, {"path": "package-lock.json"}]
+            return SimpleNamespace(body={"values": rows})
+
+    async def connect(tracker_type: str, *args: Any, **kwargs: Any) -> Forge:
+        assert tracker_type == "bitbucket"
+        return Forge()
+
+    loop_threads: set[int] = set()
+    query_threads: set[int] = set()
+    suggest = check_suggestion.suggest
+
+    async def on_loop(*args: Any) -> dict[str, str | None]:
+        loop_threads.add(threading.get_ident())
+        return await suggest(*args)
+
+    def on_query(*args: Any) -> None:
+        query_threads.add(threading.get_ident())
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", on_query)
+    request.addfinalizer(
+        lambda: event.remove(engine, "before_cursor_execute", on_query)
+    )
+    monkeypatch.setattr(check_suggestion, "suggest", on_loop)
+    monkeypatch.setattr(check_suggestion, "create_tracker_client", connect)
+    flow = {
+        **implementation,
+        "trigger_event_source": str(jira.organization.tracker_id),
+        "trigger_event_types": ["issue_labeled"],
+        "trigger_organization_id": str(jira.organization_id),
+        "trigger_project_ids": [str(jira.id)],
+    }
+    unbound = client.post(ROOT + "/check-suggestion", json=flow)
+    assert unbound.status_code == 200, unbound.text
+    assert unbound.json()["repository"] is None and not reads
+
+    jira.settings = {
+        "repository_bindings": [
+            {
+                "tracker_id": str(repository.organization.tracker_id),
+                "repository": repository.slug,
+            }
+        ]
+    }
+    db_session.flush()
+    found = client.post(ROOT + "/check-suggestion", json=flow)
+    assert found.json() == {
+        "repository": repository.slug,
+        "command": "npm ci && npm test",
+        "detected_from": "package-lock.json",
+    }
+    assert reads == [f"/repositories/{repository.slug}/src/main/?pagelen=100"]
+    # A query on the event loop would stall every other request.
+    assert loop_threads and query_threads
+    assert loop_threads.isdisjoint(query_threads)
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["package.json", "pnpm-lock.yaml"], "pnpm-lock.yaml"),
+        (["Makefile", "go.mod"], "go.mod"),
+        (["App.sln", "README.md"], "App.sln"),
+        (["README.md"], None),
+    ],
+)
+def test_check_command_is_derived_from_root_files(
+    names: list[str], expected: str | None
+) -> None:
+    """The most specific file decides; an unknown repository gets nothing."""
+    found = check_suggestion.command_for(names)
+    assert (found[1] if found else None) == expected

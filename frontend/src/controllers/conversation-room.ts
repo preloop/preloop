@@ -53,6 +53,8 @@ export class ConversationRoom implements ReactiveController {
   /** The person looks at the newest end, so a change must not hide it. */
   private atEnd = true;
   private top = 0;
+  /** Where the conversation starts on the screen. */
+  private start = 0;
   private request: HTMLElement | null = null;
 
   constructor(
@@ -118,12 +120,19 @@ export class ConversationRoom implements ReactiveController {
   };
 
   private readonly onScroll = (): void => {
-    const top = this.port?.scrollTop ?? 0;
+    const { top, start } = this;
+    this.locate();
     // Late layout can hide the end as well. Only scrolling up means leaving.
+    // A header that folds lowers the position too, but then the browser does
+    // it to hold the text where it is.
     if (this.hidden() <= 1) this.atEnd = true;
-    else if (top < this.top) this.atEnd = false;
-    this.top = top;
+    else if (this.top < top && this.start > start + 0.5) this.atEnd = false;
   };
+
+  private locate(): void {
+    this.top = this.port?.scrollTop ?? 0;
+    this.start = this.parts?.conversation.box?.getBoundingClientRect().top ?? 0;
+  }
 
   /** Pixels of the newest end that are below the top of the box. */
   private hidden(): number {
@@ -174,9 +183,10 @@ export class ConversationRoom implements ReactiveController {
     const request = parts.request?.() ?? null;
     if (request && request !== this.request) this.atEnd = true;
     this.request = request;
-    if (!this.atEnd || !parts.conversation.following) return;
-    const hidden = this.hidden();
-    if (hidden > 1) port.scrollTop += Math.ceil(hidden);
-    this.top = port.scrollTop;
+    if (this.atEnd && parts.conversation.following) {
+      const hidden = this.hidden();
+      if (hidden > 1) port.scrollTop += Math.ceil(hidden);
+    }
+    this.locate();
   }
 }

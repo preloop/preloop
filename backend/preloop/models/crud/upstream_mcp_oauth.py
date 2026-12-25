@@ -10,13 +10,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import select, tuple_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -24,7 +26,11 @@ from preloop.services.upstream_identity import (
     IDENTITY_FLAG_KEYS,
     without_identity_flags,
 )
-from preloop.services.upstream_mcp_oauth import client_metadata_url
+from preloop.services.upstream_mcp_oauth import (
+    PROTOCOL_ERRORS,
+    REGISTERED_CLIENT,
+    client_metadata_url,
+)
 from preloop.utils.encryption import decrypt_value, encrypt_value
 
 
@@ -32,35 +38,23 @@ if TYPE_CHECKING:
     from preloop.models.schemas.mcp_server import ConnectionState
 
 
+logger = logging.getLogger(__name__)
+
 INCOMPLETE_SIGN_IN = "Sign-in not completed."
 
 
-# Only protocol constants may outlive the browser-bound callback. Free-form
-# errors and descriptions can include secrets or details about another user.
-_AUTHORIZATION_ERRORS = frozenset(
-    {
-        "invalid_request",
-        "unauthorized_client",
-        "access_denied",
-        "unsupported_response_type",
-        "invalid_scope",
-        "server_error",
-        "temporarily_unavailable",
-        "interaction_required",
-        "login_required",
-        "account_selection_required",
-        "consent_required",
-        "invalid_client",
-        "invalid_redirect_uri",
-        "invalid_grant",
-        "invalid_target",
-    }
-)
+# A refused refresh keeps its own code: the member did not leave a sign-in open.
+_REFRESH_ERRORS = frozenset("refresh_" + code for code in (*PROTOCOL_ERRORS, "refused"))
+
+# The fields that identify a client to the provider.
+_CLIENT_FIELDS = ("client_id", "client_secret", "token_endpoint_auth_method")
 
 
 def authorization_error(error: str | None) -> str:
     """Return a fixed protocol diagnostic on both writes and legacy reads."""
-    return error if error and error in _AUTHORIZATION_ERRORS else "authorization_failed"
+    if error and (error in PROTOCOL_ERRORS or error in _REFRESH_ERRORS):
+        return error
+    return "authorization_failed"
 
 
 ACCOUNT_CALL_OPTIONS = (
@@ -114,6 +108,23 @@ class OAuthSnapshot:
     auth_generation: int | None = None
     fallback_metadata: dict[str, Any] | None = field(default=None, repr=False)
     discovery_only: bool = False
+    #: Set while this sign-in replaces a grant that is still in use.
+    attempt_id: UUID | None = None
+    #: The provider no longer knows a client that Preloop registered itself.
+    client_rejected: bool = False
+
+
+class AuditedServer(NamedTuple):
+    """What an audit row needs once the server's lock is released."""
+
+    account_id: UUID
+    id: UUID
+    name: str
+
+
+def audited(server: models.MCPServer) -> AuditedServer:
+    """Copy the audited fields before a commit expires the instance."""
+    return AuditedServer(server.account_id, server.id, server.name)
 
 
 def digest(value: str) -> str:
@@ -136,6 +147,13 @@ def server_digest(server: models.MCPServer) -> str:
             default=str,
         )
     )
+
+
+def client_digest(server: models.MCPServer, client_id: Any) -> str | None:
+    """Name a client at this server's URL without storing either again."""
+    if not client_id:
+        return None
+    return digest(json.dumps([server.url, client_id], default=str))
 
 
 def public_auth_config(value: Any) -> Any:
@@ -382,17 +400,294 @@ class CRUDUpstreamMCPOAuth:
         server.auth_config = public_auth_config(config)
         row.config_digest = server_digest(server)
 
-    def setup(self, db: Session, server_id: UUID, account_id: UUID) -> OAuthSnapshot:
+    def _registration(
+        self,
+        db: Session,
+        server: models.MCPServer,
+        row: models.UpstreamMCPOAuthConnection,
+    ) -> tuple[dict[str, Any], str | None, bool]:
+        """Read the client a new sign-in must use.
+
+        Args:
+            db: Database session.
+            server: The locked server.
+            row: The server's own connection.
+
+        Returns:
+            The configuration, the client's origin (``dcr``, ``manual`` or None
+            when unknown), and whether the provider has refused that client.
+        """
+        config = self._config(db, server, row)
+        config.pop(REGISTERED_CLIENT, None)
+        saved = client_digest(server, config.get("client_id"))
+        origin = row.client_origin if saved and row.client_digest == saved else None
+        if saved and row.replaced_client_digest == saved and row.replacement_encrypted:
+            for key in _CLIENT_FIELDS:
+                config.pop(key, None)
+            # Empty when the provider reads our public document instead.
+            config.update(json.loads(decrypt_value(row.replacement_encrypted)))
+            origin = "dcr"
+        current = client_digest(server, config.get("client_id"))
+        if origin == "dcr" and current:
+            config[REGISTERED_CLIENT] = True
+        return (
+            config,
+            origin,
+            current is not None and row.rejected_client_digest == current,
+        )
+
+    def _reject_client(
+        self, db: Session, server: models.MCPServer, client_id: Any
+    ) -> None:
+        """Remember a refused client, unless new sign-ins already use another."""
+        row = self._connection(db, server)
+        config, _, _ = self._registration(db, server, row)
+        if client_id and config.get("client_id") == client_id:
+            row.rejected_client_digest = client_digest(server, client_id)
+
+    @staticmethod
+    def note_client(
+        row: models.UpstreamMCPOAuthConnection,
+        server: models.MCPServer,
+        client_id: Any,
+        origin: str,
+    ) -> None:
+        """Record who chose the saved client, so a manual one is never replaced."""
+        row.client_digest = client_digest(server, client_id)
+        row.client_origin = origin if row.client_digest else None
+
+    def claim_client(
+        self, db: Session, server_id: UUID, account_id: UUID, *, forced: bool = False
+    ) -> datetime | None:
+        """Reserve one registration across workers without holding a lock.
+
+        Args:
+            db: Database session.
+            server_id: OAuth server whose client needs replacing.
+            account_id: Owning account.
+            forced: An administrator asked for it, so an unknown origin is fine.
+
+        Returns:
+            The claim to pass to ``replace_client``, or None when another request
+            holds it or has already replaced the client.
+
+        Raises:
+            OAuthContextError: If the client was entered by an administrator, or
+                there is no saved client to replace.
+        """
         server = self._server(db, server_id, account_id)
         row = self._connection(db, server)
+        config, origin, rejected = self._registration(db, server, row)
+        now = datetime.now(timezone.utc)
+        if forced and origin == "manual":
+            raise OAuthContextError(
+                "This client ID was entered by an administrator. "
+                "Change it under Edit connection.",
+                "manual_client",
+            )
+        if forced and not config.get("client_id"):
+            raise OAuthContextError(
+                "No registered client is saved. Start sign-in again.", "no_client"
+            )
+        claim = None
+        if (forced or (rejected and origin == "dcr")) and not (
+            row.registration_until and row.registration_until > now
+        ):
+            claim = row.registration_until = now + timedelta(seconds=45)
+        db.commit()
+        return claim
+
+    def replace_client(
+        self,
+        db: Session,
+        server_id: UUID,
+        account_id: UUID,
+        claim: datetime,
+        config: dict[str, Any] | None,
+        *,
+        user_id: UUID,
+        automatic: bool = True,
+    ) -> bool:
+        """Save the new client for every later sign-in, or release the claim.
+
+        Grants already issued keep the client they were issued to.
+
+        Args:
+            db: Database session.
+            server_id: OAuth server.
+            account_id: Owning account.
+            claim: Value returned by ``claim_client``.
+            config: The new client's configuration, or None if registration failed.
+            user_id: Person whose request registered the client.
+            automatic: False when an administrator asked for it.
+
+        Returns:
+            Whether the client was saved. A configuration change in the meantime
+            drops the claim.
+        """
+        server = self._server(db, server_id, account_id)
+        row = self._connection(db, server)
+        if row.registration_until != claim:
+            db.commit()
+            return False
+        row.registration_until = None
+        if config is not None:
+            replacement = (
+                {key: config[key] for key in _CLIENT_FIELDS if key in config}
+                if config.get(REGISTERED_CLIENT)
+                else {}
+            )
+            row.replaced_client_digest = client_digest(
+                server, self._config(db, server, row).get("client_id")
+            )
+            row.replacement_encrypted = encrypt_value(json.dumps(replacement))
+            # Not refused yet, even if the provider returned the same identifier.
+            row.rejected_client_digest = None
+            self._commit_and_audit(
+                db,
+                audited(server),
+                "mcp_client_registered",
+                user_id,
+                {"automatic": automatic},
+            )
+            return True
+        db.commit()
+        return False
+
+    @staticmethod
+    def _audit(
+        db: Session,
+        server: AuditedServer,
+        action: str,
+        user_id: UUID | None,
+        details: dict[str, Any],
+        status: str = "success",
+    ) -> None:
+        """Add one row to the caller's transaction. Never pass a URL, code or token."""
+        from preloop.models.crud import crud_audit_log
+
+        crud_audit_log.log_action(
+            db,
+            account_id=server.account_id,
+            user_id=user_id,
+            action=action,
+            resource_type="mcp_server",
+            resource_id=str(server.id),
+            status=status,
+            details={
+                "mcp_server_id": str(server.id),
+                "server_name": server.name,
+                **details,
+            },
+            commit=False,
+        )
+
+    def _commit_and_audit(self, db: Session, *args: Any, **kwargs: Any) -> None:
+        """Commit, then audit without holding the server lock.
+
+        The audit row takes a share lock on the account, which server edits lock
+        before the server. Waiting for it here under the server lock could
+        deadlock. A failed audit write never undoes the sign-in it describes.
+        """
+        db.commit()
+        try:
+            self._audit(db, *args, **kwargs)
+            db.commit()
+        except SQLAlchemyError as error:
+            db.rollback()
+            logger.error("Could not audit an MCP sign-in: %s", type(error).__name__)
+
+    @staticmethod
+    def _purpose(row: Any) -> str:
+        """Say whose connection a sign-in was for, without naming a credential."""
+        if not isinstance(row, models.UpstreamConnection):
+            return "server"
+        return "member" if row.user_id else "service"
+
+    def record_failure(
+        self,
+        db: Session,
+        server_id: UUID,
+        account_id: UUID,
+        user_id: UUID | None,
+        *,
+        stage: str,
+        reason: str,
+        purpose: str,
+    ) -> None:
+        """Audit a sign-in that ended with an error, from fixed codes only.
+
+        Args:
+            db: Database session.
+            server_id: OAuth server.
+            account_id: Owning account.
+            user_id: Person who started the sign-in.
+            stage: Where it ended, such as ``discovery`` or ``token_exchange``.
+            reason: Fixed code, never provider text.
+            purpose: ``member``, ``service`` or ``server``.
+        """
+        server = (
+            db.query(models.MCPServer)
+            .filter_by(id=server_id, account_id=account_id)
+            .one_or_none()
+        )
+        if server is not None:
+            self._commit_and_audit(
+                db,
+                audited(server),
+                "mcp_sign_in_failed",
+                user_id,
+                {"connection": purpose, "stage": stage, "reason": reason},
+                "failed",
+            )
+
+    def record_refused_callback(self, db: Session, state: str) -> None:
+        """Audit a return that failed its checks, such as one in another browser."""
+        attempt = (
+            db.query(
+                models.UpstreamMCPOAuthTransaction.server_id,
+                models.UpstreamMCPOAuthTransaction.account_id,
+                models.UpstreamMCPOAuthTransaction.user_id,
+                models.UpstreamMCPOAuthTransaction.connection_id,
+                models.UpstreamConnection.user_id.label("member_id"),
+            )
+            .outerjoin(
+                models.UpstreamConnection,
+                models.UpstreamConnection.id
+                == models.UpstreamMCPOAuthTransaction.connection_id,
+            )
+            .filter(models.UpstreamMCPOAuthTransaction.state_hash == digest(state))
+            .one_or_none()
+        )
+        if attempt is not None:
+            self.record_failure(
+                db,
+                attempt.server_id,
+                attempt.account_id,
+                attempt.user_id,
+                stage="callback",
+                reason="context_mismatch",
+                purpose="server"
+                if attempt.connection_id is None
+                else "member"
+                if attempt.member_id
+                else "service",
+            )
+
+    def setup(self, db: Session, server_id: UUID, account_id: UUID) -> OAuthSnapshot:
+        """Read the server's own registration for an administrator sign-in."""
+        server = self._server(db, server_id, account_id)
+        row = self._connection(db, server)
+        config, origin, rejected = self._registration(db, server, row)
         snapshot = OAuthSnapshot(
             server.id,
             server.account_id,
             row.version,
             server.url,
             server.transport,
-            self._config(db, server, row),
+            config,
             discovery_only=server.connection_mode == "per_member",
+            client_rejected=rejected and origin == "dcr",
         )
         db.commit()
         return snapshot
@@ -446,7 +741,7 @@ class CRUDUpstreamMCPOAuth:
             assignment_id = self._service_binding(db, server, row, assignment_id)
             _check_service_access(db, server, row, actor)
         shared = self._connection(db, server)
-        registration = self._config(db, server, shared)
+        registration, origin, rejected = self._registration(db, server, shared)
         config = {
             k: v
             for k, v in registration.items()
@@ -462,6 +757,7 @@ class CRUDUpstreamMCPOAuth:
                 "authorization_params",
                 "resource",
                 "token_endpoint_auth_method",
+                REGISTERED_CLIENT,
             }
         }
         if service_id is None:
@@ -476,20 +772,103 @@ class CRUDUpstreamMCPOAuth:
             config,
             connection_id=row.id,
             assignment_id=assignment_id,
+            client_rejected=rejected and origin == "dcr",
         )
         db.commit()
         return snapshot
 
     def cleanup(self, db: Session) -> int:
-        """Remove expired encrypted handshakes; called on setup and callback."""
-        return (
-            db.query(models.UpstreamMCPOAuthTransaction)
-            .filter(
-                models.UpstreamMCPOAuthTransaction.expires_at
-                <= datetime.now(timezone.utc)
-            )
-            .delete(synchronize_session=False)
+        """Remove expired handshakes and audit each as a sign-in nobody finished.
+
+        Called when a sign-in starts and by the periodic pass. Every lock is
+        taken without waiting, so this cannot deadlock with a worker that locks
+        in another order. What a worker holds is left for the next pass, and
+        each expiry is recorded once.
+
+        Returns:
+            How many handshakes were removed.
+        """
+        transaction, connection = (
+            models.UpstreamMCPOAuthTransaction,
+            models.UpstreamConnection,
         )
+        expired = db.execute(
+            select(
+                transaction.id,
+                transaction.server_id,
+                transaction.account_id,
+                transaction.user_id,
+                transaction.connection_id,
+            )
+            .where(transaction.expires_at <= datetime.now(timezone.utc))
+            .order_by(transaction.id)
+            .with_for_update(skip_locked=True)
+        ).all()
+        if not expired:
+            return 0
+
+        def referenced(model: Any, ids: set[UUID]) -> set[UUID]:
+            """Hold the rows an audit entry refers to, skipping busy ones."""
+            return set(
+                db.scalars(
+                    select(model.id)
+                    .where(model.id.in_(ids))
+                    .with_for_update(read=True, key_share=True, skip_locked=True)
+                )
+            )
+
+        accounts = referenced(models.Account, {row.account_id for row in expired})
+        users = referenced(models.User, {row.user_id for row in expired})
+        callers = {
+            row.id: row
+            for row in db.query(connection)
+            .filter(
+                connection.id.in_(
+                    {row.connection_id for row in expired if row.connection_id}
+                )
+            )
+            .populate_existing()
+            .with_for_update(skip_locked=True)
+        }
+        expired = [
+            row
+            for row in expired
+            if row.account_id in accounts
+            and row.user_id in users
+            and (row.connection_id is None or row.connection_id in callers)
+        ]
+        names = {
+            row.id: row.name
+            for row in db.execute(
+                select(models.MCPServer.id, models.MCPServer.name).where(
+                    models.MCPServer.id.in_({row.server_id for row in expired})
+                )
+            )
+        }
+        for row in expired:
+            caller = callers.get(row.connection_id)
+            if caller is not None:
+                caller.expired_attempts += 1
+            logger.warning(
+                "The provider did not return an MCP sign-in within 10 minutes "
+                "(server %s)",
+                row.server_id,
+            )
+            self._audit(
+                db,
+                AuditedServer(
+                    row.account_id, row.server_id, names.get(row.server_id, "")
+                ),
+                "mcp_sign_in_expired",
+                row.user_id,
+                {"connection": self._purpose(caller)},
+                "expired",
+            )
+        db.flush()
+        db.query(transaction).filter(
+            transaction.id.in_([row.id for row in expired])
+        ).delete(synchronize_session=False)
+        return len(expired)
 
     def setup_failed(self, db: Session, snapshot: OAuthSnapshot, reason: str) -> None:
         """Record a fixed setup diagnostic only for an unconnected server."""
@@ -563,6 +942,21 @@ class CRUDUpstreamMCPOAuth:
         self._check_callback(db, server, row, snapshot)
         db.commit()
 
+    @staticmethod
+    def _holds_attempt(
+        row: models.UpstreamConnection | models.UpstreamMCPOAuthConnection,
+        snapshot: OAuthSnapshot,
+    ) -> bool:
+        """Check that no newer sign-in or disconnect has replaced this one."""
+        if snapshot.attempt_id is not None:
+            # The old grant can refresh, or be refused, while the person signs in.
+            return row.attempt_id == snapshot.attempt_id
+        return (
+            row.version == snapshot.version
+            and row.lease_id == snapshot.lease_id
+            and row.state == "connecting"
+        )
+
     def _check_callback(
         self,
         db: Session,
@@ -579,9 +973,7 @@ class CRUDUpstreamMCPOAuth:
         if (
             snapshot.initiator_id is None
             or snapshot.auth_generation is None
-            or row.version != snapshot.version
-            or row.lease_id != snapshot.lease_id
-            or row.state != "connecting"
+            or not self._holds_attempt(row, snapshot)
             or (server.connection_mode == "per_member") != per_member
         ):
             raise OAuthContextError("OAuth authorization context changed.")
@@ -607,9 +999,14 @@ class CRUDUpstreamMCPOAuth:
         auth_generation: int | None = None,
     ) -> None:
         """Start consent or atomically replace a consumed document attempt once."""
+        # Record this caller's own expired attempt before replacing it below.
+        self.cleanup(db)
+        # Always release its locks, also on attempts it had to skip: another
+        # sign-in may hold the server while it waits for one of them.
+        db.commit()
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
-        if row.version != snapshot.version:
+        if snapshot.attempt_id is None and row.version != snapshot.version:
             raise OAuthContextError(
                 "OAuth configuration changed. Start authorization again."
             )
@@ -642,28 +1039,36 @@ class CRUDUpstreamMCPOAuth:
             base, separator, query = server.url.partition("?")
             if not base.endswith("/") or server_url != base[:-1] + separator + query:
                 raise OAuthContextError("Invalid OAuth transport change.")
-        self.cleanup(db)
         db.query(models.UpstreamMCPOAuthTransaction).filter_by(
             server_id=server.id, connection_id=snapshot.connection_id
         ).delete(synchronize_session=False)
-        row.version += 1
-        if isinstance(row, models.UpstreamConnection):
-            row.authorization_id = uuid4()
-            row.provider_identity = None
-            row.sign_in_error = None
+        attempt_id: UUID | None = None
+        if row.state == "connected":
+            # Consent can be abandoned at the provider. Keep serving calls with
+            # the working grant until the new one arrives.
+            attempt_id = uuid4()
         else:
-            # The provider may never redirect back. Save the outcome before
-            # leaving the console, in the same commit as the pending grant.
-            if config.get("client_id") == client_metadata_url(config["redirect_uri"]):
-                method = "Client metadata document (CIMD)."
-            elif snapshot.config.get("client_id") and not snapshot.fallback_metadata:
-                method = "Saved client ID."
+            row.version += 1
+            row.sign_in_error = None
+            if isinstance(row, models.UpstreamConnection):
+                row.authorization_id = uuid4()
+                row.provider_identity = None
             else:
-                method = "Dynamic registration (DCR)."
-            server.status = "error"
-            server.last_error = f"{INCOMPLETE_SIGN_IN} {method}"
-        row.state = "connecting"
-        row.lease_id = row.lease_until = row.retry_at = None
+                # The provider may never redirect back. Save the outcome before
+                # leaving the console, in the same commit as the pending grant.
+                if config.get("client_id") == client_metadata_url(
+                    config["redirect_uri"]
+                ):
+                    method = "Client metadata document (CIMD)."
+                elif config.get(REGISTERED_CLIENT):
+                    method = "Dynamic registration (DCR)."
+                else:
+                    method = "Saved client ID."
+                server.status = "error"
+                server.last_error = f"{INCOMPLETE_SIGN_IN} {method}"
+            row.state = "connecting"
+            row.lease_id = row.lease_until = row.retry_at = None
+        row.attempt_id = attempt_id
         # Exclude any old grant from this new authorization transaction.
         context = {
             key: value
@@ -692,13 +1097,20 @@ class CRUDUpstreamMCPOAuth:
                             "server_url": server_url,
                             "assignment_id": snapshot.assignment_id,
                             "fallback_metadata": fallback_metadata,
+                            "attempt_id": str(attempt_id) if attempt_id else None,
                         }
                     )
                 ),
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
             )
         )
-        db.commit()
+        self._commit_and_audit(
+            db,
+            audited(server),
+            "mcp_sign_in_started",
+            user.id,
+            {"connection": self._purpose(row), "replaces_grant": bool(attempt_id)},
+        )
 
     def consume(
         self,
@@ -733,6 +1145,12 @@ class CRUDUpstreamMCPOAuth:
         if transaction is None:
             raise OAuthContextError("OAuth state has already been consumed.")
         context = json.loads(decrypt_value(transaction.context_encrypted))
+        attempt = context.get("attempt_id")
+        current = (
+            str(row.attempt_id) == attempt
+            if attempt
+            else transaction.version == row.version and row.state == "connecting"
+        )
         if (
             (
                 context["config"].get("authorization_response_iss_parameter_supported")
@@ -742,8 +1160,7 @@ class CRUDUpstreamMCPOAuth:
             or transaction.expires_at <= datetime.now(timezone.utc)
             or not hmac.compare_digest(transaction.browser_hash, digest(browser_nonce))
             or transaction.redirect_uri != redirect_uri
-            or transaction.version != row.version
-            or row.state != "connecting"
+            or not current
             or context.get("connection_mode", server.connection_mode)
             != server.connection_mode
             or (
@@ -767,7 +1184,8 @@ class CRUDUpstreamMCPOAuth:
         self._check_grant(db, server, row, user, binding)
         # Consuming the one-use transaction precedes network I/O. Give the
         # exchange a bounded lease so open tabs keep watching until it finishes.
-        if isinstance(row, models.UpstreamConnection):
+        # A replacement leaves the lease to refreshes of the grant in use.
+        if isinstance(row, models.UpstreamConnection) and not attempt:
             row.lease_id = uuid4()
             row.lease_until = datetime.now(timezone.utc) + timedelta(seconds=30)
         snapshot = OAuthSnapshot(
@@ -779,7 +1197,8 @@ class CRUDUpstreamMCPOAuth:
             context["config"],
             verifier=context["verifier"],
             fallback_metadata=context.get("fallback_metadata"),
-            lease_id=row.lease_id,
+            lease_id=None if attempt else row.lease_id,
+            attempt_id=UUID(attempt) if attempt else None,
             connection_id=transaction.connection_id,
             assignment_id=binding,
             initiator_id=user.id,
@@ -798,8 +1217,15 @@ class CRUDUpstreamMCPOAuth:
             ),
         )
         db.delete(transaction)
-        self.cleanup(db)
-        db.commit()
+        if isinstance(row, models.UpstreamConnection):
+            row.expired_attempts = 0
+        self._commit_and_audit(
+            db,
+            audited(server),
+            "mcp_sign_in_returned",
+            user.id,
+            {"connection": self._purpose(row)},
+        )
         return snapshot
 
     def complete(
@@ -808,17 +1234,22 @@ class CRUDUpstreamMCPOAuth:
         """CAS both tokens and expiry in the same commit; stale results lose."""
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
-        if row.version != snapshot.version or row.lease_id != snapshot.lease_id:
+        if (
+            row.attempt_id != snapshot.attempt_id
+            if snapshot.attempt_id is not None
+            else row.version != snapshot.version or row.lease_id != snapshot.lease_id
+        ):
             db.commit()
             return False
         if snapshot.initiator_id is not None:
             self._check_callback(db, server, row, snapshot)
+        config = dict(config)
+        registered = config.pop(REGISTERED_CLIENT, False)
         if snapshot.connection_id is None:
             server.status = "active"
             server.last_error = None
             # Keep the document used for refresh distinct from a pinned client.
             # Reconnect and member setup must discover the client again.
-            config = dict(config)
             config.pop("cimd_client_id", None)
             if (
                 not (server.auth_config or {}).get("client_id")
@@ -844,6 +1275,19 @@ class CRUDUpstreamMCPOAuth:
             )
             server.grant_revision = uuid4()
         self._store(db, server, row, config)
+        if isinstance(row, models.UpstreamMCPOAuthConnection) and snapshot.verifier:
+            if registered:
+                self.note_client(row, server, config.get("client_id"), "dcr")
+            if row.rejected_client_digest == client_digest(
+                server, config.get("client_id")
+            ):
+                # The provider has just accepted it.
+                row.rejected_client_digest = None
+            if row.replaced_client_digest != client_digest(
+                server, config.get("client_id")
+            ):
+                # The replacement is now the saved client.
+                row.replaced_client_digest = row.replacement_encrypted = None
         row.version += 1
         # A browser might silently reuse an administrator's personal session.
         # Only the initial exchange needs review, never a routine refresh.
@@ -856,9 +1300,13 @@ class CRUDUpstreamMCPOAuth:
             )
             else "connected"
         )
-        if isinstance(row, models.UpstreamConnection):
-            row.sign_in_error = None
+        row.sign_in_error = None
         row.lease_id = row.lease_until = row.retry_at = None
+        if snapshot.attempt_id is not None:
+            row.attempt_id = None
+            if isinstance(row, models.UpstreamConnection):
+                # The person may have chosen another provider account.
+                row.authorization_id = uuid4()
         db.commit()
         return True
 
@@ -958,14 +1406,42 @@ class CRUDUpstreamMCPOAuth:
         retry_after: float | None = None,
         provider_error: str | None = None,
     ) -> None:
-        """Release a lease without making an ambiguous token reusable."""
+        """Release a lease without making an ambiguous token reusable.
+
+        Args:
+            db: Database session.
+            snapshot: The refresh or sign-in that failed.
+            retry_after: Cooldown in seconds for a rate-limited refresh.
+            provider_error: Protocol code from the provider. Stored only if known.
+        """
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
+        if provider_error == "invalid_client":
+            self._reject_client(db, server, snapshot.config.get("client_id"))
+        if snapshot.attempt_id is not None:
+            # The grant in use is unaffected by a replacement that failed.
+            if row.attempt_id == snapshot.attempt_id:
+                row.attempt_id = None
+            db.commit()
+            return
         if snapshot.connection_id is not None:
             retry_after = None
         if row.version == snapshot.version and row.lease_id == snapshot.lease_id:
-            if isinstance(row, models.UpstreamConnection) and row.state == "connecting":
-                row.sign_in_error = authorization_error(provider_error)
+            if row.state != "connecting":
+                code = "refresh_" + (provider_error or "")
+                row.sign_in_error = code if code in _REFRESH_ERRORS else None
+                if row.sign_in_error:
+                    logger.warning(
+                        "The provider refused an MCP token refresh (server %s, %s)",
+                        server.id,
+                        row.sign_in_error,
+                    )
+            elif isinstance(row, models.UpstreamConnection):
+                row.sign_in_error = (
+                    provider_error
+                    if provider_error in PROTOCOL_ERRORS
+                    else "authorization_failed"
+                )
             row.lease_id = row.lease_until = None
             row.state = (
                 "connected"
@@ -993,6 +1469,7 @@ class CRUDUpstreamMCPOAuth:
             row.version += 1
             row.state = "disconnected"
             row.lease_id = row.lease_until = row.retry_at = None
+            row.attempt_id = row.registration_until = row.sign_in_error = None
             if row.secret_id:
                 secret = (
                     db.query(models.SecretReference)
@@ -1034,11 +1511,25 @@ class CRUDUpstreamMCPOAuth:
         return self._config(db, server, row)
 
     def protect_config(
-        self, db: Session, server: models.MCPServer, config: dict[str, Any]
+        self,
+        db: Session,
+        server: models.MCPServer,
+        config: dict[str, Any],
+        *,
+        manual_client: bool = False,
     ) -> None:
-        """Persist newly configured OAuth secrets without plaintext JSON storage."""
+        """Persist newly configured OAuth secrets without plaintext JSON storage.
+
+        Args:
+            db: Database session.
+            server: The locked server.
+            config: Configuration including its secrets.
+            manual_client: The client ID was just entered, so it is never replaced.
+        """
         row = self._connection(db, server)
         self._store(db, server, row, config)
+        if manual_client:
+            self.note_client(row, server, config.get("client_id"), "manual")
         row.state = "connected" if config.get("access_token") else "disconnected"
 
     def state(self, db: Session, server: models.MCPServer) -> ConnectionState | None:

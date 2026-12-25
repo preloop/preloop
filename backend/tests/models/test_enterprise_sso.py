@@ -44,6 +44,8 @@ TABLES = (
     "sso_replay_guard",
     "scim_resource",
     "scim_group_member",
+    "sso_directory_sync",
+    "sso_directory_member",
 )
 
 
@@ -112,8 +114,12 @@ def _round_trip(db):
     scim_migration = _load_migration(
         MIGRATION_PATH.with_name("20261118_scim_provisioning.py")
     )
+    directory_migration = _load_migration(
+        MIGRATION_PATH.with_name("20270306_sso_directory.py")
+    )
     connection = db.connection()
     with Operations.context(MigrationContext.configure(connection)):
+        directory_migration.downgrade()
         scim_migration.downgrade()
         assert not {"scim_resource", "scim_group_member"} & set(
             inspect(connection).get_table_names()
@@ -129,6 +135,7 @@ def _round_trip(db):
         enforcement_migration.upgrade()
         saml_migration.upgrade()
         scim_migration.upgrade()
+        directory_migration.upgrade()
     names = set(inspect(connection).get_table_names())
     assert set(TABLES) <= names
 

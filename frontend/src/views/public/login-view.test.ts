@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import './login-view';
 import { LoginView } from './login-view';
 import { invalidateApiCaches } from '../../api';
+import { startupRetry } from '../../utils/startup-retry';
 
 describe('LoginView', () => {
   let element: LoginView;
@@ -38,6 +39,43 @@ describe('LoginView', () => {
     // Clean up BRAND_CONFIG
     delete (window as any).BRAND_CONFIG;
     invalidateApiCaches();
+  });
+
+  it('says Preloop is still starting and retries by itself', async () => {
+    const { delayMs } = startupRetry;
+    startupRetry.delayMs = 150;
+    let attempts = 0;
+    sinon.stub(element as any, '_navigateAfterLogin');
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      if (!String(input).includes('/auth/token/json'))
+        return new Response('{}');
+      attempts += 1;
+      return attempts < 3
+        ? new Response('<html>502 Bad Gateway</html>', { status: 502 })
+        : new Response(JSON.stringify({ access_token: 'token' }));
+    });
+    const notice = () =>
+      element.shadowRoot?.querySelector('.starting-message[role="status"]');
+    for (const [name, value] of Object.entries({
+      username: 'janedoe',
+      password: 'long-enough',
+    }))
+      element.shadowRoot!.querySelector<any>(`#${name}`).value = value;
+    await element.updateComplete;
+
+    element
+      .shadowRoot!.querySelector('form')!
+      .dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
+
+    await waitUntil(notice, 'the starting notice did not appear');
+    expect(notice()!.textContent).to.contain(
+      'Preloop is still starting, retrying'
+    );
+    expect(element.shadowRoot?.querySelector('.error-message')).to.not.exist;
+    await waitUntil(() => localStorage.getItem('accessToken') === 'token');
+    await element.updateComplete;
+    expect(notice()).to.not.exist;
+    startupRetry.delayMs = delayMs;
   });
 
   it('should render the login form', () => {

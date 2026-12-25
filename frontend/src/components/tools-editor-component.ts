@@ -1406,6 +1406,11 @@ export class ToolsEditorComponent extends LitElement {
                                 </sl-menu-item>`
                               : ''
                           }
+                          <sl-menu-item
+                            data-testid="oauth-register"
+                            @click=${() => this.dispatchEvent(new CustomEvent('register-oauth', { detail: server.id }))}
+                            >Register again</sl-menu-item
+                          >
                         `
                       : ''
                   }

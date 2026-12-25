@@ -2111,7 +2111,11 @@ export class ActivityFeed extends LitElement {
       // and the cheaper query. The timeline and the actor names are asked
       // for at the same time: the names used to be awaited first, so the
       // feed's first row waited on a request it does not need to draw a row.
-      const firstPage = await this.fetchAuditPage(0, since).catch(() => null);
+      // A tools feed asks for the same actions with and without a date, so the
+      // newest page already holds the last day.
+      const firstPage = await (newsPage && this.onlyTools
+        ? newsPage
+        : this.fetchAuditPage(0, since).catch(() => null));
       // The actor's name belongs on the first paint, not the second, but a
       // lookup that never answers must not hold the timeline hostage either.
       await Promise.race([

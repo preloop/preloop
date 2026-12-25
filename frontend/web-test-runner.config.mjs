@@ -24,7 +24,9 @@ if (process.env.PRELOOP_BROWSER_TIMINGS) {
   reports.push(timingReporter(process.env.PRELOOP_BROWSER_TIMINGS));
 }
 if (process.env.PRELOOP_BROWSER_SESSION_RESULTS) {
-  reports.push(sessionReporter(process.env.PRELOOP_BROWSER_SESSION_RESULTS));
+  reports.push(sessionReporter(
+    process.env.PRELOOP_BROWSER_SESSION_RESULTS, moduleRequests.lostModule,
+  ));
 }
 
 function timingReporter(output) {

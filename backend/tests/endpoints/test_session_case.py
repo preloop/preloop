@@ -287,6 +287,26 @@ def test_sessions_that_open_on_a_prompt_keep_their_turns(
     assert crud_runtime_session.get(db_session, runtime.id) is not None
 
 
+def test_a_call_whose_agent_has_gone_is_not_counted_as_waiting(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The case says so per call; an unanswered question still waits."""
+    runtime = _session(db_session, test_user)
+    gone = {"caller_stopped_at": "2026-01-01T00:00:00+00:00"}
+    for rule_context, item_kind in ((None, None), (gone, None), (gone, "decide")):
+        row = _request(db_session, test_user.account_id)
+        row.runtime_session_id = runtime.id
+        row.rule_context = rule_context
+        row.item_kind = item_kind
+    db_session.commit()
+
+    rules = client.get(CASE + str(runtime.id)).json()["rules"]
+
+    assert (rules["total"], rules["pending"]) == (3, 2)
+    assert (rules["agent_gone"], rules["other"]) == (1, 0)
+    assert sorted(row["agent_gone"] for row in rules["rows"]) == [False, False, True]
+
+
 def test_private_consent_filtered_before_session_counts(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

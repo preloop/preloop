@@ -1,7 +1,7 @@
 """CRUD operations for ApiUsage model."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import math
@@ -928,7 +928,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         is_overhead = usage_purpose == REPLAY_VALIDATION_PURPOSE or (
             isinstance(usage_purpose, str) and usage_purpose.startswith("governance_")
         )
-        if estimated_cost and account_id and not is_overhead:
+        # A subscription call has no metered price. Its API-equivalent estimate
+        # reaches only the budgets whose basis is that estimate.
+        equivalent = (
+            (meta_data or {}).get("api_equivalent_cost")
+            if cost_source == "subscription"
+            else None
+        )
+        equivalent_cost = (
+            float(equivalent) if isinstance(equivalent, (int, float)) else 0.0
+        )
+        if (estimated_cost or equivalent_cost > 0) and account_id and not is_overhead:
             from .budget import record_spend_for_request
 
             try:
@@ -985,7 +995,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     subject_type=auth_subject_type,
                     subject_id=None,
                     model_alias=model_alias,
-                    estimated_cost=estimated_cost,
+                    estimated_cost=estimated_cost or 0.0,
+                    equivalent_cost=equivalent_cost,
                     timestamp=db_obj.timestamp,
                     subject_scopes=subject_scopes,
                 )
@@ -4316,6 +4327,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
     ) -> tuple[float, int] | None:
         """Find the longest model call that can explain an execution timeout.
 
+        A call the run recovered from explains nothing: only calls after the
+        last successful one within the bound can have used up the deadline.
+
         Args:
             db: Database session.
             execution_id: Owning execution, matched directly or by session source.
@@ -4324,17 +4338,24 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
 
         Returns:
             Duration in seconds and HTTP status of the longest qualifying call,
-            or None when no non-cancelled call exceeded the bound or returned a 5xx.
+            or None when no non-cancelled call exceeded the bound or returned a
+            5xx, or a successful call followed each of them.
         """
-        candidates = select(ApiUsage.duration, ApiUsage.status_code).where(
+        unhealthy = or_(
+            ApiUsage.duration > idle_seconds,
+            ApiUsage.status_code.between(500, 599),
+        )
+        candidates = select(
+            ApiUsage.duration,
+            ApiUsage.status_code,
+            ApiUsage.timestamp,
+            unhealthy.label("unhealthy"),
+        ).where(
             gateway_action_condition(),
             exclude_customer_overhead_condition(),
             # Stopping the agent can itself produce a client cancellation.
             ApiUsage.status_code != 499,
-            or_(
-                ApiUsage.duration > idle_seconds,
-                ApiUsage.status_code.between(500, 599),
-            ),
+            or_(unhealthy, ApiUsage.status_code < 400),
         )
         # Keep each branch keyed by an indexed API usage foreign key. Explicit
         # execution attribution takes precedence over the session source.
@@ -4352,9 +4373,19 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.flow_execution_id.is_(None),
             ApiUsage.runtime_session_id == session_id,
         )
-        attributed = union_all(direct, via_session).subquery()
+        attributed = union_all(direct, via_session).cte("attributed")
+        # The row is written when the call ends, so its time orders outcomes.
+        recovered_at = (
+            select(func.max(attributed.c.timestamp))
+            .where(attributed.c.unhealthy.is_(False))
+            .scalar_subquery()
+        )
         row = db.execute(
             select(attributed.c.duration, attributed.c.status_code)
+            .where(
+                attributed.c.unhealthy.is_(True),
+                or_(recovered_at.is_(None), attributed.c.timestamp > recovered_at),
+            )
             .order_by(attributed.c.duration.desc(), attributed.c.status_code.desc())
             .limit(1)
         ).first()
@@ -6213,6 +6244,81 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             db.commit()
             db.refresh(db_obj)
         return db_obj
+
+    def priced_import_bases(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        source: str,
+        conversation_ids: set[str],
+    ) -> set[tuple[str, str]]:
+        """Return ``(conversation_id, cost_basis)`` pairs already priced.
+
+        A billing export and a hook describe the same conversation twice. The
+        caller counts whichever arrived first.
+        """
+        if not conversation_ids:
+            return set()
+        rows = db.execute(
+            select(ApiUsage.conversation_id, ApiUsage.cost_basis)
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+                ApiUsage.provider_name == source,
+                ApiUsage.conversation_id.in_(conversation_ids),
+                ApiUsage.cost_basis.is_not(None),
+                ApiUsage.estimated_cost > 0,
+            )
+            .distinct()
+        )
+        return {(row.conversation_id, row.cost_basis) for row in rows}
+
+    def pushed_usage_days(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        source: str,
+        runtime_principal_id: str,
+        start: datetime,
+        end: datetime,
+    ) -> set[date]:
+        """Return the UTC days on which a hook priced this agent's usage.
+
+        Pushed records carry a ``cost_basis``; file imports do not. Whole days
+        are returned because a hook stamps a call when it reports it, so its
+        time never equals the one in a billing export.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            source: Usage source, such as ``cursor``.
+            runtime_principal_id: Agent the usage belongs to.
+            start: Earliest imported event, naive UTC.
+            end: Latest imported event, naive UTC.
+
+        Returns:
+            The covered days between the days of ``start`` and ``end``.
+        """
+        day = func.date(ApiUsage.timestamp)
+        return set(
+            db.scalars(
+                select(day)
+                .where(
+                    ApiUsage.account_id == account_id,
+                    ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+                    ApiUsage.provider_name == source,
+                    ApiUsage.runtime_principal_id == runtime_principal_id,
+                    ApiUsage.cost_basis.is_not(None),
+                    ApiUsage.estimated_cost > 0,
+                    ApiUsage.timestamp >= datetime.combine(start.date(), time.min),
+                    ApiUsage.timestamp
+                    < datetime.combine(end.date() + timedelta(days=1), time.min),
+                )
+                .distinct()
+            )
+        )
 
     def _imported_cost_sum(
         self, *, account_id: str, start_date: datetime, end_date: datetime

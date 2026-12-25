@@ -26,6 +26,7 @@ from preloop.services.account_realtime import (
 )
 from preloop.services.cache_accounting import reported_cache_miss_tokens
 from preloop.services.gateway_activity_body import slim_gateway_payload
+from preloop.services.gateway_stored_payload import stored_response
 from preloop.services.gateway_tool_activity import normalize_tool_activity
 from preloop.services.model_allowlist import is_model_not_allowed_detail
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG, publish_realtime
@@ -684,6 +685,7 @@ class ModelGatewayEventEmitter:
         )
         if strict:
             request_payload = response_payload = None
+        response_payload = stored_response(response_payload)
         error_detail = None if strict else meta_data.get("error_detail")
         conversation_preview = self._build_conversation_preview(
             request_payload=request_payload,

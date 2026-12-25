@@ -49,7 +49,7 @@ def bound(
     service = OpenAIGatewayService(MagicMock(), auth)
     monkeypatch.setattr(service, "_get_account_models", lambda: [model])
     monkeypatch.setattr(service, "_authorized_model_ids", lambda _: {str(model.id)})
-    monkeypatch.setattr(service, "_subject_model_allowlists", lambda: [])
+    monkeypatch.setattr(service, "_subject_model_policies", lambda: [])
     facts = service.private_review_preflight(ALIAS)
     assert str(model.credentials_secret_id) not in repr(facts)
     assert facts["store"] is facts["fallback"] is facts["zdr_verified"] is False

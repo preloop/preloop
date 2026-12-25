@@ -382,6 +382,30 @@ describe('console frame in the shell', () => {
     return el.shadowRoot!.querySelector('console-navigation')!;
   }
 
+  /**
+   * Switch to Classic once the sidebar has saved what this visit revealed.
+   *
+   * That save runs in the background and moves the revision. A switch that was
+   * asked for before it lands is refused on purpose ("Confirm the current
+   * view"), which on a slow machine is every switch right after a page change.
+   */
+  async function openClassic(el: ConsoleShell): Promise<void> {
+    await el.updateComplete;
+    const sidebar = nav(el);
+    if (sidebar) {
+      await sidebar.updateComplete;
+      await waitUntil(
+        () =>
+          sidebar['_loadFailed'] ||
+          (sidebar['_ready'] &&
+            !sidebar['_saving'] &&
+            (sidebar['_saveFailed'] || !sidebar['_sidebar'].additions.length)),
+        'sidebar saved'
+      );
+    }
+    await setNewConsole(false);
+  }
+
   it('keeps the console and an unsaved flow when the person stays with it', async () => {
     const { PreloopFlowForm } =
       await import('../../components/preloop-flow-form');
@@ -493,7 +517,7 @@ describe('console frame in the shell', () => {
     );
     history.replaceState({}, '', '/console/sessions?range=7d#item');
     el.replaceChildren(document.createElement('runtime-sessions-view'));
-    await setNewConsole(false);
+    await openClassic(el);
     await el.updateComplete;
     expect(location.pathname + location.search + location.hash).to.equal(
       '/console/runtime-sessions?range=7d#item'
@@ -559,7 +583,7 @@ describe('console frame in the shell', () => {
       '/console/inbox/approval-routes'
     );
     expect(nav(el).owner).to.equal('inbox');
-    await setNewConsole(false);
+    await openClassic(el);
     await el.updateComplete;
     await header.updateComplete;
     expect(header.shadowRoot!.querySelector('nav')).not.to.exist;
@@ -872,7 +896,7 @@ describe('console frame in the shell', () => {
         nav(el).shadowRoot!.querySelector<HTMLElement>('aside.vnav')!.inert
       ).to.equal(false);
       await setViewport({ width: 1440, height: 800 });
-      await setNewConsole(false);
+      await openClassic(el);
       await el.updateComplete;
       expect(!!toggle(el)).to.equal(false);
       await waitUntil(
@@ -1082,7 +1106,7 @@ describe('console frame in the shell', () => {
     expect(nav(el)).to.exist;
     expect(el.querySelector('.routed-child')).to.equal(child);
     expect(el.shadowRoot!.querySelector('#console-main')).to.equal(main);
-    await setNewConsole(false);
+    await openClassic(el);
     await el.updateComplete;
     expect(nav(el)).to.equal(null);
     expect(el.querySelector('.routed-child')).to.equal(child);
@@ -1589,7 +1613,7 @@ describe('console frame in the shell', () => {
     extra = {};
     await refreshInboxCount();
     expect(inboxBreakdown(cache)).to.eql({ decisions: 2, others: 2 });
-    await setNewConsole(false);
+    await openClassic(el);
     expect(inboxBreakdown(cache)).to.be.undefined;
   });
 
@@ -2104,6 +2128,9 @@ describe('console frame in the shell', () => {
       await navigation.updateComplete;
       await frame();
       const panel = root.getElementById(button.getAttribute('aria-controls')!)!;
+      // The list scrolls only once the group has finished opening.
+      await waitUntil(() => panel.dataset.disclose === undefined, 'opened');
+      await frame();
       // The chevron and the whole short panel are in view.
       expect(shown(button)).to.equal(button.getBoundingClientRect().height);
       expect(shown(panel)).to.be.closeTo(
@@ -2121,6 +2148,30 @@ describe('console frame in the shell', () => {
     await navigation.updateComplete;
     await frame();
     expect(scroller.scrollTop).to.equal(0);
+  });
+
+  it('waits once for a group whose motion ended before its mark was removed', async () => {
+    choice = true;
+    showEverything = true;
+    window.history.replaceState({}, '', '/console');
+    const navigation = nav(await mount());
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const button = root.querySelector<HTMLButtonElement>(
+      'aside.static .navmain .expand[aria-expanded="false"]'
+    )!;
+    button.click();
+    await navigation.updateComplete;
+    const panel = root.getElementById(button.getAttribute('aria-controls')!)!;
+    panel.dataset.disclose = 'opening';
+    const animations = sinon.stub(panel, 'getAnimations').callsFake(() => {
+      // Let a repeated wait end, so that it fails here and does not hang.
+      if (animations.callCount > 20) delete panel.dataset.disclose;
+      return [];
+    });
+    navigation['_revealGroup'](panel.id);
+    await frame();
+    expect(animations.callCount).to.equal(1);
   });
 
   it('keeps the chevron and the start of a tall group in view on a short screen', async () => {
@@ -2689,7 +2740,7 @@ describe('console frame in the shell', () => {
     await find().open();
     await waitUntil(() => add().actions.length === 0);
     expect(forms()).to.be.empty;
-    await setNewConsole(false);
+    await openClassic(el);
     expect(find()).to.equal(null);
   });
 
@@ -2730,7 +2781,7 @@ describe('console frame in the shell', () => {
       );
       const pending = add.launch!('model.add');
       await waitUntil(() => !!resolve);
-      await setNewConsole(false);
+      await openClassic(el);
       resolve(json(allowed));
       await pending;
       expect(navigate.called).to.be.false;
@@ -3095,7 +3146,7 @@ describe('console frame in the shell', () => {
     await waitUntil(() => currentConsoleSession()?.enabled, 'session');
     const session = currentConsoleSession()!;
     expect(session.cache.scope.scope).to.equal('synthetic-scope');
-    await setNewConsole(false);
+    await openClassic(el);
     await el.updateComplete;
     // Same scope: the cache is kept, only the choice changes.
     expect(currentConsoleSession()?.cache).to.equal(session.cache);
@@ -3138,7 +3189,7 @@ describe('console frame in the shell', () => {
       expect(reads()).to.have.length(0);
       expect(personal()).to.exist;
       expect(shell.shadowRoot!.querySelector('slot:not([name])')).to.exist;
-      await setNewConsole(false);
+      await openClassic(shell);
       await shell.updateComplete;
       expect(reads()).to.have.length(0);
       expect(personal()).to.exist;
@@ -3205,7 +3256,7 @@ describe('console frame in the shell', () => {
       expect(shell.canReadAccessGrants).to.be.false;
       expect(nav(shell).tree.some((entry) => entry.id === 'people')).to.be
         .false;
-      await setNewConsole(false);
+      await openClassic(shell);
       await shell.updateComplete;
       expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
       expect(root.querySelector('access-request-dialog')).not.to.exist;
@@ -4031,7 +4082,8 @@ describe('console frame in the shell', () => {
         shell.shadowRoot!.querySelector(
           'a[href="/console/settings/ci-identities"]'
         );
-      expect(ciLink()).to.exist;
+      // The link has a read of its own, which mounting does not wait for.
+      await waitUntil(ciLink, 'CI identities link');
       const first = currentConsoleSession()!;
       first.waiting = 3;
       shell['_pendingApprovalsCount'] = 5;
@@ -4743,7 +4795,7 @@ describe('console frame in the shell', () => {
     window.dispatchEvent(new Event(LOCATION_CHANGED));
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     expect(animate.called).to.equal(!reduced);
-    await setNewConsole(false);
+    await openClassic(el);
     animate.resetHistory();
     window.dispatchEvent(new Event(LOCATION_CHANGED));
     expect(animate.called).to.equal(false);
@@ -4790,6 +4842,17 @@ describe('console frame in the shell', () => {
       const root = el.shadowRoot!;
       const find = () => root.querySelector('console-find-dialog');
       await waitUntil(find);
+      // Add shows while its actions load and takes room from Find. It has none
+      // here, so it goes away again, whether or not the name has arrived.
+      await waitUntil(
+        () =>
+          fetchStub
+            .getCalls()
+            .some((call) => String(call.args[0]).endsWith('/api/v1/actions')) &&
+          !root.querySelector('console-add-menu')!.pending,
+        'Add settled'
+      );
+      await root.querySelector('console-add-menu')!.updateComplete;
       const before = find()!.getBoundingClientRect();
       const name = 'Example organization with a long account name';
       details.resolve(json({ id: 'account-1', organization_name: name }));
@@ -4810,7 +4873,7 @@ describe('console frame in the shell', () => {
           ?.textContent?.includes('Example Org'),
       'account name'
     );
-    await setNewConsole(false);
+    await openClassic(el);
     await el.updateComplete;
     expect(
       el.shadowRoot!.querySelector('[data-testid="frame-account"]')

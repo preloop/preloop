@@ -1,5 +1,6 @@
 """Home reads rows, notices and counts of the Inbox with one evaluation."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,7 +15,9 @@ from preloop.api.endpoints import console_inbox as api
 from preloop.models import models
 from preloop.models.crud import console_inbox as crud
 from preloop.plugins import account_hooks
+from preloop.services import worker_inbox
 from tests.api.test_console_inbox import EVERYTHING, request, workflow
+from tests.api.test_console_inbox_workers import add, key, parent  # noqa: F401
 
 HOME = "/api/v1/console/inbox/home"
 INBOX = "/api/v1/console/inbox"
@@ -90,12 +93,35 @@ def test_home_agrees_with_the_inbox(client: TestClient) -> None:
 
 
 @pytest.mark.usefixtures("queue")
+def test_home_agrees_with_the_inbox_on_workers(
+    client: TestClient,
+    add: Callable[..., Any],  # noqa: F811
+) -> None:
+    """A worker's question and failure show as on the Inbox page."""
+    asks, _ = add("needs_owner")
+    failed, _ = add("failed")
+    body = client.get(HOME).json()
+    assert body["failed"] == []
+    assert body["page"] == client.get(INBOX, params={"limit": 10}).json()
+    assert body["counts"] == client.get(COUNT).json()
+    alone = client.get(INBOX, params={"kind": "failures", "limit": 50}).json()
+    assert body["behind"]["failures"] == alone["items"]
+    # Twelve calls come first, so Home learns of the failure here.
+    assert key(failed) in [row["id"] for row in body["behind"]["failures"]]
+    assert key(asks) not in [row["id"] for row in body["behind"]["failures"]]
+
+
+@pytest.mark.usefixtures("queue")
 def test_notices_are_evaluated_once(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One request, one evaluation of the notices and one of the rights."""
+    """One request, one evaluation of notices, waiting workers and rights."""
     calls: list[str] = []
-    for module, name in ((crud, "_grouped"), (api, "inbox_access")):
+    for module, name in (
+        (crud, "_grouped"),
+        (worker_inbox, "waiting_entries"),
+        (api, "inbox_access"),
+    ):
         real = getattr(module, name)
 
         def counted(*args: Any, _real: Any = real, _name: str = name, **kw: Any) -> Any:
@@ -104,10 +130,11 @@ def test_notices_are_evaluated_once(
 
         monkeypatch.setattr(module, name, counted)
     assert client.get(HOME).status_code == 200
-    assert sorted(calls) == ["_grouped", "inbox_access"]
+    once = ["_grouped", "inbox_access", "waiting_entries"]
+    assert sorted(calls) == once
     # Nothing is kept for the next request.
     assert client.get(HOME).status_code == 200
-    assert sorted(calls) == ["_grouped", "_grouped", "inbox_access", "inbox_access"]
+    assert sorted(calls) == sorted(once * 2)
 
 
 @pytest.mark.usefixtures("queue")
@@ -168,6 +195,7 @@ def test_the_account_authorizer_is_asked_for_each_part(
         ("read_page", ["items"]),
         ("read_counts", ["counts"]),
         ("_grouped", ["notices", "counts"]),
+        ("_workers", ["workers", "counts"]),
     ],
 )
 def test_a_failing_part_leaves_the_others(

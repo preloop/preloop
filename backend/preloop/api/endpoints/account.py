@@ -234,7 +234,11 @@ from preloop.services.runtime_session_visibility import (
 )
 from preloop.services.session_reader import require_active_member
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
+from preloop.services.model_access import agent_model_access
+from preloop.services.model_policy_audit import audit_model_policy_change
 from preloop.services.subject_governance import (
+    ACCOUNT_DEFAULTS_KEY,
+    keep_omitted_fields,
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
     claude_code_prompts_value,
@@ -2759,20 +2763,26 @@ def _governance_defaults_response(
     """
     store = normalize_subject_governance_store(account.meta_data or {})
     agents_bucket = store.get(SUBJECT_TYPE_MANAGED_AGENTS) or {}
+    configs = {k: v for k, v in agents_bucket.items() if isinstance(v, dict)}
     override_agent_ids = sorted(
         agent_id
-        for agent_id, config in agents_bucket.items()
-        if isinstance(config, dict)
-        and (
-            config.get("native_tool_approvals") is not None
-            or config.get("approval_workflow_id")
-        )
+        for agent_id, config in configs.items()
+        if config.get("native_tool_approvals") is not None
+        or config.get("approval_workflow_id")
     )
-    if override_agent_ids:
+    follow_override_ids = sorted(
+        agent_id
+        for agent_id, config in configs.items()
+        if config.get("follow_new_releases") is not None
+    )
+    if override_agent_ids or follow_override_ids:
         existing = crud_managed_agent.existing_ids_for_account(
-            db, account_id=str(account.id), agent_ids=override_agent_ids
+            db,
+            account_id=str(account.id),
+            agent_ids=sorted({*override_agent_ids, *follow_override_ids}),
         )
         override_agent_ids = [i for i in override_agent_ids if i in existing]
+        follow_override_ids = [i for i in follow_override_ids if i in existing]
     try:
         policy = parse_defaults((account.meta_data or {}).get(POLICY_DEFAULTS_META_KEY))
         mcp_default = (
@@ -2792,6 +2802,7 @@ def _governance_defaults_response(
             )
         ),
         override_agent_ids=override_agent_ids,
+        follow_override_agent_ids=follow_override_ids,
     )
 
 
@@ -2845,6 +2856,7 @@ async def update_account_governance_defaults_endpoint(
         """Merge only fields the editor owns under the account write lock."""
         locked = crud_account.lock_for_update(db, account_id=account.id)
         defaults = get_account_governance_defaults(locked.meta_data)
+        before = dict(defaults)
         changes = payload.model_dump(exclude_unset=True)
         update = {}
         if "prefix_builtin_tools" in changes:
@@ -2854,7 +2866,16 @@ async def update_account_governance_defaults_endpoint(
             update["meta_data"] = set_account_governance_defaults(
                 locked.meta_data, defaults=defaults
             )
-        return crud_account.update(db, db_obj=locked, obj_in=update)
+        saved = crud_account.update(db, db_obj=locked, obj_in=update)
+        audit_model_policy_change(
+            db,
+            user=current_user,
+            subject_type=ACCOUNT_DEFAULTS_KEY,
+            subject_id=str(saved.id),
+            before=before,
+            after=get_account_governance_defaults(saved.meta_data),
+        )
+        return saved
 
     account = await run_db_off_loop(save_defaults)
     invalidate_account_governance_cache(str(account.id))
@@ -2946,48 +2967,40 @@ def get_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
-def _governance_payload(
-    stored: dict[str, Any], payload: SubjectGovernanceConfig
-) -> dict[str, Any]:
-    """Return the config to store for a governance update.
-
-    These updates replace the whole config. A client that predates
-    ``claude_code_prompts`` cannot send it and must not reset it.
-
-    Args:
-        stored: Config as stored now, read under the account lock.
-        payload: Update as received.
-
-    Returns:
-        The full config, with a stored choice the client did not mention.
-    """
-    config = payload.model_dump()
-    if "claude_code_prompts" not in payload.model_fields_set:
-        config["claude_code_prompts"] = stored.get("claude_code_prompts")
-    return config
-
-
 def _store_subject_governance(
     db: Session,
     account: Account,
+    user: UserModel,
     *,
     subject_type: str,
     subject_id: str,
-    payload: SubjectGovernanceConfig,
-    expected_revision: str | None,
+    payload: SubjectGovernanceConfig | None,
+    expected_revision: str | None = None,
 ) -> Account:
     """Save one whole config, unless somebody else changed it since it was read.
 
     The account row is locked first: two saves at the same moment are compared
     one after the other, and settings of other agents are never written back.
+    Edits of the model rules are audited.
+
+    Args:
+        db: Active session.
+        account: Account that owns the config.
+        user: The person saving it.
+        subject_type: Governance bucket of the subject.
+        subject_id: Subject within the bucket.
+        payload: Update as received, or None to drop the config.
+        expected_revision: The revision the update is based on, if known.
+
+    Returns:
+        The account with the saved config.
 
     Raises:
         HTTPException: 409 when ``expected_revision`` is no longer stored.
     """
+    subject = {"subject_type": subject_type, "subject_id": subject_id}
     locked = crud_account.lock_for_update(db, account_id=account.id)
-    stored = get_subject_governance(
-        locked.meta_data or {}, subject_type=subject_type, subject_id=subject_id
-    )
+    stored = get_subject_governance(locked.meta_data or {}, **subject)
     if (
         expected_revision is not None
         and governance_revision(stored) != expected_revision
@@ -2999,14 +3012,27 @@ def _store_subject_governance(
         )
     meta_data = set_subject_governance(
         locked.meta_data or {},
-        subject_type=subject_type,
-        subject_id=subject_id,
-        config=_governance_payload(stored, payload),
+        **subject,
+        config=None
+        if payload is None
+        else keep_omitted_fields(
+            locked.meta_data or {},
+            **subject,
+            config=payload.model_dump(),
+            sent=payload.model_fields_set,
+        ),
     )
     crud_account.save_metadata(db, account=locked, meta_data=meta_data)
     db.commit()
     db.refresh(locked)
     invalidate_account_governance_cache(str(locked.id))
+    audit_model_policy_change(
+        db,
+        user=user,
+        **subject,
+        before=stored,
+        after=get_subject_governance(locked.meta_data or {}, **subject),
+    )
     return locked
 
 
@@ -3043,6 +3069,7 @@ def update_account_flow_governance(
     account = _store_subject_governance(
         db,
         account,
+        current_user,
         subject_type=SUBJECT_TYPE_FLOWS,
         subject_id=flow_id,
         payload=payload,
@@ -3066,17 +3093,14 @@ def reset_account_flow_governance(
     ensure_permission_in_oss(db, current_user, "edit_flows")
     ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
-    account = crud_account.lock_for_update(db, account_id=account.id)
-    account.meta_data = set_subject_governance(
-        account.meta_data or {},
+    account = _store_subject_governance(
+        db,
+        account,
+        current_user,
         subject_type=SUBJECT_TYPE_FLOWS,
         subject_id=flow_id,
-        config=None,
+        payload=None,
     )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
-    invalidate_account_governance_cache(str(account.id))
     return _flow_governance_response(account, flow_id)
 
 
@@ -3116,6 +3140,35 @@ def _agent_tool_limit(
     return AgentToolLimitView.model_validate(asdict(limit)), False
 
 
+def _agent_governance_response(
+    db: Session, account: Account, agent_id: str
+) -> SubjectGovernanceResponse:
+    """Build an agent's config with the model access it results in."""
+    from preloop.models.crud.resource_share import crud_resource_share
+
+    follow, access = agent_model_access(
+        db,
+        account=account,
+        agent_id=agent_id,
+        owner_config=crud_resource_share.shared_agent_governance(
+            db, account_id=account.id, agent_id=agent_id
+        ),
+    )
+    config = get_subject_governance(
+        account.meta_data or {},
+        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+        subject_id=agent_id,
+    )
+    return SubjectGovernanceResponse(
+        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+        subject_id=agent_id,
+        config=SubjectGovernanceConfig.model_validate(config),
+        revision=governance_revision(config),
+        follow_new_releases_effective=follow,
+        model_access=access,
+    )
+
+
 @router.get(
     "/agents/{agent_id}/governance",
     response_model=SubjectGovernanceResponse,
@@ -3138,19 +3191,10 @@ def get_account_managed_agent_governance(
         db, current_user, account_id=str(agent.account_id), agent_id=agent_id
     )
     tool_limit, tool_limit_unknown = _agent_tool_limit(db, current_user, agent)
-    config = get_subject_governance(
-        account.meta_data or {},
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=agent_id,
-    )
-    return SubjectGovernanceResponse(
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=agent_id,
-        tool_limit=tool_limit,
-        tool_limit_unknown=tool_limit_unknown,
-        config=SubjectGovernanceConfig.model_validate(config),
-        revision=governance_revision(config),
-    )
+    response = _agent_governance_response(db, account, agent_id)
+    response.tool_limit = tool_limit
+    response.tool_limit_unknown = tool_limit_unknown
+    return response
 
 
 @router.put(
@@ -3181,27 +3225,20 @@ async def update_account_managed_agent_governance(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
     _validate_governance_workflow(db, account, payload.approval_workflow_id)
-    account = await run_db_off_loop(
-        lambda: _store_subject_governance(
+
+    def save() -> SubjectGovernanceResponse:
+        saved = _store_subject_governance(
             db,
             account,
+            current_user,
             subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
             subject_id=agent_id,
             payload=payload,
             expected_revision=expected_revision,
         )
-    )
-    config = get_subject_governance(
-        account.meta_data or {},
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=agent_id,
-    )
-    return SubjectGovernanceResponse(
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=agent_id,
-        config=SubjectGovernanceConfig.model_validate(config),
-        revision=governance_revision(config),
-    )
+        return _agent_governance_response(db, saved, agent_id)
+
+    return await run_db_off_loop(save)
 
 
 @router.post(
@@ -6529,12 +6566,35 @@ async def list_attention_dismissals(
     return await run_db_off_loop(_query)
 
 
+def _require_worker_view(db: Session, current_user: UserModel, key: str) -> None:
+    """Hide a worker from dismissal that Worker results would not show."""
+    from preloop.models.crud import session_supervision
+    from preloop.services.member_scope import own_work_user_id
+
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    try:
+        spawn_id = UUID(key)
+    except ValueError:
+        raise HTTPException(404, "Worker not found") from None
+    row = session_supervision.worker_by_spawn(
+        db,
+        str(current_user.account_id),
+        spawn_id,
+        owner_id=own_work_user_id(db, current_user),
+    )
+    if row is None:
+        raise HTTPException(404, "Worker not found")
+
+
 def _require_dismissal_access(
     db: Session, current_user: UserModel, item_id: str
 ) -> None:
     """Recheck visibility for a specific managed agent on dismiss and restore."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
     kind, _, key = item_id.partition(":")
+    if kind == "worker":
+        _require_worker_view(db, current_user, key)
+        return
     if kind != "agent":
         return
     try:

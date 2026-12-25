@@ -11,7 +11,16 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.budget import get_period_start
+from preloop.models.crud.budget import (
+    crud_budget_policy,
+    crud_budget_spend,
+    get_period_start,
+)
+from preloop.models.models.access_values import (
+    BUDGET_SUBJECT_TEAM,
+    BUDGET_SUBJECT_TEAM_ESTIMATE,
+    BUDGET_SUBJECT_USER_ESTIMATE,
+)
 from preloop.plugins import account_hooks
 
 
@@ -141,6 +150,59 @@ def record_gateway_crossings(db: Session, events: list[dict[str, Any]]) -> None:
             enqueue(outbox, **event)
 
 
+def enqueue_estimate_crossings(db: Session, *, now: datetime) -> int:
+    """Queue one warning per estimate budget that crossed, and commit.
+
+    Runs in the delivery worker: a subscription call has no price before it is
+    recorded, and a gateway request must not pay for this check. The period
+    that just ended is checked as well, so a crossing in its last seconds is
+    not lost. Two workers cannot queue the same warning twice, because the
+    receipt is unique per policy, period, kind and recipient.
+
+    Returns:
+        The number of budgets that crossed.
+    """
+    due: dict[tuple[Any, datetime | None], models.BudgetPolicy] = {}
+    for instant in (now, now - timedelta(minutes=2)):
+        for policy, start in crud_budget_policy.estimate_alerts(db, now=instant):
+            due[(policy.id, start)] = policy
+    buckets: dict[uuid.UUID, list[Any]] = {}
+    for (_, start), policy in due.items():
+        buckets.setdefault(policy.account_id, []).append(
+            (
+                policy.subject_type,
+                policy.subject_id,
+                policy.model_alias or None,
+                policy.period,
+                start,
+            )
+        )
+    amounts = {
+        account_id: crud_budget_spend.get_spend_multi(db, account_id, keys)
+        for account_id, keys in buckets.items()
+    }
+    crossed = 0
+    for (_, start), policy in due.items():
+        amount = amounts[policy.account_id].get(
+            (
+                policy.subject_type,
+                policy.subject_id,
+                policy.model_alias or None,
+                policy.period,
+                start,
+            ),
+            0.0,
+        )
+        if amount < policy.soft_limit_usd:
+            continue
+        crossed += 1
+        enqueue(
+            db, policy, start=start, spent=amount, projected=None, kinds=["warning"]
+        )
+    db.commit()
+    return crossed
+
+
 def current(
     db: Session,
     *,
@@ -255,6 +317,8 @@ def policy_query(
             "ai_model",
         ),
         (kind == "global", "account"),
+        (kind == BUDGET_SUBJECT_USER_ESTIMATE, "user"),
+        (kind == BUDGET_SUBJECT_TEAM_ESTIMATE, BUDGET_SUBJECT_TEAM),
         else_=kind,
     )
     label = case(
@@ -285,9 +349,6 @@ def policy_query(
     from sqlalchemy.orm import aliased
 
     legacy = aliased(spend)
-    amount: Any = func.coalesce(spend.spend_usd, 0.0) + func.coalesce(
-        legacy.spend_usd, 0.0
-    )
     start = case(
         *[
             (policy.period == period, get_period_start(now, period))
@@ -296,6 +357,28 @@ def policy_query(
         ]
     )
     account_bucket = kind.in_(["account", "global", "ai_model"])
+    # A team's estimate is the sum over its current members (crud.budget).
+    member, estimate = models.TeamMembership, aliased(spend)
+    team_estimate = (
+        select(func.coalesce(func.sum(estimate.spend_usd), 0.0))
+        .select_from(member)
+        .join(estimate, estimate.subject_id == member.user_id)
+        .where(
+            member.team_id == policy.subject_id,
+            estimate.account_id == account_id,
+            estimate.subject_type == BUDGET_SUBJECT_USER_ESTIMATE,
+            estimate.model_alias == func.coalesce(policy.model_alias, ""),
+            estimate.period == policy.period,
+            estimate.period_start.is_not_distinct_from(start),
+        )
+        .correlate(policy)
+        .scalar_subquery()
+    )
+    amount: Any = case(
+        (kind == BUDGET_SUBJECT_TEAM_ESTIMATE, team_estimate),
+        else_=func.coalesce(spend.spend_usd, 0.0)
+        + func.coalesce(legacy.spend_usd, 0.0),
+    )
     state = case(
         (kind == "flow", "Inactive"),
         (amount >= policy.hard_limit_usd, "At limit"),
@@ -325,27 +408,27 @@ def policy_query(
     ).filter(policy.account_id == account_id)
     model: Any
     for value, model in [
-        ("user", models.User),
-        ("managed_agent", models.ManagedAgent),
-        ("api_key", models.ApiKey),
-        ("team", models.Team),
-        ("flow", models.Flow),
-        ("ai_model", models.AIModel),
+        (["user", BUDGET_SUBJECT_USER_ESTIMATE], models.User),
+        (["managed_agent"], models.ManagedAgent),
+        (["api_key"], models.ApiKey),
+        ([BUDGET_SUBJECT_TEAM, BUDGET_SUBJECT_TEAM_ESTIMATE], models.Team),
+        (["flow"], models.Flow),
+        (["ai_model"], models.AIModel),
     ]:
         named = model.account_id == account_id
         hook = {
             "managed_agent": account_hooks.VISIBLE_MANAGED_AGENT,
             "ai_model": account_hooks.VISIBLE_AI_MODEL,
-        }.get(value)
+        }.get(value[0])
         if hook and (shared := account_hooks.extra_visible_ids(db, account_id, hook)):
             named = or_(named, model.id.in_(shared))
-        if value == "ai_model":
+        if value[0] == "ai_model":
             # A model Preloop hosts belongs to no account and is listed to all.
             named = or_(named, model.account_id.is_(None))
         query = query.outerjoin(
             model,
             and_(
-                kind == value,
+                kind.in_(value),
                 model.id == policy.subject_id,
                 named,
             ),
@@ -377,6 +460,21 @@ def policy_query(
             spend.period_start.is_not_distinct_from(start),
         ),
     )
+
+
+def scope_name(db: Session, policy: models.BudgetPolicy) -> str:
+    """Name one estimate budget's user or team for a message."""
+    model, column = (
+        (models.Team, models.Team.name)
+        if policy.subject_type == BUDGET_SUBJECT_TEAM_ESTIMATE
+        else (models.User, models.User.username)
+    )
+    name = db.scalar(
+        select(column).where(
+            model.id == policy.subject_id, model.account_id == policy.account_id
+        )
+    )
+    return str(name or "Unavailable scope")
 
 
 def list_policies(

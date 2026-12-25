@@ -111,6 +111,8 @@ async def update_my_notification_preferences(
         enable_email=prefs_in.enable_email,
         enable_mobile_push=prefs_in.enable_mobile_push,
         stagger_email=prefs_in.stagger_email,
+        notify_when_needed=prefs_in.notify_when_needed,
+        notify_talk_turn_finished=prefs_in.notify_talk_turn_finished,
     )
 
     db.commit()

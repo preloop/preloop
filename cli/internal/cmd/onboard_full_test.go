@@ -32,16 +32,50 @@ func TestReleaseDefaultsForFullOnboarding(t *testing.T) {
 }
 
 func TestUnnamedOnboardingRequiresChoiceForSeveralEligibleAgents(t *testing.T) {
+	const notYet = "Nothing is selected yet. Type the numbers"
+	for _, tt := range []struct {
+		name    string
+		input   string
+		asked   int
+		applied int
+	}{
+		{name: "Enter asks again, none stops", input: "\n\nnone\n", asked: 3},
+		{name: "Enter, then numbers", input: "\n1,2\n\n\n\n", asked: 2, applied: 2},
+		{name: "a number not listed asks again", input: "9\nnone\n", asked: 2},
+		{name: "all", input: "all\n\n\n\n", asked: 1, applied: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			run := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), tt.input, false)
+			if err := run.run.selectCandidates(nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := run.run.execute(); err != nil {
+				t.Fatal(err)
+			}
+			out := run.out.String()
+			if got := strings.Count(out, "Agents to set up (numbers such as 1,2, or all, or none): "); got != tt.asked {
+				t.Fatalf("asked %d times, want %d:\n%s", got, tt.asked, out)
+			}
+			if got := strings.Count(out, notYet); got != tt.asked-1 {
+				t.Fatalf("explained %d times, want %d:\n%s", got, tt.asked-1, out)
+			}
+			if len(run.applied) != tt.applied {
+				t.Fatalf("applied %v, want %d agents:\n%s", run.applied, tt.applied, out)
+			}
+			if tt.applied == 0 && !strings.Contains(out, "Nothing was changed.\nTo set up agents later: preloop agents onboard") {
+				t.Fatalf("stopping must say how to continue later:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestUnnamedOnboardingChangesNothingWhenInputEnds(t *testing.T) {
 	run := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "\n", false)
 	if err := run.run.selectCandidates(nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := run.run.execute(); err != nil {
-		t.Fatal(err)
-	}
-	if len(run.applied) != 0 || !strings.Contains(run.out.String(), "Agents to set up (numbers or none) [none]") ||
-		strings.Contains(run.out.String(), "Set up 0 agents?") {
-		t.Fatal("unnamed enrollment must start with an empty selection")
+	if err := run.run.execute(); err == nil || len(run.applied) != 0 {
+		t.Fatalf("closed input must stop without changes: %v, applied %v", err, run.applied)
 	}
 }
 
@@ -74,7 +108,7 @@ func TestUnnamedOnboardingPreselectsOnlyEligibleAgent(t *testing.T) {
 			if err := run.run.execute(); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(run.out.String(), "Agents to set up (numbers or none) ["+tt.want+"]") {
+			if !strings.Contains(run.out.String(), "Agents to set up (numbers, all or none) ["+tt.want+"]") {
 				t.Fatalf("incorrect default:\n%s", run.out)
 			}
 			if tt.want == "none" {

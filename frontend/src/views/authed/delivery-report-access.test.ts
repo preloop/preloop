@@ -967,6 +967,27 @@ describe('Delivery report access boundaries', () => {
     );
   }
 
+  it('names the Jira projects without verdicts in the coverage panel', async () => {
+    frame(true);
+    data.report.jira_verdicts = {
+      enabled: [],
+      not_enabled: ['OPS'],
+      closed: 0,
+      audited: 0,
+      docs_url: 'https://docs.example.com/jira-verdicts/',
+    };
+    const root = (await mount()).shadowRoot!;
+    await waitUntil(() =>
+      root.querySelector('[data-testid="jira-verdicts-off"]')
+    );
+    const line = root.querySelector('[data-testid="jira-verdicts-off"]')!;
+    expect(line.textContent).to.contain('Jira verdicts not enabled for OPS.');
+    expect(line.querySelector('a')!.href).to.equal(
+      'https://docs.example.com/jira-verdicts/'
+    );
+    expect(root.querySelector('[data-testid="jira-verdicts"]')).to.equal(null);
+  });
+
   it('discards an old profile after the no-shell identity expires', async () => {
     const pending = deferred();
     block = async (path) => {

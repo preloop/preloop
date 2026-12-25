@@ -16,19 +16,26 @@ from preloop.api.auth import get_current_active_user
 from preloop.models import models
 from preloop.models.crud import budget_notice, crud_account, crud_user
 from preloop.models.crud.budget import (
+    budget_basis,
     budget_crossing,
     crud_budget_policy,
     crud_budget_spend,
     get_period_end,
     get_period_start,
+    plain_budget_subject,
     spend_bucket_for_policy,
 )
 from preloop.models.crud.budget_configuration import (
+    estimate_budget_subject,
     validate_budget_recipients,
     validate_budget_subject,
 )
 from preloop.models.db.session import get_db_session
-from preloop.models.models.access_values import BUDGET_SUBJECT_TEAM
+from preloop.models.models.access_values import (
+    BUDGET_BASIS_ESTIMATE,
+    BUDGET_SUBJECT_TEAM,
+    ESTIMATE_BUDGET_SUBJECTS,
+)
 from preloop.services import budget_delivery
 from preloop.services.configuration_gating import authorize_budget_configuration
 from preloop.services.model_gateway_budget_enforcer import budget_decision
@@ -43,6 +50,22 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/budget", tags=["Budget"])
 
+Basis = Literal["metered", "api_equivalent_estimate"]
+BasisFilter = Literal["metered", "api_equivalent_estimate", "all"]
+
+ESTIMATE_ALERT_ONLY = (
+    "A budget on estimated usage can only alert. It cannot have a hard limit or "
+    "refusal alerts. Set the hard limit on a metered budget instead."
+)
+
+
+def _refuse_estimate_stop(data: dict[str, Any]) -> None:
+    """An estimate is not spend, so it may never stop or pause a request."""
+    if data.get("basis") == BUDGET_BASIS_ESTIMATE and (
+        data.get("hard_limit_usd") is not None or data.get("notify_on_hard")
+    ):
+        raise HTTPException(422, ESTIMATE_ALERT_ONLY)
+
 
 class BudgetPolicyCreate(BaseModel):
     subject_type: str = Field(
@@ -56,6 +79,16 @@ class BudgetPolicyCreate(BaseModel):
         None, description="Model alias to restrict. None for all models."
     )
     period: models.BudgetPeriod = Field(...)
+    basis: Basis = Field(
+        "metered",
+        description=(
+            "What the budget counts. 'metered' is recorded spend. "
+            "'api_equivalent_estimate' is an ESTIMATE of what all usage, "
+            "including subscription usage, would cost at API prices. It is not "
+            "a bill, applies to a user or a team, and can only alert: a hard "
+            "limit is refused."
+        ),
+    )
     hard_limit_usd: float | None = Field(
         None, ge=0, allow_inf_nan=False, description="Hard limit in USD"
     )
@@ -98,7 +131,20 @@ class BudgetPolicyResponse(BudgetPolicyCreate):
     # a daily policy, this month for a monthly one). The UI must use this
     # instead of deriving spend from the cost-summary date range, which
     # ignores the policy period entirely.
-    current_spend_usd: float | None = None
+    current_spend_usd: float | None = Field(
+        None,
+        description=(
+            "Metered spend in the current period. Null for a budget whose "
+            "basis is 'api_equivalent_estimate'."
+        ),
+    )
+    current_estimate_usd: float | None = Field(
+        None,
+        description=(
+            "ESTIMATE, not a bill: usage in the current period at API prices. "
+            "Set only when the basis is 'api_equivalent_estimate'."
+        ),
+    )
     period_start: datetime | None = None
     period_end: datetime | None = None
     crossing: str | None = None
@@ -112,9 +158,17 @@ def _subject_coordinates(
     subject_type: str,
     subject_id: Any,
     model_alias: str | None = None,
+    basis: str = "metered",
 ) -> tuple[str, Any, str | None]:
     from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
 
+    if basis == BUDGET_BASIS_ESTIMATE:
+        subject_type = estimate_budget_subject(
+            db, account_id=account_id, subject_type=subject_type, subject_id=subject_id
+        )
+        # Usage outside the gateway keeps the name its client reported, so the
+        # alias is not limited to this account's gateway models.
+        return subject_type, subject_id, (model_alias or "").strip() or None
     subject = validate_budget_subject(
         db, account_id=account_id, subject_type=subject_type, subject_id=subject_id
     )
@@ -142,9 +196,11 @@ def _subject_coordinates(
 
 def _policy_response_fields(policy: Any) -> BudgetPolicyResponse:
     """Serialize configured fields without an individual spend query."""
+    estimate = budget_basis(policy.subject_type) == BUDGET_BASIS_ESTIMATE
     return BudgetPolicyResponse(
         id=policy.id,
-        subject_type=policy.subject_type,
+        subject_type=plain_budget_subject(policy.subject_type),
+        basis="api_equivalent_estimate" if estimate else "metered",
         subject_id=policy.subject_id,
         model_alias=policy.model_alias,
         period=policy.period,
@@ -155,6 +211,23 @@ def _policy_response_fields(policy: Any) -> BudgetPolicyResponse:
         notification_user_ids=policy.notification_user_ids,
         notification_team_ids=policy.notification_team_ids,
         notification_emails=policy.notification_emails,
+    )
+
+
+def _set_amount(response: BudgetPolicyResponse, amount: float) -> None:
+    """Report the period's amount under the name of its own basis."""
+    if response.basis == BUDGET_BASIS_ESTIMATE:
+        response.current_estimate_usd = amount
+    else:
+        response.current_spend_usd = amount
+
+
+def _current_amount(response: BudgetPolicyResponse) -> float | None:
+    """The period's amount on the budget's own basis; None when unknown."""
+    return (
+        response.current_estimate_usd
+        if response.basis == BUDGET_BASIS_ESTIMATE
+        else response.current_spend_usd
     )
 
 
@@ -188,10 +261,9 @@ def _policies_to_response(
         logger.error("Failed to resolve current spend for account policies")
         return responses
     for response, bucket in zip(responses, buckets, strict=False):
-        response.current_spend_usd = spend.get(bucket, 0.0)
-        event = budget_crossing(
-            response, response.current_spend_usd, response.period_start
-        )
+        amount = spend.get(bucket, 0.0)
+        _set_amount(response, amount)
+        event = budget_crossing(response, amount, response.period_start)
         response.crossing = event[0] if event else None
     return responses
 
@@ -285,15 +357,16 @@ def _save_and_warn(db: Session, policy: models.BudgetPolicy) -> BudgetPolicyResp
         and policy.notify_on_soft
         and policy.soft_limit_usd is not None
     ):
-        if result.current_spend_usd is None:
+        spent = _current_amount(result)
+        if spent is None:
             db.rollback()
             raise HTTPException(503, "Could not verify current spend.")
-        if result.current_spend_usd >= policy.soft_limit_usd:
+        if spent >= policy.soft_limit_usd:
             budget_notice.enqueue(
                 db,
                 policy,
                 start=result.period_start,
-                spent=result.current_spend_usd,
+                spent=spent,
                 projected=None,
                 kinds=["warning"],
             )
@@ -315,6 +388,7 @@ def create_budget_policy(
     """Create a new budget policy."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
     fields = policy_in.model_dump()
+    _refuse_estimate_stop(fields)
     authorize_budget_configuration(db, str(current_user.account_id), fields)
     subject_type = (
         "account" if policy_in.subject_type == "global" else policy_in.subject_type
@@ -333,11 +407,16 @@ def create_budget_policy(
             subject_type,
             subject_id_uuid,
             policy_in.model_alias,
+            policy_in.basis,
         )
         validate_budget_recipients(db, account_id=current_user.account_id, data=fields)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    _validate_classic_policy(db, current_user.account_id, fields)
+    estimate = policy_in.basis == BUDGET_BASIS_ESTIMATE
+    if estimate:
+        _validate_reviewed_policy(db, current_user.account_id, fields)
+    else:
+        _validate_classic_policy(db, current_user.account_id, fields)
     crud_account.lock_for_update(db, account_id=current_user.account_id)
     # Check for existing policy
     existing = crud_budget_policy.get_policies_for_subject(
@@ -364,6 +443,8 @@ def create_budget_policy(
             "period": policy_in.period,
             "hard_limit_usd": policy_in.hard_limit_usd,
             "soft_limit_usd": policy_in.soft_limit_usd,
+            # The delivery outbox is the only sender of estimate alerts.
+            "reviewed_delivery": estimate,
             "notify_on_soft": policy_in.notify_on_soft,
             "notify_on_hard": policy_in.notify_on_hard,
             "notification_user_ids": policy_in.notification_user_ids,
@@ -392,6 +473,7 @@ def budget_directory(
     policy_id: uuid.UUID | None = None,
     period: models.BudgetPeriod | None = None,
     model_alias: str | None = None,
+    basis: BasisFilter = "metered",
     cursor: uuid.UUID | None = None,
     limit: int = Query(50, ge=0, le=50),
     db: Session = Depends(get_db_session),
@@ -416,6 +498,7 @@ def budget_directory(
         period=period,
         after=cursor,
         limit=limit,
+        basis="all" if policy_id else basis,
     )
     if isinstance(rows, int):
         return BudgetPage(total=rows, matched=rows)
@@ -430,10 +513,15 @@ def budget_directory(
 def get_budget_policies(
     subject_type: str | None = None,
     subject_id: str | None = None,
+    basis: BasisFilter = "metered",
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> Any:
-    """Retrieve budget policies for the account, optionally filtered."""
+    """Retrieve budget policies for the account, optionally filtered.
+
+    Only metered budgets are listed unless ``basis`` asks for more, so a
+    client that adds amounts up never mixes spend with an estimate.
+    """
     ensure_permission_in_oss(db, current_user, "view_cost")
     if subject_type:
         lookup_subject_type = "account" if subject_type == "global" else subject_type
@@ -474,16 +562,32 @@ def get_budget_policies(
                     ),
                 ],
             )
-        policies = crud_budget_policy.get_policies_for_subject(
-            db,
-            account_id=current_user.account_id,
-            subject_type=lookup_subject_type,
-            subject_id=sid,
-        )
+        stored: list[str] = []
+        if basis != BUDGET_BASIS_ESTIMATE:
+            stored.append(lookup_subject_type)
+        if basis != "metered" and lookup_subject_type in ESTIMATE_BUDGET_SUBJECTS:
+            stored.append(ESTIMATE_BUDGET_SUBJECTS[lookup_subject_type])
+        policies = [
+            policy
+            for subject in stored
+            for policy in crud_budget_policy.get_policies_for_subject(
+                db,
+                account_id=current_user.account_id,
+                subject_type=subject,
+                subject_id=sid,
+            )
+        ]
         return _policies_to_response(db, policies)
 
     return _policies_to_response(
-        db, crud_budget_policy.get_multi(db, account_id=str(current_user.account_id))
+        db,
+        [
+            policy
+            for policy in crud_budget_policy.get_multi(
+                db, account_id=str(current_user.account_id)
+            )
+            if basis in ("all", budget_basis(policy.subject_type))
+        ],
     )
 
 
@@ -530,6 +634,7 @@ def update_budget_policy(
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+    _refuse_estimate_stop({"basis": budget_basis(policy.subject_type)} | update_data)
     authorize_budget_configuration(
         db, str(current_user.account_id), update_data, previous=policy
     )
@@ -697,7 +802,7 @@ def page_budgets(
             details.notification_user_ids = details.notification_team_ids = (
                 details.notification_emails
             ) = None
-        details.current_spend_usd = amount
+        _set_amount(details, amount)
         details.period_start = get_period_start(now, policy.period)
         details.period_end = get_period_end(now, policy.period)
         event = budget_crossing(policy, amount, details.period_start)
@@ -833,7 +938,13 @@ class BudgetReview(BaseModel):
     """Preview or verified commit result, never a gateway dispatch."""
 
     token: str
-    current: float
+    basis: Basis
+    current: float = Field(
+        description=(
+            "Amount so far this period, on the budget's basis. An ESTIMATE when "
+            "the basis is 'api_equivalent_estimate'."
+        )
+    )
     reset: datetime | None
     other_limits: int
     conflict: uuid.UUID | None
@@ -858,11 +969,17 @@ def review_budget(
     if draft.token:
         crud_account.lock_for_update(db, account_id=account_id)
     fields = draft.model_dump(include=set(BudgetPolicyCreate.model_fields))
+    _refuse_estimate_stop(fields)
     authorize_budget_configuration(db, str(account_id), fields)
     try:
         requested_id = uuid.UUID(str(draft.subject_id)) if draft.subject_id else None
         kind, subject, alias = _subject_coordinates(
-            db, account_id, draft.subject_type, requested_id, draft.model_alias
+            db,
+            account_id,
+            draft.subject_type,
+            requested_id,
+            draft.model_alias,
+            draft.basis,
         )
         validate_budget_recipients(db, account_id=account_id, data=fields)
     except ValueError as exc:
@@ -921,6 +1038,7 @@ def review_budget(
     ).hexdigest()
     result = BudgetReview(
         token=token,
+        basis=draft.basis,
         current=spent,
         reset=get_period_end(now, draft.period),
         other_limits=len(policies) - len(matching),
@@ -983,6 +1101,7 @@ def review_budget(
             db, db_obj=existing, obj_in=updates, commit=False
         )
     else:
+        fields.pop("basis")
         fields.update(
             reviewed_delivery=True,
             subject_type=kind,
@@ -1019,13 +1138,14 @@ def send_budget_test(
         if not budget_notice.recipients(db, current_user.account_id, vars(policy)):
             raise HTTPException(422, "Choose a reachable recipient.")
         details = _policy_to_response(db, policy)
-        if details.current_spend_usd is None:
+        spent = _current_amount(details)
+        if spent is None:
             raise HTTPException(503, "Could not verify current spend.")
         budget_notice.enqueue(
             db,
             policy,
             start=details.period_start,
-            spent=details.current_spend_usd,
+            spent=spent,
             projected=None,
             kinds=[f"test:{test_id}"],
             test_id=test_id,

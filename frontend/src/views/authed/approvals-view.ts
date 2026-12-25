@@ -55,6 +55,8 @@ import {
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
+  isAbandoned,
+  NO_LONGER_WAITING,
   decisionOutcome,
   isResolvedStatus,
   isExpiringSoon,
@@ -2490,7 +2492,9 @@ export class ApprovalsView extends AuthedElement {
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
                     ? 'Denial recorded'
-                    : approvalOutcomeLabel(request)
+                    : isAbandoned(request)
+                      ? NO_LONGER_WAITING
+                      : approvalOutcomeLabel(request)
                 }
               </sl-badge>
               <sl-badge pill class="tag-chip" variant="neutral">

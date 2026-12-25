@@ -2,11 +2,15 @@
 
 from preloop.schemas.resource_share import SharedResourceRead
 
+import asyncio
 import concurrent.futures
 import logging
 import os
 import secrets
-from datetime import date
+import time
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime
+from functools import partial
 from html import escape
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
@@ -56,6 +60,9 @@ from preloop.services.upstream_mcp_oauth import (
     OAuthPrivateAddressError,
     OAuthHTTP,
     OAuthRedirectRejectedError,
+    OAuthTokenError,
+    PROTOCOL_ERRORS,
+    REGISTERED_CLIENT,
     client_metadata_url,
     discover,
     configure_client,
@@ -1946,6 +1953,161 @@ def _oauth_server(db: Session, server_id: str, current_user: User) -> MCPServer:
     return server
 
 
+async def _register_client_again(
+    db: Session,
+    snapshot: OAuthSnapshot,
+    metadata: dict[str, Any],
+    http: OAuthHTTP,
+    claim: datetime,
+    user_id: UUID,
+    *,
+    automatic: bool,
+) -> None:
+    """Register a client with the provider and use it for later sign-ins.
+
+    Args:
+        db: Database session.
+        snapshot: Server configuration holding the client to replace.
+        metadata: Verified provider metadata.
+        http: Bounded client for the registration request.
+        claim: Reservation from ``claim_client``.
+        user_id: Person whose request registers the client.
+        automatic: Whether the provider's refusal triggered this.
+
+    Raises:
+        OAuthError: If the provider does not register a client.
+        OAuthContextError: If the server changed in the meantime.
+    """
+    config = {
+        key: value
+        for key, value in snapshot.config.items()
+        if key
+        not in {
+            "client_id",
+            "client_secret",
+            "token_endpoint_auth_method",
+            REGISTERED_CLIENT,
+        }
+    }
+    registered: dict[str, Any] | None = None
+    saved = False
+    try:
+        registered = await configure_client(
+            config, metadata, _oauth_callback_uri(), http
+        )
+    finally:
+        saved = await run_db_off_loop(
+            lambda: crud_upstream_mcp_oauth.replace_client(
+                db,
+                snapshot.server_id,
+                snapshot.account_id,
+                claim,
+                registered,
+                user_id=user_id,
+                automatic=automatic,
+            ),
+            # Callers may hold a shared worker slot while they wait for this.
+            releasing_connection=True,
+        )
+    if not saved:
+        raise OAuthContextError("Server settings changed. Start sign-in again.")
+
+
+async def _with_accepted_client(
+    db: Session,
+    snapshot: OAuthSnapshot,
+    metadata: dict[str, Any],
+    http: OAuthHTTP,
+    user_id: UUID,
+    read: Callable[[], Awaitable[OAuthSnapshot]],
+) -> OAuthSnapshot:
+    """Replace a client the provider refused before sending anyone there.
+
+    Several people can start at once, on any worker. One registers; the others
+    wait for its client.
+    """
+    deadline = time.monotonic() + 30
+    while snapshot.client_rejected:
+        claim = await run_db_off_loop(
+            partial(
+                crud_upstream_mcp_oauth.claim_client,
+                db,
+                snapshot.server_id,
+                snapshot.account_id,
+            )
+        )
+        if claim is not None:
+            await _register_client_again(
+                db, snapshot, metadata, http, claim, user_id, automatic=True
+            )
+        elif time.monotonic() >= deadline:
+            raise OAuthError("OAuth registration is in progress. Try again later.")
+        else:
+            await asyncio.sleep(0.25)
+        snapshot = await read()
+    return snapshot
+
+
+@router.post(
+    "/mcp-servers/{server_id}/oauth/register-client",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        404: {"description": "OAuth server not found or unavailable"},
+        409: {"description": "Nothing to replace, or a registration is in progress"},
+        502: {"description": "The provider did not register a client"},
+    },
+)
+@require_permission("edit_mcp_servers")
+def register_mcp_oauth_client(
+    server_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """Register Preloop with the provider again and use the new client.
+
+    For a provider that no longer recognises the registered client. Its sign-in
+    page may only show an error, so Preloop cannot detect it. People who are
+    signed in stay signed in. A client ID an administrator entered is never
+    replaced.
+    """
+    ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=server_id)
+    server = _oauth_server(db, server_id, current_user)
+    if getattr(server, "connection_mode", None) == "per_member":
+        from .upstream_connections import require_admin
+
+        require_admin(db, current_user)
+    target, account_id, user_id = server.id, current_user.account_id, current_user.id
+    try:
+        snapshot = crud_upstream_mcp_oauth.setup(db, target, account_id)
+    except OAuthContextError:
+        raise HTTPException(404, "OAuth server not found or unavailable") from None
+    try:
+        http = OAuthHTTP()
+        metadata = from_thread.run(discover, snapshot.url, snapshot.config, http)
+        claim = crud_upstream_mcp_oauth.claim_client(
+            db, target, account_id, forced=True
+        )
+        if claim is None:
+            raise HTTPException(409, "A registration is already in progress.")
+        from_thread.run(
+            partial(
+                _register_client_again,
+                db,
+                snapshot,
+                metadata,
+                http,
+                claim,
+                user_id,
+                automatic=False,
+            )
+        )
+    except OAuthContextError as error:
+        raise HTTPException(409, str(error)) from None
+    except OAuthError as error:
+        # These messages are fixed and carry no provider text.
+        raise HTTPException(502, str(error)) from None
+
+
 @router.post("/mcp-servers/{server_id}/oauth/authorize-token")
 @require_permission("edit_mcp_servers")
 async def create_mcp_oauth_authorize_token(
@@ -2171,30 +2333,36 @@ async def mcp_server_oauth_authorize(
 
             await run_db_off_loop(lambda: require_admin(db, current_user))
     initiating_user_id = current_user.id
-    stage = "setup"
-    try:
+    account_id = current_user.account_id
+
+    async def read_snapshot() -> OAuthSnapshot:
+        """Read the grant to replace and the client to use for it."""
         if member_sign_in:
-            snapshot = await run_db_off_loop(
+            return await run_db_off_loop(
                 lambda: crud_upstream_mcp_oauth.member_setup(
                     db,
                     UUID(server_id),
-                    current_user.account_id,
-                    current_user.id,
+                    account_id,
+                    initiating_user_id,
                     service_id,
                     assignment_id=payload.get("assignment_id"),
                     expected_grant_revision=grant_revision,
                 )
             )
-        else:
-            snapshot = await run_db_off_loop(
-                lambda: crud_upstream_mcp_oauth.setup(
-                    db, UUID(server_id), current_user.account_id
-                )
-            )
+        return await run_db_off_loop(
+            lambda: crud_upstream_mcp_oauth.setup(db, UUID(server_id), account_id)
+        )
+
+    stage = "setup"
+    try:
+        snapshot = await read_snapshot()
         http = OAuthHTTP()
         stage = "discovery"
         metadata = await discover(snapshot.url, snapshot.config, http)
         stage = "registration"
+        snapshot = await _with_accepted_client(
+            db, snapshot, metadata, http, initiating_user_id, read_snapshot
+        )
         config = await configure_client(
             snapshot.config, metadata, _oauth_callback_uri(), http
         )
@@ -2243,6 +2411,24 @@ async def mcp_server_oauth_authorize(
                 )
             except OAuthContextError:
                 pass  # The server was deleted or replaced during discovery.
+        failed_reason = (
+            error.reason
+            if isinstance(error, OAuthDiscoveryError)
+            else "connection_changed"
+            if isinstance(error, OAuthContextError)
+            else "failed"
+        )
+        await run_db_off_loop(
+            lambda: crud_upstream_mcp_oauth.record_failure(
+                db,
+                UUID(server_id),
+                account_id,
+                initiating_user_id,
+                stage=stage,
+                reason=failed_reason,
+                purpose=str(purpose) if member_sign_in else "server",
+            )
+        )
         if "text/html" in request.headers.get("accept", ""):
             return RedirectResponse(
                 _oauth_failure_location(
@@ -2352,6 +2538,9 @@ async def mcp_server_oauth_callback(
             )
         )
     except OAuthContextError:
+        await run_db_off_loop(
+            lambda: crud_upstream_mcp_oauth.record_refused_callback(db, state)
+        )
         return HTMLResponse(
             """<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -2371,10 +2560,13 @@ return to Tools and start sign-in again.</p>
         )
     success = False
     stage = "authorization"
+    provider_error = error
     try:
         try:
             if code is None and error in CLIENT_REJECTION_ERRORS:
-                raise OAuthClientRejectedError("OAuth client rejected.")
+                raise OAuthClientRejectedError(
+                    "OAuth client rejected.", provider_error=error
+                )
             if error is not None or not code:
                 raise OAuthError("OAuth authorization was not completed.")
             stage = "token_exchange"
@@ -2413,13 +2605,37 @@ return to Tools and start sign-in again.</p>
         success = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.complete(db, snapshot, config)
         )
-    except (OAuthError, OAuthContextError):
+    except (OAuthError, OAuthContextError) as failure:
+        if isinstance(failure, OAuthTokenError):
+            provider_error = failure.provider_error
         try:
             await run_db_off_loop(
-                lambda: crud_upstream_mcp_oauth.fail(db, snapshot, provider_error=error)
+                lambda: crud_upstream_mcp_oauth.fail(
+                    db, snapshot, provider_error=provider_error
+                )
             )
         except OAuthContextError:
             pass  # Deletion/replacement already invalidated this transaction.
+    if not success:
+        await run_db_off_loop(
+            lambda: crud_upstream_mcp_oauth.record_failure(
+                db,
+                snapshot.server_id,
+                snapshot.account_id,
+                snapshot.initiator_id,
+                stage=stage,
+                reason=provider_error
+                if provider_error in PROTOCOL_ERRORS
+                else "connection_changed"
+                if stage == "saving"
+                else "failed",
+                purpose="server"
+                if snapshot.connection_id is None
+                else "service"
+                if snapshot.agent_id or snapshot.api_key_id
+                else "member",
+            )
+        )
     await _evict_mcp_client(snapshot.server_id)
     if success and snapshot.connection_id is None:
         try:

@@ -1,5 +1,6 @@
 import { saveGovernanceChange } from '../utils/governance-change';
 import type { SubjectGovernanceResponse } from '../types';
+import { ESTIMATE_BASIS, ESTIMATE_LABEL } from '../utils/budget-basis';
 import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -933,6 +934,8 @@ export class InboxNotice extends LitElement {
     const place = limit && limitSettingHref(limit, String(e.flow_id ?? ''));
     const advice = limit && limitAdvice(limit);
     const cause = this.row.detail.toLowerCase();
+    // Scheduled reports are one row for every failure since the last success.
+    const streak = Number(e.scheduled_streak ?? 0);
     return this.notice({
       text: limit
         ? html`${e.flow} ${limitPredicate(limit)}
@@ -942,8 +945,12 @@ export class InboxNotice extends LitElement {
               ? html` <a href=${consoleHref(place.href)}>${place.label}</a>`
               : nothing
           }`
-        : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
-          the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
+        : streak
+          ? html`${e.flow} failed on
+            ${streak === 1 ? 'its last scheduled run' : `its last ${streak} scheduled runs in a row`},
+            last ${when(e.newest_at)}. ${this.row.detail}`
+          : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
+            the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
       primary: budget
         ? html`<sl-button
             size="small"
@@ -961,29 +968,36 @@ export class InboxNotice extends LitElement {
               >${limit?.setting ? 'Raise limit' : 'Repair flow'}</sl-button
             >`
           : undefined,
-      evidence: e.builtin
-        ? {
-            href: `/console/runs/${encodeURIComponent(String(e.execution_id))}`,
-            label: 'Open latest run',
-          }
-        : {
-            href: failedRunsHref(
-              String(e.flow_id ?? ''),
-              String(e.cause ?? '')
-            ),
-            label: 'Open failed runs',
-          },
+      // The failed runs list covers seven days, a weekly streak more.
+      evidence:
+        e.builtin || streak
+          ? {
+              href: `/console/runs/${encodeURIComponent(String(e.execution_id))}`,
+              label: 'Open latest run',
+            }
+          : {
+              href: failedRunsHref(
+                String(e.flow_id ?? ''),
+                String(e.cause ?? '')
+              ),
+              label: 'Open failed runs',
+            },
     });
   }
 
   private renderBudget(): unknown {
     const e = this.evidence;
+    // Usage at API prices: an estimate that includes subscriptions, no bill.
+    const estimate = e.basis === ESTIMATE_BASIS;
     const spent =
-      typeof e.spent_usd === 'number'
-        ? html`${usd(e.spent_usd)} est. is
-          spent${typeof e.hard_limit_usd === 'number' ? html` of ${usd(e.hard_limit_usd)}` : nothing}
-          in this period. `
-        : nothing;
+      typeof e.spent_usd !== 'number'
+        ? nothing
+        : estimate
+          ? html`${usd(e.spent_usd)} of estimated usage at API prices in this
+            period. `
+          : html`${usd(e.spent_usd)} est. is
+            spent${typeof e.hard_limit_usd === 'number' ? html` of ${usd(e.hard_limit_usd)}` : nothing}
+            in this period. `;
     const text = e.test
       ? 'This is a test. No spend changed.'
       : html`${spent}${
@@ -992,19 +1006,25 @@ export class InboxNotice extends LitElement {
             : e.stopped
               ? html`Requests in this scope are stopped until the limit changes
                 or the period ends ${until(e.reset)}.`
-              : e.hard_limit_usd == null
-                ? 'This budget only warns.'
-                : 'New priced calls above the limit are refused.'
+              : estimate
+                ? 'This is an estimate, not a bill. This budget only alerts.'
+                : e.hard_limit_usd == null
+                  ? 'This budget only warns.'
+                  : 'New priced calls above the limit are refused.'
         }`;
     return this.notice({
       text,
       details: this.facts([
         ['Scope', String(e.scope ?? '')],
-        ['Spent this period (est.)', usd(e.spent_usd)],
+        [
+          estimate ? 'Estimated usage this period' : 'Spent this period (est.)',
+          usd(e.spent_usd),
+        ],
+        ...(estimate ? [['Basis', ESTIMATE_LABEL] as Fact] : []),
         ['Projected spend', usd(e.projected)],
         ['Resets', when(e.reset)],
         ['Warning at', usd(e.soft_limit_usd)],
-        ['Stop at', usd(e.hard_limit_usd)],
+        ...(estimate ? [] : [['Stop at', usd(e.hard_limit_usd)] as Fact]),
         ['Period', String(e.period ?? '')],
       ]),
       primary:

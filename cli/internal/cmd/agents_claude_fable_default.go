@@ -183,12 +183,9 @@ func claudeFamilyAliasIsNewer(candidate, current string) bool {
 // the existing selection semantics for custom models stay as they were.
 func filterAliasesByAllowlist(
 	aliases []string,
-	allowed []string,
+	policy agentModelPolicy,
 	accountModels []aiModelResponse,
 ) []string {
-	if len(allowed) == 0 {
-		return aliases
-	}
 	modelsByAlias := map[string]*aiModelResponse{}
 	for i := range accountModels {
 		alias := strings.ToLower(normalizeGatewayModelAlias(gatewayAliasForAIModel(accountModels[i])))
@@ -199,7 +196,7 @@ func filterAliasesByAllowlist(
 	kept := make([]string, 0, len(aliases))
 	for _, alias := range aliases {
 		if _, isFamily := claudeFamilyForAlias(alias); !isFamily ||
-			allowedModelsCoverSelection(allowed, alias, modelsByAlias[strings.ToLower(alias)]) {
+			policy.covers(alias, modelsByAlias[strings.ToLower(alias)]) {
 			kept = append(kept, alias)
 		}
 	}
@@ -215,12 +212,18 @@ func claudeNewerFamilyNotAdmittedWarning(
 	family claudeModelFamily,
 	pin string,
 	catalogAuthorized []string,
-	allowed []string,
+	policy agentModelPolicy,
 	live claudeLiveModelList,
 ) string {
 	newestCatalog := newestAuthorizedFamilyAlias(family, catalogAuthorized)
-	if claudeFamilyAliasIsNewer(newestCatalog, pin) && claudeAllowlistNamesFamily(allowed, family) &&
-		!allowedModelsCoverSelection(allowed, newestCatalog, nil) {
+	if claudeFamilyAliasIsNewer(newestCatalog, pin) && policy.blocks(newestCatalog, nil) {
+		return fmt.Sprintf(
+			"%s: newer release %s is blocked for this agent; keeping %s.",
+			family.selector, newestCatalog, firstNonEmpty(pin, "no pin"),
+		)
+	}
+	if claudeFamilyAliasIsNewer(newestCatalog, pin) && claudeAllowlistNamesFamily(policy.Allowed, family) &&
+		!policy.covers(newestCatalog, nil) {
 		return fmt.Sprintf(
 			"%s: newer release %s is not in this agent's allowed models; keeping %s.",
 			family.selector, newestCatalog, firstNonEmpty(pin, "no pin"),

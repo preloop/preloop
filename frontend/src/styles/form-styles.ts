@@ -18,6 +18,15 @@ export const formStyles = css`
     text-align: center;
   }
 
+  .starting-message {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+    color: var(--sl-color-neutral-700);
+  }
+
   .form-container {
     max-width: 400px;
     margin: 2rem auto;
