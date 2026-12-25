@@ -385,6 +385,8 @@ export class InboxNeedsYou extends LitElement {
   @state() private fits?: number;
   /** Cards the kept place leaves out, behind "N more". */
   @state() private beyond = 0;
+  /** The cards on show leave no height for "N more", so the header has it. */
+  @state() private moreInHeader = false;
   private counted = false;
   /** Only unchanged rows may keep their old positions until Show latest. */
   @state() private pending?: Slot[];
@@ -1738,10 +1740,17 @@ export class InboxNeedsYou extends LitElement {
         top -
         kept.scrollTop;
       if (end(blocks[blocks.length - 1]) > room + 1) {
-        const whole = blocks.filter((el) => end(el) <= room - MORE_LINE);
+        const within = (height: number) =>
+          blocks.filter((el) => end(el) <= height);
+        const isCard = (el: Element) => el.matches('article');
+        let whole = within(room - MORE_LINE);
+        // One tall card, on a narrow phone with wide letters, may fill the
+        // place by itself. It is still shown whole.
+        this.moreInHeader = !whole.some(isCard);
+        if (this.moreInHeader) whole = within(room);
         left = blocks.slice(whole.length);
         if (
-          whole.some((el) => el.matches('article')) &&
+          whole.some(isCard) &&
           !left.some((el) => el.matches(':focus-within'))
         )
           fits = end(whole[whole.length - 1]);
@@ -2568,6 +2577,10 @@ export class InboxNeedsYou extends LitElement {
       ${this.renderReceipt()} ${this.renderTrouble()}`;
     // Changes the person has not asked to see yet take no new line: the
     // header keeps its height and the kept place its own.
+    const moreLabel =
+      this.fits !== undefined && this.beyond
+        ? `Show ${this.beyond} more`
+        : 'Show in full';
     const header = html`${
       latest
         ? html`<span class="count held" role="status"
@@ -2587,9 +2600,12 @@ export class InboxNeedsYou extends LitElement {
           >`
     }
     ${
-      kept && this.overflowing && this.fits === undefined && !latest
+      kept &&
+      this.overflowing &&
+      (this.fits === undefined || this.moreInHeader) &&
+      !latest
         ? html`<button class="link full" type="button" @click=${this.reveal}>
-            Show in full
+            ${moreLabel}
           </button>`
         : nothing
     }
@@ -2628,22 +2644,24 @@ export class InboxNeedsYou extends LitElement {
                 ${body}
               </div>
               ${
-                this.fits !== undefined
-                  ? html`<button
-                      class="link full more"
-                      type="button"
-                      @click=${this.reveal}
-                    >
-                      ${this.beyond ? `Show ${this.beyond} more` : 'Show in full'}
-                    </button>`
-                  : this.overflowing
-                    ? html`<sl-icon
-                        class="scroll-cue"
-                        library="system"
-                        name="chevron-down"
-                        aria-hidden="true"
-                      ></sl-icon>`
-                    : nothing
+                this.fits !== undefined && this.moreInHeader
+                  ? nothing
+                  : this.fits !== undefined
+                    ? html`<button
+                        class="link full more"
+                        type="button"
+                        @click=${this.reveal}
+                      >
+                        ${moreLabel}
+                      </button>`
+                    : this.overflowing
+                      ? html`<sl-icon
+                          class="scroll-cue"
+                          library="system"
+                          name="chevron-down"
+                          aria-hidden="true"
+                        ></sl-icon>`
+                      : nothing
               }`
           : body
       }

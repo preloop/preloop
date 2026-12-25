@@ -1109,19 +1109,7 @@ describe('Needs you and the Inbox badge', () => {
         root.querySelector('header')!.getBoundingClientRect().height
       ).to.equal(header);
       expect(el.getBoundingClientRect().height).to.equal(height);
-      const place = root.querySelector<HTMLElement>('.kept-body')!;
-      const first = root.querySelector('article[data-id]')!;
-      const left =
-        root.querySelector('section')!.getBoundingClientRect().bottom -
-        first.getBoundingClientRect().bottom;
-      // On a narrow phone wide letters make the first card so tall that the
-      // line under it has no room. Then the place scrolls, by keyboard too.
-      if (left < 28) {
-        expect(width).to.equal(320);
-        expect(place.tabIndex).to.equal(0);
-        expect(place.scrollHeight).to.be.greaterThan(place.clientHeight);
-        expect(root.querySelector('.scroll-cue')).to.exist;
-      } else expectWholeCards(root);
+      expectWholeCards(root);
       root.querySelector<HTMLButtonElement>('button.full')!.click();
       await waitUntil(
         () => root.activeElement === root.querySelector('article')
@@ -1133,7 +1121,7 @@ describe('Needs you and the Inbox badge', () => {
 
   /** Every card on show is complete, and the line below counts the others. */
   function expectWholeCards(root: ShadowRoot): void {
-    const more = root.querySelector<HTMLButtonElement>('button.more')!;
+    const more = root.querySelector<HTMLButtonElement>('button.full')!;
     const kept = root.querySelector('.kept-body')!.getBoundingClientRect();
     const cards = [...root.querySelectorAll<HTMLElement>('article[data-id]')];
     const shown = cards.filter(
@@ -1147,10 +1135,16 @@ describe('Needs you and the Inbox badge', () => {
       `Show ${cards.length - shown.length} more`
     );
     const line = more.getBoundingClientRect();
+    const end = root.querySelector('section')!.getBoundingClientRect().bottom;
+    expect(kept.bottom).to.be.at.most(end + 1);
+    if (more.closest('header')) {
+      // One tall card leaves no height for a line under it.
+      expect(shown).to.have.length(1);
+      expect(end - kept.bottom).to.be.below(28);
+      return;
+    }
     expect(line.top).to.be.at.least(kept.bottom - 1);
-    expect(line.bottom).to.be.at.most(
-      root.querySelector('section')!.getBoundingClientRect().bottom + 1
-    );
+    expect(line.bottom).to.be.at.most(end + 1);
     expect(line.height).to.be.at.least(24);
   }
 
