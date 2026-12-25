@@ -5391,6 +5391,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
     PARK_PARENT_CLOSE_STATUSES = TERMINAL_RUN_STATUSES
     #: Most links followed in one park chain; only a corrupt chain is longer.
     MAX_PARK_CHAIN_LINKS = 100
+    #: The runtime is released and its cost is spent, but the work goes on.
+    PARKED_EXECUTION_STATUSES = frozenset(
+        {WAITING_FOR_HUMAN_STATUS, WAITING_FOR_CHILDREN_STATUS, RESUMING_STATUS}
+    )
 
     def parked_status_for_kind(self, kind: Optional[str]) -> str:
         """Which parked status one park kind confirms into.
@@ -6167,6 +6171,61 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             for found in dict.fromkeys(r.id for r in rows)
             if found != execution_id
         ]
+
+    def park_continuation_ids(
+        self, db: Session, *, execution_id: Any
+    ) -> List[uuid.UUID]:
+        """Ids of the runs that continued this one after a park, in order.
+
+        Args:
+            db: Database session.
+            execution_id: Any run of a chain.
+
+        Returns:
+            The later runs of the chain, without ``execution_id``.
+        """
+        row = models.FlowExecution
+        chain = (
+            select(row.resume_execution_id.label("id"), literal(1).label("depth"))
+            .where(row.id == execution_id, row.resume_execution_id.is_not(None))
+            .cte("park_chain", recursive=True)
+        )
+        chain = chain.union_all(
+            select(row.resume_execution_id, chain.c.depth + 1).where(
+                row.id == chain.c.id,
+                row.resume_execution_id.is_not(None),
+                chain.c.depth < self.MAX_PARK_CHAIN_LINKS,
+            )
+        )
+        rows = db.execute(select(chain.c.id).order_by(chain.c.depth)).all()
+        return [
+            found
+            for found in dict.fromkeys(r.id for r in rows)
+            if found != execution_id
+        ]
+
+    def park_chain_results(self, db: Session, *, execution_id: Any) -> List[Row[Any]]:
+        """``(id, result)`` of the other runs of a park chain, nearest first.
+
+        Args:
+            db: Database session.
+            execution_id: Any run of a chain.
+
+        Returns:
+            Earlier runs first, then the later ones.
+        """
+        ids = [
+            *self.park_ancestor_ids(db, execution_id=execution_id),
+            *self.park_continuation_ids(db, execution_id=execution_id),
+        ]
+        if not ids:
+            return []
+        row = models.FlowExecution
+        found = {
+            item.id: item
+            for item in db.execute(select(row.id, row.result).where(row.id.in_(ids)))
+        }
+        return [found[item] for item in ids if item in found]
 
     def close_parked_parent_for_resume(
         self,

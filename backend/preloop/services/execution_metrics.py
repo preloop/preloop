@@ -120,7 +120,8 @@ def sync_finished_execution_cost_rollup(
         account_id: Account that must own the execution.
 
     Returns:
-        True when the execution is finished and its rollup was recomputed.
+        True when the execution is finished or parked and its rollup was
+        recomputed.
     """
     from preloop.models.crud import crud_flow_execution
 
@@ -131,7 +132,10 @@ def sync_finished_execution_cost_rollup(
     )
     if status is None:
         return False
-    if str(status).upper() not in crud_flow_execution.TERMINAL_EXECUTION_STATUSES:
+    if str(status).upper() not in (
+        crud_flow_execution.TERMINAL_EXECUTION_STATUSES
+        | crud_flow_execution.PARKED_EXECUTION_STATUSES
+    ):
         return False
     if not sync_execution_cost_rollup(db, str(execution_id)):
         return False

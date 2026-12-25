@@ -895,6 +895,19 @@ def repair_finished_chains() -> int:
 
     with get_session_factory()() as db:
         closed = crud_flow_execution.close_finished_park_chains(db)
+        if closed:
+            from preloop.services.issue_cost_rollup import (
+                record_execution_finished_safely,
+            )
+
+            # Recording the last run of a chain records the runs before it.
+            # An earlier version may have closed one of those without a cost.
+            last_runs = {
+                crud_flow_execution.park_continuation_ids(db, execution_id=run_id)[-1]
+                for run_id in closed
+            }
+            for execution_id in last_runs:
+                record_execution_finished_safely(db, execution_id)
     if closed:
         logger.info("approval_park: closed %s finished parked runs", len(closed))
     return len(closed)

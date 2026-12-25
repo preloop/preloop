@@ -766,6 +766,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RESUMING` for good. When the last part ends, every parked part ends with
   it. The recovery pass closes rows an older version left behind, and the run
   filters stop counting them as running.
+- Cost per issue and per pull request, and the Delivery Report, count every
+  part of a run that was parked and resumed, once each. If the cost of a part
+  is not recorded, coverage says `partial` instead of `complete`.
 
 ### Added
 

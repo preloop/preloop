@@ -15,8 +15,8 @@ from typing import Any, Iterable, Optional, Sequence
 
 from sqlalchemy import ColumnElement, case, exists, func, insert, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
-from sqlalchemy.sql import sqltypes
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql import Select, sqltypes
 
 from preloop.models import models
 from preloop.models.crud.report_visibility import ordinary_flow_ids
@@ -65,6 +65,27 @@ def _cost_unknown_count(fact: type[models.IssueCostExecution]) -> ColumnElement[
     null rather than zero.
     """
     return func.count(fact.id).filter(fact.estimated_cost.is_(None))
+
+
+def _unrecorded_neighbours(run: type[models.FlowExecution]) -> list[Select[Any]]:
+    """Statements for ``(run, neighbour)`` where the neighbour has no fact.
+
+    A neighbour is the run directly before or after in a park chain.
+    """
+    other = aliased(models.FlowExecution)
+    # Aliased: the caller joins the same table for the run's own fact.
+    recorded = aliased(models.IssueCostExecution)
+    unrecorded = ~select(recorded.id).where(recorded.execution_id == other.id).exists()
+    return [
+        select(run.id, other.id)
+        .select_from(run)
+        .join(other, link)
+        .where(other.flow_id == run.flow_id, unrecorded)
+        for link in (
+            other.resume_execution_id == run.id,
+            other.id == run.resume_execution_id,
+        )
+    ]
 
 
 class CRUDIssueCost:
@@ -881,6 +902,78 @@ class CRUDIssueCost:
             for row in rows
             if row[0] is not None
         ]
+
+    def chain_runs_without_fact(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        rollup_ids: Optional[Sequence[uuid.UUID]] = None,
+        flow_id: Optional[uuid.UUID] = None,
+        start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+        project_id: Optional[uuid.UUID] = None,
+    ) -> list[tuple[Optional[uuid.UUID], Optional[uuid.UUID]]]:
+        """Runs of a counted park chain whose own cost was never recorded.
+
+        A run that parks for an approval is continued by a new execution. When
+        one of them has a fact and another does not, the total is missing
+        part of the work and must not be reported as complete.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            rollup_ids: Chains counted for these issues; None reads the
+                chains attributed to no issue.
+            flow_id: Only facts of this flow.
+            start: Inclusive lower bound on the counted run's start
+                (unassigned only).
+            end: Exclusive upper bound on the counted run's start
+                (unassigned only).
+            project_id: Only facts of this project (unassigned only).
+
+        Returns:
+            One ``(rollup_id, flow_id)`` per missing run. The flow is None
+            when the report must not name it.
+        """
+        if rollup_ids is not None and not rollup_ids:
+            return []
+        fact, run = models.IssueCostExecution, models.FlowExecution
+        named_flow = case(
+            (fact.flow_id.in_(ordinary_flow_ids(account_id)), fact.flow_id)
+        )
+        filters = [fact.account_id == account_id]
+        if flow_id is not None:
+            filters.append(fact.flow_id == flow_id)
+        if rollup_ids is not None:
+            filters.append(fact.rollup_id.in_(list(rollup_ids)))
+        else:
+            filters.append(fact.rollup_id.is_(None))
+            if start is not None:
+                filters.append(fact.start_time >= start)
+            if end is not None:
+                filters.append(fact.start_time < end)
+            if project_id is not None:
+                filters.append(fact.project_id == project_id)
+        missing: dict[uuid.UUID, tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+        frontier: dict[uuid.UUID, tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+        for statement in _unrecorded_neighbours(run):
+            for row in db.execute(
+                statement.add_columns(fact.rollup_id, named_flow)
+                .join(fact, fact.execution_id == run.id)
+                .where(*filters)
+            ):
+                frontier.setdefault(row[1], (row[2], row[3]))
+        # Two missing runs can follow each other, so walk on from each one.
+        while frontier:
+            missing.update(frontier)
+            found: dict[uuid.UUID, tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+            for statement in _unrecorded_neighbours(run):
+                for row in db.execute(statement.where(run.id.in_(list(frontier)))):
+                    if row[1] not in missing:
+                        found.setdefault(row[1], frontier[row[0]])
+            frontier = found
+        return list(missing.values())
 
     def unassigned_totals(
         self,

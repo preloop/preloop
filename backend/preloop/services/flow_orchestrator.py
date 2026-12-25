@@ -11732,6 +11732,16 @@ class FlowExecutionOrchestrator:
                 "Could not refresh execution %s after park attempt", execution_id
             )
             rollback()
+        # The parked part has spent its cost; the resumed run is another
+        # execution and records only its own.
+        try:
+            from preloop.services.issue_cost_rollup import (
+                record_execution_finished_safely,
+            )
+
+            record_execution_finished_safely(self.db, execution_id)
+        except Exception:
+            logger.error("Issue cost rollup needs a rebuild")
 
     async def _write_pull_request_back_to_jira(
         self, result: Optional[Dict[str, Any]] = None
