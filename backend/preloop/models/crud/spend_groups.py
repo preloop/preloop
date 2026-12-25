@@ -23,6 +23,7 @@ from preloop.models.crud.api_usage import (
     ModelSessionScope,
     exclude_customer_overhead_condition,
     gateway_action_condition,
+    own_failure_condition,
     unpriced_execution_condition,
 )
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
@@ -551,11 +552,25 @@ def traffic_coverage(
     """
     usage = models.ApiUsage
     unpriced = unpriced_execution_condition()
+    window = (
+        gateway_action_condition(),
+        usage.account_id == account_id,
+        exclude_customer_overhead_condition(),
+        usage.timestamp >= _naive(start),
+        usage.timestamp < _naive(end),
+    )
+    # Only the failed rows are read for whose call it was.
+    failures = (
+        db.query(
+            func.count(usage.id).label("failed"),
+            func.count(usage.id).filter(usage.status_code == 429).label("limited"),
+        )
+        .filter(*window, own_failure_condition())
+        .one()
+    )
     row = (
         db.query(
             func.count(usage.id).label("requests"),
-            func.count(usage.id).filter(usage.status_code >= 400).label("failed"),
-            func.count(usage.id).filter(usage.status_code == 429).label("limited"),
             func.count(usage.id).filter(unpriced).label("unpriced"),
             func.count(func.distinct(func.coalesce(usage.model_alias, "unknown")))
             .filter(unpriced)
@@ -566,19 +581,13 @@ def traffic_coverage(
             .label("actual"),
             func.count(usage.id).filter(usage.estimated_cost == 0).label("free"),
         )
-        .filter(
-            gateway_action_condition(),
-            usage.account_id == account_id,
-            exclude_customer_overhead_condition(),
-            usage.timestamp >= _naive(start),
-            usage.timestamp < _naive(end),
-        )
+        .filter(*window)
         .one()
     )
     return {
         "requests": int(row.requests or 0),
-        "failed": int(row.failed or 0),
-        "rate_limited": int(row.limited or 0),
+        "failed": int(failures.failed or 0),
+        "rate_limited": int(failures.limited or 0),
         "unpriced": int(row.unpriced or 0),
         "unpriced_models": int(row.unpriced_models or 0),
         "priced": int(row.priced or 0),
@@ -668,9 +677,9 @@ def _traffic_query(
     if session_scope is not None:
         query = query.filter(session_scope.condition(account_id))
     if result == "rate_limited":
-        query = query.filter(usage.status_code == 429)
+        query = query.filter(own_failure_condition(), usage.status_code == 429)
     elif result == "failed":
-        query = query.filter(usage.status_code >= 400, usage.status_code != 429)
+        query = query.filter(own_failure_condition(), usage.status_code != 429)
     elif result == "unpriced":
         query = query.filter(
             usage.status_code < 400,

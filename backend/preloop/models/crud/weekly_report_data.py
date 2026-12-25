@@ -14,6 +14,7 @@ from preloop.models.crud.api_usage import (
     cache_split_columns,
     cache_split_from_row,
     exclude_customer_overhead_condition,
+    own_failure_condition,
 )
 from preloop.models.crud.weekly_signals import approval_signals
 
@@ -45,7 +46,7 @@ def usage_snapshot(
         func.coalesce(
             func.sum(case((covered, cast(equivalent.astext, Float)), else_=None)), 0
         ).label("subscription_absorbed_usd"),
-        func.count(usage.id).filter(usage.status_code >= 400).label("error_count"),
+        func.count(usage.id).filter(own_failure_condition()).label("error_count"),
         func.percentile_cont(0.95).within_group(usage.duration).label("p95_duration"),
         func.count(func.distinct(usage.runtime_session_id)).label("sessions"),
         func.count(func.distinct(usage.user_id)).label("developers"),

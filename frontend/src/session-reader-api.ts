@@ -278,6 +278,7 @@ export interface SessionCase {
     ended_at: string | null;
     stop_reason: string | null;
     summary: string | null;
+    summary_failure_reason?: string | null;
     run_status: string | null;
     run_href: string | null;
   };

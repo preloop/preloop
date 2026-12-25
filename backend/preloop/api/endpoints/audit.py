@@ -413,7 +413,8 @@ def list_grouped_audit_logs(
         None,
         description=(
             "Filter by outcome(s) (allow, deny, require_approval, approved, "
-            "declined, failed, budget_denied, upstream_error, error)"
+            "declined, failed, budget_denied, model_not_allowed, upstream_error, "
+            "error)"
         ),
     ),
     outcome_match: Annotated[
@@ -618,11 +619,17 @@ def _grouped_response(
 # The outcomes the Overview "Failures and denials" card lists: tool calls
 # that failed, and calls or model requests a policy or a budget blocked. A
 # gateway ``error`` is left to the Gateway failures card beside it.
-_EXCEPTION_OUTCOMES = ("failed", "upstream_error", "deny", "budget_denied")
+_EXCEPTION_OUTCOMES = (
+    "failed",
+    "upstream_error",
+    "deny",
+    "budget_denied",
+    "model_not_allowed",
+)
 # What a core without ``outcome_match`` is asked, one outcome at a time.
 # ``deny`` is already a filter on that core. ``upstream_error`` is not:
 # those calls are still reported as ``allow`` until the core bump.
-_LEGACY_EXCEPTION_OUTCOMES = ("failed", "deny", "budget_denied")
+_LEGACY_EXCEPTION_OUTCOMES = ("failed", "deny", "budget_denied", "model_not_allowed")
 
 
 def _legacy_exceptions(

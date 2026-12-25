@@ -80,7 +80,18 @@ assert not set(PRIMARY_ACTIONS) & set(STANDALONE_POLICY_ACTIONS)
 # Tool call statuses that mean the call ran and did not succeed.
 _FAILED_TOOL_CALL_STATUSES = ("failed", "upstream_error")
 # The only ``details`` keys the grouped timeline reads to build groups.
-_GROUPING_DETAIL_KEYS = ("correlation_id", "decision", "approval_id", "estimated_cost")
+_GROUPING_DETAIL_KEYS = (
+    "correlation_id",
+    "decision",
+    "approval_id",
+    "estimated_cost",
+    "error_type",
+    "error_detail",
+)
+#: Outcome of a model request that a model list refused. Those rows are stored
+#: as ``budget_denied``, the only denial the gateway writes; the reader tells
+#: them apart, so events written before this name existed read the same.
+MODEL_NOT_ALLOWED_OUTCOME = "model_not_allowed"
 
 
 class _GroupingRow(Protocol):
@@ -91,6 +102,17 @@ class _GroupingRow(Protocol):
     status: Optional[str]
     timestamp: datetime
     details: Optional[Dict[str, Any]]
+
+
+def _is_model_refusal(event: _GroupingRow) -> bool:
+    """Whether a model list, not a budget, refused this gateway request."""
+    from preloop.services.run_limits import denied_by
+
+    return (
+        event.action == "model_gateway_request"
+        and event.status == "budget_denied"
+        and denied_by(event.details or {}) == MODEL_NOT_ALLOWED_OUTCOME
+    )
 
 
 def _audit_event_estimated_cost(details: Optional[Dict[str, Any]]) -> float:
@@ -1315,6 +1337,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             if event.action in STANDALONE_POLICY_ACTIONS and event.details:
                 # Same source of truth as a correlated decision below.
                 outcome = event.details.get("decision") or outcome
+            if _is_model_refusal(event):
+                outcome = MODEL_NOT_ALLOWED_OUTCOME
             all_outcomes: set[str] = {outcome} if outcome else set()
             if event.action in _GROUP_ANCHOR_ACTIONS and sub_list:
                 # Look for the policy decision

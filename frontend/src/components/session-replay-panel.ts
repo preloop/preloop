@@ -65,7 +65,7 @@ import {
   getGatewayEventPreviewMessages,
   getGatewayEventUserRequest,
 } from '../utils/session-observer';
-import { outcomeLabel } from '../utils/outcome-label';
+import { gatewayOutcome, outcomeLabel } from '../utils/outcome-label';
 import { getApprovalRepository } from '../utils/approval-identity';
 import './repository-chip';
 import './browser-step-row';
@@ -3445,7 +3445,7 @@ export class SessionReplayPanel extends LitElement {
              it says what happened ("Succeeded"), not the enum the gateway
              stored ("success"). -->
         <span class="metric-pill ${outcomeClass}">
-          ${statusCode ? `${statusCode} ` : ''}${outcomeLabel(outcome)}
+          ${statusCode ? `${statusCode} ` : ''}${outcomeLabel(gatewayOutcome(outcome, message.event.payload))}
         </span>
         <span class="metric-pill">${formatNumber(totalTokens)} tokens</span>
         ${this.hideCost ? nothing : html`<span class="metric-pill">${formatCost(estimatedCost)}</span>`}

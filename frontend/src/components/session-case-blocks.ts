@@ -15,6 +15,7 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
+import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
 import { agentMarkdownCss } from '../utils/markdown';
 import { readRunOutput } from '../utils/run-output';
@@ -235,6 +236,10 @@ export class SessionCaseBlocks extends LitElement {
       );
     }
     const { rules, result, cost, record } = data;
+    const missing = summaryRefusal(
+      result.summary_failure_reason,
+      Boolean(result.summary)
+    );
     return html`
       ${this.block('asked', 'Asked by', html`<p>${askedByText(data.asked_by)}</p>`)}
       ${this.block(
@@ -282,8 +287,11 @@ export class SessionCaseBlocks extends LitElement {
           ${
             result.summary
               ? agentText(readRunOutput(result.summary).text, 'summary')
-              : html`<p class="meta">No summary was recorded.</p>`
+              : html`<p class="meta">
+                  ${missing ?? 'No summary was recorded.'}
+                </p>`
           }
+          ${result.summary && missing ? html`<p class="meta">${missing}</p>` : nothing}
           ${
             result.run_href
               ? html`<p class="meta">

@@ -46,6 +46,11 @@ REASON_EMPTY_OUTPUT = "empty_output"
 REASON_BUDGET_DENIED = "budget_denied"
 #: The account's plan or an extension enforcer refused the call.
 REASON_PLAN_REFUSED = "plan_refused"
+#: The agent's own model list does not hold the summary model.
+REASON_MODEL_NOT_ALLOWED = "model_not_allowed"
+#: Another list in force (API key, flow, gateway subject, agent owner) refuses
+#: it. The reason never says which: not every reader may see that list.
+REASON_MODEL_NOT_ALLOWED_ELSEWHERE = "model_not_allowed_elsewhere"
 
 
 class SummaryUnavailableError(Exception):
@@ -74,6 +79,22 @@ def failure_reason_for(exc: BaseException) -> str:
     if isinstance(exc, SummaryUnavailableError):
         return exc.reason
     return f"provider_error:{type(exc).__name__}"[:64]
+
+
+def model_refusal_reason(model: str, *, agent_list: bool) -> str:
+    """Return the stored reason for a summary model that a list refuses.
+
+    Args:
+        model: Alias of the refused model.
+        agent_list: Whether the agent's own list refuses it.
+
+    Returns:
+        ``<reason>:<alias>`` trimmed to the column width.
+    """
+    kind = (
+        REASON_MODEL_NOT_ALLOWED if agent_list else REASON_MODEL_NOT_ALLOWED_ELSEWHERE
+    )
+    return f"{kind}:{model}"[:64]
 
 
 def refusal_reason(status_code: int, *, budget: bool) -> str:

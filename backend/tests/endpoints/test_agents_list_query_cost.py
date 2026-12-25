@@ -264,7 +264,9 @@ def test_principal_usage_is_read_per_principal(
         for sql in statements
         if "FROM api_usage" in sql and "untrusted_price_moments" not in sql
     ]
-    assert len(usage_reads) == 1
+    # The totals, then the failed rows only: which of them were internal.
+    assert len(usage_reads) == 2
+    assert "status_code >= 400" in usage_reads[1]
     assert "LATERAL" in usage_reads[0]
     assert "row_number" not in usage_reads[0]
 

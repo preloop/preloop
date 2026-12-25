@@ -380,7 +380,7 @@ const CONFIG_NAMES: Record<string, string> = {
 function refusalText(reason: string | undefined): string {
   switch (reason) {
     case 'model_not_allowed':
-      return 'this model is not allowed';
+      return 'Model not allowed';
     case 'limit_turns':
       return 'the run reached its turn limit';
     case 'limit_tokens':

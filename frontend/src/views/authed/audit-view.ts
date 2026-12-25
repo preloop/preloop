@@ -35,7 +35,7 @@ import { openSessionWindow, sessionCaseHref } from '../../utils/session-window';
 import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
-import { humaniseAction } from '../../utils/outcome-label';
+import { gatewayOutcome, humaniseAction } from '../../utils/outcome-label';
 import { OUTCOME_CARDS, TEAM_STEPS } from '../../utils/plan-catalogue';
 import { requestOutline } from '../../components/approval-request-content';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -302,6 +302,7 @@ const OUTCOME_OPTIONS = [
   { value: 'failed', label: 'Failed' },
   { value: 'upstream_error', label: 'Upstream error' },
   { value: 'budget_denied', label: 'Budget denied' },
+  { value: 'model_not_allowed', label: 'Model not allowed' },
   { value: 'expired', label: approvalStatusLabel('expired') },
 ];
 
@@ -878,7 +879,10 @@ export class AuditView extends AuthedElement {
       .join(' · ');
   }
   private eventBadge(row: AuditEvent): unknown {
-    const state = row.details?.outcome ?? row.status;
+    const state = gatewayOutcome(
+      row.details?.outcome ?? row.status,
+      row.details
+    );
     const label =
       (
         {
@@ -888,6 +892,8 @@ export class AuditView extends AuthedElement {
           allow: 'Allowed',
           require_approval: 'Held',
           deny: 'Blocked',
+          budget_denied: 'Budget denied',
+          model_not_allowed: 'Model not allowed',
         } as Record<string, string>
       )[state] || humaniseAction(state);
     return badge(
@@ -2664,6 +2670,8 @@ export class AuditView extends AuthedElement {
         };
       case 'budget_denied':
         return { variant: 'danger', label: 'Budget denied' };
+      case 'model_not_allowed':
+        return { variant: 'danger', label: 'Model not allowed' };
       case 'success':
         return { variant: 'success', label: 'Success' };
       case 'denied':
@@ -2904,7 +2912,11 @@ export class AuditView extends AuthedElement {
           event.details?.provider_name ||
           'Gateway';
         if (event.status === 'budget_denied') {
-          return `${providerLabel} budget denied: ${modelLabel}`;
+          const refusal =
+            gatewayOutcome(event.status, event.details) === 'model_not_allowed'
+              ? 'model not allowed'
+              : 'budget denied';
+          return `${providerLabel} ${refusal}: ${modelLabel}`;
         }
         if (event.status === 'success' || event.status === 'executed') {
           return `${providerLabel} request succeeded: ${modelLabel}`;
@@ -3489,7 +3501,9 @@ export class AuditView extends AuthedElement {
     const event = group.primary_event;
     const hasSubs = group.sub_events.length > 0;
     const canExpand = this._canExpandGroup(group);
-    const badge = this._getOutcomeBadge(group.outcome);
+    const badge = this._getOutcomeBadge(
+      gatewayOutcome(group.outcome, event.details)
+    );
     const isToolCall = event.action === 'tool_call';
     const hasAmountSummary = Boolean(event.amount_summary?.length);
     const actor = this._formatActorLabel(event);

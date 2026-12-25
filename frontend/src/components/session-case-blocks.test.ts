@@ -127,6 +127,34 @@ describe('session case blocks', () => {
     expect(read.callCount).to.equal(1);
   });
 
+  it('names the model list that left the session without a summary', async () => {
+    const shown = async (
+      reason: string | null,
+      summary: string | null = null
+    ) => {
+      const data = evidence();
+      data.result.summary = summary;
+      data.result.summary_failure_reason = reason;
+      const el = await mount(data);
+      return el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    };
+    const agent =
+      'No summary: openai/example-small is not allowed for this agent';
+    expect(await shown('model_not_allowed:openai/example-small')).to.contain(
+      agent
+    );
+    expect(
+      await shown('model_not_allowed_elsewhere:openai/example-small')
+    ).to.contain('No summary: another model list refuses openai/example-small');
+    // An older summary stays, with the reason it is not newer.
+    const both = await shown('model_not_allowed:m', 'Checked the form.');
+    expect(both).to.contain('Checked the form.');
+    expect(both).to.contain('Summary not updated: m is not allowed');
+    const other = await shown('provider_error:Example');
+    expect(other).to.contain('No summary was recorded.');
+    expect(other).not.to.contain('provider_error');
+  });
+
   it('offers no split to a person who may not see cost', async () => {
     const el = await mount(evidence({ visible: false }));
     expect(models(el)).to.equal(null);

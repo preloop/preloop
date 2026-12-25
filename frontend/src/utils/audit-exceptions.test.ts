@@ -107,6 +107,36 @@ describe('audit exceptions', () => {
     );
   });
 
+  it('names a model list refusal, also on an old event', () => {
+    const refused = (details: Record<string, unknown>, outcome: string) =>
+      exceptionRows([
+        {
+          correlation_id: null,
+          outcome,
+          primary_event: {
+            id: 'm',
+            action: 'model_gateway_request',
+            status: 'budget_denied',
+            timestamp: new Date().toISOString(),
+            details,
+          },
+          sub_events: [],
+        },
+      ]).map((row) => exceptionReasonLabel(row.reason));
+    expect(
+      refused({ error_type: 'model_not_allowed' }, 'model_not_allowed')
+    ).to.deep.equal(['Model not allowed']);
+    expect(
+      refused(
+        {
+          error_detail:
+            "Model 'example' is not in this agent's allowed models (other).",
+        },
+        'budget_denied'
+      )
+    ).to.deep.equal(['Model not allowed']);
+  });
+
   it('folds identical failures into one row, newest first', () => {
     const older = toolCall('failed', 'allow', { error_reason: 'x' }, 30);
     const newer = toolCall('failed', 'allow', { error_reason: 'x' }, 2);
@@ -129,6 +159,7 @@ describe('audit exceptions', () => {
       'upstream_error',
       'deny',
       'budget_denied',
+      'model_not_allowed',
     ]);
     expect(url.searchParams.get('outcome_match')).to.equal('any');
     expect(url.searchParams.get('start_date')).to.equal('2026-10-01');

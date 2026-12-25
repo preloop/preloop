@@ -641,7 +641,9 @@ def test_budget_hard_limit_is_recorded_as_budget_denied() -> None:
     from preloop.services import runtime_session_summary as summary_job
 
     service = _service()
-    budget_result = SimpleNamespace(hard_limit_exceeded=True)
+    budget_result = SimpleNamespace(
+        hard_limit_exceeded=True, enforcement_reason="account_budget_exceeded"
+    )
     denial = ModelGatewayAPIError(
         provider="openai", status_code=429, message="Model gateway budget exceeded"
     )

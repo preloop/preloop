@@ -746,7 +746,9 @@ def get_model_directory(
     available = include_usage
     prior = None
 
-    def usage_groups(since: datetime, until: datetime) -> list[dict[str, Any]]:
+    def usage_groups(
+        since: datetime, until: datetime, *, failures: bool = True
+    ) -> list[dict[str, Any]]:
         """Read the same visible model set and price coverage for either window."""
         return crud_api_usage.get_gateway_usage_by_model(
             db,
@@ -755,6 +757,7 @@ def get_model_directory(
             end_date=until,
             ai_model_ids=ids,
             include_zero_priced_count=False,
+            include_failures=failures,
             require_complete_cost=True,
             limit=None,
         )
@@ -782,7 +785,7 @@ def get_model_directory(
                 and count_only
                 and (history.cutoff is None or start - (end - start) >= history.cutoff)
             ):
-                previous = usage_groups(start - (end - start), start)
+                previous = usage_groups(start - (end - start), start, failures=False)
                 if all(
                     not item.get("unpriced_request_count")
                     and item.get("estimated_cost") is not None

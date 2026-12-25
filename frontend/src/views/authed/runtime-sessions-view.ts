@@ -4,6 +4,7 @@ import { SessionsRoute } from './sessions-route';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
+import { gatewayOutcome } from '../../utils/outcome-label';
 import { takeSessionSearch } from '../../utils/session-search-context';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
@@ -3464,7 +3465,7 @@ export class RuntimeSessionsView extends LitElement {
     if (outcome === 'error') {
       return 'danger';
     }
-    if (outcome === 'budget_denied') {
+    if (outcome === 'budget_denied' || outcome === 'model_not_allowed') {
       return 'warning';
     }
     if (outcome === 'success') {
@@ -3599,7 +3600,7 @@ export class RuntimeSessionsView extends LitElement {
               <sl-badge
                 variant=${this.getGatewayOutcomeVariant(payload.outcome)}
               >
-                ${this.formatGatewayLabel(payload.outcome)}
+                ${this.formatGatewayLabel(gatewayOutcome(payload.outcome, payload))}
               </sl-badge>
             `
           )}

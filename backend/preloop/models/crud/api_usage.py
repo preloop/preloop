@@ -411,10 +411,53 @@ def zero_price_alert_condition() -> Any:
     )
 
 
-def failed_request_condition() -> Any:
-    """Identify failed requests. One its caller cancelled (499) did not fail."""
+def internal_purpose_condition(purpose: Any = None) -> Any:
+    """Identify the calls Preloop makes itself, such as session summaries.
+
+    They are recorded under the agent whose session they serve, so their spend
+    is attributed. A client cannot claim one of these purposes.
+
+    Args:
+        purpose: The purpose of a row a subquery already projected. By default
+            it is read from ``ApiUsage.meta_data``.
+
+    Returns:
+        A SQLAlchemy boolean, NULL when the row names no purpose.
+    """
+    if purpose is None:
+        purpose = ApiUsage.meta_data.op("->>")(literal_column("'purpose'"))
+    return or_(
+        purpose.in_(
+            [literal_column(f"'{name}'") for name in sorted(GATEWAY_USAGE_PURPOSES)]
+        ),
+        func.left(purpose, literal_column("11")) == literal_column("'governance_'"),
+    )
+
+
+def own_failure_condition(status: Any = None, purpose: Any = None) -> Any:
+    """Identify failures of the caller's own requests.
+
+    A failure of one of Preloop's calls is not the agent's, the flow's or the
+    model's trouble. The purpose is only read on rows that failed, so a covering
+    index can still answer for the others.
+
+    Args:
+        status: Status column to test, ``ApiUsage.status_code`` by default.
+        purpose: See :func:`internal_purpose_condition`.
+
+    Returns:
+        A SQLAlchemy boolean expression.
+    """
     return and_(
-        ApiUsage.status_code >= literal_column("400"),
+        (ApiUsage.status_code if status is None else status) >= literal_column("400"),
+        internal_purpose_condition(purpose).is_not(true()),
+    )
+
+
+def failed_request_condition() -> Any:
+    """Identify the caller's failures. A cancelled request (499) did not fail."""
+    return and_(
+        own_failure_condition(),
         ApiUsage.status_code != literal_column("499"),
     )
 
@@ -1544,7 +1587,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.provider_name,
             ApiUsage.meta_data["error_detail"].astext.label("error_detail"),
             ApiUsage.meta_data["gateway_request_id"].astext.label("gateway_request_id"),
-        ).filter(*scope, ApiUsage.status_code >= 400)
+        ).filter(*scope, own_failure_condition())
         if excluded_error_classes:
             # A provider 4xx (for example a routing 404) is recorded without
             # a class, so a NULL class is kept.
@@ -1842,9 +1885,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             func.coalesce(
                 func.sum(case((ApiUsage.status_code < 400, 1), else_=0)), 0
             ).label("success_count"),
-            func.coalesce(
-                func.sum(case((ApiUsage.status_code >= 400, 1), else_=0)), 0
-            ).label("error_count"),
             func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
             func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
                 "completion_tokens"
@@ -1919,10 +1959,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "unpriced_tokens": 0,
                 **EMPTY_CACHE_SPLIT,
             }
+        # Apart, so the totals stay on the covering index: whose call failed is
+        # only in the metadata, and only the failed rows are read for it.
+        error_count = (
+            query.filter(own_failure_condition())
+            .with_entities(func.count(ApiUsage.id))
+            .scalar()
+        )
         return {
             "request_count": int(row.request_count or 0),
             "success_count": int(row.success_count or 0),
-            "error_count": int(row.error_count or 0),
+            "error_count": int(error_count or 0),
             "prompt_tokens": int(row.prompt_tokens or 0),
             "completion_tokens": int(row.completion_tokens or 0),
             "total_tokens": int(row.total_tokens or 0),
@@ -2326,7 +2373,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.account_id == account_id,
                 gateway_action_condition(),
                 exclude_customer_overhead_condition(),
-                ApiUsage.status_code >= 400,
+                own_failure_condition(),
                 ApiUsage.timestamp >= start_date,
                 ApiUsage.timestamp < end_date,
                 or_(
@@ -2427,6 +2474,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         failed_since: Optional[Mapping[str, datetime]] = None,
         digest_ranking: bool = False,
         include_zero_priced_count: bool = True,
+        include_failures: bool = True,
         limit: Optional[int] = 20,
         account_ids: Optional[Sequence[str]] = None,
         require_complete_cost: bool = False,
@@ -2461,6 +2509,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             include_zero_priced_count: Count zero-priced requests excluding
                 subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
+            include_failures: Count the failed requests, which is a read of its
+                own. Pass False to leave the failure fields empty when the
+                caller only adds up cost.
             require_complete_cost: Return null for a model total if any receipt
                 is unpriced, and the priced subtotal as ``priced_cost``.
                 Otherwise keep the priced subtotal and report
@@ -2500,7 +2551,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # A cancelled stream can have estimated input but no provider usage.
         # Keep the request and its recorded cost in all other aggregates.
         zero_priced_condition = zero_price_alert_condition()
-        failed_condition = ApiUsage.status_code >= 400
+        failed_condition = own_failure_condition()
         # One OR branch per model the caller asked about, which is bounded by
         # the models on the page. Without a mapping the column is a constant,
         # so the plan is exactly what it was before this argument existed.
@@ -2541,17 +2592,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
-            func.coalesce(func.sum(case((failed_condition, 1), else_=0)), 0).label(
-                "failed_request_count"
-            ),
-            failed_since_column.label("failed_request_count_since"),
             func.max(ApiUsage.timestamp).label("last_request_at"),
-            # The newest failure, which is what the console fingerprints an
-            # "attention" item with: one more failure after a dismissal
-            # changes this value and brings the item back.
-            func.max(case((failed_condition, ApiUsage.timestamp), else_=None)).label(
-                "last_failure_at"
-            ),
             *cache_split_columns(),
         ).filter(
             # Aggregate by model identity; aliases that share ai_model_id still
@@ -2634,6 +2675,25 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         query = query.group_by(*model_key).order_by(func.count(ApiUsage.id).desc())
         if limit is not None:
             query = query.limit(limit)
+        # The main aggregate stays on the customer totals indexes. Whose call
+        # failed is in the metadata, so only the failed rows are read for it.
+        failures: dict[Any, Any] = {}
+        if include_failures:
+            failures = {
+                (row.ai_model_id, row.model_alias, row.provider_name): row
+                for row in base_query.with_entities(
+                    *model_key,
+                    func.count(ApiUsage.id).label("failed"),
+                    failed_since_column.label("failed_since"),
+                    # The newest failure, which is what the console fingerprints an
+                    # "attention" item with: one more failure after a dismissal
+                    # changes this value and brings the item back.
+                    func.max(ApiUsage.timestamp).label("last_at"),
+                )
+                .filter(failed_condition)
+                .group_by(*model_key)
+            }
+        no_failures = SimpleNamespace(failed=0, failed_since=0, last_at=None)
         if include_zero_priced_count:
             # The main aggregate stays on the customer totals indexes, which
             # do not carry cost_source. The zero-priced rows come from their
@@ -2699,13 +2759,18 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "zero_priced_last_at": row.zero_priced_last_at,
-                "failed_request_count": int(row.failed_request_count or 0),
-                "failed_request_count_since": int(row.failed_request_count_since or 0),
+                "failed_request_count": int(failure.failed),
+                "failed_request_count_since": int(failure.failed_since or 0),
                 "last_request_at": row.last_request_at,
-                "last_failure_at": row.last_failure_at,
+                "last_failure_at": failure.last_at,
                 **cache_split_from_row(row),
             }
             for row in rows
+            for failure in [
+                failures.get(
+                    (row.ai_model_id, row.model_alias, row.provider_name), no_failures
+                )
+            ]
         ]
 
     def _gateway_ranking(
@@ -4355,7 +4420,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     func.count()
                     .filter(rows.purpose == "session_summary")
                     .label("session_summaries"),
-                    func.count().filter(rows.status_code >= 400).label("errors"),
+                    func.count()
+                    .filter(own_failure_condition(rows.status_code, rows.purpose))
+                    .label("errors"),
                     func.count()
                     .filter(rows.is_retry.is_(True))
                     .label("client_retries"),
@@ -4986,7 +5053,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             runtime_session_id: Runtime session whose requests to list.
             limit: Maximum number of rows to return.
             offset: Number of rows to skip (pagination).
-            failed_only: When True, restrict to rows with ``status_code >= 400``.
+            failed_only: When True, restrict to failures of the session's own
+                requests.
             event_ids: Optional explicit ``ApiUsage`` ids to restrict to.
 
         Returns:
@@ -4999,7 +5067,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             self.model.timestamp >= start_date if start_date is not None else True,
         )
         if failed_only:
-            query = query.filter(self.model.status_code >= 400)
+            query = query.filter(own_failure_condition())
         if event_ids is not None:
             query = query.filter(self.model.id.in_(event_ids))
         return (
@@ -5190,7 +5258,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             db: Database session.
             account_id: Owning account id.
             runtime_session_id: Runtime session whose requests to count.
-            failed_only: When True, count only rows with ``status_code >= 400``.
+            failed_only: When True, count only failures of the session's own
+                requests.
             event_ids: Optional explicit ``ApiUsage`` ids to restrict to.
 
         Returns:
@@ -5203,7 +5272,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             self.model.timestamp >= start_date if start_date is not None else True,
         )
         if failed_only:
-            query = query.filter(self.model.status_code >= 400)
+            query = query.filter(own_failure_condition())
         if event_ids is not None:
             query = query.filter(self.model.id.in_(event_ids))
         return int(query.scalar() or 0)

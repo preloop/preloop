@@ -335,6 +335,9 @@ def _events(
                 and_(log.action == "tool_call", log.status == pulse.HELD_STATUS),
             )
         )
+        # A failed call of Preloop itself, such as a session summary, is not
+        # something an agent did wrong.
+        scope.append(log.details["endpoint"].astext.is_distinct_from("session-summary"))
     if personal:
         scope.append(
             or_(

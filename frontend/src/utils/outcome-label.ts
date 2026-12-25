@@ -47,7 +47,8 @@ const OUTCOME_LABELS: Record<string, string> = {
   failed: 'Failed',
   failure: 'Failed',
   denied: 'Denied',
-  budget_denied: 'Denied by budget',
+  budget_denied: 'Budget denied',
+  model_not_allowed: 'Model not allowed',
   declined: 'Declined',
   timeout: 'Timed out',
   cancelled: 'Cancelled',
@@ -58,6 +59,24 @@ const OUTCOME_LABELS: Record<string, string> = {
   executed: 'Executed',
   info: 'Info',
 };
+
+/**
+ * The outcome of a model request, with a refusal by a model list told apart
+ * from a refusal by a budget. The gateway stores both as `budget_denied`.
+ */
+export function gatewayOutcome(
+  outcome: string | null | undefined,
+  details?: { error_type?: unknown; error_detail?: unknown } | null
+): string {
+  const value = (outcome || '').trim().toLowerCase();
+  if (value !== 'budget_denied') return value;
+  return details?.error_type === 'model_not_allowed' ||
+    String(details?.error_detail ?? '').includes(
+      "is not in this agent's allowed models"
+    )
+    ? 'model_not_allowed'
+    : value;
+}
 
 /** A status or outcome enum as a word a reader recognises. */
 export function outcomeLabel(value: string | null | undefined): string {

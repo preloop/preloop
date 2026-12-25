@@ -1694,7 +1694,7 @@ describe('activity-feed', () => {
       expect(outcomeLabel('success')).to.equal('Succeeded');
       expect(outcomeLabel('SUCCESS')).to.equal('Succeeded');
       expect(outcomeLabel('error')).to.equal('Failed');
-      expect(outcomeLabel('budget_denied')).to.equal('Denied by budget');
+      expect(outcomeLabel('budget_denied')).to.equal('Budget denied');
       expect(outcomeLabel('timeout')).to.equal('Timed out');
     });
 
