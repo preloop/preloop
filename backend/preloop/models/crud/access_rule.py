@@ -859,15 +859,25 @@ class CRUDAccessRule:
             # Issued consumer-session credentials preserve their agent identity
             # after rescinding; only new targeting depends on live recipients.
             by_id = {agent.id: agent for agent in shared_agents}
-            for key in db.scalars(
-                select(models.ApiKey).where(
+            context = models.ApiKey.context_data
+            shared_owner = context["shared_agent_owner_account_id"].as_string()
+            for bound in db.execute(
+                select(
+                    context["managed_agent_id"].as_string().label("agent_id"),
+                    shared_owner.label("owner_id"),
+                    context["runtime_session_id"].as_string().label("session_id"),
+                ).where(
                     models.ApiKey.account_id == account_id,
-                    models.ApiKey.context_data["shared_agent_owner_account_id"]
-                    .as_string()
-                    .is_not(None),
+                    shared_owner.is_not(None),
                 )
             ):
-                agent = crud_resource_share.bound_agent(db, key=key)
+                agent = crud_resource_share.bound_agent_for(
+                    db,
+                    account_id=account_id,
+                    agent_id=bound.agent_id,
+                    owner_id=bound.owner_id,
+                    session_id=bound.session_id,
+                )
                 if agent is not None:
                     by_id[agent.id] = agent
             shared_agents = list(by_id.values())
@@ -935,15 +945,12 @@ class CRUDAccessRule:
                     .where(models.RuntimeSession.account_id == account_id)
                 )
             }
-            context = models.ApiKey.context_data
             for row in db.execute(
                 select(
                     models.ApiKey.id,
                     models.ApiKey.user_id,
                     context["managed_agent_id"].as_string().label("shared_id"),
-                    context["shared_agent_owner_account_id"]
-                    .as_string()
-                    .label("shared_owner"),
+                    shared_owner.label("shared_owner"),
                     context["runtime_session_id"].as_string().label("runtime"),
                 ).where(models.ApiKey.account_id == account_id)
             ):

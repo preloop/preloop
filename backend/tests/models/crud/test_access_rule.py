@@ -4,6 +4,8 @@ from typing import Any
 
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from uuid import uuid4
 
@@ -202,6 +204,27 @@ def _agent_with_session_keys(
         }
 
 
+@contextmanager
+def _counted_reads(engine: Any) -> Iterator[dict[str, int]]:
+    """Count the session rows and whole key contexts that statements return."""
+    reads = {"session_rows": 0, "whole_contexts": 0}
+
+    def count(
+        conn: Any, cursor: Any, statement: str, params: Any, ctx: Any, many: bool
+    ) -> None:
+        columns = statement.split("FROM", 1)[0]
+        if "FROM runtime_session" in statement:
+            reads["session_rows"] += cursor.rowcount
+        if "api_key.context_data" in columns.replace("api_key.context_data ->>", ""):
+            reads["whole_contexts"] += cursor.rowcount
+
+    event.listen(engine, "after_cursor_execute", count)
+    try:
+        yield reads
+    finally:
+        event.remove(engine, "after_cursor_execute", count)
+
+
 def test_bundle_names_the_agent_behind_a_session_key(storage: Any) -> None:
     """A key acts as an agent through a credential or the agent's own session."""
     crud, ((account, user), _) = storage
@@ -226,28 +249,68 @@ def test_bundle_does_not_read_every_session_or_whole_key_contexts(
     """A rebuild must not grow with how many sessions the account ever ran."""
     crud, ((account, user), _) = storage
     _agent_with_session_keys(crud.engine, account, user, other_sessions=40)
-    session_rows = 0
-    whole_contexts = 0
-
-    def count(
-        conn: Any, cursor: Any, statement: str, params: Any, ctx: Any, many: bool
-    ) -> None:
-        nonlocal session_rows, whole_contexts
-        columns = statement.split("FROM", 1)[0]
-        if "FROM runtime_session" in statement:
-            session_rows += cursor.rowcount
-        if "api_key.context_data" in columns.replace("api_key.context_data ->>", ""):
-            whole_contexts += cursor.rowcount
-
-    event.listen(crud.engine, "after_cursor_execute", count)
-    try:
+    with _counted_reads(crud.engine) as reads:
         crud.bundle(account_id=account)
-    finally:
-        event.remove(crud.engine, "after_cursor_execute", count)
     # Only the agent's own session, not the forty others, and only the three
     # fields a key's context is asked for.
-    assert session_rows == 1
-    assert whole_contexts == 0
+    assert reads == {"session_rows": 1, "whole_contexts": 0}
+
+
+def test_bundle_binds_a_shared_agent_key_without_reading_its_whole_context(
+    storage: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key issued for another account's shared agent still acts as that agent."""
+    from preloop.models.crud import resource_share
+
+    crud, ((account, user), (owner, _)) = storage
+    now = datetime(2026, 12, 1)
+    with Session(crud.engine) as db, db.begin():
+        agent = models.ManagedAgent(
+            account_id=owner,
+            agent_kind="coding",
+            session_source_type="claude_code",
+            session_source_id="synthetic-shared-agent",
+            display_name="Synthetic shared agent",
+            lifecycle_updated_at=now,
+            last_seen_at=now,
+        )
+        runtime = models.RuntimeSession(
+            account_id=account,
+            session_source_type="claude_code",
+            session_source_id="synthetic-consumer-session",
+            started_at=now,
+        )
+        db.add_all([agent, runtime])
+        db.flush()
+        bound = {
+            "managed_agent_id": str(agent.id),
+            "shared_agent_owner_account_id": str(owner),
+            "runtime_session_id": str(runtime.id),
+            "note": "x" * 600,
+        }
+        keys = {
+            name: models.ApiKey(
+                name=name, account_id=account, user_id=user, context_data=context
+            )
+            for name, context in {
+                "bound": bound,
+                "wrong_owner": {**bound, "shared_agent_owner_account_id": str(account)},
+            }.items()
+        }
+        db.add_all(keys.values())
+        db.flush()
+        agent_id = str(agent.id)
+        key_ids = {name: str(key.id) for name, key in keys.items()}
+    # Core alone has sharing off; the binding is only honoured with it on.
+    assert crud.bundle(account_id=account)["key_agents"] == {}
+    monkeypatch.setattr(resource_share, "_selector", lambda *args, **kwargs: False)
+    with _counted_reads(crud.engine) as reads:
+        bundle = crud.bundle(account_id=account)
+    assert bundle["key_agents"] == {key_ids["bound"]: agent_id}
+    subject = bundle["subjects"][("agent", agent_id)]
+    assert subject["home_account"]["id"] == str(owner)
+    assert subject["account"]["id"] == str(account)
+    assert reads["whole_contexts"] == 0
 
 
 def test_mode_generation_replay_and_bundle_secret_boundary(storage: Any) -> None:
