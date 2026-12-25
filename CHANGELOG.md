@@ -202,7 +202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Model gateway calls take less database space. Text a call only resends is no
   longer indexed again: session search finds text at the call that introduced it,
   with up to 4,000 characters indexed per call. The provider's per-item usage
-  attribution and encrypted reasoning are no longer stored. Existing rows are
+  attribution, encrypted reasoning and reasoning signatures are no longer
+  stored. Existing rows are
   unchanged.
 - The scheduler logs database and table sizes with their growth every hour, and
   exports them as metrics when OTLP export is on.

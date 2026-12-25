@@ -143,9 +143,9 @@ def test_text_holds_content_fields_only() -> None:
             },
             [
                 "user: new prompt",
-                "assistant: a thought",
                 "tool_call: shell",
                 "tool_call.command: ls",
+                "assistant: a thought",
                 "tool_result: new result",
             ],
             id="anthropic",
@@ -203,6 +203,74 @@ def test_text_holds_only_what_the_call_added(
     kind = request.node.callspec.id
     text = _text(request_payload, response_payload, endpoint_kind=kind)
     assert text.splitlines() == expected
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        pytest.param(
+            {
+                "output": [
+                    {"type": "reasoning", "summary": [{"text": "a summary"}]},
+                    {"type": "function_call", "name": "shell", "arguments": "ls"},
+                ],
+                "output_text": "final reply",
+            },
+            [
+                "assistant: final reply",
+                "tool_call: shell",
+                "tool_call: ls",
+                "assistant: a summary",
+            ],
+            id="reply only in output_text",
+        ),
+        pytest.param(
+            {
+                "output": [
+                    {"type": "message", "content": [{"text": "one"}, {"text": "two"}]}
+                ],
+                "output_text": "onetwo",
+            },
+            ["assistant: one", "assistant: two"],
+            id="output_text is a copy",
+        ),
+    ],
+)
+def test_the_reply_is_indexed_once(
+    response: dict[str, Any], expected: list[str]
+) -> None:
+    """``output_text`` counts only when ``output`` has no message."""
+    assert _text(None, response).splitlines() == expected
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "output": [
+                {"type": "reasoning", "summary": [{"text": "s " * 2_000}] * 3},
+                {"type": "message", "content": [{"text": "replyword"}]},
+            ]
+        },
+        {
+            "content": [
+                {"type": "thinking", "thinking": "t " * 2_000},
+                {"type": "thinking", "thinking": "t " * 2_000},
+                {"type": "text", "text": "replyword"},
+            ]
+        },
+        {
+            "choices": [
+                {"message": {"reasoning_content": "t " * 9_000, "content": "replyword"}}
+            ]
+        },
+    ],
+    ids=["responses", "anthropic", "chat"],
+)
+def test_long_reasoning_does_not_push_out_the_reply(response: dict[str, Any]) -> None:
+    """The reply survives next to a large tool result and long reasoning."""
+    request = {"messages": [{"role": "tool", "content": "r " * 9_000}] * 4}
+    assert "assistant: replyword" in _text(request, response)
 
 
 def test_a_large_tool_result_does_not_push_out_the_prompt_or_the_reply() -> None:

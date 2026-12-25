@@ -76,6 +76,26 @@ def _is_model_item(item: Any) -> bool:
     return item_type == "reasoning" or item_type.endswith("_call")
 
 
+def _is_reasoning(item: Any) -> bool:
+    """Return whether a response item or block is the model's reasoning."""
+    return isinstance(item, dict) and item.get("type") in ("reasoning", "thinking")
+
+
+def _has_message_text(output: Any) -> bool:
+    """Return whether a Responses ``output`` list carries the reply itself."""
+    for item in output if isinstance(output, list) else []:
+        if not isinstance(item, dict) or _is_reasoning(item):
+            continue
+        content = item.get("content")
+        if isinstance(content, str) and content:
+            return True
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("text") for part in content
+        ):
+            return True
+    return False
+
+
 def added_items(items: list[Any]) -> list[Any]:
     """Return the conversation items one call added, oldest first.
 
@@ -253,9 +273,16 @@ class GatewayUsageSearchService:
     @classmethod
     def _append_response(cls, lines: _LineBuffer, payload: dict[str, Any]) -> None:
         """Append the reply text and the tool calls of a response."""
-        before = len(lines)
-        for key in ("output", "content"):
-            cls._append_content(lines, lines, "assistant", payload.get(key))
+        output = payload.get("output")
+        if not _has_message_text(output):
+            # Normally a copy of the message in ``output``. Some bridges
+            # return the reply only here, next to reasoning in ``output``.
+            cls._append_content(lines, lines, "assistant", payload.get("output_text"))
+        for value in (output, payload.get("content")):
+            if isinstance(value, list):
+                # The reply goes before long reasoning when space is short.
+                value = sorted(value, key=_is_reasoning)
+            cls._append_content(lines, lines, "assistant", value)
         for key in ("choices", "candidates"):
             choices = payload.get(key)
             for choice in choices if isinstance(choices, list) else []:
@@ -266,9 +293,6 @@ class GatewayUsageSearchService:
                         "assistant",
                         choice.get("message") or choice.get("content") or choice,
                     )
-        if len(lines) == before:
-            # A convenience copy of the text in ``output``.
-            cls._append_content(lines, lines, "assistant", payload.get("output_text"))
 
     @classmethod
     def _append_content(
@@ -318,13 +342,13 @@ class GatewayUsageSearchService:
             cls._append_tool_call(lines, value, fallback_name=kind)
             return
         for key in (
-            "summary",
-            "reasoning_content",
-            "thinking",
             "text",
             "refusal",
             "content",
             "parts",
+            "summary",
+            "reasoning_content",
+            "thinking",
         ):
             cls._append_content(lines, results, label, value.get(key))
         tool_calls = value.get("tool_calls")
