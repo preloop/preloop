@@ -454,6 +454,7 @@ func parseHermesManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 	}
 
 	providerID, modelID := splitHermesModelRef(modelRef, providerHint)
+	providerID, modelID = unwrapLiteLLMModel(providerID, modelID, configBaseURL)
 	if providerID == "" || modelID == "" {
 		return nil, nil
 	}
@@ -529,7 +530,17 @@ func splitHermesModelRef(modelRef, providerHint string) (string, string) {
 		parts := strings.SplitN(modelRef, "/", 2)
 		modelProviderID := strings.ToLower(strings.TrimSpace(parts[0]))
 		modelID := strings.TrimSpace(parts[1])
-		if providerHint != "" && providerHint != "auto" {
+		switch providerHint {
+		case "", "auto":
+			return modelProviderID, modelID
+		case "openrouter", "litellm", modelProviderID:
+			if providerHint != modelProviderID {
+				// The vendor is part of the id these serve: OpenRouter knows
+				// "anthropic/claude-opus-4.6", not "claude-opus-4.6".
+				return providerHint, modelRef
+			}
+		}
+		if providerHint != "" {
 			return providerHint, modelID
 		}
 		return modelProviderID, modelID
@@ -542,6 +553,20 @@ func splitHermesModelRef(modelRef, providerHint string) (string, string) {
 	// Portal → main endpoint"). Mirror that assumption so Preloop can register
 	// the model under a sensible provider name.
 	return "openrouter", modelRef
+}
+
+// unwrapLiteLLMModel resolves a model named LiteLLM's way. Without a proxy
+// address "litellm" is no provider: in "litellm/openrouter/vendor/model" the
+// next part says who serves the model, and whose key belongs to it.
+func unwrapLiteLLMModel(providerID, modelID, endpoint string) (string, string) {
+	if providerID != "litellm" || strings.TrimSpace(endpoint) != "" {
+		return providerID, modelID
+	}
+	provider, model, found := strings.Cut(modelID, "/")
+	if !found || provider == "" || model == "" {
+		return providerID, modelID
+	}
+	return strings.ToLower(provider), model
 }
 
 // normalizeHermesManagedAlias produces the `provider/model` alias Preloop's
@@ -579,6 +604,8 @@ func hermesDefaultEndpointFor(providerID string) string {
 		return "https://api.anthropic.com/v1"
 	case "nous", "nous-api":
 		return "https://api.nousresearch.com/v1"
+	case "kimi-coding", "kimi-for-coding":
+		return openCodeDefaultEndpointByProvider["kimi-for-coding"]
 	default:
 		return ""
 	}
@@ -680,7 +707,11 @@ func hermesProviderAPIKeyEnvCandidates(provider string) []string {
 	if provider == "" || provider == "OPENAI" {
 		return nil
 	}
-	return []string{provider + "_API_KEY"}
+	candidates := []string{provider + "_API_KEY"}
+	if strings.HasPrefix(provider, "KIMI_") {
+		candidates = append(candidates, "KIMI_API_KEY")
+	}
+	return candidates
 }
 
 // resolveHermesEnvSecret reads a secret from the user's process environment

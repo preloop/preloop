@@ -79,6 +79,7 @@ import {
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
   RUNS_WHEN_ASKED,
+  localPromptAsker,
   localPromptOutcome,
   formatNextWaitingLabel,
   historyDetail,
@@ -2558,7 +2559,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                 ${
                   {
                     ran: 'nobody answered in Preloop, and Claude Code reported that the call ran.',
-                    unknown: 'Claude Code may have asked in its terminal.',
+                    unknown: localPromptAsker(
+                      this.approvalRequest.rule_context?.asked_locally_by
+                    ),
                     none: 'no response within the window',
                   }[localPromptOutcome(this.approvalRequest) ?? 'none']
                 }
@@ -2849,7 +2852,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                     ? 'The call did not run. The agent had stopped waiting.'
                     : 'The call did not run.'
                   : receipt?.state === 'missing' && localPromptOutcome(request)
-                    ? 'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.'
+                    ? `Preloop cannot tell whether the call ran. ${localPromptAsker(request.rule_context?.asked_locally_by)}`
                     : receipt?.state === 'missing'
                       ? data?.record.can_open
                         ? 'Cannot tell yet. No result was recorded for this call.'
@@ -3212,7 +3215,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     if (
       this.publicOnly ||
       !this.permissionsLoaded ||
-      !request.rule_context?.asked_locally_on_expiry
+      !request.rule_context?.asked_locally_on_expiry ||
+      request.rule_context.asked_locally_by
     )
       return nothing;
     return claudePromptSettingLink(request.managed_agent_id, this.permissions);

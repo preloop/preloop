@@ -9,8 +9,14 @@ metadata:
 * the GitHub and GitLab MCP servers, by server-name pattern and tool name
   (untested against live servers; tool names follow github/github-mcp-server
   and gitlab-mcp),
+* Atlassian and Bitbucket MCP servers: Atlassian's own tool names
+  (``createJiraIssue``, ``createBitbucketRepoPullRequest``) and the snake and
+  camel case names of the common community servers (untested live),
 * ``gh`` and ``glab`` commands run through a native ``Bash`` tool, seen by the
   PreToolUse permission hook.
+
+``classify_push`` reads the repository and branch of a ``git push``. That is
+no work item yet: ``pushed_branches`` asks the forge for its pull request.
 
 Privacy rail: only the classified verb, the object reference
 (``owner/repo#N`` or ``!N``), the repository, the forge host and references
@@ -22,10 +28,14 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-Via = Literal["builtin", "cli", "github_mcp", "gitlab_mcp"]
+Via = Literal[
+    "builtin", "cli", "github_mcp", "gitlab_mcp", "bitbucket_mcp", "atlassian_mcp"
+]
 Kind = Literal["issue", "pull_request"]
 
 MAX_REFS = 5
@@ -372,6 +382,93 @@ def _gitlab(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
+# Atlassian's names: developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools
+_BITBUCKET: dict[str, tuple[Kind, str]] = {
+    "createBitbucketRepoPullRequest": ("pull_request", "opened"),
+    "updateBitbucketRepoPullRequest": ("pull_request", "pull_request_updated"),
+    "declineBitbucketRepoPullRequest": ("pull_request", "pull_request_updated"),
+    "mergeBitbucketRepoPullRequest": ("pull_request", "merged"),
+    "approveBitbucketRepoPullRequest": ("pull_request", "reviewed"),
+    "requestChangesOnBitbucketRepoPullRequest": ("pull_request", "reviewed"),
+    "addBitbucketRepoPullRequestComment": ("pull_request", "commented"),
+    "createPullRequest": ("pull_request", "opened"),
+    "updatePullRequest": ("pull_request", "pull_request_updated"),
+    "declinePullRequest": ("pull_request", "pull_request_updated"),
+    "mergePullRequest": ("pull_request", "merged"),
+    "approvePullRequest": ("pull_request", "reviewed"),
+    "addPullRequestComment": ("pull_request", "commented"),
+    "create_pull_request": ("pull_request", "opened"),
+    "update_pull_request": ("pull_request", "pull_request_updated"),
+    "decline_pull_request": ("pull_request", "pull_request_updated"),
+    "merge_pull_request": ("pull_request", "merged"),
+    "approve_pull_request": ("pull_request", "reviewed"),
+    "add_pull_request_comment": ("pull_request", "commented"),
+}
+_JIRA: dict[str, tuple[Kind, str]] = {
+    "createJiraIssue": ("issue", "issue_opened"),
+    "editJiraIssue": ("issue", "issue_updated"),
+    "transitionJiraIssue": ("issue", "issue_updated"),
+    "addOrEditJiraIssueComment": ("issue", "commented"),
+    "addCommentToJiraIssue": ("issue", "commented"),
+    "create_issue": ("issue", "issue_opened"),
+    "update_issue": ("issue", "issue_updated"),
+    "transition_issue": ("issue", "issue_updated"),
+    "add_comment": ("issue", "commented"),
+}
+
+
+def _argument(args: dict[str, Any], *names: str) -> Any:
+    """Read an argument whatever its case style: ``repoSlug`` or ``repo_slug``."""
+    folded = {re.sub(r"[_-]", "", str(k)).lower(): v for k, v in args.items()}
+    return _number(folded, *names)
+
+
+def _bitbucket(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    entry = _table_entry(_BITBUCKET, tool)
+    if entry is None:
+        return None
+    name, (kind, action) = entry
+    workspace = _bounded(_argument(args, "workspace", "workspaceslug"), 100)
+    slug = _bounded(_argument(args, "reposlug", "repositoryslug", "repo"), 200)
+    slug = slug or _bounded(_argument(args, "repository", "reponame"), 200)
+    # A Data Center server names a project, not a workspace: without the
+    # host its repository is not identified, so nothing is linked.
+    repo = _repo(slug if slug and "/" in slug else f"{workspace or ''}/{slug or ''}")
+    number = _argument(args, "pullrequestid", "pullrequestnumber", "prid", "prnumber")
+    ref = parse_reference(number, repo=repo, kind=kind) if number else None
+    if ref:
+        ref["host"] = ref["host"] or "bitbucket.org"
+    review_state = None
+    if action == "reviewed":
+        review_state = "approved" if "approve" in name else "changes_requested"
+    text = None
+    if action == "opened":
+        text = f"{args.get('title') or ''}\n{args.get('description') or ''}"
+    return _result(
+        "bitbucket_mcp",
+        kind,
+        action,
+        ref,
+        repo=repo,
+        review_state=review_state,
+        text=text,
+    )
+
+
+def _jira(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    entry = _table_entry(_JIRA, tool)
+    if entry is None or "confluence" in tool.lower():
+        return None
+    _, (kind, action) = entry
+    found = _result("atlassian_mcp", kind, action)
+    key = _bounded(_argument(args, "issueidorkey", "issuekey"), 64)
+    if key and _TRACKER_KEY.fullmatch(key.upper()):
+        found["key"] = key.upper()
+    elif action != "issue_opened":
+        return None
+    return found
+
+
 def classify_tool_call(
     server_name: str | None, tool_name: str | None, arguments: Any
 ) -> dict[str, Any] | None:
@@ -396,6 +493,8 @@ def classify_tool_call(
             return _github(tool, arguments)
         if "gitlab" in server:
             return _gitlab(tool, arguments)
+        if "bitbucket" in server or "atlassian" in server or "jira" in server:
+            return _bitbucket(tool, arguments) or _jira(tool, arguments)
     except Exception:  # noqa: BLE001 - classification must never fail a call
         return None
     return None
@@ -656,6 +755,117 @@ def _gh_api(
     return out
 
 
+@dataclass(frozen=True)
+class PushedRef:
+    """A branch a command pushes to the work tree's own remote."""
+
+    host: str
+    repo: str
+    branch: str
+
+
+_BRANCH = re.compile(r"(?!.*(?:\.\.|//|@\{))[\w][\w./+@#=-]{0,254}")
+_REDIRECT = re.compile(r"\d*[<>].*|&>.*")
+_PUSH_VALUE_FLAGS = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
+_PUSH_SKIP = {"--delete", "-d", "--tags", "--all", "--branches", "--mirror"}
+_PUSH_SKIP |= {"--dry-run", "-n"}
+#: Git then uses the named repository, whatever directory the command runs in.
+_REPOSITORY_OVERRIDE = re.compile(r"GIT_DIR|GIT_WORK_TREE|--git-dir|--work-tree")
+#: Default branches: a pull request starts elsewhere, so no lookup is spent.
+_TRUNKS = {"main", "master"}
+
+
+def classify_push(
+    command: Any,
+    *,
+    remote: Any = None,
+    current_branch: Any = None,
+    directories: Collection[str | None] = (),
+) -> PushedRef | None:
+    """Read the repository and branch of the first ``git push`` in a command.
+
+    Args:
+        command: The shell command (read, never stored).
+        remote: The hook's ``host/owner/repo`` identity of ``origin``.
+        current_branch: Branch checked out when the hook ran, for a push that
+            names none.
+        directories: Absolute paths known to be in the remote's work tree. A
+            push from any other directory may publish another repository.
+
+    Returns:
+        The pushed branch, or None for a push to another remote or from
+        another directory, of tags or a default branch, or one whose branch
+        is not known.
+    """
+    if not isinstance(command, str) or "git" not in command or "push" not in command:
+        return None
+    if _REPOSITORY_OVERRIDE.search(command):
+        return None
+    repo, host = _remote_repo(remote)
+    if repo is None or host is None:
+        return None
+    branch = current_branch if isinstance(current_branch, str) else None
+    known = {"."} | {path.rstrip("/") for path in directories if path}
+    here = True
+    for part in _SEPARATORS.split(command[:8000]):
+        try:
+            words = shlex.split(part, posix=True)
+        except ValueError:
+            continue
+        words = [word for word in words if not _REDIRECT.fullmatch(word)]
+        inside = True
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words = words[1:]
+        if words and words[0].lstrip("(") in {"cd", "pushd", "popd"}:
+            target = words[1].rstrip("/)") if len(words) > 1 else ""
+            here = target in known and (here or target != ".")
+        if not words or words[0].rsplit("/", 1)[-1] != "git":
+            continue
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            if words[0] == "-C":
+                target = words[1].rstrip("/") if len(words) > 1 else ""
+                inside = inside and target in known
+            words = words[2 if words[0] in {"-C", "-c"} else 1 :]
+        if not (here and inside):
+            continue
+        if words[:2] in (["checkout", "-b"], ["checkout", "-B"], ["switch", "-c"]):
+            branch = words[2] if len(words) > 2 else None
+        if words[:1] != ["push"]:
+            continue
+        found = _pushed_branch(words[1:], branch)
+        return PushedRef(host, repo, found) if found else None
+    return None
+
+
+def _pushed_branch(words: list[str], current: str | None) -> str | None:
+    """Remote branch name of one ``git push``, given its arguments."""
+    positional: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word.startswith("-"):
+            if word in _PUSH_SKIP:
+                return None
+            skip = word in _PUSH_VALUE_FLAGS
+        else:
+            positional.append(word)
+    if positional and positional[0] != "origin":
+        return None
+    spec = positional[1].lstrip("+") if len(positional) > 1 else "HEAD"
+    source, colon, target = spec.partition(":")
+    if colon and not source:
+        return None
+    name: str | None = target if colon else source
+    if name in {"HEAD", "@"} or "$" in spec or "`" in spec:
+        name = current
+    name = (name or "").removeprefix("refs/heads/")
+    if name in _TRUNKS or name.startswith("refs/") or not _BRANCH.fullmatch(name):
+        return None
+    return name
+
+
 def work_key(work_ref: Any) -> tuple[Kind, str] | None:
     """``(kind, owner/repo#N)`` of a stored ``work_ref``, when fully known."""
     if not isinstance(work_ref, dict):
@@ -688,6 +898,8 @@ def work_url(work_ref: Any) -> str | None:
     number = ref[1:]
     if ref.startswith("!"):
         return f"https://{host}/{repo}/-/merge_requests/{number}"
+    if host == "bitbucket.org" and kind == "pull_request":
+        return f"https://{host}/{repo}/pull-requests/{number}"
     if "gitlab" in host:
         segment = "-/issues" if kind == "issue" else "-/merge_requests"
         return f"https://{host}/{repo}/{segment}/{number}"

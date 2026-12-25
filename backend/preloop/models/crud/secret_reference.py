@@ -17,6 +17,9 @@ from .base import CRUDBase
 
 #: A burst of rejected requests rewrites the secret row at most this often.
 UPSTREAM_AUTH_REJECTION_MIN_WRITE_INTERVAL = timedelta(seconds=60)
+#: How long a login that the enrolled machine renews itself may be refused
+#: before that counts as a rejection.
+LOCAL_RENEWAL_GRACE = timedelta(minutes=10)
 
 
 @dataclass(frozen=True)
@@ -218,8 +221,10 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
         message: str,
         now: datetime,
         commit: bool = True,
+        subscription: bool = False,
+        grace: Optional[timedelta] = None,
     ) -> CredentialRejectionOutcome:
-        """Record that the provider rejected a model's stored API key.
+        """Record that the provider rejected a model's stored credential.
 
         The first rejection keeps its time in ``first_rejected_at`` until the
         key is accepted, replaced or rotated. Later rejections inside
@@ -237,6 +242,10 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
             message: Provider message, already trimmed by the caller.
             now: Time of the rejection (timezone-aware).
             commit: Commit after writing; False leaves it to the caller.
+            subscription: The credential is a subscription login, not a key.
+            grace: The login may still renew itself for this long. Until then
+                the rejection is kept unconfirmed: it neither shows on the
+                model nor starts an episode, and new material removes it.
 
         Returns:
             Whether a row was written and a new rejection episode started.
@@ -274,6 +283,13 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
                     db.rollback()
                 return CredentialRejectionOutcome()
         stamp = now.isoformat()
+        first_rejected_at = (previous or {}).get("first_rejected_at") or stamp
+        was_confirmed = previous is not None and not previous.get("unconfirmed")
+        unconfirmed = (
+            grace is not None
+            and not was_confirmed
+            and now - datetime.fromisoformat(str(first_rejected_at)) < grace
+        )
         secret.meta_data = {
             **{
                 name: value
@@ -285,8 +301,10 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
                 "provider": provider,
                 "status_code": status_code,
                 "message": message,
-                "first_rejected_at": (previous or {}).get("first_rejected_at") or stamp,
+                "first_rejected_at": first_rejected_at,
                 "last_rejected_at": stamp,
+                **({"credential_kind": "subscription"} if subscription else {}),
+                **({"unconfirmed": True} if unconfirmed else {}),
             },
         }
         db.add(secret)
@@ -296,7 +314,7 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
             db.flush()
         return CredentialRejectionOutcome(
             written=True,
-            first_rejection=previous is None,
+            first_rejection=not was_confirmed and not unconfirmed,
             rejection=dict(secret.meta_data[key]),
         )
 
