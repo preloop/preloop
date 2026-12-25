@@ -13,8 +13,12 @@ import {
 } from '../controllers/invitation-session';
 import { hasPermission } from '../permissions';
 import { getNavigation } from '../utils/console-preferences';
+import { memberLimitMessage } from './plan-limit';
 
 export class InviteAccessError extends Error {}
+
+/** The plan, not the person's access, is what refuses the invitation. */
+export class PlanLimitError extends InviteAccessError {}
 
 const DENIED =
   'You cannot send an invitation here. An account admin can review your access.';
@@ -54,10 +58,15 @@ export async function readInviteOption<T>(
     redirect: 'error',
     passive: true,
   });
-  if (!response.ok)
+  if (!response.ok) {
+    const limit =
+      response.status === 402 &&
+      memberLimitMessage((await response.json().catch(() => null))?.detail);
+    if (limit) throw new PlanLimitError(limit);
     throw new InviteAccessError(
       'Could not load available roles and tool sets.'
     );
+  }
   return response.json();
 }
 

@@ -63,6 +63,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: a scheduled Delivery Report that fails raises one Inbox item,
   from the first failure until a scheduled run succeeds. It counts the failures
   in a row and says why the latest one failed.
+- Choose the code repository of a Jira project in the flow editor or on the
+  tracker's page. `PUT /api/v1/projects/{id}/repository-binding` changes only
+  the binding and keeps the project's other settings.
+- Creating a flow from an implementation preset asks for the repository's test
+  or lint command, with a suggestion, or for **Docs only for now**. A run
+  blocked because no checks are set links to the form.
+- Budgets on estimated usage. A budget on a person or a team can count
+  **Estimated usage**, all usage at API prices, so an alert can fire for
+  subscription seats and Cursor. It only alerts and never refuses a request.
+  The console, the email and the API name the amount as an estimate. Metered
+  budgets are unchanged. Counting starts with the upgrade.
 
 ### Changed
 
@@ -224,6 +235,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same image Preloop Cloud has used since 16 December. Expect one image pull of
   about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
   guide gains a section on changed PDFs, and both guides name the current image.
+- The open-source installer waits until Preloop answers, with progress, before it
+  prints the link. After 10 minutes (`PRELOOP_START_TIMEOUT`) it stops, says what
+  to check and exits with an error. The `api` service has a health check.
+- `preloop agents onboard` with several agents no longer treats Enter as "none".
+  It asks again until you type numbers, `all` or `none`.
+- A failed runner service command shows what `systemctl` or `launchctl` said, and
+  the CLI installer prints the exact command that fixes `PATH` for your shell.
 
 - Model gateway calls take less database space. Text a call only resends is no
   longer indexed again: session search finds text at the call that introduced it,
@@ -529,6 +547,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server batches them to the gateway and blank separators are dropped:
   with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
   (#2760). Older runners and servers keep the one-frame protocol.
+- Registration and sign-in say "Preloop is still starting, retrying" and retry by
+  themselves while the server starts, instead of showing an HTTP error.
+- A session shows the decision a person made on a call to Preloop's own MCP
+  server. With native approvals off, it showed "Auto-approved without review" for
+  that call, and the person's decision had no session. A session grant ("Allow for
+  this session") now applies to these calls too.
+- A request whose agent has gone says **Agent no longer waiting** in Approvals,
+  Attention, the bell and the session, comes after live requests, and no longer
+  makes the session look as if it waits for approval.
+- `~/.preloop-oss/.env` is readable by its owner only. Running the installer again
+  restricts an existing file.
+- Plain `docker compose` commands in the install directory keep the sign-in and
+  TLS settings: the installer saves its Compose files as `COMPOSE_FILE` (#2812).
+- A flow that this server cannot start because it has no access to Docker says so
+  and points to a private runner. It failed without a message before.
+- Classic console: the empty **Resume conversations** page links to all sessions.
 - Delivery Report runs over several repositories start on execution clusters
   whose identity may not create Secrets. Every such run failed with "Could not
   deliver repository setup". Setup now falls back to the transport private
@@ -545,6 +579,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still loading.
 - New console: opening a group in the sidebar could freeze the page on a slow or
   busy computer.
+
+- **Set up review** accepts **Enable reviews** with a natively priced DeepSeek
+  model. The confirmation covered the moment the price was read, so it never
+  matched. A changed price, model, sign-in or scope is still refused.
+
+- Approving a held call no longer ends a hosted run on Kubernetes that paused
+  within its first minutes. The run saves its workspace before it pauses. If no
+  saved workspace can be restored, it continues from a fresh checkout and is
+  told so.
+
+- A run that hit its time limit is no longer blamed on a model call it had
+  recovered from.
+
+- New console: **Schedule** in the rollout plan opens the delivery reports page.
+
+- Inviting or creating a member beyond the plan's limit names the limit and a
+  plan that lifts it.
+
+- The flow editor saves on the first press after the page was open for a while.
+  If your access changed meanwhile, it says so and sends nothing.
+
+- Disconnecting a tracker removes its webhooks at the provider. The audit log
+  names each one that could not be removed.
+
+- A run that published a pull request says so and links it. The audit log
+  records it once, and finds it by the ticket's key.
 
 ### Added
 

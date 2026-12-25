@@ -28,6 +28,7 @@ docker() {
   printf '%s\\n' "${PRELOOP_DISABLE_TELEMETRY:-}" "${DISABLE_VERSION_CHECK:-}" > "${INSTALL_DIR}/compose-opt-outs"
 }
 reset_registration_if_fresh_db() { :; }
+console_ready() { :; }
 main
 """
     env = {

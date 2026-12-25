@@ -71,6 +71,7 @@ function stubApi(
     canManage?: boolean;
     privateSet?: boolean;
     samples?: unknown[];
+    planLimit?: boolean;
   } = {}
 ) {
   const writes: { url: string; body: unknown }[] = [];
@@ -167,7 +168,10 @@ function stubApi(
         can_manage: options.canManage ?? options.setsStatus !== 403,
         assignments: [],
       });
-    if (url.includes('/roles')) return json({ roles, total: 2 });
+    if (url.includes('/roles'))
+      return options.planLimit
+        ? json({ detail: { code: 'upgrade_required', feature: 'rbac' } }, 402)
+        : json({ roles, total: 2 });
     if (url.includes('/teams'))
       return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
     if (url.includes('/tool-sets'))
@@ -343,6 +347,21 @@ describe('invite-person', () => {
     setConsoleSession(null);
     sinon.restore();
     localStorage.removeItem('accessToken');
+  });
+
+  it('names the plan limit instead of blaming roles', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    stubApi({ planLimit: true });
+    const el = await fixture<InvitePerson>(
+      html`<invite-person open></invite-person>`
+    );
+    await waitUntil(() => root(el).querySelector('[role=alert]'));
+    const body = root(el).textContent!.replace(/\s+/g, ' ');
+    expect(body).to.include('The Team plan adds members and roles.');
+    expect(body).not.to.include('account admin');
+    expect(body).not.to.include('Retry');
+    expect(root(el).querySelector('sl-button[href$="/settings/plan"]')).to
+      .exist;
   });
 
   it('does not infer agent access from an admin name or missing permissions', async () => {

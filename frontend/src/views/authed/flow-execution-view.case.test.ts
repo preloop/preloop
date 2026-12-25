@@ -828,6 +828,27 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(view.shadowRoot)).not.to.include('Open review');
   });
 
+  for (const [url, label] of [
+    ['https://bitbucket.org/example/demo/pull-requests/4', 'pull request #4'],
+    ['https://github.com/example/demo/pull/4', 'pull request #4'],
+    ['https://gitlab.com/example/demo/-/merge_requests/4', 'merge request !4'],
+  ])
+    it(`says a run published ${label} at ${new URL(url).host}`, async () => {
+      stubFetch(
+        execution({
+          status: 'SUCCEEDED',
+          error_message: null,
+          result: { pr_url: url },
+        }),
+        runCase({ status: 'SUCCEEDED' })
+      );
+      const { frame } = await mount();
+      const body = text(frame.shadowRoot);
+      expect(body).to.include(`Published ${label}`);
+      expect(body).not.to.include('Review delivery unconfirmed');
+      expect(frame.shadowRoot!.querySelector(`a[href="${url}"]`)).to.exist;
+    });
+
   it('keeps visible activity in place while the gateway read is pending', async () => {
     let finish!: (response: Response) => void;
     const gateway = new Promise<Response>((resolve) => {

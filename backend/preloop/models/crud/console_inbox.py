@@ -40,9 +40,11 @@ from preloop.models.crud import budget_notice, owner_consent, price_gap, server_
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.budget import (
+    budget_basis,
     budget_crossing,
     get_period_end,
     get_period_start,
+    plain_budget_subject,
 )
 from preloop.models.crud.console_inbox_notices import (
     InboxCoverage,
@@ -57,6 +59,7 @@ from preloop.models.crud.console_inbox_usage import (
     visible_flows,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
+from preloop.models.models.access_values import BUDGET_BASIS_ESTIMATE
 from preloop.models.models.budget import BudgetPeriod
 from preloop.models.schemas.approval_request import (
     approval_question_context,
@@ -1503,6 +1506,7 @@ def _limit_entries(
             if actual
             else "has a projected warning"
         )
+        estimate = budget_basis(policy.subject_type) == BUDGET_BASIS_ESTIMATE
         event = budget_crossing(policy, spent, start)
         if crossing and (not event or (refused and not hard)):
             level = "hard" if crossing.kind == "refusal" else "soft"
@@ -1521,12 +1525,22 @@ def _limit_entries(
                 or now,
                 revision=revision,
                 eligible=True,
-                title=f"The {period.replace('_', ' ')} {scope} budget {state_word}",
-                detail=f"${spent:,.2f} est. this period",
+                title=(
+                    f"The {period.replace('_', ' ')} {scope} estimated usage "
+                    f"budget {state_word}"
+                    if estimate
+                    else f"The {period.replace('_', ' ')} {scope} budget {state_word}"
+                ),
+                detail=(
+                    f"${spent:,.2f} estimated at API prices this period, not a bill"
+                    if estimate
+                    else f"${spent:,.2f} est. this period"
+                ),
                 evidence={
                     "policy_id": str(policy.id),
                     "scope": scope,
-                    "subject_type": policy.subject_type,
+                    "subject_type": plain_budget_subject(policy.subject_type),
+                    "basis": budget_basis(policy.subject_type),
                     "period": period,
                     "spent_usd": spent,
                     "soft_limit_usd": policy.soft_limit_usd,

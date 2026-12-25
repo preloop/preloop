@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.runtime_session_turn_state import holds_agent_up
 from preloop.models.crud import session_discovery
 
 from preloop.models.crud import (
@@ -556,7 +557,11 @@ class RuntimeSessionExplorerService:
         items: list[RuntimeSessionSummary],
         session_ids: list[str],
     ) -> None:
-        """Count the approval requests on each session still waiting for a human."""
+        """Count the requests on each session that hold its agent up.
+
+        A call whose agent has gone cannot run any more, so it does not count.
+        A human item does: the agent collects its answer later.
+        """
         rows = (
             self.db.query(
                 ApprovalRequest.runtime_session_id, func.count(ApprovalRequest.id)
@@ -564,7 +569,7 @@ class RuntimeSessionExplorerService:
             .filter(
                 ApprovalRequest.account_id == account.id,
                 ApprovalRequest.runtime_session_id.in_(session_ids),
-                ApprovalRequest.status == "pending",
+                holds_agent_up(),
             )
             .group_by(ApprovalRequest.runtime_session_id)
             .all()

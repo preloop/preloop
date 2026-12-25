@@ -4,6 +4,7 @@ import base64
 import json
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -195,7 +196,13 @@ def checkpoint_context(db: Session, context: dict[str, Any]) -> dict[str, str]:
             execution_id=UUID(str(resume["execution_id"])),
             kind="workspace",
         )
-        if prior is not None:
+        if context.get("platform_park_resume") is True and not crud.restorable(
+            prior, now=datetime.now(UTC)
+        ):
+            # The person's decision is the controller decision. Ending the run
+            # would lose the same unpublished work and the answer with it.
+            context["park_checkpoint_missing"] = True
+        elif prior is not None:
             env["PRELOOP_CHECKPOINT_GET_TOKEN"] = mint_artifact_capability(
                 **identifiers, operation="get", reference=artifact_reference(prior)
             )
