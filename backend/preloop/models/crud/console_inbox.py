@@ -1098,11 +1098,18 @@ def _settled_failure(account_id: Any, since: datetime) -> Any:
         .join(retried, parent.id == retried.c.id)
         .where(parent.retry_of_execution_id.is_not(None))
     )
-    source = models.Flow.trigger_event_source
+    source = func.coalesce(models.Flow.trigger_event_source, "")
+    events = models.Flow.trigger_event_types
+    without_event = or_(
+        source.in_(("manual", "schedule")),
+        # Older manual flows store no source. With event types, no source means
+        # events of every tracker.
+        and_(source == "", func.coalesce(func.cardinality(events), 0) == 0),
+    )
     return or_(
         run.id.in_(select(retried.c.id)),
         and_(
-            or_(source.is_(None), source == "schedule"),
+            without_event,
             exists().where(
                 later.flow_id == run.flow_id,
                 later.status == "SUCCEEDED",
