@@ -101,17 +101,13 @@ def test_hand_off_routes_exactly_one_assignment(
         owner_id=str(colleague.id),
     )
     assert again.status_code == 200
-    rows, _ = console_inbox.read_page(
-        db_session, colleague, EVERYTHING, kind="assignments"
-    )
+    rows, _ = console_inbox.read_page(db_session, colleague, EVERYTHING, kind="steps")
     assert [row["id"] for row in rows] == ["assignment:agents"]
     assert rows[0]["title"] == "Test User handed you Onboard agents"
     counts = console_inbox.read_counts(db_session, colleague, EVERYTHING)
-    assert counts["by_kind"]["assignments"] == 1
+    assert counts["by_kind"]["steps"] == 1
     # The editor's own steps are not routed back to them.
-    mine, _ = console_inbox.read_page(
-        db_session, test_user, EVERYTHING, kind="assignments"
-    )
+    mine, _ = console_inbox.read_page(db_session, test_user, EVERYTHING, kind="steps")
     assert mine == []
     # A member sees only the work assigned to them; access stays the same.
     app.dependency_overrides[get_current_active_user] = lambda: colleague
@@ -328,9 +324,7 @@ def test_skip_while_delegated_keeps_owner(
         reason="Not using reviews yet",
     ).json()
     assert step(body, "review")["owner"]["id"] == str(colleague.id)
-    rows, _ = console_inbox.read_page(
-        db_session, colleague, EVERYTHING, kind="assignments"
-    )
+    rows, _ = console_inbox.read_page(db_session, colleague, EVERYTHING, kind="steps")
     assert rows == []
 
 

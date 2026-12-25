@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import {
   WhatThisAllows,
   dependsOnSignIn,
@@ -86,6 +88,7 @@ const pending = sample('reply', 'Tickets', {
 
 describe('what-this-allows', () => {
   afterEach(() => {
+    setConsoleSession(null);
     resetConsolePreferencesForTest();
     sinon.restore();
     localStorage.removeItem('accessToken');
@@ -297,6 +300,55 @@ describe('what-this-allows', () => {
     );
     expect(root.querySelector('li[data-tool]')).to.equal(null);
     expect(states.at(-1)!.fresh).to.equal(false);
+  });
+
+  it('keeps only the saved access of a known subject for a return', async () => {
+    localStorage.setItem('accessToken', 'test');
+    setNewConsoleForTest(true);
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      account: 'account',
+      scope: 'account',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    let answer: () => Promise<Response> = async () =>
+      new Response(JSON.stringify({ samples: [allowed] }));
+    sinon.stub(window, 'fetch').callsFake(() => answer());
+    const states: AllowsState[] = [];
+    const show = (props: Partial<WhatThisAllows>) =>
+      fixture<WhatThisAllows>(
+        html`<what-this-allows
+          .subject=${props.subject ?? { kind: 'member', id: 'user-1' }}
+          .invitee=${props.invitee}
+          @what-this-allows-state=${(e: CustomEvent<AllowsState>) => states.push(e.detail)}
+        ></what-this-allows>`
+      );
+    const drawn = (el: HTMLElement) =>
+      el.shadowRoot!.querySelectorAll('li[data-tool]').length;
+    const planned = {
+      subject: { kind: 'invitee', id: 'new' },
+      invitee: { tool_set_id: 'set-1', team_ids: [] },
+    } as unknown as Partial<WhatThisAllows>;
+    for (const props of [{}, planned]) {
+      const el = await show(props);
+      await waitUntil(() => drawn(el) === 1);
+      el.remove();
+    }
+
+    const later = Promise.withResolvers<Response>();
+    answer = () => later.promise.then((r) => r.clone());
+    // A plan is never kept: the person would review an older answer.
+    const plan = await show(planned);
+    expect(drawn(plan)).to.equal(0);
+    // The saved access is drawn at once, but nobody may act on it as checked.
+    const back = await show({});
+    expect(drawn(back)).to.equal(1);
+    expect(states.at(-1)).to.include({ loading: true, fresh: false });
+    later.resolve(new Response('{}', { status: 403 }));
+    await waitUntil(() => drawn(back) === 0);
+    cache.dispose();
   });
 
   it('uses the planned invitation for a custom call and clears it on a scope edit', async () => {

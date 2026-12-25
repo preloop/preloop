@@ -1,4 +1,4 @@
-import { expect, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { render } from 'lit';
@@ -3077,5 +3077,101 @@ describe('AuditView', () => {
     expect(standalone).to.not.contain('The check allowed the command');
 
     element.remove();
+  });
+
+  describe('a call in the new list', () => {
+    const call = (over: Record<string, unknown> = {}) => ({
+      id: 'event-1',
+      group: 'call:1',
+      timestamp: new Date().toISOString(),
+      action: 'tool_call',
+      status: 'success',
+      actor: 'Example member',
+      via_agent: false,
+      retention: { state: 'kept' },
+      details: {
+        tool_name: 'create_refund',
+        outcome: 'pending_approval',
+        api_key_name: 'Billing bot',
+        tool_args: {
+          order: 'A-1001',
+          amount: 40,
+          note: 'Two of three arrived broken',
+          reason: 'damaged',
+          _preloop_source: 'codex',
+        },
+      },
+      ...over,
+    });
+    const request = (over: Record<string, unknown>) => ({
+      id: 'request-1',
+      workflow: 'route-1',
+      requested_at: '2026-12-01T10:00:00Z',
+      retention: { state: 'kept' },
+      ...over,
+    });
+    const read = async (row: unknown) => {
+      const view = document.createElement('audit-view') as any;
+      const { annotation, facts } = view.eventRow(row);
+      const part = await fixture<HTMLElement>(
+        html`<div>
+          <p id="under">${annotation}</p>
+          <p id="state">${facts[0]}</p>
+          <p id="who">${facts[1]}</p>
+        </div>`
+      );
+      return Object.fromEntries(
+        [...part.children].map((el) => [
+          el.id,
+          el.textContent!.replace(/\s+/g, ' ').trim(),
+        ])
+      );
+    };
+
+    it('shows the arguments and the key without opening the row', async () => {
+      const shown = await read(call());
+      expect(shown.under).to.equal(
+        'order: A-1001 · amount: 40 · note: Two of three arrived broken · 1 more'
+      );
+      expect(shown.state).to.equal('Pending approval');
+      expect(shown.who).to.contain('Example member with key Billing bot ·');
+    });
+
+    it('says who approved a call and after how long', async () => {
+      const shown = await read(
+        call({
+          decider: 'Example approver',
+          approval: request({
+            status: 'approved',
+            resolved_at: '2026-12-01T10:02:05Z',
+          }),
+        })
+      );
+      expect(shown.who).to.contain('Example member with key Billing bot ·');
+      expect(shown.who).to.contain('Approved by Example approver after 2m 5s');
+    });
+
+    for (const [status, label] of [
+      ['expired', 'Not answered'],
+      ['declined', 'Denied'],
+      ['cancelled', 'Cancelled'],
+      ['pending', 'Pending approval'],
+    ])
+      it(`reads ${label} once the request is ${status}`, async () => {
+        const shown = await read(call({ approval: request({ status }) }));
+        expect(shown.state).to.equal(label);
+      });
+
+    it('leaves out arguments that were kept by name only', async () => {
+      const shown = await read(
+        call({
+          details: {
+            tool_name: 'create_refund',
+            tool_args: { _preloop_reference: true, fields: ['order'] },
+          },
+        })
+      );
+      expect(shown.under).to.equal('');
+    });
   });
 });

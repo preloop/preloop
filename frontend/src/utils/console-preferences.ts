@@ -118,7 +118,18 @@ const CONFIRM_TIMEOUT_MS = 30_000;
  * It only picks the frame to draw first. The server authorizes every read.
  */
 export const CONSOLE_FRAME_HINT_KEY = 'preloop.console.frame';
-let frameOwner: { id: string; account: string } | undefined;
+/**
+ * The last sidebar the server allowed one person in one account. It only
+ * draws the sidebar until the live answer arrives; `getNavigation` never
+ * returns it, so no page, search or write treats it as access.
+ */
+export const CONSOLE_NAVIGATION_HINT_KEY = 'preloop.console.navigation';
+/**
+ * The last number on the Inbox badge, for the same person, account and
+ * permissions as the sidebar above. It is shown until the live count arrives.
+ */
+export const CONSOLE_BADGE_HINT_KEY = 'preloop.console.badge';
+let frameOwner: { id: string; account: string; access: string } | undefined;
 /** New is on screen before its choice was confirmed, so nothing is saved. */
 let provisional: 'remembered' | 'visit' | undefined;
 let confirming: number | undefined;
@@ -141,6 +152,10 @@ let checkingViews = 0;
 let stale = false;
 let pending: 'overview' | 'switch' | undefined;
 let returnTo: { from: string; to: string } | undefined;
+/** An agent page as New left it: Classic adds the session it opens there. */
+let agentPage: { path: string; href: string } | undefined;
+/** Going back to New at the address this person left it from. */
+let returning = false;
 let comparison = consumeClassicComparison();
 /** Tests only: a choice that a mounted shell's own read cannot overwrite. */
 let testChoice: boolean | null = null;
@@ -191,8 +206,170 @@ export function returningToOverview(): boolean {
   return pending === 'overview';
 }
 
+/**
+ * How the page on screen follows a frame that just changed: not at all when
+ * another address opens next, and without asking twice about its edits.
+ */
+export function framePageChange(): 'moves' | 'agreed' | 'ask' {
+  if (returning) return 'moves';
+  return pending ? 'agreed' : 'ask';
+}
+
 export function getNavigation(): ConsoleNavigation | null {
   return navigation;
+}
+
+type NavigationHint = Pick<
+  ConsoleNavigation,
+  'scope' | 'children' | 'exists' | 'basis' | 'outcomes'
+>;
+/** The last hint read, with the person, account and permissions it is for. */
+let navigationHint:
+  { raw: string; owner: typeof frameOwner; mask: NavigationHint } | undefined;
+
+/** The sidebar to draw while the live one loads. Never an authority. */
+export function getRememberedNavigation(): NavigationHint | null {
+  if (
+    !frameOwner ||
+    !preferences.scope ||
+    preferences.impersonating ||
+    !isNewConsole() ||
+    isDelegatedLogin()
+  )
+    return null;
+  try {
+    const raw = localStorage.getItem(CONSOLE_NAVIGATION_HINT_KEY);
+    if (!raw) return null;
+    // Each profile read sets a new owner, which checks the hint again.
+    if (navigationHint?.raw === raw && navigationHint.owner === frameOwner)
+      return navigationHint.mask.scope === preferences.scope
+        ? navigationHint.mask
+        : null;
+    const hint = JSON.parse(raw);
+    if (
+      hint?.owner !== frameOwner.id ||
+      hint.account !== frameOwner.account ||
+      hint.access !== frameOwner.access ||
+      typeof hint.scope !== 'string' ||
+      !hint.children ||
+      typeof hint.children !== 'object' ||
+      !Object.values(hint.children).every(Array.isArray)
+    ) {
+      forgetNavigation();
+      return null;
+    }
+    const mask: NavigationHint = {
+      scope: hint.scope,
+      children: hint.children,
+      exists: hint.exists ?? {},
+      basis: hint.basis,
+      outcomes: Array.isArray(hint.outcomes) ? hint.outcomes : undefined,
+    };
+    navigationHint = { raw, owner: frameOwner, mask };
+    return mask.scope === preferences.scope ? mask : null;
+  } catch {
+    forgetNavigation();
+    return null;
+  }
+}
+
+function forgetNavigation(): void {
+  navigationHint = undefined;
+  try {
+    localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
+    localStorage.removeItem(CONSOLE_BADGE_HINT_KEY);
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** What the Inbox badge last showed. `partial` means "at least". */
+export interface InboxBadgeHint {
+  waiting: number;
+  partial: boolean;
+}
+
+/** The badge to draw until the live count arrives. */
+export function getRememberedBadge(): InboxBadgeHint | null {
+  if (
+    !frameOwner ||
+    !preferences.scope ||
+    preferences.impersonating ||
+    !isNewConsole() ||
+    isDelegatedLogin()
+  )
+    return null;
+  try {
+    const hint = JSON.parse(
+      localStorage.getItem(CONSOLE_BADGE_HINT_KEY) ?? 'null'
+    );
+    return hint?.owner === frameOwner.id &&
+      hint.account === frameOwner.account &&
+      hint.access === frameOwner.access &&
+      hint.scope === preferences.scope &&
+      Number.isSafeInteger(hint.waiting) &&
+      hint.waiting >= 0
+      ? { waiting: hint.waiting, partial: hint.partial === true }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep a number the server counted for this person in this account. */
+export function rememberBadge({ waiting, partial }: InboxBadgeHint): void {
+  if (
+    !frameOwner ||
+    !preferences.scope ||
+    preferences.impersonating ||
+    isDelegatedLogin()
+  )
+    return;
+  try {
+    localStorage.setItem(
+      CONSOLE_BADGE_HINT_KEY,
+      JSON.stringify({
+        owner: frameOwner.id,
+        account: frameOwner.account,
+        access: frameOwner.access,
+        scope: preferences.scope,
+        waiting,
+        partial,
+      })
+    );
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** The live count was refused or failed: an old number would mislead. */
+export function forgetBadge(): void {
+  try {
+    localStorage.removeItem(CONSOLE_BADGE_HINT_KEY);
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** Entry names only, for this person, account and set of permissions. */
+function rememberNavigation(mask: ConsoleNavigation): void {
+  if (!frameOwner || preferences.impersonating || isDelegatedLogin()) return;
+  try {
+    const hint = JSON.stringify({
+      owner: frameOwner.id,
+      account: frameOwner.account,
+      access: frameOwner.access,
+      scope: mask.scope,
+      children: mask.children,
+      exists: mask.exists,
+      basis: mask.basis,
+      outcomes: mask.outcomes,
+    });
+    if (localStorage.getItem(CONSOLE_NAVIGATION_HINT_KEY) !== hint)
+      localStorage.setItem(CONSOLE_NAVIGATION_HINT_KEY, hint);
+  } catch {
+    /* The hint is optional. */
+  }
 }
 
 export function consoleSwitchState():
@@ -218,6 +395,7 @@ function notify(change: PreferenceChange = 'preferences'): void {
 function clearNavigation(): void {
   clearBootAccount();
   navigation = null;
+  accessReadAt = 0;
   projecting = initialMask = undefined;
 }
 
@@ -270,7 +448,12 @@ async function readFrame(): Promise<ConsoleFrame> {
   // The Overview manifest includes private rows. Classic still needs it,
   // but only after verifying membership, alongside the passive choice read.
   beginOverviewShell();
-  frameOwner = { id: profile.id, account: profile.account_id };
+  frameOwner = {
+    id: profile.id,
+    account: profile.account_id,
+    // A changed permission set never meets the sidebar of the old one.
+    access: JSON.stringify(profile.permissions?.slice().sort() ?? null),
+  };
   await setConsoleFramesAvailable(true);
   if (choiceUnavailable)
     return {
@@ -410,6 +593,7 @@ function rememberedFrame(): FrameHint | undefined {
 }
 
 function forgetFrame(): void {
+  forgetNavigation();
   try {
     localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
   } catch {
@@ -614,6 +798,7 @@ export function loadConsolePreferences(
       if (signal.aborted || start !== version) return;
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401) {
+        forgetNavigation();
         comparison = undefined;
         reset();
       } else if (needsChoice || status === 403) {
@@ -641,6 +826,27 @@ async function confirmed(): Promise<void> {
   while (provisional && reading) await reading;
 }
 
+/** Least time between two reads of the person's access from `confirmAccess`. */
+export const ACCESS_FRESH_MS = 10_000;
+let accessReadAt = 0;
+
+/**
+ * Read the person's access again, so that the next page matches it. Returns
+ * nothing when there is nothing to wait for. A failed read changes nothing.
+ */
+export function confirmAccess(): Promise<void> | undefined {
+  if (
+    !isNewConsole() ||
+    !navigation ||
+    Date.now() - accessReadAt < ACCESS_FRESH_MS
+  )
+    return undefined;
+  return loadNavigation().then(
+    () => undefined,
+    () => undefined
+  );
+}
+
 /** Refresh the authorized mask without replacing a valid hit on a transient error. */
 export function loadNavigation(): Promise<ConsoleNavigation | null> {
   if (projecting) return projecting;
@@ -666,13 +872,17 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       }
       resyncedScope = undefined;
       navigation = data;
+      accessReadAt = Date.now();
+      rememberNavigation(data);
       notify();
       return data;
     })
     .catch((error: unknown) => {
       if (signal.aborted || projecting !== attempt) return null;
-      if (error instanceof ApiError && [401, 403].includes(error.status))
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        forgetNavigation();
         reset();
+      }
       throw error;
     })
     .finally(() => {
@@ -1058,15 +1268,27 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
       : undefined
     : legacyTarget();
   pending = !on && to === '/console' ? 'overview' : 'switch';
+  returning = on && !!to;
   notify();
   try {
     if (!on && to && !(await replaceRoute(to, signal))) return false;
+    // The page is built again in the other frame. Unsaved edits are asked
+    // about first, so staying with them also keeps the console.
+    if (!to && !(await router.mayRebuild())) return false;
+    if (signal.aborted) return false;
     const target = router.location;
+    const here = location.pathname + location.search + location.hash;
+    const suffix = consoleRouteSuffix(location.search, location.hash);
+    const agent = !to && /^\/console\/agents\/[^/]+$/.test(from);
+    if (on && agent && agentPage?.path === from)
+      history.replaceState(history.state, '', agentPage.href);
     try {
       if (!on && preferences.revision !== revision)
         throw new Error('Confirm the current view.');
       await updateConsolePreferences({ new_console: on });
     } catch (error) {
+      if (agent && location.pathname === from)
+        history.replaceState(history.state, '', here);
       // Do not move a user who has since left the fallback or changed accounts.
       if (
         !on &&
@@ -1086,8 +1308,10 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
     if (signal.aborted) return false;
     returnTo =
       !on && to && router.location === target ? { from, to } : undefined;
+    agentPage = !on && agent ? { path: from, href: from + suffix } : undefined;
     return true;
   } finally {
+    returning = false;
     if (!signal.aborted) {
       pending = undefined;
       notify();
@@ -1103,6 +1327,8 @@ window.addEventListener('auth-change', (event) => {
   frameOwner = undefined;
   // Signing out leaves nothing on this browser for the next person.
   if (!localStorage.getItem('accessToken')) forgetFrame();
+  // Another login or account starts from its own live sidebar.
+  forgetNavigation();
   reset();
   // The shell will read the next person's choice after verifying membership.
 });

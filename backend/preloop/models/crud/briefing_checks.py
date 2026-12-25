@@ -70,12 +70,10 @@ def _extensions(read: Read) -> Facts:
 
 
 def _runners(read: Read) -> Facts:
-    provider = account_hooks.get_runner_policy_provider()
-    if provider is None:
+    if account_hooks.get_runner_policy_provider() is None:
         return {"outside-runner": (None, "unsupported")}
     member, runner = models.User, models.FlowRunner
-    required = set()
-    for person in read.db.scalars(
+    people = read.db.scalars(
         select(member)
         .options(lazyload("*"))
         .where(
@@ -83,12 +81,13 @@ def _runners(read: Read) -> Facts:
             member.is_active.is_(True),
             member.membership_kind == "direct",
         )
-    ):
-        policy = provider(read.db, read.account, person)
-        if policy is None:
-            continue
-        if policy.get("requirement") == "required":
-            required.add(person.id)
+    ).all()
+    policies = account_hooks.provided_runner_policies(read.db, read.account, people)
+    required = {
+        person.id
+        for person, policy in zip(people, policies, strict=True)
+        if policy is not None and policy.get("requirement") == "required"
+    }
     if not required:
         return {"outside-runner": (None, "not_configured")}
     seen = set()

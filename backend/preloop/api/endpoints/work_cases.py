@@ -44,6 +44,7 @@ from preloop.api.managed_credentials import (
 )
 from preloop.models import models
 from preloop.models.crud import access_request, crud_account, crud_work_case
+from preloop.models.crud.approval_request import local_prompt_outcome
 from preloop.models.crud.console_inbox import InboxAccess, request_askers, rule_text
 from preloop.models.crud.flow_execution import STOPPABLE_RUN_STATES
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
@@ -1116,6 +1117,9 @@ class SessionRuleRow(BaseModel):
     server_name: Optional[str] = None
     rule_name: Optional[str] = None
     status: str
+    #: The agent asked again at its own prompt after nobody answered: ``ran``
+    #: when it reported the call, ``unknown`` when it did not.
+    local_prompt: Optional[Literal["ran", "unknown"]] = None
     #: Still undecided, but the agent has gone and the call cannot run.
     agent_gone: bool = False
     requested_at: Optional[datetime] = None
@@ -1352,6 +1356,7 @@ def read_session_case(
                     server_name=item.server_name,
                     rule_name=str(rule_name)[:120] if rule_name else None,
                     status=str(item.status),
+                    local_prompt=local_prompt_outcome(item),
                     agent_gone=item.status == "pending"
                     and item.item_kind is None
                     and bool(context.get("caller_stopped_at")),

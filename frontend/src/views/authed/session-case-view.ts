@@ -33,6 +33,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import { onLiveReturn } from '../../utils/live-return';
 import '../../components/work-case';
 import '../../components/preloop-session-observer';
+import type { EarlyDetail } from '../../components/preloop-session-observer';
 import '../../components/talk-composer';
 import '../../components/session-live-transcript';
 import type { SessionLiveTranscript } from '../../components/session-live-transcript';
@@ -59,6 +60,7 @@ import {
   currentConsoleSession,
 } from '../../console-session';
 import {
+  beginSessionCase,
   readSessionCase,
   resolveSession,
   SessionReadError,
@@ -72,7 +74,11 @@ import {
   conversationRequest,
   type FlowConversation,
 } from '../../utils/flow-conversations';
-import { getAccountAgent, getFeatures } from '../../api';
+import {
+  getAccountAgent,
+  getAccountRuntimeSessionDetail,
+  getFeatures,
+} from '../../api';
 import { hasPermission } from '../../permissions';
 import { Router } from '../../router';
 import type { ManagedAgentSummary } from '../../types';
@@ -744,6 +750,7 @@ export class SessionCaseView extends LitElement {
     this.forgetScope = undefined;
     this.analysis.reset();
     this.caseFor = '';
+    this.detail = undefined;
     this.freshCase = this.freshSummary = false;
     this.inspecting = false;
     this.generation++;
@@ -834,6 +841,12 @@ export class SessionCaseView extends LitElement {
       return;
     }
     if (read.hit) this.apply(read.hit.value);
+    else {
+      // Neither needs the summary, only its address. The summary still
+      // decides whether this person sees anything.
+      beginSessionCase(session.cache, id, reads.signal);
+      this.beginDetail(id);
+    }
     read.refresh.then(
       (row) => {
         if (
@@ -858,6 +871,20 @@ export class SessionCaseView extends LitElement {
         else this.error = UPDATES_STOPPED;
       }
     );
+  }
+
+  /** The transcript's own first read, for the reader that mounts next. */
+  private detail?: EarlyDetail;
+  private beginDetail(id: string): void {
+    this.detail = undefined;
+    // Live follows turns. Only Replay and Requests open with this read.
+    if (!this.defaultMode && this.query.mode === 'live' && !this.query.requests)
+      return;
+    // A thread alias names a conversation. Only the summary knows its session.
+    if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) return;
+    const read = getAccountRuntimeSessionDetail(id);
+    read.catch(() => undefined);
+    this.detail = { id: id.toLowerCase(), read };
   }
 
   private apply(row: SessionRow): void {
@@ -1707,6 +1734,7 @@ export class SessionCaseView extends LitElement {
               @session-cost-withheld=${this.refuseSpend}
               .hideCost=${this.hideCost}
               .sessions=${[]}
+              .earlyDetail=${this.detail}
               .selectedSessionId=${row.runtime_session_id}
               .focusTurnId=${this.query.turn}
               .caseMode=${this.query.mode}

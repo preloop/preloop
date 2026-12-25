@@ -19,6 +19,7 @@ from preloop.models.crud.approval_workflow import member_route, member_route_id
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.route_fields import RouteFields
 from preloop.services.agent_guard import secret_field
+from preloop.services.agent_visibility import agent_fact_allowed
 from preloop.services.approval_window import (
     can_approve_on_timeout,
     resolve_approval_window,
@@ -39,7 +40,6 @@ from preloop.services.subject_governance import (
     SUBJECT_TYPE_MEMBERS,
 )
 from preloop.tools.native_defs import NATIVE_TOOLS
-from preloop.utils.permissions import user_holds_permission
 
 
 class RuleChange(DraftToolRule, RouteFields):
@@ -178,7 +178,7 @@ class Routing:
         if workflows is None:
             workflows = store.workflows(db, account.id, lock=lock)
         self.flows = {w.id: w for w in workflows}
-        self.named = can_view_others_work(db, user) and user_holds_permission(
+        self.named = can_view_others_work(db, user) and agent_fact_allowed(
             db, user, "view_users"
         )
         self.deciders = sorted(
@@ -190,8 +190,8 @@ class Routing:
         self.dependencies = store.dependencies(db, account.id)
         self.show_rules = (
             can_view_others_work(db, user)
-            and user_holds_permission(db, user, "view_policies")
-            and user_holds_permission(db, user, "view_tools")
+            and agent_fact_allowed(db, user, "view_policies")
+            and agent_fact_allowed(db, user, "view_tools")
         )
 
     def describe(

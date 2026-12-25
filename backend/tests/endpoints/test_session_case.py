@@ -307,6 +307,31 @@ def test_a_call_whose_agent_has_gone_is_not_counted_as_waiting(
     assert sorted(row["agent_gone"] for row in rules["rows"]) == [False, False, True]
 
 
+def test_a_call_its_agent_asked_about_again_is_told_apart(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Nobody answered in Preloop, so the agent asked at its own prompt."""
+    runtime = _session(db_session, test_user)
+    handed = {"asked_locally_on_expiry": True, "asked_locally_by": "cursor"}
+    expected = {}
+    for status, context, outcome in (
+        ("expired", handed, "unknown"),
+        ("expired", {**handed, "local_run": {"at": "2026-01-01"}}, "ran"),
+        ("expired", None, None),
+        ("declined", handed, None),
+    ):
+        row = _request(db_session, test_user.account_id)
+        row.runtime_session_id = runtime.id
+        row.status, row.rule_context = status, context
+        db_session.flush()
+        expected[str(row.id)] = outcome
+    db_session.commit()
+
+    rules = client.get(CASE + str(runtime.id)).json()["rules"]
+
+    assert {row["id"]: row["local_prompt"] for row in rules["rows"]} == expected
+
+
 def test_private_consent_filtered_before_session_counts(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

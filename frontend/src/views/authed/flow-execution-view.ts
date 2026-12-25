@@ -11,8 +11,9 @@ import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import {
   currentConsoleSession,
   matchesConsoleReader,
+  readKept,
 } from '../../console-session';
-import type { ConsoleScope } from '../../console-read-cache';
+import { SectionRefused, type ConsoleScope } from '../../console-read-cache';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
 import {
@@ -26,6 +27,7 @@ import { formatElapsedCompact } from '../../utils/duration';
 import {
   CaseReadError,
   invalidateCase,
+  beginRunCase,
   readRunCase,
   type CaseLink,
   type RunApprovalEvidence,
@@ -90,6 +92,7 @@ import {
 import type { HostExecSessionsResponse } from '../../api';
 import type {
   FlowGatewayEvent,
+  FlowGatewayEventsResponse,
   GatewayTokenUsage,
   GitCloneConfig,
 } from '../../types';
@@ -152,6 +155,7 @@ import '../../components/preloop-execution-continuation';
 import '../../components/preloop-execution-tree';
 import '../../components/view-header.ts';
 import '../../components/execution-records-card';
+import type { EarlyEvidence } from '../../components/execution-records-card';
 import '../../components/execution-report-panel';
 import '../../components/execution-platform-review';
 import '../../components/flow-precheck-decision';
@@ -571,8 +575,8 @@ function approvalResult(item: RunApprovalEvidence): string {
       : item.scope
         ? `Approved ${scope[item.scope]}`
         : 'Approved',
-    declined: item.automatic === 'ai' ? 'Declined by AI review' : 'Declined',
-    expired: 'Expired',
+    declined: item.automatic === 'ai' ? 'Denied by AI review' : 'Denied',
+    expired: 'Not answered',
     cancelled: 'Cancelled',
   };
   const wait =
@@ -1411,7 +1415,9 @@ export class FlowExecutionView extends LitElement {
   private pullLines() {
     if (!this.canSeeProjects || !this.pullCost) return nothing;
     if (this.pullCost === 'loading')
-      return html`<div aria-busy="true">Loading pull request costs…</div>`;
+      // Most runs have no pull request, so a line that may not stay is not
+      // announced: it would push the timeline down and back up.
+      return nothing;
     if (this.pullCost === 'error')
       return html`<div>
         Could not load the pull request’s cost.
@@ -1953,7 +1959,18 @@ export class FlowExecutionView extends LitElement {
   private investigationRevision = 0;
   private awaitingUsage = false;
 
+  /** What the server refused, or hid the price of, is not shown again. */
+  private forgetCopies(): void {
+    currentConsoleSession()?.cache.expire('run', 'run-logs', 'run-calls');
+  }
+
   private readonly withdrawAccess = (): void => {
+    this.forgetCopies();
+    this.retire();
+  };
+
+  /** Stop everything the page does. Leaving it keeps the copies. */
+  private retire(): void {
     this.accessWithdrawn = true;
     this.isPrimaryOwner = false;
     this.accessLogin = null;
@@ -1977,11 +1994,14 @@ export class FlowExecutionView extends LitElement {
     this.wsConnected = this.isLoading = false;
     this.loadingError = 'Your access changed.';
     this.requestUpdate();
-  };
+  }
 
   /** A rejected execution read retires all copies of that run. */
   private readRefused(error: unknown): boolean {
-    if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+    if (
+      !(error instanceof SectionRefused) &&
+      (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+    )
       return false;
     this.withdrawAccess();
     return true;
@@ -2277,6 +2297,7 @@ export class FlowExecutionView extends LitElement {
 
   private withholdUsage(): void {
     this.awaitingUsage = false;
+    this.forgetCopies();
     if (this.execution)
       this.setExecution({ ...this.execution, cost_withheld: true });
   }
@@ -2383,7 +2404,14 @@ export class FlowExecutionView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.withdrawAccess();
+    // Live updates moved the run on: the copy from the first read is history.
+    const kept = currentConsoleSession()?.cache.peek<FlowExecution>({
+      resource: 'run',
+      filters: { id: this.executionId ?? '' },
+    });
+    if (kept && kept.value.status !== this.execution?.status)
+      this.forgetCopies();
+    this.retire();
     this.renewedRun = undefined;
     this.stopDurationTicker();
   }
@@ -2974,17 +3002,36 @@ export class FlowExecutionView extends LitElement {
       // calls alone.
       const modelCallsOnly = metadataOnly;
       const tail = bounded ? INITIAL_GATEWAY_EVENTS_TAIL : undefined;
-      const response = await getFlowExecutionGatewayEvents(
-        executionId,
-        tail,
-        metadataOnly,
-        modelCallsOnly,
-        { signal: this.detailRead?.signal }
-      );
+      const load = (inner?: AbortSignal) =>
+        getFlowExecutionGatewayEvents(
+          executionId,
+          tail,
+          metadataOnly,
+          modelCallsOnly,
+          { signal: inner }
+        );
+      const events = (response: FlowGatewayEventsResponse) =>
+        (response.logs || [])
+          .filter((event) => this.matchesRun(event))
+          // Opening a call adds its full text to the row, never to the copy.
+          .map((event) => ({ ...this.projectEvent(event, usage) }));
+      // Only the page's first, bounded read of metadata is kept.
+      const read =
+        bounded && metadataOnly
+          ? readKept(
+              { resource: 'run-calls', filters: { id: executionId } },
+              (inner) => this.readFirstCalls(executionId, inner),
+              signal
+            )
+          : { refresh: load(signal) };
+      if (read.hit) {
+        if (!this.gatewayEvents.length)
+          this.gatewayEvents = events(read.hit.value);
+        this.isLoadingGatewayEvents = false;
+      }
+      const response = await read.refresh;
       if (!current()) return;
-      this.gatewayEvents = (response.logs || [])
-        .filter((event) => this.matchesRun(event))
-        .map((event) => this.projectEvent(event, usage));
+      this.gatewayEvents = events(response);
       this.gatewayEventsSource = response.source;
       this.gatewayEventsLoaded = true;
       this.gatewayEventsBounded = bounded;
@@ -3232,9 +3279,46 @@ export class FlowExecutionView extends LitElement {
       this.hostSessions = null;
     }
 
+    // The case has the run's own address, so it need not wait for the run.
+    // Nor need the timeline, which is shown only once the run is read.
+    if (isNewConsole() && !this.runCaseKey) {
+      beginRunCase(executionId, signal);
+      const cache = currentConsoleSession()?.cache;
+      const filters = { id: executionId };
+      cache?.begin(
+        { resource: 'run-logs', filters },
+        (inner) => this.readFirstLogs(executionId, inner),
+        signal
+      );
+      cache?.begin(
+        { resource: 'run-calls', filters },
+        (inner) => this.readFirstCalls(executionId, inner),
+        signal
+      );
+    }
+
     let execution: FlowExecution;
     try {
-      execution = await getFlowExecution(executionId, signal);
+      const read = readKept<FlowExecution>(
+        { resource: 'run', filters: { id: executionId } },
+        (inner) => getFlowExecution(executionId, inner),
+        signal
+      );
+      const kept = read.hit?.value;
+      // A return paints the run as last seen, then the live answer replaces it.
+      if (
+        kept &&
+        !this.execution &&
+        !this.renewedRun &&
+        !this.awaitingUsage &&
+        kept.id?.toLowerCase() === executionId.toLowerCase()
+      ) {
+        this.acceptDetail(kept);
+        this.hydrateMetricsFromExecution();
+        this.isLoading = false;
+        this.paintKeptTimeline(executionId);
+      }
+      execution = await read.refresh;
       if (
         execution.id?.toLowerCase() !== executionId.toLowerCase() ||
         (previous && previous.flow_id !== execution.flow_id) ||
@@ -3244,7 +3328,10 @@ export class FlowExecutionView extends LitElement {
         throw new Error('Unexpected execution.');
     } catch (error) {
       if (!current()) return;
-      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+      if (
+        error instanceof SectionRefused ||
+        (error instanceof ApiError && [401, 403, 404].includes(error.status))
+      ) {
         this.withdrawAccess();
         return;
       }
@@ -3294,16 +3381,65 @@ export class FlowExecutionView extends LitElement {
     await this.loadInitialLogs(executionId, current);
   }
 
+  /** The timeline as last seen, until this visit's reads of it answer. */
+  private paintKeptTimeline(id: string): void {
+    const cache = currentConsoleSession()?.cache;
+    const filters = { id };
+    const logs = cache?.peek<Awaited<ReturnType<typeof getFlowExecutionLogs>>>({
+      resource: 'run-logs',
+      filters,
+    });
+    const calls = cache?.peek<FlowGatewayEventsResponse>({
+      resource: 'run-calls',
+      filters,
+    });
+    if (logs) {
+      this.logs = this.visibleLogs(logs.value.logs ?? []);
+      this.isLoadingLogs = false;
+    }
+    if (calls) {
+      this.gatewayEvents = (calls.value.logs ?? [])
+        .filter((event) => this.matchesRun(event))
+        .map((event) => ({ ...this.projectEvent(event, this.usageRevision) }));
+      this.isLoadingGatewayEvents = false;
+    }
+  }
+
+  private readFirstLogs(id: string, signal?: AbortSignal) {
+    return getFlowExecutionLogs(id, {
+      signal,
+      tail: INITIAL_LOGS_TAIL,
+      // Model calls come from the gateway-events read as cards; as log
+      // rows they were a second, much larger copy of each call.
+      excludeModelCalls: true,
+    });
+  }
+
+  /** The newest model calls without their text, as the timeline opens. */
+  private readFirstCalls(id: string, signal?: AbortSignal) {
+    return getFlowExecutionGatewayEvents(
+      id,
+      INITIAL_GATEWAY_EVENTS_TAIL,
+      true,
+      true,
+      { signal }
+    );
+  }
+
   private async loadInitialLogs(executionId: string, current: () => boolean) {
     const usage = this.usageRevision;
     this.logsSkip = 0;
-    const logsResult = await getFlowExecutionLogs(executionId, {
-      signal: this.detailRead?.signal,
-      tail: INITIAL_LOGS_TAIL,
-      // Model calls come from the gateway-events read as cards; as log rows
-      // they were a second, much larger copy of each call.
-      excludeModelCalls: true,
-    }).catch((error) => {
+    const read = readKept(
+      { resource: 'run-logs', filters: { id: executionId } },
+      (signal) => this.readFirstLogs(executionId, signal),
+      this.detailRead?.signal
+    );
+    if (read.hit) {
+      if (!this.logs.length)
+        this.logs = this.visibleLogs(read.hit.value.logs ?? [], usage);
+      this.isLoadingLogs = false;
+    }
+    const logsResult = await read.refresh.catch((error) => {
       if (!current() || this.readRefused(error)) return;
       console.error('Failed to fetch logs:', error);
       if (
@@ -4165,6 +4301,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private evidenceRequest = 0;
+  private evidenceRead?: EarlyEvidence;
 
   private async loadEvidenceStatus(executionId: string): Promise<void> {
     const request = ++this.evidenceRequest;
@@ -4176,11 +4313,10 @@ export class FlowExecutionView extends LitElement {
       generation === this.executionGeneration &&
       this.execution?.status === run?.status &&
       this.matchesRun({ execution_id: executionId, flow_id: run?.flow_id });
+    const read = getEvidenceStatus(executionId, this.detailRead?.signal);
+    this.evidenceRead = { id: executionId, read };
     try {
-      const status = await getEvidenceStatus(
-        executionId,
-        this.detailRead?.signal
-      );
+      const status = await read;
       if (!current()) return;
       if (sameEvidencePack(this.evidenceStatus, status)) return;
       this.evidenceStatus = status;
@@ -7124,6 +7260,7 @@ ${text}</pre>`;
               <execution-records-card
                 execution-id=${execution.id}
                 run-status=${execution.status || ''}
+                .early=${this.evidenceRead}
               ></execution-records-card>
             </details>`;
       }

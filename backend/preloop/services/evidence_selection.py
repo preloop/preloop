@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
-from preloop.models.crud import audit_events
+from preloop.models.crud import audit_events, crud_approval_request
 from preloop.services import record_expiry, retention_policy
 from preloop.schemas.gateway_usage import RuntimeSessionActivityItem
 from preloop.services.agent_guard import redact
@@ -107,9 +107,14 @@ def describe_event(
     rules: dict[str, retention_policy.RetentionSetting],
     user: models.User,
     *,
+    halt_cutoff: datetime | None,
     expanded: bool = False,
 ) -> dict[str, Any]:
-    """Show an approval alongside the caller, even when the decider is unknown."""
+    """Show an approval alongside the caller, even when the decider is unknown.
+
+    ``halt_cutoff`` is ``crud_approval_request.stale_pending_cutoff``, read once
+    for the whole page or export.
+    """
     entry, log, actor, approval, decider, consent, undone, agent_owner = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
@@ -143,7 +148,15 @@ def describe_event(
     )
     via = bool(log and log.acting_agent_id)
     owner = bool(log and log.user_id == user.id)
-    decision = approval.status if approval else details.get("decision")
+    state = approval.status if approval else None
+    if approval and crud_approval_request.is_stale_pending(
+        approval,
+        now=datetime.now(UTC).replace(tzinfo=None),
+        halt_cutoff=halt_cutoff,
+    ):
+        # Nobody can decide it any more, whether or not the sweep has run.
+        state = "expired"
+    decision = state if approval else details.get("decision")
     if approval and approval.decided_by_ai and not decider:
         decider = "Automated decision"
     expiry = record_expiry.projection(
@@ -164,7 +177,7 @@ def describe_event(
         )
         approval_info = {
             "id": str(approval.id),
-            "status": approval.status,
+            "status": state,
             "tool": approval.tool_name,
             "execution_id": approval.execution_id,
             "agent": approval.managed_agent_name,
@@ -265,6 +278,7 @@ def event_page(
             before = (datetime.fromisoformat(stamp), UUID(uid))
         except ValueError as exc:
             raise HTTPException(422, "Invalid event cursor.") from exc
+    halt_cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=account.id)
     rows = audit_events.read(
         db,
         account.id,
@@ -272,11 +286,18 @@ def event_page(
         limit=limit + 1,
         before=before,
         group=located[0] if located else None,
+        halt_cutoff=halt_cutoff,
     )
     rules = record_expiry.effective(db, account)
 
     items = [
-        describe_event(row, rules, user, expanded=located is not None)
+        describe_event(
+            row,
+            rules,
+            user,
+            halt_cutoff=halt_cutoff,
+            expanded=located is not None,
+        )
         for row in rows[:limit]
     ]
     if not can_view_session_cost(db, user):
@@ -290,7 +311,12 @@ def event_page(
             db, account.id, {"reference": reference}, group=located[0], limit=1
         )
         if focused:
-            items.insert(0, describe_event(focused[0], rules, user, expanded=True))
+            items.insert(
+                0,
+                describe_event(
+                    focused[0], rules, user, halt_cutoff=halt_cutoff, expanded=True
+                ),
+            )
     last = rows[limit - 1][0] if len(rows) > limit else None
     return {
         "items": items,

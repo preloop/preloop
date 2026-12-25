@@ -74,6 +74,23 @@ export class ExtensionBulkReview extends LitElement {
         border-color: var(--console-action);
         color: var(--console-link-color);
       }
+      .missing {
+        margin-inline-end: auto;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--console-link-color, var(--sl-color-primary-700));
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
+      .missing:hover {
+        text-decoration: underline;
+      }
+      .missing:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
+      }
       footer {
         flex-wrap: nowrap;
       }
@@ -207,6 +224,28 @@ export class ExtensionBulkReview extends LitElement {
       ) && this.choice !== 'Unpin'
     );
   }
+  /** The one thing a chosen decision still needs, and where to give it. */
+  private get missing(): { text: string; field: string } | undefined {
+    if (!this.choice || this.step !== 1 || this.changed) return;
+    if (['Pin', 'Unpin'].includes(this.choice) && !this.pin)
+      return { text: 'Choose one hash first', field: '.hash-choice input' };
+    if (this.partial && !this.acknowledge)
+      return { text: 'Accept the listed hashes first', field: '.accept' };
+    if (this.choice === 'Any version' && !this.note.trim())
+      return { text: 'Give a reason first', field: 'sl-textarea' };
+    return;
+  }
+  /** Bring the required field into view, with the keyboard on it. */
+  private showMissing = async (): Promise<void> => {
+    await this.updateComplete;
+    const { missing } = this;
+    const field =
+      missing && this.renderRoot.querySelector<LitElement>(missing.field);
+    if (!field) return;
+    await field.updateComplete;
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: 'nearest' });
+  };
   private get valid(): boolean {
     return (
       this.manager &&
@@ -337,6 +376,7 @@ export class ExtensionBulkReview extends LitElement {
     this.retain = false;
     this.acknowledge = false;
     this.error = '';
+    void this.showMissing();
   }
   private routed(r: Key): Selection | undefined {
     return this.selection.find(
@@ -598,6 +638,7 @@ export class ExtensionBulkReview extends LitElement {
   private pickPin(h: string): void {
     this.pin = h;
     this.acknowledge = false;
+    void this.showMissing();
   }
   private choices(): unknown {
     const r = this.eligible[0];
@@ -649,7 +690,7 @@ export class ExtensionBulkReview extends LitElement {
           : nothing
       }
       ${(this.choice === 'Approve' || this.choice === 'Pin') && this.eligible.some((s) => pins(s).length) ? html`<sl-checkbox .checked=${this.retain} @sl-change=${(e: Event) => (this.retain = (e.target as HTMLInputElement).checked)}>Keep earlier pins too</sl-checkbox>` : nothing}
-      ${this.partial ? html`<sl-checkbox .checked=${this.acknowledge} @sl-change=${(e: Event) => (this.acknowledge = (e.target as HTMLInputElement).checked)}>I accept the listed hashes even where text is missing or unverified.</sl-checkbox>` : nothing}
+      ${this.partial ? html`<sl-checkbox class="accept" .checked=${this.acknowledge} @sl-change=${(e: Event) => (this.acknowledge = (e.target as HTMLInputElement).checked)}>I accept the listed hashes even where text is missing or unverified.</sl-checkbox>` : nothing}
       ${this.choice ? html`<sl-textarea rows="2" maxlength="512" label=${this.choice === 'Any version' ? 'Reason for trusting all future versions (required)' : 'Reason (optional)'} .value=${this.note} @sl-input=${(e: Event) => (this.note = (e.target as HTMLInputElement).value)}></sl-textarea>` : nothing}`;
   }
   private consequence(r: Review): unknown {
@@ -796,6 +837,7 @@ export class ExtensionBulkReview extends LitElement {
               }`
       }
       <footer slot="footer">
+        ${this.missing && this.manager ? html`<button type="button" class="missing" @click=${this.showMissing}>${this.missing.text}</button>` : nothing}
         ${this.step === 2 && !this.changed ? html`<sl-button size="small" ?disabled=${this.busy} @click=${() => this.go(1)}>Back</sl-button>` : html`<sl-button size="small" @click=${() => this.renderRoot.querySelector('sl-dialog')?.hide()}>${this.step === 3 ? 'Done' : 'Cancel'}</sl-button>`}
         ${
           this.step !== 3 && this.manager

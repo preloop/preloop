@@ -85,9 +85,9 @@ export function pendingDeclineMessage(request: ApprovalRequest): string {
     ? parseUTCDate(request.expires_at).toLocaleString()
     : null;
   const next = request.remaining_approver
-    ? `${request.remaining_approver} can still approve. It closes if they decline too${expiry ? ` or at ${expiry}` : ''}.`
+    ? `${request.remaining_approver} can still approve. It closes if they deny too${expiry ? ` or at ${expiry}` : ''}.`
     : `Other approvers can still vote${expiry ? ` until ${expiry}` : ''}.`;
-  return `Your decline is recorded. ${next}`;
+  return `Your denial is recorded. ${next}`;
 }
 
 /** True once the request reached a final state (not pending). */
@@ -336,6 +336,12 @@ export function approvalStatusVariant(
   }
 }
 
+/** An unanswered request whose agent asked again at its own prompt. */
+export const LOCAL_PROMPT_LABELS = {
+  ran: 'Allowed in the terminal',
+  unknown: 'Not answered in Preloop',
+} as const;
+
 /** Sentence-case label for a status, with `declined` read as denied. */
 export function approvalStatusLabel(status: string): string {
   switch (status) {
@@ -389,10 +395,7 @@ export function localPromptAsker(askedBy: string | null | undefined): string {
 /** The status label, except for a prompt Claude Code also asked in its terminal. */
 export function approvalOutcomeLabel(request: LocalPromptFacts): string {
   const local = localPromptOutcome(request);
-  if (local)
-    return local === 'ran'
-      ? 'Allowed in the terminal'
-      : 'Not answered in Preloop';
+  if (local) return LOCAL_PROMPT_LABELS[local];
   return approvalStatusLabel(request.status);
 }
 
@@ -455,4 +458,19 @@ export function approvalDecisionCause(request: ApprovalRequest): {
     decider: null,
     description: 'This record does not identify who made the decision.',
   };
+}
+
+/** A stored line of the route history, in the words the rest of the page uses. */
+export function historyDetail(detail?: string | null): string | undefined {
+  return detail
+    ?.replace(/^Expired:/, 'Not answered:')
+    .replace(/^Declined by (.+?) \(\d+ decline\(s\)\)/, 'Denied by $1')
+    .replace(
+      /^One decline closes this request/,
+      'One denial closes the request'
+    )
+    .replace(
+      /^Approval request declined \(quorum cannot be reached: .*\)$/,
+      'Denied: too few approvals were still possible'
+    );
 }

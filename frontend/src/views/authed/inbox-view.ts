@@ -1,6 +1,7 @@
 import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose, motionSettled } from '../../console-motion';
 import '../../components/browser-alerts';
+import '../../components/personal-notices';
 import '../../components/pin-view';
 import { inboxPin } from '../../console-pins';
 import {
@@ -52,6 +53,7 @@ import {
   decidedState,
   decidedTitle,
   decisionChip,
+  reportRefusal,
   requestLine,
   requestTitle,
   timeLeft,
@@ -96,6 +98,7 @@ import {
   groupCount,
   groupOf,
   groupOfItem,
+  inboxAsides,
   problemsText,
 } from '../../console-inbox-item';
 import {
@@ -146,6 +149,7 @@ const KIND_ICON: Record<InboxKind, string> = {
   approvals: 'shield',
   questions: 'chat-left-text',
   access: 'key',
+  steps: 'list-check',
   discoveries: 'eye',
   failures: 'exclamation-triangle',
   limits: 'speedometer2',
@@ -2561,11 +2565,18 @@ export class InboxView extends LitElement {
     this.bulkBusy = true;
     this.bulkResult = '';
     try {
-      const { done, failed } = await runBulk(rows, choice);
+      const { done, failed, lost } = await runBulk(rows, choice);
+      // Kept above the page: these rows leave the list with the next read.
+      for (const { row, status } of lost)
+        void reportRefusal(row, approve, status);
       if (!this.isConnected || this.cache?.disposed) return;
       const verb = approve ? 'Approved' : 'Denied';
       const parts: string[] = [];
       if (done.length) parts.push(`${verb} ${done.length}.`);
+      if (lost.length)
+        parts.push(
+          `${lost.length} did not count: already decided. See the top of the page.`
+        );
       if (failed.length) {
         const reasons = new Map<string, string[]>();
         for (const { row, message } of failed)
@@ -2583,7 +2594,7 @@ export class InboxView extends LitElement {
       }
       this.bulkResult = parts.join(' ');
       this.selected = new Map(failed.map(({ row }) => [row.id, row]));
-      if (done.length) this.onChanged();
+      if (done.length || lost.length) this.onChanged();
     } finally {
       this.bulkBusy = false;
     }
@@ -2683,8 +2694,12 @@ export class InboxView extends LitElement {
         : 'Nothing is routed to you by name.';
     }
     if (!kind && !q && counts.decisions !== undefined)
-      return counts.decisions
-        ? decisionSentence(counts.decisions, 0)
+      return groupCount(counts, 'requests') || counts.by_kind.discoveries
+        ? decisionSentence(counts.decisions, 0, {
+            ...inboxAsides(counts),
+            // The line under the requests already counts them.
+            ...(counts.decisions && { discoveries: 0 }),
+          })
         : 'Nothing needs your decision.';
     if (waiting && kind) return this.partSentence(kind, waiting, counts);
     return waiting
@@ -2931,7 +2946,7 @@ export class InboxView extends LitElement {
         this.bulkResult
           ? html`<div
               class="bulk-result"
-              role=${this.bulkResult.includes('Could not') ? 'alert' : 'status'}
+              role=${/Could not|did not count/.test(this.bulkResult) ? 'alert' : 'status'}
             >
               ${this.bulkResult}
             </div>`
@@ -3800,6 +3815,15 @@ export class InboxView extends LitElement {
               ></inbox-summary>`
       }
       ${waiting ? html`<browser-alerts offer></browser-alerts>` : nothing}
+      ${
+        // Nobody decides them, so they are on the first place only.
+        waiting &&
+        !this.filters.kind &&
+        !this.filters.others &&
+        this.filters.group !== 'problems'
+          ? html`<personal-notices></personal-notices>`
+          : nothing
+      }
       ${this.renderFinding()} ${this.renderFilters()}
       ${
         this.showPolicyReviews &&

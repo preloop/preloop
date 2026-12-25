@@ -5,6 +5,12 @@ import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
+import type { InboxRow } from '../../console-inbox-item';
+import {
+  isFinalRefusal,
+  refusedStatus,
+  reportRefusal,
+} from '../../components/inbox-decision';
 import '../../components/work-case';
 import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
@@ -75,6 +81,7 @@ import {
   localPromptAsker,
   localPromptOutcome,
   formatNextWaitingLabel,
+  historyDetail,
   isExpiringSoon,
   awaitsMyDecision,
   isUnexpiredPendingRequest,
@@ -1313,6 +1320,22 @@ export class ApprovalView extends AuthedElement {
       : this.canDecide;
   }
 
+  /** This request as its Inbox row, for the record of a refused decision. */
+  private inboxRow(): InboxRow {
+    const request = this.approvalRequest!;
+    return {
+      id: `approval:${this.requestId}`,
+      kind: this.isQuestion ? 'questions' : 'approvals',
+      title: this.isQuestion ? 'Question' : request.tool_name,
+      evidence: {
+        request_id: this.requestId,
+        tool: request.tool_name,
+        tool_source: request.tool_source,
+        arguments: request.tool_args ?? {},
+      },
+    } as unknown as InboxRow;
+  }
+
   private async submitDecision(
     action: 'approve' | 'decline',
     options: ApprovalDecisionOptions,
@@ -1333,6 +1356,7 @@ export class ApprovalView extends AuthedElement {
 
     const generation = this.requestGeneration;
     const requestId = this.requestId;
+    const asked = this.inboxRow();
     this.submitting = true;
     this.requesterCredentialError = false;
 
@@ -1462,6 +1486,17 @@ export class ApprovalView extends AuthedElement {
         const message = this.decisionErrorMessage(error, action);
         if (response.status === 400 || response.status === 409) {
           await this.reconcileDecision();
+          if (
+            isNewConsole() &&
+            isFinalRefusal({ status: response.status, message })
+          ) {
+            void reportRefusal(
+              asked,
+              action === 'approve',
+              refusedStatus(message)
+            );
+            return;
+          }
         }
         throw new Error(message);
       }
@@ -2359,7 +2394,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                         ></sl-icon>
                         <div class="timeline-body">
                           <p class="timeline-detail">
-                            ${this.undeliveredNotification(event) ?? event.detail?.replace(/^Expired:/, 'Not answered:')}
+                            ${this.undeliveredNotification(event) ?? historyDetail(event.detail)}
                           </p>
                           <p class="timeline-meta">
                             ${
@@ -2692,7 +2727,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       : (data?.requester ?? request.requester_name ?? null);
     const signIn = data?.sign_in ?? request.api_key?.name ?? null;
     const asked = html`${who}${person ? html` for ${person}` : nothing}${
-      signIn ? html`, signed in as ${signIn}` : nothing
+      signIn && who !== `API key ${signIn}`
+        ? html`, signed in as ${signIn}`
+        : nothing
     }.${
       request.session?.subject
         ? html` <span class="meta">Session: ${request.session.subject}</span>`

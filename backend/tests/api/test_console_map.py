@@ -126,6 +126,18 @@ def ids(body: dict[str, Any]) -> set[str]:
     return {n["id"] for k in kinds(body).values() for n in k["nodes"]}
 
 
+def test_nodes_link_to_pages_that_exist(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A person opens their page and a server opens in the tools list."""
+    srv = server(db_session, test_user)
+    found = kinds(client.get(MAP).json())
+    members = {n["href"] for n in found["person"]["nodes"]}
+    assert f"/console/people/{test_user.id}" in members
+    servers = {n["href"] for n in found["server"]["nodes"]}
+    assert servers == {f"/console/tools?server={srv.id}"}
+
+
 def test_lanes_counts_and_shared_ids(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

@@ -8,17 +8,23 @@ import {
 } from '../../utils/console-preferences';
 import './console-shell';
 
+const REBUILD = { history: 'replace', rebuild: true, asked: false };
+
 // Switch an already mounted frame after the membership is known.
 describe('console-shell frame flip on Home', () => {
   let render: sinon.SinonStub;
   const start = window.location.href;
+  const located = router.location;
 
   beforeEach(() => {
     resetConsolePreferencesForTest();
     render = sinon.stub(router, 'render').resolves();
+    // The page in the shell came from the router.
+    router.location = { pathname: '/console' } as typeof router.location;
   });
   afterEach(() => {
     render.restore();
+    router.location = located;
     resetConsolePreferencesForTest();
     window.history.replaceState(null, '', start);
   });
@@ -65,9 +71,7 @@ describe('console-shell frame flip on Home', () => {
         element._newFrame = true;
         setNewConsoleForTest(false);
         element._handlePreferencesChanged();
-        expect(render.calledOnceWith(href, { history: 'replace' })).to.equal(
-          true
-        );
+        expect(render.calledOnceWith(href, REBUILD)).to.equal(true);
       }
     );
   }
@@ -77,14 +81,24 @@ describe('console-shell frame flip on Home', () => {
     element._newFrame = true;
     setNewConsoleForTest(false);
     element._handlePreferencesChanged();
-    expect(render.calledOnceWith('/console', { history: 'replace' })).to.be
-      .true;
+    expect(render.calledOnceWith('/console', REBUILD)).to.be.true;
   });
 
-  it('keeps an ordinary page mounted', () => {
+  for (const next of [true, false])
+    it(`builds an ordinary page again in the ${next ? 'new' : 'classic'} console`, () => {
+      const element = shell('/console/spend?group=agents', 'cost-view');
+      element._newFrame = !next;
+      setNewConsoleForTest(next);
+      element._handlePreferencesChanged();
+      expect(
+        render.calledOnceWith('/console/spend?group=agents', REBUILD)
+      ).to.equal(true);
+    });
+
+  it('leaves the page to a navigation that is already on its way', () => {
     const element = shell('/console/flows', 'flows-view');
     setNewConsoleForTest(true);
-    element._handlePreferencesChanged();
+    element._handlePreferencesChanged('navigation');
     expect(render.called).to.equal(false);
   });
 

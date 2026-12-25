@@ -280,11 +280,11 @@ describe('inline session decisions', () => {
       request({
         timeout_decision: 'approve',
         timeout_approval_notice:
-          'Will run automatically at 10:05 UTC unless declined.',
+          'Will run automatically at 10:05 UTC unless denied.',
       })
     );
     expect(element.shadowRoot!.textContent).to.include(
-      '10:05 UTC unless declined'
+      '10:05 UTC unless denied'
     );
     element.request = request({
       status: 'approved',

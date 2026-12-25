@@ -158,6 +158,34 @@ describe('session case blocks', () => {
     );
   });
 
+  it('says where a call that nobody answered went on', async () => {
+    const data = evidence();
+    const held = (id: string, local_prompt: 'ran' | 'unknown' | null) => ({
+      id,
+      tool_name: 'Bash',
+      server_name: null,
+      rule_name: null,
+      status: 'expired',
+      local_prompt,
+      requested_at: null,
+      href: `/console/approvals/${id}`,
+    });
+    data.rules = {
+      ...data.rules,
+      total: 3,
+      other: 3,
+      rows: [held('r1', 'unknown'), held('r2', 'ran'), held('r3', null)],
+    };
+    const root = (await mount(data)).shadowRoot!;
+    expect(
+      [...root.querySelectorAll('li sl-badge')].map((chip) => chip.textContent)
+    ).to.deep.equal([
+      'Not answered in Preloop',
+      'Allowed in the terminal',
+      'Not answered',
+    ]);
+  });
+
   it('reads spend by model only when it is opened', async () => {
     const el = await mount(evidence());
     expect(read.callCount).to.equal(0);

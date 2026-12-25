@@ -2491,7 +2491,7 @@ export class ApprovalsView extends AuthedElement {
                 ${
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
-                    ? 'Decline recorded'
+                    ? 'Denial recorded'
                     : isAbandoned(request)
                       ? NO_LONGER_WAITING
                       : approvalOutcomeLabel(request)

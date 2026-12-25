@@ -6,7 +6,7 @@
  * agent, range and filter, so a revisit paints the last answer at once and
  * refreshes behind it. Nothing here reads a transcript or takes control.
  */
-import { fetchWithAuth } from './api';
+import { fetchWithAuth, getAccountAgent } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
 import type { SavedRead } from './console-read-cache';
@@ -15,6 +15,7 @@ import {
   type SessionPage,
   type SessionState,
 } from './session-reader-api';
+import type { ManagedAgentDetailResponse } from './types';
 
 export interface AgentRangeTotals {
   sessions: number | null;
@@ -31,6 +32,8 @@ export interface AgentRecentCase {
   server_name: string | null;
   summary: string | null;
   status: string;
+  /** Set when the agent asked again at its own prompt. */
+  local_prompt?: 'ran' | 'unknown' | null;
   approver: string | null;
   approver_hidden: boolean;
   decided_by_rule: boolean;
@@ -72,17 +75,40 @@ function cached<T>(
   return cache.read<T>({ resource, filters }, (inner) => load(inner), signal);
 }
 
-/** Range facts and the first page of recent cases of one agent. */
+/** The counts of the range. A busy agent has many calls to count. */
+export function readAgentFacts(
+  agentId: string,
+  range: AgentRangeWindow,
+  signal?: AbortSignal
+): Read<AgentActivity> {
+  return readAgentActivity(agentId, range, { part: 'facts' }, signal);
+}
+
+/** The first page of recent cases of one agent, which is read at once. */
+export function readAgentCases(
+  agentId: string,
+  range: AgentRangeWindow,
+  signal?: AbortSignal
+): Read<AgentActivity> {
+  return readAgentActivity(agentId, range, { part: 'cases', limit: 5 }, signal);
+}
+
+/** One part of the activity. An older server answers with all of it. */
 export function readAgentActivity(
   agentId: string,
   range: AgentRangeWindow,
-  options: { limit?: number; cursor?: string | null } = {},
+  options: {
+    part?: 'facts' | 'cases';
+    limit?: number;
+    cursor?: string | null;
+  } = {},
   signal?: AbortSignal
 ): Read<AgentActivity> {
   const params = new URLSearchParams({ start_date: range.start });
   if (range.end) params.set('end_date', range.end);
   params.set('limit', String(options.limit ?? 5));
   if (options.cursor) params.set('cursor', options.cursor);
+  if (options.part) params.set('parts', options.part);
   return cached<AgentActivity>(
     'agent-activity',
     {
@@ -90,6 +116,7 @@ export function readAgentActivity(
       range: range.key,
       cursor: options.cursor ?? '',
       limit: options.limit ?? 5,
+      part: options.part ?? '',
     },
     async (inner) => {
       const response = await fetchWithAuth(
@@ -129,25 +156,57 @@ export function readAgentSessions(
 ): Read<SessionPage> {
   return cached<SessionPage>(
     'agent-sessions',
-    { agent: agentId, range: range.key, state: state ?? 'all' },
-    (inner) =>
-      querySessions(
-        {
-          limit: 5,
-          nest: true,
-          filters: {
-            version: 2,
-            agent_id: agentId,
-            state,
-            start_date: range.start,
-            end_date: range.end ?? null,
-            sort: 'last_activity',
-          },
-        },
-        inner
-      ),
+    sessionsKey(agentId, range, state),
+    (inner) => queryAgentSessions(agentId, range, state, inner),
     signal
   );
+}
+
+const sessionsKey = (
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null
+) => ({ agent: agentId, range: range.key, state: state ?? 'all' });
+
+const queryAgentSessions = (
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null,
+  signal?: AbortSignal
+): Promise<SessionPage> =>
+  querySessions(
+    {
+      limit: 5,
+      nest: true,
+      filters: {
+        version: 2,
+        agent_id: agentId,
+        state,
+        start_date: range.start,
+        end_date: range.end ?? null,
+        sort: 'last_activity',
+      },
+    },
+    signal
+  );
+
+/** Read the five rows beside the agent. Their card mounts after it. */
+export function beginAgentSessions(
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null
+): { hit?: SavedRead<SessionPage>; answer?: Promise<SessionPage> } {
+  const cache = currentConsoleSession()?.cache;
+  if (!cache || cache.disposed) return {};
+  const query = {
+    resource: 'agent-sessions',
+    filters: sessionsKey(agentId, range, state),
+  };
+  const hit = cache.peek<SessionPage>(query);
+  const answer = cache.begin(query, (inner) =>
+    queryAgentSessions(agentId, range, state, inner)
+  );
+  return { hit, answer };
 }
 
 /**
@@ -172,6 +231,62 @@ export function readNewestSession(
       ),
     signal
   );
+}
+
+/**
+ * The agent's identity. `project` runs before the answer is kept, so a price
+ * the server withheld is never part of a kept copy.
+ */
+export function readAgentIdentity(
+  agentId: string,
+  project: (detail: ManagedAgentDetailResponse) => ManagedAgentDetailResponse
+): Read<ManagedAgentDetailResponse> {
+  return cached<ManagedAgentDetailResponse>(
+    'agent-identity',
+    { agent: agentId },
+    async (inner) =>
+      project(
+        await getAccountAgent(
+          agentId,
+          { include: [], lightweight: true },
+          inner
+        )
+      )
+  );
+}
+
+/** What the agent cost in the range, for a reader who may see it. */
+export function readAgentTotals(
+  agentId: string,
+  range: AgentRangeWindow,
+  project: (detail: ManagedAgentDetailResponse) => ManagedAgentDetailResponse,
+  signal?: AbortSignal
+): Read<ManagedAgentDetailResponse> {
+  return cached<ManagedAgentDetailResponse>(
+    'agent-totals',
+    { agent: agentId, range: range.key },
+    async (inner) =>
+      project(
+        await getAccountAgent(
+          agentId,
+          {
+            lightweight: true,
+            include: ['aggregate'],
+            start_date: range.start,
+            end_date: range.end,
+          },
+          inner
+        )
+      ),
+    signal
+  );
+}
+
+/** Forget kept identities and amounts without stopping a read under way. */
+export function forgetAgentCopies(
+  ...resources: ('agent-identity' | 'agent-totals')[]
+): void {
+  currentConsoleSession()?.cache.expire(...resources);
 }
 
 /** Forget this agent's page reads after a change on the page. */
