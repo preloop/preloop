@@ -200,7 +200,7 @@ def _complete(
     if hosted and (meter is None or not meter.applies(model)):
         return False, None
     try:
-        maximum = None if own_key else maximum_agent_cost(model, call, override)
+        maximum = Decimal(0) if own_key else maximum_agent_cost(model, call, override)
         creds = resolve_model_call_credentials(model, db=db)
         kwargs = build_aux_kwargs(
             model,
@@ -217,7 +217,8 @@ def _complete(
         return False, None
     kwargs["timeout"] = TIMEOUT_SECONDS
     kwargs["num_retries"] = 0
-    if maximum is None:
+    if own_key:
+        # The account's provider bills this call. Nothing is held for it.
         try:
             content = _provider(model, kwargs).choices[0].message.content
         except Exception:  # noqa: BLE001 - a failed reading grants nothing

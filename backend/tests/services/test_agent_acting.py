@@ -1264,18 +1264,25 @@ def test_the_accounts_own_key_has_no_amount_whatever_the_operator_set(
 ) -> None:
     """Own key: no cap, no reservation and no price. Other limits stay."""
     monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "0.01")
-    # No price either: a reading that needed one would fail right here.
+    # No price either: asking for one refuses, as it does for a model
+    # without a price, and the reading would then never reach the model.
+    priced: list[Any] = []
+
+    def unpriced(*args: Any, **kwargs: Any) -> Decimal:
+        priced.append(args)
+        raise ValueError("unpriced")
+
     monkeypatch.setattr(
         "preloop.services.model_gateway_budget_enforcer.maximum_agent_cost",
-        lambda *args, **kwargs: None,
+        unpriced,
     )
     reserved: list[Any] = []
     for name in ("reserve", "reserve_reading"):
         monkeypatch.setattr(ledger, name, lambda *a, **k: reserved.append(a))
-    _reader(monkeypatch, {"kind": "question", "changes": []})
+    seen = _reader(monkeypatch, {"kind": "question", "changes": []})
     desk.open("How many flows do I have?")
-    assert desk.usage() == {"model_requests": 1}
-    assert not reserved
+    assert len(seen) == 1 and desk.usage() == {"model_requests": 1}
+    assert not reserved and not priced
     # A day that would be far over the operator's amount stops nothing.
     monkeypatch.setattr(ledger, "day_totals", lambda *_: (Decimal(50), Decimal(50)))
     state = desk.rig.state()
@@ -1293,7 +1300,7 @@ def test_the_accounts_own_key_has_no_amount_whatever_the_operator_set(
     auth = ModelGatewayAuthContext(token="", api_key=key, user=desk.rig.user)
     for _ in range(agent_plans.LIMITS.model_requests - 1):
         assert reserve_agent_request(desk.rig.db, auth, desk.rig.model, {}) is None
-    assert not reserved
+    assert not reserved and not priced
     # The limit on model requests in one turn is not about spend. It stays.
     with pytest.raises(BudgetDenialError, match="model requests"):
         reserve_agent_request(desk.rig.db, auth, desk.rig.model, {})
