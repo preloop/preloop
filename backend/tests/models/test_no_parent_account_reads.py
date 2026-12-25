@@ -16,8 +16,10 @@ CORE = Path(__file__).resolve().parents[2] / "preloop"
 #: Owners of a ``parent_account_id`` attribute that is not the account edge:
 #: an access grant's issuing account only shares the name.
 GRANT_NAMES = {"AccountAccessGrant", "grant", "g"}
-#: The tree helpers that set or backfill the edge itself.
-ALLOWED_FUNCTIONS = {"_reroot", "place_under", "_fill_account"}
+#: The only file that may touch the edge, and the helpers in it that set or
+#: backfill it. A function of the same name elsewhere gets no exemption.
+HIERARCHY = CORE / "models" / "models" / "hierarchy.py"
+ALLOWED_FUNCTIONS = {"place_under", "_fill_account"}
 
 
 def _offences(path: Path) -> list[str]:
@@ -36,7 +38,8 @@ def _offences(path: Path) -> list[str]:
                 if isinstance(owner, ast.Attribute)
                 else ""
             )
-            if owner_name not in GRANT_NAMES and function not in ALLOWED_FUNCTIONS:
+            exempt = path == HIERARCHY and function in ALLOWED_FUNCTIONS
+            if owner_name not in GRANT_NAMES and not exempt:
                 found.append(f"{path.relative_to(CORE)}:{node.lineno} in {function}")
         for child in ast.iter_child_nodes(node):
             visit(child, function)
@@ -49,7 +52,7 @@ def test_service_code_never_reads_parent_account_id() -> None:
     sources: list[Path] = []
     for package in ("services", "models/crud", "api"):
         sources.extend((CORE / package).rglob("*.py"))
-    sources.append(CORE / "models" / "models" / "hierarchy.py")
+    sources.append(HIERARCHY)
     assert any(p.name == "provider_subscription.py" for p in sources)
     offences = [o for p in sources for o in _offences(p)]
     assert offences == [], (
