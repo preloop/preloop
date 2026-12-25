@@ -17,7 +17,31 @@ import {
   type SsoPolicy,
   type SsoMapping,
   type ScimToken,
+  type DirectoryCheck,
+  type DirectoryGroup,
+  type DirectoryPreview,
+  type DirectoryStatus,
+  type DirectorySync,
+  type DirectoryUpdate,
 } from '../services/sso-api';
+import {
+  CHANGE_LABELS,
+  CHECK_LABELS,
+  STATE_LABELS,
+  canUseDirectory,
+  directoryReason,
+  directoryState,
+  previewSummary,
+  readServiceAccountKey,
+  removalSentence,
+  resultSummary,
+} from '../utils/sso-directory';
+import {
+  formatAbsoluteTime,
+  formatFutureRelativeTime,
+  formatRelativeTime,
+  parseUTCDate,
+} from '../utils/date';
 import consoleStyles from '../styles/console-styles.css?inline';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -47,6 +71,21 @@ export class SsoSettings extends LitElement {
   private newTokenId = '';
   private newTokenConnection = '';
   @state() private metadataPreview: SamlMetadataPreview | null = null;
+  /** Per connection; a connection whose server has no sync has no entry. */
+  @state() private directories: Record<string, DirectoryStatus | 'error'> = {};
+  @state() private directoryEditor = '';
+  @state() private directoryChecks: {
+    connection: string;
+    checks: DirectoryCheck[];
+  } | null = null;
+  @state() private directoryPreview: {
+    connection: string;
+    preview: DirectoryPreview;
+  } | null = null;
+  @state() private groups: DirectoryGroup[] | null = null;
+  @state() private groupsError = false;
+  private directoryGeneration = 0;
+  private groupGeneration = 0;
   private accountId = '';
   private generation = 0;
   private mappingGeneration = 0;
@@ -165,6 +204,39 @@ export class SsoSettings extends LitElement {
       code {
         overflow-wrap: anywhere;
       }
+      h3 {
+        font-size: var(--console-text-body);
+        margin: 0;
+      }
+      .directory {
+        padding: 1rem 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .directory-title {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .facts {
+        display: grid;
+        grid-template-columns: minmax(8rem, max-content) 1fr;
+        gap: 0.375rem 1rem;
+        margin: 1rem 0;
+      }
+      .facts dt {
+        color: var(--console-meta-color);
+      }
+      .facts dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .directory ul {
+        padding-left: 1.25rem;
+      }
+      .table-scroll {
+        overflow-x: auto;
+      }
     `,
   ];
 
@@ -202,6 +274,10 @@ export class SsoSettings extends LitElement {
     this.tokens = [];
     this.mappings = [];
     this.mappingConnection = '';
+    this.directoryGeneration++;
+    this.directories = {};
+    this.closeDirectoryDetails();
+    this.resetGroups();
     this.allowed = false;
     this.accountId = '';
     this.loaded = false;
@@ -301,7 +377,241 @@ export class SsoSettings extends LitElement {
       this.mappingGeneration++;
       this.mappingConnection = '';
       this.mappings = [];
+      this.resetGroups();
     }
+    // The first load must not wait for this optional status.
+    const directories = this.loadDirectories(generation);
+    if (this.loaded) await directories;
+  }
+
+  /** Optional status: a refusal here never blocks the other settings. */
+  private async loadDirectories(generation: number): Promise<void> {
+    const request = ++this.directoryGeneration;
+    const entries = await Promise.all(
+      this.connections.map(async (row) => {
+        try {
+          return [
+            row.id,
+            await ssoApi.directory(this.accountId, row.id),
+          ] as const;
+        } catch {
+          return [row.id, 'error'] as const;
+        }
+      })
+    );
+    if (!this.current(generation) || request !== this.directoryGeneration)
+      return;
+    this.directories = Object.fromEntries(
+      entries.filter(
+        (entry): entry is readonly [string, DirectoryStatus | 'error'] =>
+          !!entry[1]
+      )
+    );
+  }
+
+  private directoryOf(connection: string): DirectorySync | null {
+    const status = this.directories[connection];
+    return status && status !== 'error' && status.configured ? status : null;
+  }
+
+  private closeDirectoryDetails(): void {
+    this.directoryEditor = '';
+    this.directoryChecks = null;
+    this.directoryPreview = null;
+  }
+
+  private setDirectory(connection: string, status: DirectorySync): void {
+    this.directories = { ...this.directories, [connection]: status };
+  }
+
+  private resetGroups(): void {
+    this.groupGeneration++;
+    this.groups = null;
+    this.groupsError = false;
+  }
+
+  private async searchGroups(query: string): Promise<void> {
+    const connection = this.mappingConnection;
+    const generation = this.generation;
+    const request = ++this.groupGeneration;
+    const latest = () =>
+      this.current(generation) && request === this.groupGeneration;
+    try {
+      const groups = await ssoApi.directoryGroups(
+        this.accountId,
+        connection,
+        query
+      );
+      if (!latest()) return;
+      this.groups = groups;
+      this.groupsError = false;
+    } catch {
+      // The mapping form falls back to typing the group address.
+      if (!latest()) return;
+      this.groups = null;
+      this.groupsError = true;
+    }
+  }
+
+  private directoryUpdate(sync: DirectorySync): DirectoryUpdate {
+    return {
+      enabled: sync.enabled,
+      mode: sync.mode,
+      customer_id: sync.customer_id ?? '',
+      delegated_subject: sync.delegated_subject,
+      interval_seconds: sync.interval_seconds,
+      stale_after_seconds: sync.stale_after_seconds,
+      require_mapped_group: sync.require_mapped_group,
+    };
+  }
+
+  private async saveDirectory(
+    event: SubmitEvent,
+    connection: string
+  ): Promise<void> {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    if (this.busy || !form.reportValidity()) return;
+    const data = new FormData(form);
+    const value = (key: string) => String(data.get(key) ?? '').trim();
+    const saved = this.directoryOf(connection);
+    const upload = form.querySelector<HTMLInputElement>(
+      '[name=service_account_key]'
+    )!;
+    const file = upload.files?.[0];
+    // The key leaves the page once; a failed save asks for the file again.
+    upload.value = '';
+    await this.run(async (generation) => {
+      const body: DirectoryUpdate = {
+        enabled: data.has('enabled'),
+        mode: saved?.mode ?? 'preview',
+        customer_id: value('customer_id'),
+        delegated_subject: value('delegated_subject') || null,
+        interval_seconds: Number(value('interval_seconds')),
+        stale_after_seconds: saved?.stale_after_seconds ?? 86400,
+        require_mapped_group: data.has('require_mapped_group'),
+      };
+      if (file) body.service_account_key = await readServiceAccountKey(file);
+      if (!this.current(generation)) return;
+      const status = await ssoApi.saveDirectory(
+        this.accountId,
+        connection,
+        body
+      );
+      if (!this.current(generation)) return;
+      this.setDirectory(connection, status);
+      this.closeDirectoryDetails();
+      showToast('Directory sync saved.', 'success');
+    });
+  }
+
+  private async testDirectory(connection: string): Promise<void> {
+    this.directoryChecks = null;
+    await this.run(async (generation) => {
+      const { checks } = await ssoApi.testDirectory(this.accountId, connection);
+      if (this.current(generation))
+        this.directoryChecks = { connection, checks };
+    });
+  }
+
+  private async runDirectory(connection: string): Promise<void> {
+    await this.run(async (generation) => {
+      const status = await ssoApi.runDirectory(this.accountId, connection);
+      if (!this.current(generation)) return;
+      this.setDirectory(connection, status);
+      showToast('Directory check requested.', 'success');
+    });
+  }
+
+  private async loadPreview(
+    connection: string
+  ): Promise<DirectoryPreview | null> {
+    let loaded: DirectoryPreview | null = null;
+    await this.run(async (generation) => {
+      const preview = await ssoApi.directoryPreview(this.accountId, connection);
+      if (!this.current(generation)) return;
+      this.directoryPreview = { connection, preview };
+      loaded = preview;
+    });
+    return loaded;
+  }
+
+  /** Read the current plan, state its effect, and act only when confirmed. */
+  private async confirmPlan(
+    connection: string,
+    title: string,
+    detail: string,
+    operation: () => Promise<DirectorySync>
+  ): Promise<void> {
+    const generation = this.generation;
+    const preview = await this.loadPreview(connection);
+    if (!preview || !this.current(generation)) return;
+    const confirmed = await confirmDialog({
+      title,
+      message: `${previewSummary(preview.counts)} ${removalSentence(preview.counts)}`,
+      detail,
+      confirmLabel: title,
+      variant: 'danger',
+    });
+    if (!confirmed || !this.current(generation)) return;
+    await this.run(async (current) => {
+      const status = await operation();
+      if (!this.current(current)) return;
+      this.setDirectory(connection, status);
+      this.directoryPreview = null;
+      showToast('Directory sync updated.', 'success');
+    });
+  }
+
+  private async setDirectoryMode(
+    connection: string,
+    sync: DirectorySync,
+    mode: DirectorySync['mode']
+  ): Promise<void> {
+    const save = () =>
+      ssoApi.saveDirectory(this.accountId, connection, {
+        ...this.directoryUpdate(sync),
+        mode,
+      });
+    if (mode === 'enforce') {
+      await this.confirmPlan(
+        connection,
+        'Turn on automatic removal',
+        'From now on, people suspended, archived or deleted in Google lose access at the next check. Account owners are never removed.',
+        save
+      );
+      return;
+    }
+    await this.run(async (generation) => {
+      const status = await save();
+      if (this.current(generation)) this.setDirectory(connection, status);
+    });
+  }
+
+  private async saveSessionLength(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const policy = this.policy;
+    if (!policy) return;
+    const text = String(
+      new FormData(event.currentTarget as HTMLFormElement).get(
+        'session_hours'
+      ) ?? ''
+    ).trim();
+    const seconds = text ? Math.round(Number(text) * 3600) : null;
+    if (seconds !== null && !(seconds >= 300 && seconds <= 2592000)) {
+      this.error = 'Session length must be between 5 minutes and 720 hours.';
+      return;
+    }
+    await this.run(async (generation) => {
+      const updated = await ssoApi.savePolicy(this.accountId, {
+        enforce: policy.enforce,
+        break_glass_owner_ids: policy.break_glass_owner_ids,
+        session_max_age_seconds: seconds,
+      });
+      if (!this.current(generation)) return;
+      this.policy = updated;
+      showToast('Session length saved.', 'success');
+    });
   }
 
   private async run(
@@ -326,12 +636,14 @@ export class SsoSettings extends LitElement {
 
   private async confirmRemove(
     label: string,
-    operation: () => Promise<unknown>
+    operation: () => Promise<unknown>,
+    detail?: string
   ): Promise<void> {
     const generation = this.generation;
     const confirmed = await confirmDialog({
       title: label,
       message: `${label}? This change takes effect immediately.`,
+      detail,
       confirmLabel: label,
       variant: 'danger',
     });
@@ -437,6 +749,9 @@ export class SsoSettings extends LitElement {
   private async loadMappings(connection: string): Promise<void> {
     this.mappingConnection = connection;
     this.mappings = [];
+    this.resetGroups();
+    if (this.directoryOf(connection)?.credential_set)
+      void this.searchGroups('');
     const generation = this.generation;
     const request = ++this.mappingGeneration;
     try {
@@ -799,6 +1114,414 @@ export class SsoSettings extends LitElement {
     </section>`;
   }
 
+  private directoryTime(value: string | null, empty: string) {
+    if (!value) return empty;
+    const future = parseUTCDate(value).getTime() > Date.now();
+    return html`<span title=${formatAbsoluteTime(value)}
+      >${future ? formatFutureRelativeTime(value) : formatRelativeTime(value)}</span
+    >`;
+  }
+
+  private renderDirectories() {
+    const rows = this.connections.filter((row) => {
+      const status = this.directories[row.id];
+      return (
+        status &&
+        (status === 'error' || status.configured || canUseDirectory(row))
+      );
+    });
+    if (!rows.length) return nothing;
+    return html`<section aria-labelledby="directory-title">
+      <h2 id="directory-title">Directory sync</h2>
+      <p>
+        Check Google Workspace on a schedule. People follow their mapped groups,
+        and people who leave lose access without anyone acting in Preloop.
+      </p>
+      ${rows.map((row) => this.renderDirectory(row))}
+    </section>`;
+  }
+
+  private renderDirectory(row: SsoConnection) {
+    const status = this.directories[row.id];
+    const sync = this.directoryOf(row.id);
+    const state = sync ? directoryState(sync) : null;
+    const editing = this.directoryEditor === row.id;
+    return html`<div class="directory" data-connection=${row.id}>
+      <div class="directory-title">
+        <h3>${row.name}</h3>
+        ${
+          state?.tone === 'warning'
+            ? html`<sl-badge pill variant="warning">${state.label}</sl-badge>`
+            : state?.tone === 'success'
+              ? html`<sl-badge pill variant="success">${state.label}</sl-badge>`
+              : html`<sl-badge pill variant="neutral"
+                  >${state?.label ?? (status === 'error' ? 'Unavailable' : 'Not set up')}</sl-badge
+                >`
+        }
+      </div>
+      ${
+        status === 'error'
+          ? html`<p>
+              Directory sync status could not be loaded. Other settings are not
+              affected.
+            </p>`
+          : nothing
+      }
+      ${sync ? this.renderDirectoryStatus(row.id, sync) : nothing}
+      ${
+        status !== 'error' && !sync && !editing
+          ? html`<div class="actions">
+              <sl-button
+                ?disabled=${this.busy}
+                @click=${() => (this.directoryEditor = row.id)}
+                >Set up directory sync</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      ${editing ? this.renderDirectoryEditor(row.id, sync) : nothing}
+    </div>`;
+  }
+
+  private renderDirectoryStatus(id: string, sync: DirectorySync) {
+    const checks =
+      this.directoryChecks?.connection === id
+        ? this.directoryChecks.checks
+        : null;
+    const preview =
+      this.directoryPreview?.connection === id
+        ? this.directoryPreview.preview
+        : null;
+    return html`${
+        sync.hold_reason
+          ? html`<p role="status">
+              <strong>Changes are on hold.</strong> The last check would have
+              removed an unusually large number of people, so nothing was
+              changed. Review the preview, then apply the changes if they are
+              right.
+            </p>`
+          : nothing
+      }
+      ${
+        sync.stale_applied_at
+          ? html`<p role="status">
+              <strong>Google data is out of date.</strong> Roles and teams that
+              came only from Google groups are withdrawn until a check succeeds.
+              Nobody was removed.
+            </p>`
+          : nothing
+      }
+      ${
+        sync.last_error_code
+          ? html`<p class="error" role="status">
+              Last check failed. ${directoryReason(sync.last_error_code)} No
+              access was changed.
+            </p>`
+          : nothing
+      }
+      <dl class="facts">
+        <dt>Last successful check</dt>
+        <dd>${this.directoryTime(sync.last_success_at, 'None yet')}</dd>
+        <dt>Next check</dt>
+        <dd>
+          ${
+            sync.enabled
+              ? sync.next_run_at &&
+                parseUTCDate(sync.next_run_at).getTime() > Date.now()
+                ? this.directoryTime(sync.next_run_at, '')
+                : 'Due now'
+              : 'Scheduled checks are off'
+          }
+        </dd>
+        <dt>Mode</dt>
+        <dd>
+          ${sync.mode === 'enforce' ? 'Automatic removal' : 'Preview only, nothing is changed'}
+        </dd>
+        ${
+          sync.last_success_at
+            ? html`<dt>Last result</dt>
+                <dd>${resultSummary(sync.last_result)}</dd>`
+            : nothing
+        }
+        <dt>Service account</dt>
+        <dd>
+          ${
+            sync.credential_set
+              ? html`${sync.service_account_email ?? 'Key saved'}
+                ${sync.service_account_key_id ? html`<br /><small>Key ID ${sync.service_account_key_id}</small>` : nothing}`
+              : 'No key saved'
+          }
+        </dd>
+      </dl>
+      <div class="actions">
+        <sl-button
+          ?disabled=${this.busy}
+          @click=${() => (this.directoryEditor = id)}
+          >Edit directory sync</sl-button
+        >
+        <sl-button
+          ?disabled=${this.busy || !sync.credential_set}
+          @click=${() => this.testDirectory(id)}
+          >Test connection</sl-button
+        >
+        <sl-button
+          ?disabled=${this.busy || !sync.enabled}
+          @click=${() => this.runDirectory(id)}
+          >Check now</sl-button
+        >
+        <sl-button ?disabled=${this.busy} @click=${() => this.loadPreview(id)}
+          >Show preview</sl-button
+        >
+        ${
+          sync.hold_reason
+            ? html`<sl-button
+                ?disabled=${this.busy}
+                @click=${() =>
+                  this.confirmPlan(
+                    id,
+                    'Apply held changes',
+                    'Check the preview first. Account owners are never removed.',
+                    () => ssoApi.releaseDirectory(this.accountId, id)
+                  )}
+                >Apply held changes</sl-button
+              >`
+            : nothing
+        }
+        ${
+          sync.mode === 'enforce'
+            ? html`<sl-button
+                ?disabled=${this.busy}
+                @click=${() => this.setDirectoryMode(id, sync, 'preview')}
+                >Switch to preview only</sl-button
+              >`
+            : html`<sl-button
+                ?disabled=${this.busy || !sync.last_success_at}
+                @click=${() => this.setDirectoryMode(id, sync, 'enforce')}
+                >Turn on automatic removal</sl-button
+              >`
+        }
+        <sl-button
+          class="danger"
+          variant="danger"
+          outline
+          ?disabled=${this.busy}
+          @click=${() =>
+            this.confirmRemove(
+              'Remove directory sync',
+              async () => {
+                await ssoApi.deleteDirectory(this.accountId, id);
+                this.closeDirectoryDetails();
+                this.resetGroups();
+              },
+              'Roles and teams that came only from Google groups are withdrawn. Everyone keeps their membership.'
+            )}
+          >Remove</sl-button
+        >
+      </div>
+      ${
+        checks
+          ? html`<ul role="status" aria-label="Connection test">
+              ${checks.map(
+                (check) =>
+                  html`<li>
+                    ${CHECK_LABELS[check.name] ?? check.name}:
+                    ${check.ok ? 'passed' : `failed. ${directoryReason(check.reason_code)}`}
+                  </li>`
+              )}
+            </ul>`
+          : nothing
+      }
+      ${preview ? this.renderDirectoryPreview(preview) : nothing}`;
+  }
+
+  private renderDirectoryPreview(preview: DirectoryPreview) {
+    if (!preview.generated_at)
+      return html`<p role="status">
+        No preview yet. It appears after the first successful check.
+      </p>`;
+    return html`<p role="status">
+        ${previewSummary(preview.counts)}
+        <small>Computed ${this.directoryTime(preview.generated_at, '')}.</small>
+      </p>
+      ${
+        preview.rows.length
+          ? html`<div
+                class="table-scroll"
+                role="region"
+                aria-label="Directory preview"
+                tabindex="0"
+              >
+                <table class="styled-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Person</th>
+                      <th scope="col">In Google</th>
+                      <th scope="col">Change</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${preview.rows.map(
+                      (row) =>
+                        html`<tr>
+                          <td>${row.email}</td>
+                          <td>${STATE_LABELS[row.state] ?? row.state}</td>
+                          <td>${CHANGE_LABELS[row.change] ?? row.change}</td>
+                        </tr>`
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              ${
+                preview.rows_total > preview.rows.length
+                  ? html`<small
+                      >Showing ${preview.rows.length} of
+                      ${preview.rows_total}.</small
+                    >`
+                  : nothing
+              }`
+          : nothing
+      }`;
+  }
+
+  private renderDirectoryEditor(id: string, sync: DirectorySync | null) {
+    const interval = sync?.interval_seconds ?? 900;
+    const intervals = [...new Set([300, 900, 1800, 3600, interval])].sort(
+      (a, b) => a - b
+    );
+    return html`<form
+      id="directory-form"
+      @submit=${(event: SubmitEvent) => this.saveDirectory(event, id)}
+    >
+      <div class="fields">
+        <label
+          >Service account key file (JSON)
+          ${sync?.credential_set ? '(leave empty to keep the saved key)' : ''}<input
+            name="service_account_key"
+            type="file"
+            accept=".json,application/json"
+            ?required=${!sync?.credential_set}
+            ?disabled=${this.busy}
+        /></label>
+        ${this.field('customer_id', 'Google customer ID', sync?.customer_id ?? '', 'text', true)}
+        ${this.field('delegated_subject', 'Delegated admin email (optional)', sync?.delegated_subject ?? '', 'email')}
+        <label
+          >Check every<select name="interval_seconds" ?disabled=${this.busy}>
+            ${intervals.map((seconds) => html`<option value=${seconds} ?selected=${seconds === interval}>${Math.round(seconds / 60)} minutes</option>`)}
+          </select></label
+        >
+      </div>
+      <small
+        >The key is stored encrypted and never shown again. The service account
+        needs read access to users and groups only.</small
+      >
+      <label class="check"
+        ><input
+          type="checkbox"
+          name="require_mapped_group"
+          .checked=${sync?.require_mapped_group === true}
+          ?disabled=${this.busy}
+        />Only members of mapped groups can sign in</label
+      >
+      <label class="check"
+        ><input
+          type="checkbox"
+          name="enabled"
+          .checked=${sync?.enabled ?? true}
+          ?disabled=${this.busy}
+        />Run scheduled checks</label
+      >
+      ${
+        sync
+          ? nothing
+          : html`<small
+              >The first checks only preview changes. You turn on automatic
+              removal after reviewing them.</small
+            >`
+      }
+      <div class="actions">
+        <sl-button type="submit" variant="primary" ?loading=${this.busy}
+          >Save directory sync</sl-button
+        ><sl-button
+          ?disabled=${this.busy}
+          @click=${() => (this.directoryEditor = '')}
+          >Cancel</sl-button
+        >
+      </div>
+    </form>`;
+  }
+
+  private renderSessionLength() {
+    const seconds = this.policy?.session_max_age_seconds ?? null;
+    const hours = seconds === null ? '' : String(+(seconds / 3600).toFixed(4));
+    return html`<form id="session-form" @submit=${this.saveSessionLength}>
+      <label
+        >Session length in hours<input
+          name="session_hours"
+          type="number"
+          step="any"
+          .value=${hours}
+          ?disabled=${this.busy || !this.policy}
+          aria-describedby="session-help"
+          autocomplete="off"
+      /></label>
+      <small id="session-help"
+        >Members sign in again through your identity provider after this time,
+        in the console and the CLI. Leave empty for the server default. API keys
+        and owners' emergency sign-in are not affected.</small
+      >
+      <div class="actions">
+        <sl-button type="submit" ?disabled=${this.busy || !this.policy}
+          >Save session length</sl-button
+        >
+      </div>
+    </form>`;
+  }
+
+  private renderGroupField() {
+    if (!this.directoryOf(this.mappingConnection)?.credential_set)
+      return this.field(
+        'idp_group',
+        'Identity provider group',
+        '',
+        'text',
+        true
+      );
+    if (this.groupsError)
+      return html`<div>
+        ${this.field('idp_group', 'Google group email', '', 'email', true)}
+        <small role="status"
+          >Groups could not be read from Google. Type the group email.</small
+        >
+      </div>`;
+    const search = (event: Event) =>
+      this.searchGroups((event.target as HTMLInputElement).value.trim());
+    return html`<label
+        >Find a Google group<input
+          type="search"
+          autocomplete="off"
+          ?disabled=${this.busy}
+          @change=${search}
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.key !== 'Enter') return;
+            // Enter searches here; it must not submit the mapping form.
+            event.preventDefault();
+            void search(event);
+          }}
+      /></label>
+      <label
+        >Google group<select
+          name="idp_group"
+          required
+          ?disabled=${this.busy || !this.groups}
+        >
+          <option value="">
+            ${this.groups ? (this.groups.length ? 'Choose a group' : 'No groups found') : 'Loading groups'}
+          </option>
+          ${(this.groups ?? []).map((group) => html`<option value=${group.email}>${group.name} (${group.email})</option>`)}
+        </select></label
+      >`;
+  }
+
   private renderDomains() {
     return html`<section aria-labelledby="domains-title">
       <h2 id="domains-title">Verified domains</h2>
@@ -910,7 +1633,7 @@ export class SsoSettings extends LitElement {
                     <span class="identity"
                       >${mapping.idp_group} → ${mapping.role ?? ''}
                       ${mapping.team_id ? (this.teams.find((team) => team.id === mapping.team_id)?.name ?? 'Unavailable team') : ''}</span
-                    ><sl-button
+                    >${mapping.group_missing ? html`<sl-badge pill variant="warning">Group not found in Google</sl-badge>` : nothing}<sl-button
                       variant="danger"
                       outline
                       ?disabled=${this.busy}
@@ -928,7 +1651,7 @@ export class SsoSettings extends LitElement {
               )}
               <form id="mapping-form" @submit=${this.addMapping}>
                 <div class="fields">
-                  ${this.field('idp_group', 'Identity provider group', '', 'text', true)}<label
+                  ${this.renderGroupField()}<label
                     >Role (optional)<select name="role" ?disabled=${this.busy}>
                       <option value="">No role</option>
                       <option value="member">Account default (member)</option>
@@ -1195,7 +1918,7 @@ export class SsoSettings extends LitElement {
               </section>`
             : nothing
         }
-        ${this.renderConnections()}${this.renderDomains()}
+        ${this.renderConnections()}${this.renderDirectories()}${this.renderDomains()}
         <section aria-labelledby="enforcement-title">
           <h2 id="enforcement-title">Require single sign-on</h2>
           <p>
@@ -1215,6 +1938,7 @@ export class SsoSettings extends LitElement {
             >${this.policy?.enforce ? 'Turn off enforcement' : 'Require single sign-on'}</sl-button
           >
           ${!this.policy?.enforce && !this.enforceable ? html`<p>Verify a domain, enable a connection, and complete a successful test sign-in before enabling enforcement.</p>` : nothing}
+          ${this.renderSessionLength()}
         </section>
         ${this.renderMappings()}${this.renderTokens()}
       </div>`;

@@ -69,9 +69,28 @@ def revoke_non_sso(db: Session, *, account_id: UUID, domains: set[str]) -> int:
 
 
 def enqueue_owner_notices(
-    db: Session, *, user: models.User, recipients: list[models.User]
+    db: Session,
+    *,
+    user: models.User,
+    recipients: list[models.User],
+    subject: str | None = None,
+    body_text: str | None = None,
 ) -> None:
-    """Enqueue one message per distinct owner address in the login transaction."""
+    """Enqueue one message per distinct owner address; the caller commits.
+
+    Args:
+        db: Database session.
+        user: Member the notice is about; its account owns the notice.
+        recipients: Owners to write to.
+        subject: Subject line, together with ``body_text``. Without them the
+            sender uses its break-glass sign-in text.
+        body_text: Plain-text body, together with ``subject``.
+
+    Raises:
+        ValueError: Only one of ``subject`` and ``body_text`` has text.
+    """
+    if bool(subject) != bool(body_text):
+        raise ValueError("subject and body_text must be given together")
     login_id = uuid4()
     for email in sorted({owner.email for owner in recipients if owner.email}):
         db.add(
@@ -80,6 +99,8 @@ def enqueue_owner_notices(
                 login_id=login_id,
                 actor_email=user.email,
                 recipient_email=email,
+                subject=subject or None,
+                body_text=body_text or None,
             )
         )
     db.flush()
