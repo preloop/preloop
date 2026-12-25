@@ -1,3 +1,9 @@
+import type { ApprovalRuleContext } from '../types';
+import {
+  approvalOutcomeLabel,
+  localPromptOutcome,
+  type LocalPromptFacts,
+} from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
@@ -88,6 +94,9 @@ export interface ApprovalEvidence {
   can_approve?: boolean;
   /** The server marks this call as hard to undo. Unknown counts as marked. */
   high_risk?: boolean;
+  /** Claude Code asked the same question in its terminal. */
+  asked_locally_on_expiry?: boolean;
+  local_run?: ApprovalRuleContext['local_run'];
 }
 
 export interface InboxDecidedDetail {
@@ -221,6 +230,7 @@ export function decidedLine(row: InboxRow): string {
 export function decisionChip(
   status: string,
   question = false,
+  evidence: LocalPromptFacts['rule_context'] = null,
   didNotRun = false,
   awaitingPoll = false
 ): unknown {
@@ -253,7 +263,11 @@ export function decisionChip(
       >`;
     case 'expired':
       return html`<sl-badge class="chip" variant="neutral" pill
-        >Expired</sl-badge
+        >${
+          localPromptOutcome({ status, rule_context: evidence })
+            ? approvalOutcomeLabel({ status, rule_context: evidence })
+            : 'Expired'
+        }</sl-badge
       >`;
     case 'cancelled':
       return html`<sl-badge class="chip" variant="neutral" pill
@@ -1127,7 +1141,7 @@ export class InboxDecision extends LitElement {
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence.did_not_run, evidence.awaiting_poll)}
+      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence, evidence.did_not_run, evidence.awaiting_poll)}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when
@@ -1307,7 +1321,7 @@ export class InboxDecision extends LitElement {
     if (this.bar)
       return this.done !== null
         ? html`<span role="status"
-            >${decisionChip(this.done ? 'approved' : 'declined', false, this.idle, this.later)}</span
+            >${decisionChip(this.done ? 'approved' : 'declined', false, null, this.idle, this.later)}</span
           >`
         : html`<div
               class="actions"

@@ -1168,7 +1168,7 @@ export async function generateSlottedContentForRoute(
     ${faqs
       .map(
         (faq, idx) => `
-    <div slot="faq-${idx}" data-q="${escapeAttr(faq.q || '')}" data-a="${escapeAttr(faq.a || '')}">
+    <div slot="faq-${idx}" data-q="${escapeAttr(faq.q || '')}" data-a="${escapeAttr(faq.a || '')}"${faq.group ? ` data-group="${escapeAttr(faq.group)}"` : ''}>
       <h3>${escapeHtml(faq.q || '')}</h3>
       <p>${escapeHtml(faq.a || '')}</p>
     </div>`

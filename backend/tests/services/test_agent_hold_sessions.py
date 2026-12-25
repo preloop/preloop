@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 from fastmcp.exceptions import ToolError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ from preloop.models.crud import (
     crud_role,
     crud_user,
     crud_user_role,
+    flow_conversation,
 )
 from preloop.models.schemas.flow import FlowCreate
 from preloop.services.dynamic_mcp_server import UserContext
@@ -181,7 +182,44 @@ async def test_a_denied_change_is_never_applied(live: Fixture) -> None:
     assert denied.json()["decision"] == "denied"
     late = live.client.post(path, json={**decision, "approve": True})
     assert late.status_code == 404
-    assert (await _call(live, caller, **args))["status"] != "committed"
+    refused = {"status": "denied", "request_id": args["request_id"]}
+    assert await _call(live, caller, **args) == refused
+    other = {**args, "body": {"email": "other@example.com"}}
+    with pytest.raises(ToolError):
+        await _call(live, caller, **other)
+    assert _invitations(live) == _changes(live) == 0
+
+    # When the person asks again, the old request stays denied. Only a new one
+    # can be held for a new decision.
+    thread = live.db.scalars(
+        select(models.FlowConversation).filter_by(owner_user_id=live.user.id)
+    ).one()
+    flow_conversation.runtime_turn(
+        live.db, thread, turn=1, answer="Denied", finished=True, error=False
+    )
+    said = live.client.post(
+        f"/api/v1/flow-conversations/{thread.id}/messages",
+        json={"request_id": str(uuid4()), "message": f"Invite {GUEST}"},
+    )
+    assert said.status_code == 200, said.text
+    assert await _call(live, caller, **args) == refused
+    asked_again = await _call(live, caller, **{**args, "request_id": str(uuid4())})
+    assert asked_again["status"] == "held"
+    assert _invitations(live) == _changes(live) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_request_closed_without_a_decision_is_not_held(live: Fixture) -> None:
+    """A finished turn closes the card, and nobody refused it."""
+    caller, args, _, _ = await _held(live)
+    live.db.execute(
+        update(models.AgentHold)
+        .where(models.AgentHold.account_id == live.user.account_id)
+        .values(status="cancelled")
+    )
+    live.db.commit()
+    with pytest.raises(ToolError, match="closed"):
+        await _call(live, caller, **args)
     assert _invitations(live) == _changes(live) == 0
 
 

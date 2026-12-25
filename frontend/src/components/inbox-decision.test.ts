@@ -978,6 +978,27 @@ describe('inbox-decision', () => {
     );
   });
 
+  it('does not say that a prompt Claude Code also asked expired', async () => {
+    const asked = { status: 'expired', asked_locally_on_expiry: true };
+    for (const [evidence, label] of [
+      [asked, 'Not answered in Preloop'],
+      [
+        {
+          ...asked,
+          local_run: { at: '2026-01-01T00:00:00Z', status: 'executed' },
+        },
+        'Allowed in the terminal',
+      ],
+    ] as const) {
+      const el = await mount(
+        row(evidence, { state: 'decided', eligible: false })
+      );
+      expect(
+        el.shadowRoot!.querySelector('sl-badge')!.textContent!.trim()
+      ).to.equal(label);
+    }
+  });
+
   it('formats deadlines, argument lines and rule drafts', () => {
     const now = Date.parse('2026-01-01T00:00:00Z');
     expect(timeLeft('2026-01-01T00:03:30Z', now)).to.equal('4 min left');
