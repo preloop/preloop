@@ -708,6 +708,38 @@ describe('FlowExecutionView in the new console', () => {
     expect(result).not.to.include('turn.started');
   });
 
+  it('shows effort, reference and routing receipt above the timeline, once', async () => {
+    stubFetch(
+      execution({
+        effective_requests: [
+          { model: 'model-a', reasoning_effort: 'high', request_count: 3 },
+        ],
+      }),
+      runCase()
+    );
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    const line = root.querySelector('[data-testid="run-reference"]')!;
+    expect(text(line)).to.contain('Effort sent High');
+    expect(line.querySelector('.strip-code')!.textContent).to.equal('exec-1');
+    expect(line.querySelector('sl-copy-button')!.value).to.equal('exec-1');
+    expect(line.querySelector('execution-routing-receipt')).to.have.property(
+      'executionId',
+      'exec-1'
+    );
+    const stream = root.querySelector('.case-run-details')!;
+    expect(
+      line.compareDocumentPosition(stream) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+    expect(root.querySelectorAll('execution-routing-receipt')).to.have.length(
+      1
+    );
+    expect(
+      root.querySelectorAll('[data-testid="strip-effort"]')
+    ).to.have.length(1);
+    expect(root.querySelectorAll('.strip-code')).to.have.length(1);
+  });
+
   it('opens the timeline and details without a recovery request or any write', async () => {
     stubFetch(execution(), runCase());
     const { view } = await mount();
