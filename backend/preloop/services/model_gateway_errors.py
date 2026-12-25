@@ -28,6 +28,39 @@ _LITELLM_PREFIX_RE = re.compile(r"^(?:litellm\.\w+(?:Error|Exception):\s*)+")
 _PROVIDER_MARKER_RE = re.compile(r"^(?P<name>[A-Za-z][A-Za-z0-9_]*)Exception\s*-\s*")
 
 
+# What LiteLLM appends to a sentence: the caller's own messages, its router
+# state, a stack trace. None of it helps the person reading the error.
+_LITELLM_INTERNALS_RE = re.compile(
+    r"\s*(?:Received Messages\s*=|Received Model Group\s*=|Available Model Group|"
+    r"LiteLLM Retried|LiteLLM Max Retries|Traceback \(most recent call last\)|"
+    r"Learn more: https://docs\.litellm\.ai|Set `?litellm\.).*",
+    re.DOTALL | re.IGNORECASE,
+)
+_LITELLM_INLINE_CLASS_RE = re.compile(r"litellm\.(?:\w+\.)*\w+(?:Error|Exception):\s*")
+_UNKNOWN_PROVIDER_RE = re.compile(r"LLM Provider NOT provided", re.IGNORECASE)
+UNREACHABLE_PROVIDER_MESSAGE = (
+    "Preloop does not know where to send requests for this model's provider. Set "
+    "the model's API endpoint in the Preloop console."
+)
+
+
+def plain_upstream_message(message: str) -> str:
+    """Remove the gateway library's own additions from an error sentence.
+
+    Args:
+        message: The message lifted out of the upstream error.
+
+    Returns:
+        The sentence a person can act on, or a generic one when nothing of the
+        provider's wording is left.
+    """
+    if _UNKNOWN_PROVIDER_RE.search(message):
+        return UNREACHABLE_PROVIDER_MESSAGE
+    text = _LITELLM_INTERNALS_RE.sub("", message)
+    text = _LITELLM_INLINE_CLASS_RE.sub("", text).strip()
+    return text or "Gateway upstream error"
+
+
 @dataclass(frozen=True)
 class UpstreamErrorDetail:
     """The upstream provider's own message, lifted out of a litellm blob.
@@ -129,9 +162,9 @@ def extract_upstream_error_detail(raw_message: str) -> UpstreamErrorDetail:
         if isinstance(inner, str) and inner.strip():
             message = inner.strip()
 
-    message = (scrub_secrets(message) or "Gateway upstream error")[
-        :_MAX_SURFACED_MESSAGE_CHARS
-    ]
+    message = (
+        scrub_secrets(plain_upstream_message(message)) or "Gateway upstream error"
+    )[:_MAX_SURFACED_MESSAGE_CHARS]
     return UpstreamErrorDetail(
         message=message,
         provider_detail=_compact_hint(provider_name, body),
@@ -154,6 +187,13 @@ def _as_sentence(text: str) -> str:
     if not stripped or stripped[-1] in ".!?":
         return stripped
     return f"{stripped}."
+
+
+#: What the account's owner can do about it, after the label.
+_ORIGIN_NEXT_STEPS = {
+    401: "Replace the model's API key in the Preloop console.",
+    402: "Check the credit and billing of your account at that provider.",
+}
 
 
 def upstream_origin_message(
@@ -185,13 +225,15 @@ def upstream_origin_message(
         return (
             f"{who} rejected the provider credential configured for this model "
             f"(HTTP {status_code}). Provider message: {quoted} This is not a "
-            "rejection of your Preloop credentials."
+            f"rejection of your Preloop credentials. {_ORIGIN_NEXT_STEPS[401]}"
         )
-    return (
+    message = (
         f"{who} returned HTTP {status_code} for this request. Provider "
         f"message: {quoted} This error came from the upstream provider, not "
         "from Preloop."
     )
+    next_step = _ORIGIN_NEXT_STEPS.get(status_code)
+    return f"{message} {next_step}" if next_step else message
 
 
 def gemini_origin_details(
@@ -233,7 +275,10 @@ _ORIGIN_LABEL_RE = re.compile(
     r"credential configured for this model \(HTTP \d{3}\)|returned HTTP \d{3} "
     r"for this request)\. Provider message: (?P<message>.*?) (?:This is not a "
     r"rejection of your Preloop credentials|This error came from the upstream "
-    r"provider, not from Preloop)\.$",
+    r"provider, not from Preloop)\."
+    + "(?: (?:"
+    + "|".join(re.escape(step) for step in _ORIGIN_NEXT_STEPS.values())
+    + "))?$",
     re.DOTALL,
 )
 

@@ -9,6 +9,7 @@ from preloop.services.model_gateway_budget import (
 import atexit
 import asyncio
 from copy import deepcopy
+from difflib import SequenceMatcher
 import hashlib
 import json
 import logging
@@ -1312,6 +1313,36 @@ def _session_id_from_openai_payload(
 
 
 _GatewayCallPurpose = Literal["gateway", "runtime_session_summary"]
+
+
+def nearest_model_aliases(
+    requested: str, aliases: List[str], limit: int = 3
+) -> List[str]:
+    """Return the configured aliases most like the requested model name.
+
+    The model's own name counts for more than its provider prefix, so
+    ``claude-sonnet-4`` finds ``anthropic/claude-sonnet-4-5``.
+
+    Args:
+        requested: The model name the client sent.
+        aliases: Aliases the credential may use.
+        limit: How many to return.
+
+    Returns:
+        Up to ``limit`` aliases, closest first.
+    """
+    wanted = requested.strip().lower()
+    wanted_tail = wanted.rsplit("/", 1)[-1]
+
+    def similarity(alias: str) -> float:
+        lowered = alias.lower()
+        return max(
+            SequenceMatcher(None, wanted, lowered).ratio(),
+            SequenceMatcher(None, wanted_tail, lowered.rsplit("/", 1)[-1]).ratio(),
+        )
+
+    unique = sorted(set(aliases))
+    return sorted(unique, key=lambda alias: -similarity(alias))[:limit]
 
 
 def _unusable_credentials_message(resolved: Any) -> str:
@@ -5330,9 +5361,16 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=404,
-                message="model no longer shared with this account"
+                message=(
+                    f"Model '{requested_model}' is no longer shared with this "
+                    "account. Choose another model or ask its owner to share it "
+                    "again."
+                )
                 if formerly_shared
-                else "Requested model not found",
+                else self._unknown_model_message(
+                    str(requested_model), gateway_enabled_models
+                ),
+                code="model_not_found",
             )
 
         if bound_model_id is not None:
@@ -5345,7 +5383,10 @@ class OpenAIGatewayService:
         raise ModelGatewayAPIError(
             provider=provider,
             status_code=404,
-            message="No gateway-enabled default model configured",
+            message=(
+                "No gateway-enabled default model configured. Choose a model in "
+                "the agent, or set a default model in the Preloop console."
+            ),
         )
 
     @staticmethod
@@ -5465,6 +5506,44 @@ class OpenAIGatewayService:
         and gateway registry lookup share one rule.
         """
         return strip_claude_context_window_suffix(model_ref)
+
+    def _unknown_model_message(
+        self,
+        requested_model: str,
+        gateway_enabled_models: List[tuple[models.AIModel, str]],
+    ) -> str:
+        """Say that a model is not set up and which ones come closest.
+
+        Only models this credential may use are named, the same set the model
+        listing endpoints return.
+
+        Args:
+            requested_model: The client's model string.
+            gateway_enabled_models: Authorized (model, alias) pairs.
+
+        Returns:
+            The message for the 404.
+        """
+        name = requested_model[:120]
+        allowlists = self._subject_model_allowlists()
+        nearest = nearest_model_aliases(
+            requested_model,
+            [
+                alias
+                for ai_model, alias in gateway_enabled_models
+                if self._allowlists_permit(ai_model, allowlists)
+            ],
+        )
+        if not nearest:
+            return (
+                f"Model '{name}' is not set up in Preloop, and this agent has no "
+                "other model to use. Add one in the Preloop console under Models."
+            )
+        return (
+            f"Model '{name}' is not set up in Preloop. Closest configured models: "
+            f"{', '.join(nearest)}. Choose one of these, or add the model in the "
+            "Preloop console under Models."
+        )
 
     def _unauthorized_model_error(
         self,

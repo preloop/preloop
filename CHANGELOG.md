@@ -214,6 +214,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a timeout left the agent on a route that had never answered. Codex CLI now
   retries like the other agents, and Claude Desktop is tested before its managed
   configuration is installed.
+- Gateway errors an agent shows its user say what happened and what to do. An
+  unknown model names the closest configured ones the agent may use, a rejected
+  provider key says where to replace it, a billing refusal says whose billing to
+  check, and the gateway library's own text (class names, the request's
+  messages, retry counters, tracebacks) no longer leaks into the message.
 
 ### Fixed
 

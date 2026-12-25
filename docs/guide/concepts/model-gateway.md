@@ -306,8 +306,10 @@ The OpenAI and Anthropic routers put these keys inside `error`, next to `message
 A provider-reported 401, 402, 403 or 404 names the provider in the message and quotes its own sentence unchanged, for example:
 
 ```text
-Upstream provider openrouter rejected the provider credential configured for this model (HTTP 401). Provider message: User not found. This is not a rejection of your Preloop credentials.
+Upstream provider openrouter rejected the provider credential configured for this model (HTTP 401). Provider message: User not found. This is not a rejection of your Preloop credentials. Replace the model's API key in the Preloop console.
 ```
+
+A model name that is not set up is a `404` with code `model_not_found`. The message names up to three configured models that come closest, chosen only from the models this credential may use.
 
 The provider's wording is passed through as the provider's message; it does not by itself say which account or key the provider evaluated.
 
