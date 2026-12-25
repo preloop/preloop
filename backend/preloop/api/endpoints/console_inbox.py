@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.approval_credentials import key_has_decision_scope
 from preloop.api.auth.permissions import get_user_permissions
-from preloop.api.endpoints.console_navigation import operator_id
+from preloop.api.endpoints.console_navigation import reader_id
 from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
@@ -197,7 +197,7 @@ def read_inbox(
     routed: Literal["me", "others"] | None = None,
     group: Literal["requests", "problems"] | None = None,
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxPage:
     """Return one page of the caller's routed queue.
@@ -246,7 +246,7 @@ def read_inbox_count(
     q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
     range_: InboxRange = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxCount:
     """Count waiting and decided items with the same routing as the list."""
@@ -269,7 +269,7 @@ def read_inbox_count(
 @router.get("/inbox/dismissed")
 def read_inbox_dismissed(
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxDismissed:
     """List dismissed advisory rows with reason, actor and time for Restore."""

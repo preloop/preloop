@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.approval_credentials import is_pairing_key
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.features import policies_console_enabled
 from preloop.models import models
@@ -65,6 +66,24 @@ def operator_id(
         raise HTTPException(403, "Sign in to use the console.")
     operator = getattr(request.state, "impersonated_by", None)
     return UUID(str(operator)) if operator is not None else None
+
+
+def reader_id(
+    request: Request,
+    response: Response,
+    user: models.User = Depends(get_current_active_user),
+) -> UUID | None:
+    """Admit a paired phone to a console read, besides a console sign-in.
+
+    Only for the reads behind the phone's Inbox and Home. The phone reads as
+    the person who paired it, with that person's permissions and own-work
+    scope, and a key never carries a delegation. Every other API key is
+    refused. Nothing that writes may depend on this.
+    """
+    if is_pairing_key(getattr(user, "_auth_api_key", None)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return None
+    return operator_id(request, response, user)
 
 
 def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:

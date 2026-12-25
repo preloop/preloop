@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evidence and **Mark as handled**. Rows leave on their own when the worker is
   restarted, stopped on purpose or reports something newer. The Inbox and Worker
   results link to each other.
+- API: a paired phone can read the Inbox, its counts and dismissed items, the
+  rollout plan and the Home sections, with the permissions of the person who
+  paired it. Other API keys are still refused, and nothing that writes is open.
 - API: reading one supervised worker also returns `last_step`, the last tool call
   of a worker that failed or asked, with its input and output redacted and cut to
   500 characters. Worker result counts accept `since`, for the workers that
