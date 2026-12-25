@@ -356,18 +356,23 @@ def test_runner_list_follows_the_account(
 ) -> None:
     """Both runner lists leave out what the account refuses."""
 
-    def read() -> tuple[Any, Any]:
+    def read() -> list[tuple[Any, Any]]:
         response = client.get(f"/api/v1/runners{query}")
         assert response.status_code == 200, response.text
-        (row,) = response.json()
-        entry = row["harness_inventory"]["entries"][0]
-        return entry.get("version"), row["workstation_fingerprint"]
+        return [
+            (
+                row["harness_inventory"]["entries"][0].get("version"),
+                row["workstation_fingerprint"],
+            )
+            for row in response.json()
+        ]
 
-    assert read() == ("2.1.0", "a" * 64)
-    denied.add("manage_account")
-    assert read() == (None, "a" * 64)
+    assert read() == [("2.1.0", "a" * 64)]
     denied.add("manage_agents")
-    assert read() == (None, None)
+    assert read() == [("2.1.0", None)]
+    denied.add("manage_account")
+    # Without the admin right a colleague's runner takes no sessions from them.
+    assert read() == ([] if query else [(None, None)])
 
 
 def test_many_agents_are_checked_with_one_question(
