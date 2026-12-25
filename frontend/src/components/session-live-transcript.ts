@@ -728,36 +728,53 @@ export class SessionLiveTranscript extends LitElement {
   /**
    * Turns carry decisions only. The arguments come from the session's
    * activity, which the server filters for this reader, once per call.
+   *
+   * One page may not reach every shown call. The next one is centred on a call
+   * that is still open, so each page settles at least one of them.
    */
   private async loadArguments(around: string | null): Promise<void> {
-    const wanted = this.turns
-      .flatMap((turn) => turn.tools)
-      .filter((tool) => !this.argumentsRead.has(tool.id));
-    if (!wanted.length) return;
+    const open = new Set(
+      this.turns
+        .flatMap((turn) => turn.tools)
+        .map((tool) => tool.id)
+        .filter((id) => !this.argumentsRead.has(id))
+    );
+    if (!open.size) return;
     const generation = this.generation;
-    for (const tool of wanted) this.argumentsRead.add(tool.id);
+    for (const id of open) this.argumentsRead.add(id);
     try {
-      const { items } = await getAccountRuntimeSessionActivityTimeline(
-        this.sessionId,
-        { limit: ARGUMENT_TURNS, around, arguments: true }
-      );
-      if (generation !== this.generation) return;
-      const next = new Map(this.callFacts);
-      for (const item of items) {
-        if (item.activity_type !== 'tool_call' || !item.activity_id) continue;
-        next.set(item.activity_id, callFacts(item));
-        if (
-          item.arguments_state === 'absent' &&
-          Date.now() - parseUTCDate(item.timestamp).getTime() < AUDIT_SETTLES_MS
-        )
-          this.argumentsRead.delete(item.activity_id);
-        else this.argumentsRead.add(item.activity_id);
-      }
-      this.callFacts = next;
+      let target = around;
+      let sought: string | undefined;
+      do {
+        const { items } = await getAccountRuntimeSessionActivityTimeline(
+          this.sessionId,
+          { limit: ARGUMENT_TURNS, around: target, arguments: true }
+        );
+        if (generation !== this.generation) return;
+        const next = new Map(this.callFacts);
+        for (const item of items) {
+          if (item.activity_type !== 'tool_call' || !item.activity_id) continue;
+          open.delete(item.activity_id);
+          next.set(item.activity_id, callFacts(item));
+          if (
+            item.arguments_state === 'absent' &&
+            Date.now() - parseUTCDate(item.timestamp).getTime() <
+              AUDIT_SETTLES_MS
+          )
+            this.argumentsRead.delete(item.activity_id);
+          else this.argumentsRead.add(item.activity_id);
+        }
+        this.callFacts = next;
+        // A page centred on a call that lacks it: the record has no such call.
+        if (sought && open.has(sought)) return;
+        // The newest first: that is where a reader starts.
+        sought = [...open].pop();
+        target = sought ?? null;
+      } while (sought);
     } catch {
       // The transcript stays readable; the next read may try these again.
       if (generation === this.generation)
-        for (const tool of wanted) this.argumentsRead.delete(tool.id);
+        for (const id of open) this.argumentsRead.delete(id);
     }
   }
 
