@@ -432,6 +432,30 @@ describe('CostView', () => {
       expect(failed.said()).to.equal(false);
     });
 
+    it('asks again on Retry after a failed read', async () => {
+      const view = await open({
+        billing: true,
+        provider_billing_reconciliation: true,
+      });
+      await waitUntil(() => view.asked.length === 1);
+      view.reply([]);
+      await waitUntil(view.said);
+      // Opened with the features known, the read belongs to the tab.
+      const { element, asked } = view;
+      element['toolFlagCount'] = null;
+      element['toolFlagsAsked'] = undefined;
+      element['loadedTabs'] = new Set();
+      void element['loadTab']('tools');
+      await waitUntil(() => asked.length === 2);
+      asked[1](new Response('{}', { status: 500 }));
+      await waitUntil(() => element['sectionStates'].tools === 'error');
+      expect(view.said()).to.equal(false);
+      void element['loadTab']('tools');
+      await waitUntil(() => asked.length === 3, 'Retry reads it again');
+      asked[2](new Response(JSON.stringify({ flags: [] })));
+      await waitUntil(view.said);
+    });
+
     it('asks for nothing where the server has no such analysis', async () => {
       const view = await open({ billing: true });
       await new Promise((resolve) => setTimeout(resolve, 50));

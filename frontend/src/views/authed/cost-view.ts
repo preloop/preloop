@@ -1547,8 +1547,14 @@ export class CostView extends AuthedElement {
     )
       return;
     this.toolFlagsAsked = generation;
-    const flags = await getToolCostFlags();
-    if (generation === this.loadGeneration) this.toolFlagCount = flags.length;
+    try {
+      const flags = await getToolCostFlags();
+      if (generation === this.loadGeneration) this.toolFlagCount = flags.length;
+    } catch (error) {
+      // Retry asks again.
+      if (this.toolFlagsAsked === generation) this.toolFlagsAsked = undefined;
+      throw error;
+    }
   }
 
   // Date-range selector change handler. Defined as a bound arrow property so
