@@ -5,6 +5,14 @@ its merged main commit. Branch protection remains enabled. The tag push runs
 `.github/workflows/release.yml`, which builds, signs and verifies the assets
 before publishing the GitHub release.
 
+Merged PRs and issues closed as completed are assigned to the lowest open
+numeric release milestone when they have no milestone or are scheduled for a
+later open release. The **Release Milestone** workflow sweeps nightly and can
+also be run manually with a tag or ISO timestamp and an optional dry run.
+After a final release is published, the tag workflow sweeps closures between
+the previous and current final tags into the released version's milestone,
+creating it if needed, then closes it so the next open version takes over.
+
 From a clean checkout with `gh` authenticated and the development environment
 active:
 
