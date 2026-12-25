@@ -1276,17 +1276,18 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         *,
         account_id: Union[uuid.UUID, str],
         runtime_session_id: Union[uuid.UUID, str],
-        limit: int = 50,
     ) -> List[AgentControlCommand]:
         """Notes the gateway already put into this session, oldest first.
 
         They are not in the harness's own history, so every later request of
         the conversation needs them again. Notes delivered before placements
         were recorded have none and are left out: the model answered without
-        them long ago. Reads the partial session note index.
+        them long ago. There is no limit: leaving one out would change the
+        history the model has already answered. Reads the partial session note
+        index, so the cost is this session's own notes.
         """
         note = AgentControlCommand
-        rows = (
+        return (
             db.query(note)
             .filter(
                 note.runtime_session_id == runtime_session_id,
@@ -1296,11 +1297,32 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 note.delivery_channel == "gateway",
                 note.envelope.has_key(GATEWAY_PLACEMENT_KEY),
             )
-            .order_by(note.claimed_at.desc(), note.created_at.desc(), note.id.desc())
-            .limit(max(1, limit))
+            .order_by(note.claimed_at, note.created_at, note.id)
             .all()
         )
-        return rows[::-1]
+
+    def lock_gateway_notes(
+        self, db: Session, *, note_ids: Sequence[uuid.UUID]
+    ) -> List[AgentControlCommand]:
+        """Lock and reload the notes among these that the gateway still holds.
+
+        A note that another request gave back in the meantime is not returned.
+        """
+        note = AgentControlCommand
+        return (
+            db.query(note)
+            .filter(
+                note.id.in_(note_ids),
+                note.kind == "note",
+                note.status.in_(["claimed", "delivered", "acked"]),
+                note.delivery_channel == "gateway",
+                note.envelope.has_key(GATEWAY_PLACEMENT_KEY),
+            )
+            .order_by(note.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
+        )
 
     def set_gateway_placement(
         self, note: AgentControlCommand, placement: Dict[str, Any]
@@ -1311,45 +1333,11 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     def finish_gateway_note(
         self, db: Session, *, note_id: uuid.UUID, now: datetime
     ) -> Optional[AgentControlCommand]:
-        """Mark a gateway claim delivered, once, after upstream answered."""
-        return self._settle_gateway_note(
-            db, note_id=note_id, values={"status": "delivered", "delivered_at": now}
-        )
+        """Mark a gateway claim delivered, once, after upstream answered.
 
-    def release_gateway_note(
-        self, db: Session, *, note_id: uuid.UUID
-    ) -> Optional[AgentControlCommand]:
-        """Give back a gateway claim whose request reached no model.
-
-        The note is pending again exactly as it was sent, so the next main
-        request or the harness's hook can take it.
+        Any request that carries the note may do this, not only the one that
+        took it.
         """
-        note = self._settle_gateway_note(
-            db,
-            note_id=note_id,
-            values={
-                "status": "pending",
-                "claimed_at": None,
-                "delivery_channel": None,
-                "delivered_turn_index": None,
-            },
-        )
-        if note is None:
-            return None
-        placement = (note.envelope or {}).get(GATEWAY_PLACEMENT_KEY) or {}
-        if placement.get("sent_to_agent"):
-            note.runtime_session_id = None
-        note.envelope = {
-            key: value
-            for key, value in (note.envelope or {}).items()
-            if key != GATEWAY_PLACEMENT_KEY
-        }
-        return note
-
-    def _settle_gateway_note(
-        self, db: Session, *, note_id: uuid.UUID, values: Dict[str, Any]
-    ) -> Optional[AgentControlCommand]:
-        """Move one note out of ``claimed``, only if the gateway holds it."""
         changed = (
             db.query(AgentControlCommand)
             .filter(
@@ -1358,9 +1346,50 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 AgentControlCommand.status == "claimed",
                 AgentControlCommand.delivery_channel == "gateway",
             )
-            .update(values, synchronize_session="fetch")
+            .update(
+                {"status": "delivered", "delivered_at": now},
+                synchronize_session="fetch",
+            )
         )
         return db.get(AgentControlCommand, note_id) if changed else None
+
+    def release_gateway_note(
+        self, db: Session, *, note_id: uuid.UUID, holder: str
+    ) -> Optional[AgentControlCommand]:
+        """Withdraw one request that reached no model from a gateway claim.
+
+        Requests of one session can overlap, and a later one repeats a note the
+        earlier one took. The note is given back only when no other request
+        carries it: it is then pending exactly as it was sent, so the next main
+        request or the harness's hook can take it.
+
+        Returns:
+            The note if it is pending again, else ``None``.
+        """
+        locked = self.lock_gateway_notes(db, note_ids=[note_id])
+        note = locked[0] if locked else None
+        if note is None or note.status != "claimed":
+            return None
+        placement = note.envelope[GATEWAY_PLACEMENT_KEY]
+        holders = list(placement.get("holders") or [])
+        if holder not in holders:
+            return None
+        holders.remove(holder)
+        if holders:
+            self.set_gateway_placement(note, {**placement, "holders": holders})
+            return None
+        note.status = "pending"
+        note.claimed_at = None
+        note.delivery_channel = None
+        note.delivered_turn_index = None
+        if placement.get("sent_to_agent"):
+            note.runtime_session_id = None
+        note.envelope = {
+            key: value
+            for key, value in (note.envelope or {}).items()
+            if key != GATEWAY_PLACEMENT_KEY
+        }
+        return note
 
     def mark_session_notes_undeliverable(
         self,

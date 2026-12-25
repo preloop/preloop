@@ -539,6 +539,77 @@ def test_the_hook_does_not_take_a_note_the_gateway_holds(
     assert payload == request()
 
 
+@pytest.mark.parametrize(
+    ("outcomes", "status"),
+    [
+        ([("first", False), ("second", True)], "delivered"),
+        ([("second", False), ("first", True)], "delivered"),
+        ([("first", True), ("second", False)], "delivered"),
+        ([("first", True), ("second", True)], "delivered"),
+        ([("first", False), ("second", False)], "pending"),
+        ([("second", False), ("first", False)], "pending"),
+        # The first client disconnected: what its model read is unknown.
+        ([("second", False)], "claimed"),
+    ],
+)
+def test_overlapping_requests_agree_on_one_receipt(
+    db_session,
+    account,
+    agent,
+    runtime_session,
+    outcomes: list[tuple[str, bool]],
+    status: str,
+) -> None:
+    """A note is given back only when no request that carries it can answer."""
+    note = _send(db_session, account, agent, runtime_session)
+
+    def start() -> operator_notes.GatewayNotes:
+        payload = {"messages": [{"role": "user", "content": "go"}]}
+        carried = operator_notes.deliver_gateway_notes(
+            db_session,
+            account_id=str(account.id),
+            managed_agent_id=str(agent.id),
+            runtime_session_id=str(runtime_session.id),
+            protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
+            payload=payload,
+            messages=payload["messages"],
+        )
+        assert len(payload["messages"]) == 2
+        return carried
+
+    requests = {"first": start(), "second": start()}
+    for name, answered in outcomes:
+        operator_notes.settle_gateway_notes(
+            db_session,
+            account_id=str(account.id),
+            carried=requests[name],
+            answered=answered,
+        )
+
+    db_session.refresh(note)
+    assert note.status == status
+    entries = crud_audit_log.get_by_account(
+        db_session, account_id=account.id, action=operator_notes.AUDIT_NOTE_DELIVERED
+    )
+    assert len(entries) == (1 if status == "delivered" else 0)
+
+
+def test_a_long_conversation_keeps_its_oldest_note(
+    db_session, account, agent, runtime_session
+) -> None:
+    """No number of later notes takes an earlier one out of the history."""
+    bodies = [f"Note number {index}." for index in range(60)]
+    for body in bodies:
+        _send(db_session, account, agent, runtime_session, body=body)
+    payload: dict = {}
+    for _ in range(0, len(bodies), operator_notes.MAX_NOTES_PER_DELIVERY):
+        payload = {"messages": [{"role": "user", "content": "go"}]}
+        _chat(db_session, account, agent, runtime_session, payload)
+
+    text = str(payload["messages"])
+    assert [body for body in bodies if body not in text] == []
+
+
 def test_a_chat_conversation_keeps_each_note_where_it_landed(
     db_session, account, agent, runtime_session
 ) -> None:

@@ -657,7 +657,9 @@ same guard, so exactly one of them takes it and the other delivers nothing. A
 client that replays a request gets the note at the same place, with one receipt.
 
 The note is marked delivered when a model answers. If the request fails, the
-note is pending again and the next main request or hook can take it. If the
+note is pending again and the next main request or hook can take it. When
+requests of one session overlap, both carry the note: the first answer delivers
+it, and it is pending again only when all of them failed. If the
 client disconnects first, nobody knows what the model read: the note stays
 `claimed`, and the next request of the conversation repeats and settles it.
 

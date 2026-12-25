@@ -786,14 +786,17 @@ class GatewayNotes:
 
     Attributes:
         notes: Notes this request took, oldest first.
-        claimed_ids: Rows this request took. Released if no model answers.
-        unsettled_ids: Rows an earlier request took without learning its
-            outcome, repeated by this one. Kept if no model answers.
+        claimed_ids: Rows this request took.
+        unsettled_ids: Rows an earlier request took and has not settled,
+            repeated by this one.
+        holder: Name of this request in the rows above. A row is given back
+            when every request named in it reached no model.
     """
 
     notes: List[Any] = field(default_factory=list)
     claimed_ids: List[uuid.UUID] = field(default_factory=list)
     unsettled_ids: List[uuid.UUID] = field(default_factory=list)
+    holder: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def __bool__(self) -> bool:
         return bool(self.claimed_ids or self.unsettled_ids)
@@ -807,12 +810,16 @@ def _carried_blocks(
     tail_anchors: Sequence[str],
     tools: bool,
     may_place: bool,
+    holder: str,
 ) -> tuple[List[tuple[Sequence[str], str]], List[uuid.UUID]]:
     """Render the notes already in this conversation, with their places.
 
     Notes taken together were read as one block and stay one. A block whose
     place is gone (the history was compacted or rewound) gets the end of this
     request as a new place, if the request may take notes at all.
+
+    A row still ``claimed`` belongs to a request whose outcome is not known. It
+    may be in flight, so ``holder`` is added to the row and not put in its place.
 
     Returns:
         The blocks to write and the rows among them still ``claimed``.
@@ -823,12 +830,13 @@ def _carried_blocks(
         groups.setdefault(note.claimed_at, []).append(note)
     blocks: List[tuple[Sequence[str], str]] = []
     unsettled: List[uuid.UUID] = []
-    moved = False
+    locked = False
     for notes in groups.values():
         placed = notes[0].envelope[GATEWAY_PLACEMENT_KEY]
         anchors = list(placed.get("anchors") or [])
         placements = placed.get("placements", 1)
-        if not present.intersection(anchors):
+        gone = not present.intersection(anchors)
+        if gone:
             # A request without tools is not the conversation that had some,
             # even when the client does not say so.
             if (
@@ -839,20 +847,32 @@ def _carried_blocks(
                 continue
             # The old places stay known: a rewind can be undone.
             anchors = [*tail_anchors, *anchors]
-            for note in notes:
-                crud_agent_control_command.set_gateway_placement(
-                    note,
-                    {
-                        **note.envelope[GATEWAY_PLACEMENT_KEY],
-                        "anchors": anchors,
-                        "placements": placements + 1,
-                    },
+        if may_place and (gone or any(note.status == "claimed" for note in notes)):
+            locked = True
+            held = {
+                note.id
+                for note in crud_agent_control_command.lock_gateway_notes(
+                    db, note_ids=[note.id for note in notes]
                 )
-            moved = True
-        blocks.append((anchors, render_notes_block(notes)))
-        if may_place:
-            unsettled.extend(note.id for note in notes if note.status == "claimed")
-    if moved:
+            }
+            # A note given back since it was read is pending: it is taken below
+            # like any other.
+            notes = [note for note in notes if note.id in held]
+            for note in notes:
+                changes: Dict[str, Any] = {}
+                current = note.envelope[GATEWAY_PLACEMENT_KEY]
+                if gone:
+                    changes = {"anchors": anchors, "placements": placements + 1}
+                if note.status == "claimed":
+                    changes["holders"] = [*(current.get("holders") or []), holder]
+                    unsettled.append(note.id)
+                if changes:
+                    crud_agent_control_command.set_gateway_placement(
+                        note, {**current, **changes}
+                    )
+        if notes:
+            blocks.append((anchors, render_notes_block(notes)))
+    if locked:
         db.commit()
     return blocks, unsettled
 
@@ -916,6 +936,7 @@ def deliver_gateway_notes(
                     tail_anchors=tail_anchors(),
                     tools=tools,
                     may_place=may_take,
+                    holder=result.holder,
                 )
         if may_take and (managed_agent_id or runtime_session_id):
             result.notes = claim_pending_notes(
@@ -935,6 +956,7 @@ def deliver_gateway_notes(
                     "request_kind": request_kind,
                     "tools": tools,
                     "anchors": tail_anchors(),
+                    "holders": [result.holder],
                 },
             )
             result.claimed_ids = [note.id for note in result.notes]
@@ -949,7 +971,7 @@ def deliver_gateway_notes(
     except Exception:
         db.rollback()
         logger.warning("Operator note delivery failed")
-    if result.claimed_ids:
+    if result:
         settle_gateway_notes(db, account_id=account_id, carried=result, answered=False)
     return GatewayNotes()
 
@@ -963,20 +985,22 @@ def settle_gateway_notes(
         db: Active database session.
         account_id: Account of the request.
         carried: What :func:`deliver_gateway_notes` returned for it.
-        answered: A model answered the request. If not, the notes this request
-            took are pending again.
+        answered: A model answered the request. If not, its notes are pending
+            again, unless another request carries them too.
 
     Never raises: the model call is over and its result stands.
     """
     try:
         if not answered:
-            for note_id in carried.claimed_ids:
-                crud_agent_control_command.release_gateway_note(db, note_id=note_id)
+            for note_id in sorted([*carried.unsettled_ids, *carried.claimed_ids]):
+                crud_agent_control_command.release_gateway_note(
+                    db, note_id=note_id, holder=carried.holder
+                )
             db.commit()
             return
         now = datetime.now(timezone.utc)
         delivered: Dict[Optional[str], List[Any]] = {}
-        for note_id in [*carried.unsettled_ids, *carried.claimed_ids]:
+        for note_id in sorted([*carried.unsettled_ids, *carried.claimed_ids]):
             note = crud_agent_control_command.finish_gateway_note(
                 db, note_id=note_id, now=now
             )
