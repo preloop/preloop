@@ -138,6 +138,17 @@ account's rules do before you choose a caller:
 Tools are grouped as Reads, Changes and Not marked from the hints the server
 sends. Preloop does not check those hints.
 
+### Treat as read
+
+When you add an agent under **Agents → Add an agent**, a tool that is not marked
+waits for approval on every call. If you know that it only reads, choose it under
+**Treat as read**. The agent then runs it without approval. No tool is chosen
+for you, and the choice applies to this agent only.
+
+The choice ends when the server later marks the tool as a change: its calls
+are then refused. If a mark changes while you are adding the agent, the tool is no longer chosen
+and the dialog names it.
+
 **Allow**, **Ask** and **Block** change one tool after you confirm, with
 **Undo** beside it. On a group they first list every tool that changes. A tool
 whose rules are conditional, or that has more than one rule, is left as it is:

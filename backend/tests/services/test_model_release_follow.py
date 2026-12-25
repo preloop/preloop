@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 from litellm import ModelResponse
 from sqlalchemy.orm import Session
 
@@ -910,6 +911,40 @@ def test_governance_put_from_older_client_keeps_new_fields(
     cleared = {"denied_models": [], "follow_new_releases": None}
     saved = client.put(path, json=cleared).json()
     assert {key: saved["config"][key] for key in cleared} == cleared
+
+
+def test_model_rules_are_not_saved_over_somebody_elses_change(
+    governance: tuple[_World, TestClient, str],
+) -> None:
+    _world, client, path = governance
+    opened = client.put(path, json={"allowed_models": [OPUS_5_5]}).json()
+    # One person turns newer releases off while another has the page open.
+    switched = client.put(
+        path,
+        params={"expected_revision": opened["revision"]},
+        json={**opened["config"], "follow_new_releases": False},
+    )
+    assert switched.status_code == 200
+    assert switched.json()["revision"] != opened["revision"]
+    assert switched.json()["follow_new_releases_effective"] is False
+
+    def save(revision: str, change: dict[str, Any]) -> Response:
+        return client.put(path, params={"expected_revision": revision}, json=change)
+
+    for late in (
+        {**opened["config"], "native_tool_approvals": "off"},
+        {"denied_models": ["anthropic/claude-opus-5-6"]},
+        {"follow_new_releases": True},
+    ):
+        assert save(opened["revision"], late).status_code == 409
+    stored = client.get(path).json()
+    assert stored["config"] == switched.json()["config"]
+    assert stored["revision"] == switched.json()["revision"]
+    # Read again, the other change is saved and the switch stays off.
+    saved = save(stored["revision"], {"denied_models": [OPUS_5_5]})
+    assert saved.status_code == 200
+    assert saved.json()["config"]["denied_models"] == [OPUS_5_5]
+    assert saved.json()["config"]["follow_new_releases"] is False
 
 
 def test_governance_reports_model_access(

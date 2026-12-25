@@ -71,16 +71,19 @@ async def _resolve_token_user(token: str) -> Optional[models.User]:
     return await run_db_async(_lookup)
 
 
-@require_permission("view_users")
+# Opening a page asks these two on its own. Nobody requested anything that
+# could be refused, so the answer is computed without the endpoint decorator,
+# which writes a "Refused" event to the audit log for every page load.
+
+
 def _presence_visibility(*, current_user: models.User, db: Session) -> bool:
     """Whether the viewer may see other people's presence (#1889)."""
-    return True
+    return work_selection.holds_permission(db, current_user, "view_users")
 
 
-@require_permission("view_approvals")
 def _approval_visibility(*, current_user: models.User, db: Session) -> bool:
     """Apply the same OSS, RBAC and account authorizer as approval REST reads."""
-    return True
+    return work_selection.holds_permission(db, current_user, "view_approvals")
 
 
 @require_permission("execute_flows")

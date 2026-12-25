@@ -1052,8 +1052,9 @@ export class ApiKeyView extends LitElement {
             ? html` <section class="settings-panel">
                 <h2>What this allows</h2>
                 <div class="settings-row">
-                  <strong>Owner</strong><span>You</span
-                  ><small>Key ending in …${this.apiKey.id.slice(-6)}</small>
+                  <strong>Owner</strong
+                  ><span>You</span
+                  >${this.apiKey.key_prefix ? html`<small>The key starts with <code>${this.apiKey.key_prefix}</code></small>` : nothing}
                 </div>
                 <div class="settings-row">
                   <strong>Tool calls</strong

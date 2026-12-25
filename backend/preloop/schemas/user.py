@@ -33,6 +33,18 @@ class AdminUserCreate(UserBase):
     oauth_id: Optional[str] = None
     external_id: Optional[str] = None
     is_active: bool = Field(default=True)
+    # The tools this person may reach. Neither set means what the account allows.
+    tool_set_id: Optional[UUID] = None
+    no_tools: bool = False
+    invitation_id: Optional[UUID] = Field(
+        default=None,
+        description=(
+            "The pending invitation whose access the caller reviewed, or null "
+            "when they reviewed that none is pending for this address. The "
+            "request is refused with 409 when that is no longer true. When the "
+            "field is left out, a pending invitation is applied as found."
+        ),
+    )
 
     @field_validator("username")
     @classmethod

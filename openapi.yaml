@@ -121,11 +121,11 @@ paths:
       description: 'Read the Overview shell in parallel without cross-user caching.
 
 
-        The update status is an instance-admin read; other users would get a
+        The update and licence states are instance-admin reads; other users would
 
-        403 on every refresh, so it is only in their manifest when they can read
+        get a 403 on every refresh, so they are only in the manifest of people who
 
-        it.'
+        can read them.'
       operationId: overview_shell_api_v1_overview_shell_get
       responses:
         '200':
@@ -731,7 +731,8 @@ paths:
       summary: Refresh Token
       description: "Refresh an access token using a refresh token.\n\nArgs:\n    request:\
         \ Refresh token request.\n\nReturns:\n    New access token.\n\nRaises:\n \
-        \   HTTPException: If the refresh token is invalid or expired."
+        \   HTTPException: 401 if the refresh token is invalid, revoked or\n     \
+        \   expired; 503 if the database could not be asked."
       operationId: refresh_token_api_v1_auth_refresh_post
       requestBody:
         content:
@@ -10009,6 +10010,19 @@ paths:
         schema:
           type: string
           title: Flow Id
+      - name: expected_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          description: The revision this change is based on. The change is refused
+            with 409 when the stored settings are no longer that revision.
+          title: Expected Revision
+        description: The revision this change is based on. The change is refused with
+          409 when the stored settings are no longer that revision.
       requestBody:
         required: true
         content:
@@ -10119,6 +10133,19 @@ paths:
         schema:
           type: string
           title: Agent Id
+      - name: expected_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          description: The revision this change is based on. The change is refused
+            with 409 when the stored settings are no longer that revision.
+          title: Expected Revision
+        description: The revision this change is based on. The change is refused with
+          409 when the stored settings are no longer that revision.
       requestBody:
         required: true
         content:
@@ -54479,11 +54506,17 @@ paths:
       tags:
       - Users
       summary: Create User
-      description: "Create a new user in the current account.\n\nArgs:\n    user_data:\
+      description: "Create a new user in the current account.\n\nA pending invitation\
+        \ for the same address is settled: the person gets the\ntool set, teams and\
+        \ roles they were invited to, and it stops being pending.\n``invitation_id``\
+        \ names the invitation the caller reviewed, so that one\nwhich finished or\
+        \ appeared meanwhile never changes the access unnoticed.\n\nArgs:\n    user_data:\
         \ User creation data\n    current_user: Current authenticated user\n    db:\
         \ Database session\n\nReturns:\n    UserResponse: Created user data\n\nRaises:\n\
         \    HTTPException: If username or email already exists, or the account has\n\
-        \        no seat left on its plan (402)."
+        \        no seat left on its plan (402), the caller may not assign the\n \
+        \       tools (403), or a pending invitation carries other access or is\n\
+        \        not the one the caller reviewed (409)."
       operationId: create_user_api_v1_users_post
       security:
       - bearerAuth: []
@@ -55736,6 +55769,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InvitationResendResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/invitations/{invitation_id}/link:
+    post:
+      tags:
+      - Invitations
+      summary: Show Invitation Link
+      description: "Show the join link of a pending invitation on a server without\
+        \ email.\n\nWhere email works the link proves the inbox, so it only travels\
+        \ by email.\nWithout email there is no other way to deliver it. The person\
+        \ asking must\nbe allowed to give the whole access the invitation carries,\
+        \ because they\ncould open the link themselves.\n\nArgs:\n    invitation_id:\
+        \ Invitation to share.\n    request: Current request; only a person in a browser\
+        \ may ask.\n    response: Marked as not cacheable.\n    current_user: Current\
+        \ authenticated user.\n    db: Database session.\n\nReturns:\n    The link\
+        \ and when it stops working.\n\nRaises:\n    HTTPException: 404 outside the\
+        \ account, 409 when email works or the\n        invitation is finished, 403\
+        \ without authority over its access."
+      operationId: show_invitation_link_api_v1_invitations__invitation_id__link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: invitation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Invitation Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationLink'
         '422':
           description: Validation Error
           content:
@@ -59178,6 +59258,26 @@ components:
           type: boolean
           title: Is Active
           default: true
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        no_tools:
+          type: boolean
+          title: No Tools
+          default: false
+        invitation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Invitation Id
+          description: The pending invitation whose access the caller reviewed, or
+            null when they reviewed that none is pending for this address. The request
+            is refused with 409 when that is no longer true. When the field is left
+            out, a pending invitation is applied as found.
       type: object
       required:
       - username
@@ -59418,6 +59518,12 @@ components:
           type: array
           maxItems: 50
           title: Writes
+        treat_as_read:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Treat As Read
         workflow_id:
           anyOf: &id005
           - type: string
@@ -59608,6 +59714,12 @@ components:
           type: array
           maxItems: 50
           title: Writes
+        treat_as_read:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Treat As Read
         workflow_id:
           anyOf: &id006
           - type: string
@@ -62817,6 +62929,11 @@ components:
         name:
           type: string
           title: Name
+        key_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key Prefix
         created_at:
           type: string
           format: date-time
@@ -83909,6 +84026,11 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
         tool_limit:
           anyOf:
           - $ref: '#/components/schemas/AgentToolLimitView'
@@ -89398,6 +89520,22 @@ components:
       - token
       title: InvitationJoin
       description: Redeem an invitation without supplying new credentials.
+    InvitationLink:
+      properties:
+        url:
+          type: string
+          title: Url
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+      type: object
+      required:
+      - url
+      - expires_at
+      title: InvitationLink
+      description: The join address of a pending invitation, for a server without
+        email.
     InvitationListResponse:
       properties:
         invitations:
@@ -112125,6 +112263,7 @@ components:
             enum:
             - code_writes
             - code_no_delete
+            - treat_as_read
           - type: 'null'
           title: Preset
       type: object
@@ -114338,6 +114477,11 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
         tool_limit:
           anyOf:
           - $ref: '#/components/schemas/AgentToolLimitView'

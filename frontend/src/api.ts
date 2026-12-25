@@ -1,3 +1,4 @@
+import { GovernanceStaleError } from './utils/governance-change';
 import { setBuiltinPrefix } from './utils/tool-label';
 import {
   getConsoleAuthIdentity,
@@ -480,6 +481,9 @@ export function extractErrorMessage(
   return defaultMessage;
 }
 
+/** Pauses, in ms, before each new attempt to renew a session. */
+const refreshRetryPauses = [250, 1500];
+
 async function attemptRefresh(refreshTokenValue: string): Promise<Response> {
   return fetch(`${REST_API_PREFIX}/auth/refresh`, {
     method: 'POST',
@@ -523,21 +527,20 @@ async function refreshToken(
   const request = (async (): Promise<RefreshResult> => {
     try {
       let response: Response | null = null;
-      try {
-        response = await attemptRefresh(refreshTokenValue);
-      } catch {
-        // Network error (offline, deploy blip). Retry once below.
-        response = null;
-      }
-
-      // Retry once on transient failure (network error or 5xx). Only a
-      // definitive 401/403 means the refresh token itself is dead.
-      if ((!response || response.status >= 500) && current()) {
+      // Retry a transient failure (network error or 5xx) after short pauses,
+      // so a restart does not reach the page. Only a definitive 401/403 means
+      // the refresh token itself is dead.
+      for (let attempt = 0; ; attempt++) {
         try {
           response = await attemptRefresh(refreshTokenValue);
         } catch {
+          // Network error (offline, deploy blip).
           response = null;
         }
+        const pause = refreshRetryPauses[attempt];
+        if ((response && response.status < 500) || pause === undefined) break;
+        await new Promise((resolve) => setTimeout(resolve, pause));
+        if (!current()) break;
       }
 
       // A 429 is the request rate limiter refusing this attempt, not the
@@ -4180,12 +4183,18 @@ export async function getAgentGovernance(
   return response.json();
 }
 
+/** Ask the server to refuse the save when these settings changed since. */
+function basedOn(revision?: string | null): string {
+  return revision ? `?expected_revision=${encodeURIComponent(revision)}` : '';
+}
+
 export async function updateAgentGovernance(
   agentId: string,
-  config: SubjectGovernanceConfig
+  config: SubjectGovernanceConfig,
+  revision?: string | null
 ): Promise<SubjectGovernanceResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/agents/${agentId}/governance`,
+    `${REST_API_PREFIX}/agents/${agentId}/governance${basedOn(revision)}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -4193,6 +4202,7 @@ export async function updateAgentGovernance(
     }
   );
   if (!response.ok) {
+    if (response.status === 409) throw new GovernanceStaleError();
     throw new Error('Failed to update agent governance');
   }
   return response.json();
@@ -4214,14 +4224,19 @@ export async function getFlowGovernance(
 
 export async function updateFlowGovernance(
   flowId: string,
-  config: SubjectGovernanceConfig
+  config: SubjectGovernanceConfig,
+  revision?: string | null
 ): Promise<FlowGovernanceResponse> {
-  const response = await fetchWithAuth(flowGovernanceUrl(flowId), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(config),
-  });
+  const response = await fetchWithAuth(
+    flowGovernanceUrl(flowId) + basedOn(revision),
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    }
+  );
   if (!response.ok) {
+    if (response.status === 409) throw new GovernanceStaleError();
     throw new Error('Failed to update flow governance');
   }
   return response.json();
@@ -10106,12 +10121,13 @@ export async function createUser(
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    const limit =
-      response.status === 402 && memberLimitMessage(errorData?.detail);
+    const detail = errorData?.detail;
+    const limit = response.status === 402 && memberLimitMessage(detail);
     throw new ApiError(
       limit || extractErrorMessage(errorData, 'Failed to create user'),
       response.status,
-      errorData?.detail?.code
+      detail?.code,
+      detail
     );
   }
   return response.json();
@@ -10493,6 +10509,21 @@ export async function resendInvitation(
   }
   // Servers before the delivery report answered 204 with no body.
   if (response.status === 204) return { email_sent: true, email_error: null };
+  return response.json();
+}
+
+/** The join link of a pending invitation; refused where email works. */
+export async function getInvitationLink(
+  invitationId: string
+): Promise<{ url: string; expires_at: string }> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/invitations/${encodeURIComponent(invitationId)}/link`,
+    { method: 'POST' }
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(extractErrorMessage(errorData, 'Could not get the link'));
+  }
   return response.json();
 }
 

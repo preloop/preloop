@@ -2,7 +2,12 @@ import { disclose } from '../console-motion';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { fetchWithAuth, getFeatures, onApiCachesInvalidated } from '../api';
+import {
+  fetchWithAuth,
+  getFeatures,
+  getUserProfile,
+  onApiCachesInvalidated,
+} from '../api';
 import { editionOf } from '../capabilities';
 
 export interface LicenceStatus {
@@ -30,7 +35,10 @@ onApiCachesInvalidated(() => {
 async function licenceRouteExpected(): Promise<boolean> {
   if (licenceRouteMissing) return false;
   try {
-    return editionOf(await getFeatures()) === 'enterprise';
+    if (editionOf(await getFeatures()) !== 'enterprise') return false;
+    // The server answers only its administrators. For everybody else every
+    // page load would ask for a refusal.
+    return (await getUserProfile()).is_superuser === true;
   } catch {
     return false;
   }

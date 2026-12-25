@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -16,6 +19,8 @@ type managedAgentGovernanceResponse struct {
 	SubjectType string                 `json:"subject_type"`
 	SubjectID   string                 `json:"subject_id"`
 	Config      map[string]interface{} `json:"config"`
+	// Revision names this stored config. Older servers send none.
+	Revision string `json:"revision"`
 	// Absent on servers that predate the follow switch.
 	FollowNewReleases *bool                     `json:"follow_new_releases_effective,omitempty"`
 	ModelAccess       []managedAgentModelAccess `json:"model_access,omitempty"`
@@ -219,18 +224,56 @@ func ensureSelectedModelAllowedMode(
 			return nil
 		}
 	}
-	updated := make([]interface{}, 0, len(allowed)+1)
-	for _, entry := range allowed {
-		updated = append(updated, entry)
-	}
-	updated = append(updated, alias)
-	governance.Config["allowed_models"] = updated
-	var saved managedAgentGovernanceResponse
-	if err := client.Put(managedAgentGovernancePath(managedAgentID), governance.Config, &saved); err != nil {
+	policy, err = addAllowedModel(client, managedAgentID, alias, model, governance)
+	if err != nil {
 		return fmt.Errorf("failed to update the agent's allowed models: %w", err)
+	}
+	if policy.blocks(alias, model) {
+		fmt.Fprintf(
+			output,
+			"Note: %s was blocked for this agent in the meantime. Nothing was changed; gateway requests for it will be denied.\n",
+			alias,
+		) //nolint:errcheck
+		return nil
 	}
 	fmt.Fprintf(output, "Added %s to the allowed models.\n", alias) //nolint:errcheck
 	return nil
+}
+
+// addAllowedModel appends alias to the stored allow-list. Somebody may change
+// the agent while the question is on screen: the save is then refused, and the
+// alias is added to what is stored now instead of writing the older list back.
+// Rules that block or cover the model by then are left alone. It returns the
+// rules it last read.
+func addAllowedModel(
+	client *api.Client,
+	managedAgentID string,
+	alias string,
+	model *aiModelResponse,
+	governance *managedAgentGovernanceResponse,
+) (agentModelPolicy, error) {
+	for attempt := 0; ; attempt++ {
+		policy := modelPolicyFromGovernance(governance)
+		if len(policy.Allowed) == 0 || policy.blocks(alias, model) || policy.covers(alias, model) {
+			// An empty list allows every model. Adding one would narrow it.
+			return policy, nil
+		}
+		governance.Config["allowed_models"] = append(policy.Allowed, alias)
+		path := managedAgentGovernancePath(managedAgentID)
+		if governance.Revision != "" {
+			path += "?expected_revision=" + url.QueryEscape(governance.Revision)
+		}
+		var saved managedAgentGovernanceResponse
+		err := client.Put(path, governance.Config, &saved)
+		var apiErr *api.APIError
+		if err == nil || attempt >= 2 ||
+			!errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+			return policy, err
+		}
+		if governance, err = fetchManagedAgentGovernance(client, managedAgentID); err != nil {
+			return policy, err
+		}
+	}
 }
 
 // liveCheckDeniedByAllowedModels reports whether a live validation failure

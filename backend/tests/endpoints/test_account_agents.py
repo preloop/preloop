@@ -2401,6 +2401,103 @@ def test_account_agent_governance_round_trip(client, db_session, test_user):
     assert verify_response.json()["config"] == updated["config"]
 
 
+def test_agent_governance_change_never_restores_what_somebody_removed(
+    client, db_session, test_user
+):
+    """protects=a save based on settings somebody else changed since is
+    refused, so a removed model is not allowed again; fails_when=the older
+    copy is stored; no_claim=callers that send no revision."""
+    assert (
+        client.post(
+            "/api/v1/auth/runtime-sessions/token",
+            json={
+                "session_source_type": "openclaw",
+                "session_source_id": "openclaw-two-editors",
+                "runtime_principal_name": "Shared Agent",
+            },
+        ).status_code
+        == 201
+    )
+    agent_id = client.get("/api/v1/agents").json()["items"][0]["id"]
+    url = f"/api/v1/agents/{agent_id}/governance"
+    empty = client.get(url).json()["revision"]
+    first = client.put(
+        url,
+        params={"expected_revision": empty},
+        json={"allowed_models": ["openai/gpt-5", "openai/gpt-4o"]},
+    )
+    assert first.status_code == 200
+    opened = client.get(url).json()
+    assert opened["revision"] == first.json()["revision"] != empty
+
+    removed = client.put(
+        url,
+        params={"expected_revision": opened["revision"]},
+        json={"allowed_models": ["openai/gpt-5"]},
+    )
+    assert removed.status_code == 200
+    late = client.put(
+        url,
+        params={"expected_revision": opened["revision"]},
+        json={**opened["config"], "native_tool_approvals": "off"},
+    )
+    assert late.status_code == 409
+    stored = client.get(url).json()
+    assert stored["config"]["allowed_models"] == ["openai/gpt-5"]
+    assert stored["config"]["native_tool_approvals"] is None
+    assert stored["revision"] == removed.json()["revision"]
+    again = client.put(
+        url,
+        params={"expected_revision": stored["revision"]},
+        json={**stored["config"], "native_tool_approvals": "off"},
+    )
+    assert again.status_code == 200
+    # Callers written before revisions existed keep working.
+    assert client.put(url, json=stored["config"]).status_code == 200
+
+
+def test_old_client_keeps_the_prompt_choice_and_is_refused_on_an_old_revision(
+    client, db_session, test_user
+):
+    """protects=a client that does not know the choice for Claude Code's own
+    prompts neither resets it nor saves over somebody else's change;
+    fails_when=one of the two checks is dropped or reads an older copy."""
+    client.post(
+        "/api/v1/auth/runtime-sessions/token",
+        json={
+            "session_source_type": "claude_code",
+            "session_source_id": "claude-old-client",
+            "runtime_principal_name": "Old Client Agent",
+        },
+    )
+    agent_id = client.get("/api/v1/agents").json()["items"][0]["id"]
+    url = f"/api/v1/agents/{agent_id}/governance"
+    before = client.get(url).json()["revision"]
+    chosen = client.put(url, json={"claude_code_prompts": "terminal"}).json()
+
+    # Based on the settings from before the choice: refused, nothing changes.
+    late = client.put(
+        url,
+        params={"expected_revision": before},
+        json={"native_tool_approvals": "off"},
+    )
+    assert late.status_code == 409
+    stored = client.get(url).json()
+    assert stored["revision"] == chosen["revision"]
+    assert stored["config"] == chosen["config"]
+
+    # Based on the current settings: saved, and the choice stays.
+    saved = client.put(
+        url,
+        params={"expected_revision": stored["revision"]},
+        json={"native_tool_approvals": "off"},
+    )
+    assert saved.status_code == 200
+    config = client.get(url).json()["config"]
+    assert config["native_tool_approvals"] == "off"
+    assert config["claude_code_prompts"] == "terminal"
+
+
 def test_account_agent_governance_approval_workflow(client, db_session, test_user):
     """Operators can pin the approval workflow that governs an agent's native
     tool-call approvals; the id must reference a workflow in the account."""
