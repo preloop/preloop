@@ -858,7 +858,7 @@ describe('Flows shared list behind the personal switch', () => {
   });
 
   for (const width of [390, 1440])
-    it(`keeps two header actions and puts Flow settings by the filters at ${width}`, async () => {
+    it(`keeps two header actions and puts Flow settings under More at ${width}`, async () => {
       await setViewport({ width, height: width === 390 ? 844 : 900 });
       const view = await mount(cache);
       await waitUntil(() => !!list(view)?.rows.length);
@@ -881,14 +881,16 @@ describe('Flows shared list behind the personal switch', () => {
         }
       );
       for (const centre of centres) expect(centre).to.be.closeTo(centres[0], 2);
-      // Flow settings sits by the filters; Presets and Runs stay one tap away.
+      // Flow settings, Presets and Runs stay one tap away, by the filters.
       const links = view.shadowRoot!.querySelector('.flow-tools .page-links')!;
-      const settings = links.querySelector<HTMLElement>(
-        ':scope > sl-button[href]'
+      expect(links.querySelector(':scope > sl-button')).to.equal(null);
+      const settings = [...links.querySelectorAll('sl-menu-item')].find((i) =>
+        i.textContent!.includes('Flow settings')
       )!;
-      expect(settings.textContent!.trim()).to.equal('Flow settings');
       // The old address stays until the address change of phase 4.
-      expect(settings.getAttribute('href')).to.equal('/console/settings/flows');
+      expect(settings.getAttribute('value')).to.equal(
+        '/console/settings/flows'
+      );
       const trigger = links.querySelector<HTMLElement>(
         'sl-dropdown > sl-button[slot="trigger"]'
       )!;
@@ -896,7 +898,22 @@ describe('Flows shared list behind the personal switch', () => {
       const items = [...links.querySelectorAll('sl-menu-item')].map((i) =>
         i.textContent!.trim()
       );
-      expect(items).to.deep.equal(['Presets', 'Runs']);
+      expect(items).to.have.members(['Presets', 'Runs', 'Flow settings']);
+      if (width === 1440) {
+        // Search, filters, the view switch, More and the count: one row.
+        view.style.width = '1144px';
+        await waitUntil(() => view['paneWidth'] >= 920);
+        await view.updateComplete;
+        await nextFrame();
+        const bar = view.shadowRoot!.querySelector('list-toolbar')!;
+        const count = skeleton.shadowRoot!.querySelector('.count')!;
+        const middles = [bar, trigger, count].map((e) => {
+          const box = e.getBoundingClientRect();
+          return box.top + box.height / 2;
+        });
+        for (const y of middles) expect(y).to.be.closeTo(middles[0], 3);
+        view.style.width = '';
+      }
       if (width === 390) {
         // A phone keeps them with the filters, behind one button.
         expect(trigger.checkVisibility()).to.be.false;

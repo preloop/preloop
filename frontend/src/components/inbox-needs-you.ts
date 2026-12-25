@@ -538,6 +538,16 @@ export class InboxNeedsYou extends LitElement {
           grid-area: 2 / 2;
           align-self: start;
         }
+        /* Two links leave no room for the count beside them. */
+        header:has(.show) {
+          flex-wrap: wrap;
+          row-gap: 0;
+        }
+        header:has(.show) .count {
+          order: 1;
+          flex: 1 1 100%;
+          padding-bottom: var(--sl-spacing-x-small);
+        }
       }
       .kept-body {
         flex: 1 1 auto;
@@ -651,6 +661,12 @@ export class InboxNeedsYou extends LitElement {
       .title .dismiss .own {
         margin: 0;
       }
+      /* On a notice it is the last of the row's links, at the right edge. */
+      .mine {
+        flex: none;
+        font-size: var(--console-text-meta);
+        white-space: nowrap;
+      }
       .own sl-icon {
         display: none;
       }
@@ -666,14 +682,14 @@ export class InboxNeedsYou extends LitElement {
         .title {
           padding-inline-end: 1rem;
         }
-        .title .own,
-        .title .dismiss {
+        :is(.title, .mine) .own,
+        :is(.title, .mine) .dismiss {
           position: absolute;
           inset-block-start: 0;
           inset-inline-end: 0;
           margin: 0;
         }
-        .title .own {
+        :is(.title, .mine) .own {
           display: inline-flex;
           align-items: center;
           justify-content: center;
@@ -773,15 +789,10 @@ export class InboxNeedsYou extends LitElement {
         }
         .reserved article.agent span.act {
           grid-column: 2;
-          grid-row: 1;
+          grid-row: 1 / span 2;
           height: calc(var(--console-text-body) * 1.4);
           border-block: 0.3em solid transparent;
           margin-top: 0;
-        }
-      }
-      @container (min-width: 63rem) {
-        .reserved article.agent span.line {
-          display: none;
         }
       }
       @media (max-width: 767px) {
@@ -2303,9 +2314,14 @@ export class InboxNeedsYou extends LitElement {
               >
                 Item updated
               </article>`;
+            // The same notice, buttons and words as the Inbox: whatever can
+            // be fixed there can be fixed here.
+            const notice =
+              !REQUEST_KINDS.has(row.kind) && row.kind !== 'discoveries';
+            const own = this.own(row);
             const title = html`<p class="title" slot="title">
               <strong>${requestTitle(row)}</strong
-              >${row.kind === 'approvals' && timeLeft(row.deadline) ? nothing : this.when(row)}${this.own(row)}
+              >${row.kind === 'approvals' && timeLeft(row.deadline) ? nothing : this.when(row)}${notice ? nothing : own}
             </p>`;
             return html`<article
               class=${this.shape(row)}
@@ -2314,14 +2330,12 @@ export class InboxNeedsYou extends LitElement {
               aria-label=${row.title}
             >
               ${
-                // The same notice, buttons and words as the Inbox: whatever
-                // can be fixed there can be fixed here.
-                !REQUEST_KINDS.has(row.kind) && row.kind !== 'discoveries'
+                notice
                   ? html`<inbox-notice
                       compact
                       .row=${row}
                       .permissions=${currentConsoleSession()?.permissions}
-                      >${title}</inbox-notice
+                      >${title}${own === nothing ? nothing : html`<span class="mine" slot="own">${own}</span>`}</inbox-notice
                     >`
                   : row.kind === 'approvals' && hasMoreMenu(row)
                     ? this.body(row, title)

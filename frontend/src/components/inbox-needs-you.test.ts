@@ -1525,6 +1525,61 @@ describe('Needs you: hide and dismiss on Home', () => {
     });
   }
 
+  it('sets every notice on the same two columns, with its links at the right edge', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    notices();
+    items[1] = {
+      ...items[1],
+      title: 'A much longer notice title about an example flow that failed',
+      detail: 'A longer sentence about what happened and what to do. '.repeat(
+        3
+      ),
+    };
+    const el = await fixture<InboxNeedsYou>(
+      html`<div style="width:1144px">
+        <inbox-needs-you></inbox-needs-you>
+      </div>`
+    ).then((d) => d.querySelector<InboxNeedsYou>('inbox-needs-you')!);
+    await waitUntil(() => ids(el).length === 3);
+    await waitUntil(
+      () =>
+        root(el).querySelectorAll('inbox-notice').length === 3 &&
+        [...root(el).querySelectorAll('inbox-notice')].every((n) =>
+          n.shadowRoot?.querySelector('.head p.short')
+        )
+    );
+    const box = (e: Element) => e.getBoundingClientRect();
+    const rows = [...root(el).querySelectorAll('inbox-notice')].map((n) => ({
+      title: box(n.querySelector('.title')!),
+      text: box(n.shadowRoot!.querySelector('p.short')!),
+      links: box(n.shadowRoot!.querySelector('.actions')!),
+      hide: box(n.querySelector('.mine button')!),
+    }));
+    for (const r of rows) {
+      expect(r.text.left).to.be.closeTo(r.title.left, 1);
+      expect(r.text.top).to.be.at.least(r.title.bottom - 1);
+      expect(r.links.left).to.be.greaterThan(r.title.right);
+      expect(r.hide.right).to.be.closeTo(rows[0].hide.right, 1);
+      expect(r.hide.left).to.be.at.least(r.links.left - 1);
+    }
+  });
+
+  it('keeps the count readable on a phone beside Show hidden and Open Inbox', async () => {
+    await setViewport({ width: 390, height: 844 });
+    notices();
+    const el = await fixture<InboxNeedsYou>(
+      html`<div style="width:358px">
+        <inbox-needs-you></inbox-needs-you>
+      </div>`
+    ).then((d) => d.querySelector<InboxNeedsYou>('inbox-needs-you')!);
+    await waitUntil(() => ids(el).length === 3);
+    el['hide'](items[0]);
+    await waitUntil(() => root(el).querySelector('header .show'));
+    const count = root(el).querySelector('header .count')!;
+    expect(count.getBoundingClientRect().height).to.be.below(48);
+    await setViewport({ width: 1440, height: 900 });
+  });
+
   it('hides a dismissible notice for this person only, writing nothing', async () => {
     notices();
     const el = await ready();

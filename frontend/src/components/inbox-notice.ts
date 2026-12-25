@@ -312,8 +312,9 @@ export class InboxNotice extends LitElement {
       .undo-error {
         margin: var(--sl-spacing-x-small) 0 0;
       }
-      /* Home: title and links share one line on wide, one meta sentence
-         below; on narrow the links stack under the sentence. */
+      /* Home: the same two columns on every row. Title and sentence on the
+         left, everything to press on the right; on narrow the links stack
+         under the sentence. */
       :host([compact]) {
         container-type: inline-size;
       }
@@ -326,16 +327,23 @@ export class InboxNotice extends LitElement {
       .head {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: 'title links' 'short short';
-        align-items: baseline;
+        grid-template-areas: 'title links' 'short links';
+        align-items: center;
         column-gap: var(--sl-spacing-medium);
       }
-      .head ::slotted(*) {
+      .head > ::slotted(*) {
         grid-area: title;
         min-width: 0;
       }
+      .title-line {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--sl-spacing-small);
+      }
       .head .actions {
         grid-area: links;
+        justify-content: flex-end;
         margin-top: 0;
         gap: 0 var(--sl-spacing-medium);
         font-size: var(--console-text-meta);
@@ -352,12 +360,8 @@ export class InboxNotice extends LitElement {
           grid-template-columns: minmax(0, 1fr);
           grid-template-areas: 'title' 'short' 'links';
         }
-      }
-      /* Room for the whole notice on one line. */
-      @container (min-width: 60rem) {
-        .head {
-          grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
-          grid-template-areas: 'title short links';
+        .head .actions {
+          justify-content: flex-start;
         }
       }
       .counted {
@@ -676,6 +680,7 @@ export class InboxNotice extends LitElement {
             aria-label=${`${this.row.title}: actions`}
           >
             ${primary} ${link}
+            <slot name="own"></slot>
           </div>
         </div>
         ${saved} ${error} ${this.renderFix()}`;
@@ -690,7 +695,11 @@ export class InboxNotice extends LitElement {
 
   /** Home's title line, for the notices that keep a layout of their own. */
   private titleSlot(): unknown {
-    return this.compact ? html`<slot name="title"></slot>` : nothing;
+    return this.compact
+      ? html`<div class="title-line">
+          <slot name="title"></slot><slot name="own"></slot>
+        </div>`
+      : nothing;
   }
 
   /** Close the open fix and put focus back on the button that opened it. */
