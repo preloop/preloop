@@ -452,3 +452,94 @@ def test_webhook_without_concurrency_identity_returns_422(
     )
     assert response.status_code == 422
     assert "concurrency scope" in response.json()["detail"]
+
+
+SIGNING = "synthetic-signing-secret-of-at-least-32-chars-abcd"
+
+
+def test_signing_secret_is_stored_and_never_returned(hook: SimpleNamespace) -> None:
+    """protects=PUT stores the signature keys, GET returns the non-secret keys
+    plus signing_secret_set and a four-character hint, never the secret;
+    fails_when=the secret appears in any response or the keys are dropped;
+    no_claim=the CRUD layer is a stand-in, so sealing at rest is not shown."""
+    response = hook.client.put(
+        f"{BASE}/{hook.row.id}",
+        json={
+            "webhook_config": {
+                "signing_secret": SIGNING,
+                "signature_header": "X-Hub-Signature-256",
+                "signature_algorithm": "sha512",
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert hook.row.webhook_config["signing_secret"] == SIGNING
+    for path in (f"{BASE}/{hook.row.id}", BASE):
+        read = hook.client.get(path)
+        assert SIGNING not in read.text
+        data = read.json()
+        flow = data[0] if isinstance(data, list) else data
+        assert "signing_secret" not in flow["webhook_config"]
+        assert flow["webhook_config"]["signature_header"] == "X-Hub-Signature-256"
+        assert flow["webhook_config"]["signature_algorithm"] == "sha512"
+        assert flow["webhook_config"]["signature_scheme"] == "timestamp"
+        assert flow["signing_secret_set"] is True
+        assert flow["signing_secret_hint"] == SIGNING[-4:]
+
+
+def test_signing_secret_keep_change_clear_each_audited_once(
+    hook: SimpleNamespace,
+) -> None:
+    """protects=omitted keeps the signing secret, a new value replaces it,
+    null clears it, and set/change/clear each write one
+    webhook_signing_secret_changed row without the secret;
+    fails_when=a console-style save erases the secret, null is ignored, or a
+    keep is audited; no_claim=log_config_change is mocked, the audit table is
+    not read."""
+    url = f"{BASE}/{hook.row.id}"
+
+    def actions() -> list[str]:
+        return [call.kwargs["action"] for call in hook.audit.call_args_list]
+
+    hook.client.put(url, json={"webhook_config": {"signing_secret": SIGNING}})
+    assert actions().count("webhook_signing_secret_changed") == 1
+
+    kept = hook.client.put(url, json={"webhook_config": {"dedupe_path": "event.id"}})
+    assert kept.status_code == 200, kept.text
+    assert hook.row.webhook_config["signing_secret"] == SIGNING
+    assert hook.row.webhook_config["webhook_secret"] == SECRET
+    assert actions().count("webhook_signing_secret_changed") == 1
+
+    hook.client.put(url, json={"name": "Renamed"})
+    assert hook.row.webhook_config["signing_secret"] == SIGNING
+    assert actions().count("webhook_signing_secret_changed") == 1
+
+    replaced = SIGNING + "-next"
+    hook.client.put(url, json={"webhook_config": {"signing_secret": replaced}})
+    assert hook.row.webhook_config["signing_secret"] == replaced
+    assert actions().count("webhook_signing_secret_changed") == 2
+
+    cleared = hook.client.put(url, json={"webhook_config": {"signing_secret": None}})
+    assert cleared.status_code == 200, cleared.text
+    assert not hook.row.webhook_config.get("signing_secret")
+    assert cleared.json()["signing_secret_set"] is False
+    assert cleared.json()["signing_secret_hint"] is None
+    assert actions().count("webhook_signing_secret_changed") == 3
+    assert SIGNING not in str(hook.audit.call_args_list)
+
+    # With the secret cleared the next unsigned delivery is accepted.
+    unsigned = hook.client.post(
+        f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}", json={}
+    )
+    assert unsigned.status_code == 200, unsigned.text
+
+
+def test_rotate_does_not_touch_signing_secret(hook: SimpleNamespace) -> None:
+    """protects=URL token rotation leaves signing_secret as stored;
+    fails_when=rotation drops or replaces it; no_claim=CRUD rotate is a
+    stand-in that merges the new token into the stored document."""
+    hook.row.webhook_config["signing_secret"] = SIGNING
+    response = hook.client.post(f"{BASE}/{hook.row.id}/webhook-secret/rotate")
+    assert response.status_code == 200, response.text
+    assert SIGNING not in response.text
+    assert hook.row.webhook_config["signing_secret"] == SIGNING

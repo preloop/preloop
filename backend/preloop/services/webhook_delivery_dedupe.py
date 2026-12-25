@@ -164,6 +164,14 @@ def delivery_key_for_event(event_data: Dict[str, Any]) -> Optional[str]:
     if not isinstance(event_data, dict):
         return None
     source = (event_data.get("source") or "").lower()
+    if source == "webhook":
+        # Set by the ingress handler for a signature-verified delivery
+        # (#1415), never read from the body. Unsigned webhook flows have no
+        # key, as before.
+        handler_key = event_data.get("webhook_delivery_key")
+        if isinstance(handler_key, str) and handler_key:
+            return handler_key
+        return None
     if not source or source in _EXCLUDED_SOURCES:
         return None
 
@@ -204,7 +212,10 @@ def is_delivery_key_conflict(exc: BaseException) -> bool:
     return "UNIQUE constraint failed" in message and "webhook_delivery_key" in message
 
 
-def _content_window_start(now: Optional[datetime] = None) -> datetime:
+def _content_window_start(
+    now: Optional[datetime] = None,
+    window_seconds: int = CONTENT_WINDOW_SECONDS,
+) -> datetime:
     """Oldest execution start time a content fingerprint may match, as naive UTC.
 
     ``FlowExecution.start_time`` is a naive column holding UTC wall time, so
@@ -215,7 +226,7 @@ def _content_window_start(now: Optional[datetime] = None) -> datetime:
     current = now or datetime.now(UTC)
     if current.tzinfo is not None:
         current = current.astimezone(UTC).replace(tzinfo=None)
-    return current - timedelta(seconds=CONTENT_WINDOW_SECONDS)
+    return current - timedelta(seconds=window_seconds)
 
 
 def find_execution_for_delivery(
@@ -224,6 +235,8 @@ def find_execution_for_delivery(
     flow_id: Any,
     delivery_key: str,
     now: Optional[datetime] = None,
+    window_seconds: int = CONTENT_WINDOW_SECONDS,
+    signed: bool = False,
 ) -> Optional[FlowExecution]:
     """Return this flow's earlier execution for ``delivery_key``, if any.
 
@@ -234,7 +247,8 @@ def find_execution_for_delivery(
     what makes the guard work across the very deploy that introduces it.
 
     ``delivery:`` lookups are unbounded so they match the unique index.
-    Content fingerprints stay inside ``CONTENT_WINDOW_SECONDS``.
+    Content fingerprints stay inside ``window_seconds`` (default
+    ``CONTENT_WINDOW_SECONDS``).
     """
     if not delivery_key:
         return None
@@ -242,6 +256,20 @@ def find_execution_for_delivery(
     flow_uuid = (
         uuid.UUID(str(flow_id)) if not isinstance(flow_id, uuid.UUID) else flow_id
     )
+    if signed:
+        from preloop.models.crud import crud_flow_execution
+
+        winner = crud_flow_execution.get_signed_delivery_execution(
+            db,
+            flow_id=flow_uuid,
+            delivery_key=delivery_key,
+            since=None
+            if is_delivery_key(delivery_key)
+            else _content_window_start(now, window_seconds),
+        )
+        if winner is not None:
+            return winner
+        # Older executions and ordinary body fingerprints use the execution key.
     conditions = [FlowExecution.webhook_delivery_key == delivery_key]
     if is_delivery_key(delivery_key):
         delivery_id = delivery_key[len(DELIVERY_PREFIX) :]
@@ -254,5 +282,7 @@ def find_execution_for_delivery(
         or_(*conditions),
     )
     if not is_delivery_key(delivery_key):
-        query = query.filter(FlowExecution.start_time >= _content_window_start(now))
+        query = query.filter(
+            FlowExecution.start_time >= _content_window_start(now, window_seconds)
+        )
     return query.order_by(FlowExecution.start_time.asc()).first()
