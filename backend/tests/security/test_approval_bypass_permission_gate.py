@@ -39,20 +39,25 @@ from preloop.api.endpoints import approval_bypass as bypass_endpoints
 
 
 @pytest.fixture(autouse=True)
-def _restore_permission_modules():
+def _restore_permission_modules(monkeypatch):
     """Undo the module reloads and authorizer changes made by these tests.
 
-    Autouse, so it is set up before ``monkeypatch`` and torn down after it:
-    by then the stand-in plugin is gone from ``sys.modules`` and reloading
-    restores the real OSS state for later test files.
+    The stand-in plugin must be gone from ``sys.modules`` before the reload,
+    or the reload imports it again and every later test in this worker runs
+    with it. Autouse fixtures in ``conftest.py`` set ``monkeypatch`` up first,
+    so it would only be undone after this teardown: undo it here instead.
     """
     from preloop.plugins import account_hooks
 
+    permissions = importlib.import_module("preloop.utils.permissions")
+    plugin = permissions._plugin_require_permission
     authorizer = account_hooks.get_authorizer()
     yield
+    monkeypatch.undo()
     account_hooks.register_authorizer(authorizer)
-    importlib.reload(importlib.import_module("preloop.utils.permissions"))
+    importlib.reload(permissions)
     importlib.reload(bypass_endpoints)
+    assert permissions._plugin_require_permission is plugin
 
 
 # --------------------------------------------------------------------------
