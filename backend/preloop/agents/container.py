@@ -4267,7 +4267,7 @@ class ContainerAgentExecutor(AgentExecutor):
 
     @property
     def park_checkpoint_grace_seconds(self) -> Optional[float]:
-        """How long after ``stop`` this run's own final checkpoint may arrive.
+        """How long after ``stop`` this run may still be saving its checkpoint.
 
         Returns:
             None when the control plane captures the workspace itself. Zero on

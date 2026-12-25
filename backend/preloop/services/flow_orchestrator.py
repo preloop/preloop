@@ -234,7 +234,7 @@ WEBHOOK_PAYLOAD_MAX_BYTES = 16384
 # Retries of a failed park resume that still count as that resume.
 _MAX_PARK_RESUME_RETRY_HOPS = 5
 
-# How often a park looks for the checkpoint its stopped runtime is saving.
+# How often a park checks whether its stopped runtime has exited.
 PARK_CHECKPOINT_POLL_SECONDS = 1.0
 
 # Log lines the post-execution block prints once it has started publishing.
@@ -9947,25 +9947,42 @@ class FlowExecutionOrchestrator:
             self._end_read_transaction()
 
     async def _await_park_checkpoint(
-        self, before: Optional[tuple[uuid.UUID, datetime]], grace_seconds: float
+        self,
+        agent_executor: Any,
+        session_reference: str,
+        before: Optional[tuple[uuid.UUID, datetime]],
+        grace_seconds: float,
     ) -> bool:
-        """Hold the park open until the stopped runtime saved its workspace.
+        """Hold the park open until the stopped runtime has exited.
+
+        A new checkpoint alone does not end the wait: a periodic capture may
+        have been uploading when the stop arrived, and the final one, which has
+        the newer files, commits after it. The runtime exits after both.
 
         Args:
+            agent_executor: Executor that was asked to stop the runtime.
+            session_reference: Container id or Job name.
             before: The checkpoint seen before the runtime was stopped.
-            grace_seconds: How long a new one may still arrive.
+            grace_seconds: How long the runtime may still take to exit.
 
         Returns:
             True when the runtime committed a checkpoint after the stop.
         """
         deadline = time.monotonic() + grace_seconds
-        while True:
-            current = self._park_checkpoint_stamp()
-            if current is not None and current != before:
-                return True
-            if time.monotonic() >= deadline:
-                break
+        while time.monotonic() < deadline:
+            try:
+                if await agent_executor.is_stopped(session_reference):
+                    break
+            except Exception as error:
+                logger.debug(
+                    "Could not check whether parked execution %s exited: %s",
+                    self.execution_log.id,
+                    type(error).__name__,
+                )
             await asyncio.sleep(PARK_CHECKPOINT_POLL_SECONDS)
+        current = self._park_checkpoint_stamp()
+        if current is not None and current != before:
+            return True
         logger.warning(
             "Execution %s parked without a final checkpoint (earlier one: %s)",
             self.execution_log.id,
@@ -10065,7 +10082,9 @@ class FlowExecutionOrchestrator:
                 "Could not stop the runtime for parked execution %s", execution_id
             )
         if saves_itself:
-            await self._await_park_checkpoint(before, float(grace))
+            await self._await_park_checkpoint(
+                agent_executor, session_reference, before, float(grace)
+            )
         await self._publish_update(
             "execution_parked",
             {

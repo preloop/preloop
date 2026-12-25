@@ -102,46 +102,88 @@ def _parking(monkeypatch: pytest.MonkeyPatch) -> FlowExecutionOrchestrator:
 
 
 @pytest.mark.asyncio
-async def test_a_park_waits_for_the_checkpoint_saved_after_the_stop(
+async def test_a_park_waits_for_the_last_checkpoint_of_the_stopped_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The row must stay open until the pod's upload, which follows the delete."""
+    """A periodic capture still uploading at the stop is not the final one."""
     orch = _parking(monkeypatch)
-    events: list[str] = []
     artifact_id = uuid4()
+    events: list[str] = []
+    stored: list[Any] = [None]
+    # One poll sees nothing, one the periodic capture, one the final capture,
+    # and only then is the runtime gone.
+    polls = iter(
+        [
+            None,
+            (artifact_id, NOW),
+            (artifact_id, NOW + timedelta(seconds=2)),
+        ]
+    )
 
-    def stamp(*_: Any, **__: Any) -> Any:
-        events.append("read")
-        # Three reads after the stop, the pod's upload has landed.
-        since_stop = events[events.index("stop") :] if "stop" in events else []
-        return (artifact_id, NOW) if len(since_stop) > 3 else None
+    async def is_stopped(_: str) -> bool:
+        upload = next(polls, "gone")
+        if upload == "gone":
+            events.append("gone")
+            return True
+        stored[0] = upload
+        return False
 
-    monkeypatch.setattr(flow_artifact, "checkpoint_stamp", stamp)
+    monkeypatch.setattr(flow_artifact, "checkpoint_stamp", lambda *_, **__: stored[0])
     executor = SimpleNamespace(
         park_checkpoint_grace_seconds=30.0,
         stop=AsyncMock(side_effect=lambda _: events.append("stop")),
+        is_stopped=is_stopped,
     )
 
     result = await orch._park_if_requested(executor, "job", 12.0)
 
     assert result is not None and result["status"] == "WAITING_FOR_HUMAN"
-    assert events == ["read", "stop", "read", "read", "read"]
+    assert events == ["stop", "gone"]
+    assert stored[0] == (artifact_id, NOW + timedelta(seconds=2))
 
 
 @pytest.mark.asyncio
-async def test_a_park_does_not_wait_forever_for_a_checkpoint(
+async def test_a_park_ends_with_a_runtime_that_saved_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A lost upload still parks; an older checkpoint is not taken for a new one."""
+    """Snapshots turned off or too large do not cost the whole grace period."""
     orch = _parking(monkeypatch)
     old = (uuid4(), NOW)
     monkeypatch.setattr(flow_artifact, "checkpoint_stamp", lambda *_, **__: old)
-    executor = SimpleNamespace(park_checkpoint_grace_seconds=0.05, stop=AsyncMock())
+    executor = SimpleNamespace(is_stopped=AsyncMock(return_value=True))
+
+    started = time.monotonic()
+    saved = await orch._await_park_checkpoint(executor, "job", old, 30.0)
+
+    assert saved is False
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [False, RuntimeError("api unavailable")])
+async def test_a_park_does_not_wait_forever_for_a_runtime(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> None:
+    """A runtime that never confirms its exit still parks."""
+    orch = _parking(monkeypatch)
+    monkeypatch.setattr(flow_artifact, "checkpoint_stamp", lambda *_, **__: None)
+    executor = SimpleNamespace(
+        park_checkpoint_grace_seconds=0.05,
+        stop=AsyncMock(),
+        is_stopped=AsyncMock(side_effect=lambda _: _raise_or(answer)),
+    )
 
     result = await orch._park_if_requested(executor, "job", 12.0)
 
     assert result is not None and result["status"] == "WAITING_FOR_HUMAN"
-    assert await orch._await_park_checkpoint(old, 0.0) is False
+    assert executor.is_stopped.await_count > 1
+
+
+def _raise_or(answer: Any) -> Any:
+    """Return an answer, or raise it when it is an error."""
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
 
 
 def _artifact(**values: Any) -> SimpleNamespace:
