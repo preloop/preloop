@@ -351,9 +351,9 @@ export class DeviceCoverage extends LitElement {
       }
       console-route-skeleton,
       console-windowed-list {
-        --console-columns: minmax(0, 1.4fr) minmax(6.5rem, 0.7fr)
-          minmax(0, 1.4fr) minmax(0, 1fr) minmax(6rem, 0.6fr) minmax(0, 1fr)
-          minmax(0, 0.9fr) minmax(0, 1.1fr) 4rem;
+        --console-columns: minmax(0, 2fr) minmax(6.5rem, 0.7fr) minmax(0, 1.4fr)
+          minmax(0, 1fr) minmax(6rem, 0.6fr) minmax(0, 1fr) minmax(0, 0.9fr)
+          minmax(0, 1.1fr) 4rem;
       }
       .filters {
         display: flex;

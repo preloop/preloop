@@ -95,7 +95,7 @@ describe('ApiKeysView', () => {
           );
         }
 
-        if (url.endsWith('/api/v1/approval-routes')) {
+        if (url.endsWith('/api/v1/approval-routes?include_generated=false')) {
           return new Response(
             JSON.stringify([
               {

@@ -1,4 +1,5 @@
 import './flow-choice-list';
+import { canBindRepository } from './jira-repository-binding';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import type { FlowChoiceList } from './flow-choice-list';
 import { hasPermission } from '../permissions';
@@ -6131,6 +6132,35 @@ export class PreloopFlowForm extends LitElement {
   }
 
   /** Matching requires #3303 on the serving build. There is no per-filter feature flag. */
+  /**
+   * A Jira project has no code repository. A flow that clones without naming
+   * one works on the repository bound to the project, so ask for it here.
+   */
+  private renderJiraRepositories(): TemplateResult | typeof nothing {
+    const tracker = this.trackers.find(
+      (row) => row.id === this.flow.trigger_event_source
+    );
+    const clone = this.flow.git_clone_config;
+    const projects: string[] = this.flow.trigger_project_ids || [];
+    if (
+      tracker?.tracker_type?.toLowerCase() !== 'jira' ||
+      !clone?.enabled ||
+      clone.repositories?.length ||
+      clone.repository_bindings?.length ||
+      !projects.length ||
+      !canBindRepository()
+    )
+      return nothing;
+    return html`<section data-jira-repositories>
+      <h4>Code repository</h4>
+      <p class="checkbox-help" style="margin-left: 0">
+        This flow works on the repository bound to each Jira project. Saving a
+        choice changes it for every flow on that project.
+      </p>
+      ${projects.map((id) => html`<jira-repository-binding project-id=${id}></jira-repository-binding>`)}
+    </section>`;
+  }
+
   private renderGitLabProjects(): TemplateResult | typeof nothing {
     const saved = gitLabProjectIds(this.flow.trigger_config);
     const conflict = gitLabProjectConflict(this.draftFlow.trigger_config);
@@ -7375,6 +7405,7 @@ export class PreloopFlowForm extends LitElement {
                               )}
                             </sl-select>
                           </div>
+                          ${this.renderJiraRepositories()}
                           ${this.renderGitLabProjects()}
                           ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
                         `

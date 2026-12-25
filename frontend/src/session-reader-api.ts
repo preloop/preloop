@@ -1,4 +1,5 @@
 /** Opt-in Sessions reads. Import this client from the new console only. */
+import type { CoveredUse } from './utils/cost-label';
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import type {
@@ -76,6 +77,8 @@ export interface SessionRow {
   cost_withheld?: boolean;
   currency?: string | null;
   unpriced_requests?: number | null;
+  /** Requests a subscription paid for; absent from an older server. */
+  subscription?: CoveredUse | null;
   can_continue: boolean;
   control: SessionControl;
   match_id: string | null;
@@ -284,6 +287,7 @@ export interface SessionCase {
     currency: string;
     requests: number;
     unpriced_requests: number;
+    subscription?: CoveredUse | null;
     metered: boolean;
     spend_href: string | null;
   };

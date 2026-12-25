@@ -37,6 +37,7 @@ import {
 import { openRunPresetDialog } from '../../components/run-preset-dialog';
 import '../../components/console-windowed-list';
 import '../../components/delivery-report-policy-settings';
+import { canBindRepository } from '../../components/jira-repository-binding';
 import '../../components/azure-devops-webhook-panel';
 import type {
   ConsoleRow,
@@ -853,6 +854,7 @@ export class TrackerWork extends LitElement {
   @state() private triagePreview?: PresetPreview | null;
   private sampleRequest?: AbortController;
   @state() private policy = '';
+  @state() private binding = '';
   @state() private selected = new Set<string>();
   @state() private dialog = '';
   @state() private review: WorkItem[] = [];
@@ -2728,12 +2730,14 @@ export class TrackerWork extends LitElement {
               ${can('edit_trackers') ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.hooks(row))}>Check hooks</button>` : nothing}
               ${row.tracker_type !== 'jira' ? html`<a class="btn" href=${this.path + '?tab=pull-requests&project=' + row.id}>Pull requests</a>` : nothing}
               ${can('view_issues') ? ['similar', 'compliance', 'dependencies'].map((kind) => html`<a class="btn" href=${issuePath(kind, row.id)}>${pages[kind as WorkPage][0]}</a>`) : nothing}
+              ${row.tracker_type === 'jira' && canBindRepository() ? html`<button data-action="repository" aria-expanded=${this.binding === row.id} @click=${() => (this.binding = this.binding === row.id ? '' : row.id)}>Repository</button>` : nothing}
               <button
                 @click=${() => (this.policy = this.policy === row.id ? '' : row.id)}
               >
                 Report policy
               </button>
             </div>
+            ${this.binding === row.id ? html`<jira-repository-binding project-id=${row.id}></jira-repository-binding>` : nothing}
             ${this.policy === row.id ? html`<delivery-report-policy-settings project-id=${row.id}></delivery-report-policy-settings>` : nothing}
           </div>`
       )}`;

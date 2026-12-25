@@ -740,7 +740,8 @@ describe('activity-feed', () => {
         await waitUntil(() => el.previewRows.length > 0, 'no tool row listed');
         expect(el.previewRows[0].event.id).to.equal('tool-1');
         const audit = urls.filter((url) => url.includes('/audit-logs/grouped'));
-        expect(audit.length).to.be.greaterThan(0);
+        // The last day is part of the newest page, so one read is enough.
+        expect(audit).to.have.length(1);
         for (const url of audit) {
           expect(
             new URL(url, 'http://x').searchParams.getAll('event_type')

@@ -7,6 +7,7 @@ import { reportFlake } from './ci-flake-report.mjs';
 import { MODULE_RELAY_ENV } from './module-relay.mjs';
 
 const startupError = /^(Could not import your test module\.|Browser tests did not start after \d+ms)/;
+const unfinishedError = /^Browser tests did not finish within \d+ms/;
 const loopbackNetworkChange = /^page\.goto: net::ERR_NETWORK_CHANGED at http:\/\/localhost:\d+\//;
 const loopbackModuleFetch = /Failed to fetch dynamically imported module: http:\/\/localhost:\d+\//;
 
@@ -14,8 +15,14 @@ function hasCases(suite) {
   return !!suite && (suite.tests.length > 0 || suite.suites.some(hasCases));
 }
 
-/** Only browser startup and local module transport failures qualify. */
-export function sessionOutcome(session) {
+/**
+ * Only browser startup and local module transport failures qualify.
+ *
+ * A page that never finished may be an endless loop in the code under test, so
+ * it qualifies only when `lostModule` says that this same page lost a module
+ * script to a network change.
+ */
+export function sessionOutcome(session, lostModule = () => false) {
   if (session.passed === true) return 'passed';
   if (session.errors.some(({ message }) =>
     loopbackNetworkChange.test(message) ||
@@ -28,15 +35,20 @@ export function sessionOutcome(session) {
       session.errors.every(error => startupError.test(error.message))) {
     return 'retry';
   }
+  if (!hasCases(session.testResults) && session.errors.length &&
+      session.errors.every(error => unfinishedError.test(error.message)) &&
+      lostModule(session.id)) {
+    return 'retry';
+  }
   return 'failed';
 }
 
 /** Persist runner outcomes for the CI wrapper using the WTR reporter API. */
-export function sessionReporter(output) {
+export function sessionReporter(output, lostModule) {
   return {
     stop({ sessions }) {
       const results = Object.fromEntries(sessions.map(session => [
-        path.relative(process.cwd(), session.testFile), sessionOutcome(session),
+        path.relative(process.cwd(), session.testFile), sessionOutcome(session, lostModule),
       ]));
       fs.writeFileSync(output, JSON.stringify(results));
     },

@@ -12,7 +12,7 @@ from preloop.models.crud import (
     crud_gateway_usage_search_document,
     crud_managed_agent,
 )
-from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.api_usage import ModelSessionScope, zero_cost
 from preloop.models.crud.console_inbox_usage import zero_price_item_id
 from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.models.models.account import Account
@@ -645,6 +645,18 @@ class ModelGatewayUsageService:
         last_failure_at, last_failure_alias, failures_since = _latest_failure(
             failure_groups
         )
+        model_id = str(ai_model.id)
+        covered = (
+            crud_api_usage.covered_models(
+                self.db,
+                account_id=str(account_id),
+                ai_model_ids=[model_id],
+                start_date=start_date,
+                end_date=end_date,
+            ).get(model_id, False)
+            if can_view_cost
+            else False
+        )
         return AIModelGatewayUsageSummaryResponse(
             ai_model_id=str(ai_model.id),
             model_name=ai_model.name,
@@ -667,6 +679,7 @@ class ModelGatewayUsageService:
             unpriced_requests=totals.get("unpriced_requests", 0),
             cost_withheld=not can_view_cost,
             estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
+            zero_cost=zero_cost(covered),
             unpriced_request_count=totals.get("unpriced_requests", 0),
             requests_by_day=[
                 AIModelUsageDay.model_validate(_model_usage(row, can_view_cost))

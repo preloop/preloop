@@ -43,6 +43,7 @@ export type ModelRow = {
   cost: number | null;
   /** The priced part of a cost that is not fully known. */
   known_cost?: number | null;
+  zero_cost?: ZeroCost;
   cost_withheld?: boolean;
   last_request: string | null;
   last_failure: string | null;
@@ -52,6 +53,12 @@ export type ModelRow = {
   reusable: boolean;
   rotatable: boolean;
 };
+
+/**
+ * Why requests cost nothing: a subscription covered them, or the server could
+ * not check them all. Null for a real zero.
+ */
+export type ZeroCost = 'covered' | 'unclear' | null;
 
 export interface ModelPeriod {
   period_start: string;
@@ -109,6 +116,7 @@ export interface ModelCount extends ConsoleCount {
   cost: number | null;
   known_cost?: number | null;
   prior_cost: number | null;
+  zero_cost?: ZeroCost;
   cost_withheld?: boolean;
 }
 
@@ -116,7 +124,12 @@ export interface ModelCount extends ConsoleCount {
 export interface ModelSpend {
   amounts: WeakMap<
     ModelRow | ModelCount,
-    { cost: number | null; known?: number | null; prior?: number | null }
+    {
+      cost: number | null;
+      known?: number | null;
+      prior?: number | null;
+      zero?: ZeroCost;
+    }
   >;
   refusedSort: () => void;
 }
@@ -317,8 +330,12 @@ export function modelSource(
       checkSort(withheld);
       for (const row of response.items) {
         if (withheld === false)
-          spend?.amounts.set(row, { cost: row.cost, known: row.known_cost });
-        row.cost = row.known_cost = null;
+          spend?.amounts.set(row, {
+            cost: row.cost,
+            known: row.known_cost,
+            zero: row.zero_cost,
+          });
+        row.cost = row.known_cost = row.zero_cost = null;
       }
       return {
         items: response.items,
@@ -337,8 +354,10 @@ export function modelSource(
           cost: count.cost,
           known: count.known_cost,
           prior: count.prior_cost,
+          zero: count.zero_cost,
         });
       count.cost = count.known_cost = count.prior_cost = null;
+      count.zero_cost = null;
       return count;
     },
   };

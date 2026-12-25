@@ -34,6 +34,7 @@ import type {
   SearchIssuesResponse,
   ApiKey,
   Project,
+  RepositoryBinding,
   Organization,
   Issue,
   IssueListItem,
@@ -6848,6 +6849,28 @@ export async function getFlowRepositoryProject(id: string): Promise<Project> {
   return response.json();
 }
 
+/** Change only a project's repository binding. Other settings stay as saved. */
+export async function saveRepositoryBinding(
+  projectId: string,
+  repositoryBindings: RepositoryBinding[]
+): Promise<Project> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/projects/${encodeURIComponent(projectId)}/repository-binding`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repository_bindings: repositoryBindings }),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      trackerErrorDetail(body, 'Could not save the repository. Try again.')
+    );
+  }
+  return response.json();
+}
+
 export async function getFlowPresets(): Promise<any[]> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/flows/presets');
   if (!response.ok) {
@@ -9546,11 +9569,14 @@ export function normalizePolicyRollback(
 }
 
 // Approval Routes API
+/** The routes people made, without the ones made for one owner question. */
+export const APPROVAL_ROUTES_PATH = '/approval-routes?include_generated=false';
+
 export async function getApprovalWorkflows(
   cache?: RequestCache,
   signal?: AbortSignal
 ): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+  const response = await fetchWithAuth(REST_API_PREFIX + APPROVAL_ROUTES_PATH, {
     cache,
     signal,
   });

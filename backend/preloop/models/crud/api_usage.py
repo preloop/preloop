@@ -8,7 +8,7 @@ import math
 import logging
 from types import SimpleNamespace
 import uuid
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Union
 from sqlalchemy import (
     BigInteger,
     ColumnElement,
@@ -646,6 +646,15 @@ def missing_price_condition() -> Any:
             ApiUsage.total_tokens > literal_column("0"),
         ),
     )
+
+
+#: Requests per model read to tell covered use from a price of zero.
+_COVERED_SAMPLE = 500
+
+
+def zero_cost(covered: Optional[bool]) -> Optional[Literal["covered", "unclear"]]:
+    """Name what a zero stands for, from an answer of ``covered_models``."""
+    return None if covered is False else "covered" if covered else "unclear"
 
 
 class CRUDApiUsage(CRUDBase[ApiUsage]):
@@ -2346,6 +2355,72 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         counts = {str(model_id): count for model_id, count in rows}
         return {model_id: counts.get(model_id, 0) for model_id in failed_since}
+
+    def covered_models(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        ai_model_ids: Sequence[str],
+        start_date: datetime,
+        end_date: datetime,
+    ) -> Dict[str, Optional[bool]]:
+        """Say which models a subscription paid for, from their newest requests.
+
+        The per-model totals do not read ``cost_source``: it is not part of
+        their covering indexes. This reads at most ``_COVERED_SAMPLE`` requests
+        per model through ``ix_api_usage_account_model_ts``, so the work is
+        bounded whatever the traffic.
+
+        Args:
+            db: Database session.
+            account_id: Account whose usage is read.
+            ai_model_ids: Models to check; pass only those with a zero total.
+            start_date: Inclusive lower bound on usage timestamp.
+            end_date: Exclusive upper bound on usage timestamp.
+
+        Returns:
+            Per model id: True when a subscription covered one of the requests
+            read, False when none of its requests was covered, None when there
+            are more requests than were read. Models without a request are
+            absent.
+        """
+        if not ai_model_ids:
+            return {}
+        newest = (
+            select(
+                (
+                    ApiUsage.cost_source.is_not_distinct_from(
+                        literal_column("'subscription'")
+                    )
+                ).label("covered")
+            )
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.ai_model_id == models.AIModel.id,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                ApiUsage.timestamp >= start_date,
+                ApiUsage.timestamp < end_date,
+            )
+            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            .limit(_COVERED_SAMPLE + 1)
+            .lateral()
+        )
+        rows = db.execute(
+            select(
+                models.AIModel.id,
+                func.bool_or(newest.c.covered),
+                func.count(),
+            )
+            .join(newest, literal_column("true"))
+            .where(models.AIModel.id.in_(list(ai_model_ids)))
+            .group_by(models.AIModel.id)
+        )
+        return {
+            str(model): True if covered else None if read > _COVERED_SAMPLE else False
+            for model, covered, read in rows
+        }
 
     def get_gateway_usage_by_model(
         self,

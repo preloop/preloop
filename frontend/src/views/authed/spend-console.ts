@@ -64,12 +64,16 @@ import {
   formatShare,
   formatTrend,
   formatUsd,
+  getCoveredUse,
   getSpendAttention,
   getSpendGroups,
   getSpendSeries,
   getSpendWork,
   repricePastUsage,
 } from '../../spend-api';
+
+import { formatCount } from '../../utils/count-format';
+import { listPriceText, type CoveredUse } from '../../utils/cost-label';
 
 export const PAGE_SIZE = 50;
 const DIMENSIONS: readonly {
@@ -419,6 +423,13 @@ export class SpendConsole extends LitElement {
         font-size: var(--console-stat-value);
         font-weight: 600;
         font-variant-numeric: tabular-nums;
+      }
+      .headline .covered {
+        flex-basis: 100%;
+      }
+      .headline .covered strong {
+        color: var(--sl-color-neutral-900);
+        font-weight: 600;
       }
       .total small {
         font-size: var(--console-text-body);
@@ -791,6 +802,8 @@ export class SpendConsole extends LitElement {
   @property({ type: Boolean }) repriceOnly = false;
 
   @state() private series: Region<SpendSeries> = { status: 'loading' };
+  @state() private covered?: CoveredUse | null;
+  private coveredKey = '';
   @state() private attention: Region<SpendAttention> = { status: 'loading' };
   @state() private groups: Region<SpendGroups> = { status: 'loading' };
   @state() private countFailed = false;
@@ -940,8 +953,30 @@ export class SpendConsole extends LitElement {
       'spend.series',
       this.periodFilters(),
       (signal) => getSpendSeries(this.period, signal),
-      (region) => (this.series = region),
+      (region) => {
+        this.series = region;
+        if (region.value) this.loadCovered(region.value);
+      },
       this.series.value
+    );
+  }
+
+  /** The list price of covered use, once the page itself is on screen. */
+  private loadCovered(series: SpendSeries): void {
+    const key = [series.window.start, series.window.end].join();
+    if (this.coveredKey === key) return;
+    this.coveredKey = key;
+    this.covered = undefined;
+    if (!series.volume?.subscription_requests) return;
+    this.cached(
+      'spend.covered',
+      this.periodFilters(),
+      (signal) => getCoveredUse(series.window, signal),
+      (region) => {
+        if (this.coveredKey === key && region.value !== undefined)
+          this.covered = region.value;
+      },
+      undefined
     );
   }
 
@@ -1398,6 +1433,7 @@ export class SpendConsole extends LitElement {
             ? html`<span class="total"
                   >${formatUsd(value.total)} <small>est.</small></span
                 >
+                ${this.renderVolume(value)}
                 <span class="meta">${this.limitText(value)}</span>
                 ${
                   value.unpriced_requests
@@ -1417,6 +1453,28 @@ export class SpendConsole extends LitElement {
       ${value ? this.renderGraph(value) : html`<div class="graph"></div>`}
       ${value ? this.renderAmounts(value) : nothing}
     </section>`;
+  }
+
+  /** What the amount was for, and the use it does not contain. */
+  private renderVolume(series: SpendSeries) {
+    const volume = series.volume;
+    if (!volume?.requests) return nothing;
+    const figures = (requests: number, tokens: number): string =>
+      `${formatCount(requests)} ${requests === 1 ? 'request' : 'requests'}, ${formatCount(tokens)} tokens`;
+    const covered = volume.subscription_requests;
+    const list = this.covered ? listPriceText(this.covered) : '';
+    return html`<span
+        class="meta"
+        title=${`${volume.requests.toLocaleString()} requests, ${volume.tokens.toLocaleString()} tokens`}
+        >${figures(volume.requests, volume.tokens)}</span
+      >${
+        covered
+          ? html`<span class="meta covered" data-testid="covered-use"
+              ><strong>Covered by subscription</strong>, not in the amount:
+              ${figures(covered, volume.subscription_tokens)}${list ? `, ${list}` : ''}</span
+            >`
+          : nothing
+      }`;
   }
 
   private limitText(series: SpendSeries): string {
@@ -1811,7 +1869,12 @@ export class SpendConsole extends LitElement {
   private renderGroupRow(group: SpendGroup) {
     const id = group.key ?? '';
     const open = this.openKey === id;
-    const amount = group.amount === null ? 'Unknown' : formatUsd(group.amount);
+    const covered = group.state === 'Covered';
+    const amount = covered
+      ? 'Covered by subscription'
+      : group.amount === null
+        ? 'Unpriced'
+        : formatUsd(group.amount);
     const share = group.share === null ? '—' : formatShare(group.share);
     const trend = group.trend === null ? '—' : formatTrend(group.trend);
     return html`<tr class="group ${open ? 'open' : ''}">
@@ -1836,7 +1899,9 @@ export class SpendConsole extends LitElement {
               : nothing
           }
           <span class="narrow-line"
-            ><strong>${amount}${group.amount === null ? '' : ' est.'}</strong>
+            ><strong
+              >${amount}${covered || group.amount === null ? '' : ' est.'}</strong
+            >
             Share ${share}
             <span class="narrow-trend" title=${group.trend_note ?? ''}
               >${trend}</span

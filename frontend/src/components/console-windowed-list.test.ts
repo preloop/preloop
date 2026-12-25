@@ -1,7 +1,11 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
-import { type ConsoleRow, ConsoleWindowedList } from './console-windowed-list';
+import {
+  type ConsoleRow,
+  ConsoleWindowedList,
+  shortName,
+} from './console-windowed-list';
 import './console-windowed-list';
 
 const columns = [
@@ -36,6 +40,20 @@ async function list(width: number, count = 500): Promise<ConsoleWindowedList> {
   await nextFrame();
   return element;
 }
+
+describe('shortName', () => {
+  it('keeps the end of a long name, where names of one template differ', () => {
+    const name = (end: string) =>
+      'Nightly comparison of the sample catalogue with the previous export for the documentation project ' +
+      end;
+    const [a, b] = [name('region one'), name('region two')].map(shortName);
+    expect(a).to.not.equal(b);
+    expect(a.length).to.be.at.most(92);
+    expect(a).to.match(/^Nightly comparison .* … .*region one$/);
+    expect(shortName('Release helper')).to.equal('Release helper');
+    expect(shortName('x'.repeat(200)).length).to.be.at.most(92);
+  });
+});
 
 describe('ConsoleWindowedList', () => {
   for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1439, 1440]) {
