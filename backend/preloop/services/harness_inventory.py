@@ -139,15 +139,18 @@ def viewer_sees_full_inventory(
     *,
     viewer_is_admin: Optional[bool] = None,
 ) -> bool:
-    """Runner owner, or an admin of the runner's account."""
+    """Runner owner, an admin of the runner's account, or a superuser.
+
+    The account authorizer can refuse an admin and a superuser, not the owner.
+    """
     if viewer is None:
         return False
-    if getattr(viewer, "is_superuser", False):
-        return True
     owner_id = getattr(runner, "registered_by_user_id", None)
     if owner_id is not None and str(owner_id) == str(viewer.id):
         return True
-    if str(getattr(runner, "account_id", "")) != str(viewer.account_id):
+    if not getattr(viewer, "is_superuser", False) and str(
+        getattr(runner, "account_id", "")
+    ) != str(viewer.account_id):
         return False
     if viewer_is_admin is None:
         viewer_is_admin = viewer_is_account_admin(db, viewer)

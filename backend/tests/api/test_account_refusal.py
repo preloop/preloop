@@ -1,5 +1,6 @@
 """What an account refuses stays refused in the new console, whatever a role grants."""
 
+import secrets
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.endpoints import flow_conversations, retention
+from preloop.api.endpoints import flow_conversations, retention, runners
 from preloop.models import models
 from preloop.models.crud import (
     console_preference,
@@ -264,6 +265,109 @@ def test_account_refusal_hides_other_peoples_sessions_from_everybody(
     finally:
         account_hooks.register_authorizer(previous)
     assert set(asked) == {"view_others_work"}
+
+
+@pytest.fixture(params=["superuser", "primary"])
+def leader(
+    request: pytest.FixtureRequest,
+    app: FastAPI,
+    db_session: Session,
+    member: models.User,
+    test_user: models.User,
+) -> models.User:
+    """A superuser who holds every permission, or the primary user."""
+    if request.param == "superuser":
+        member.is_superuser = True
+        db_session.flush()
+        return member
+    account = crud_account.get(db_session, id=test_user.account_id)
+    account.primary_user_id = test_user.id
+    test_user.is_superuser = False
+    db_session.flush()
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    return test_user
+
+
+@pytest.fixture
+def runner(db_session: Session, leader: models.User) -> models.FlowRunner:
+    """A colleague's runner that reported its device and what is installed."""
+    owner = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": leader.account_id,
+            "username": "runner-owner",
+            "email": "runner-owner@example.com",
+        },
+    )
+    row = models.FlowRunner(
+        account_id=owner.account_id,
+        registered_by_user_id=owner.id,
+        name="laptop",
+        hostname="laptop.example.com",
+        token_hash=secrets.token_hex(32),
+        status="online",
+        workstation_fingerprint="a" * 64,
+        harness_inventory={
+            "generated_at": "2026-12-01T00:00:00Z",
+            "hash": "sha256:" + "0" * 64,
+            "entries": [
+                {
+                    "harness": "claude_code",
+                    "display_name": "Claude Code",
+                    "version": "2.1.0",
+                    "login_state": "signed_in",
+                }
+            ],
+        },
+    )
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+@pytest.mark.parametrize("answer", ["refuses", "allows", "nobody"])
+def test_runner_checks_follow_the_account(
+    db_session: Session,
+    leader: models.User,
+    runner: models.FlowRunner,
+    denied: set[str],
+    answer: str,
+) -> None:
+    """Superusers and the primary user pass unless the account refuses them."""
+    if answer == "refuses":
+        denied.update(("manage_account", "manage_agents"))
+    elif answer == "nobody":
+        account_hooks.register_authorizer(None)
+    passes = answer != "refuses"
+    full = harness_inventory.viewer_sees_full_inventory
+    assert full(db_session, runner, leader) is passes
+    assert runners._can_manage_runner_fingerprints(db_session, leader) is passes
+    # The owner of a runner always reads what it reported.
+    runner.registered_by_user_id = leader.id
+    assert full(db_session, runner, leader) is True
+
+
+@pytest.mark.parametrize("query", ["", "?purpose=sessions"])
+def test_runner_list_follows_the_account(
+    client: TestClient,
+    runner: models.FlowRunner,
+    denied: set[str],
+    query: str,
+) -> None:
+    """Both runner lists leave out what the account refuses."""
+
+    def read() -> tuple[Any, Any]:
+        response = client.get(f"/api/v1/runners{query}")
+        assert response.status_code == 200, response.text
+        (row,) = response.json()
+        entry = row["harness_inventory"]["entries"][0]
+        return entry.get("version"), row["workstation_fingerprint"]
+
+    assert read() == ("2.1.0", "a" * 64)
+    denied.add("manage_account")
+    assert read() == (None, "a" * 64)
+    denied.add("manage_agents")
+    assert read() == (None, None)
 
 
 def test_many_agents_are_checked_with_one_question(
