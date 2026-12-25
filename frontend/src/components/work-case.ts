@@ -87,6 +87,8 @@ export class WorkCase extends LitElement {
   @property({ attribute: false }) facts: string[] = [];
   /** Why it failed. On a phone the chain that says so is a screen lower. */
   @property() cause = '';
+  /** What the state means for the person, under the heading at every width. */
+  @property() note = '';
   @property({ attribute: false }) steps: CaseStep[] = [];
   @property({ attribute: false }) links: CaseLink[] = [];
   @property({ attribute: false }) record?: CaseRecord;
@@ -202,6 +204,11 @@ export class WorkCase extends LitElement {
       }
       .cause {
         display: none;
+      }
+      .note {
+        margin: var(--sl-spacing-x-small) 0 0;
+        font-size: var(--console-text-body);
+        overflow-wrap: anywhere;
       }
       .actions {
         display: flex;
@@ -804,6 +811,7 @@ export class WorkCase extends LitElement {
               ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
             </div>
             ${this.cause ? html`<p class="cause page-below" data-testid="case-cause">${this.cause}</p>` : nothing}
+            ${this.note ? html`<p class="note page-below" role="status" data-testid="case-note">${this.note}</p>` : nothing}
           </div>
           ${below ? nothing : actions}
         </header>

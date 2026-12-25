@@ -243,6 +243,39 @@ describe('Write a rule · inspection and account settings', () => {
     field.dispatchEvent(new Event('sl-change'));
   }
 
+  /** Choosing is a draft; the account changes on its own button. */
+  async function confirmMode(node: WriteRule, value: string): Promise<void> {
+    setMode(node, value);
+    const confirm = () =>
+      intent(node)!.querySelector<HTMLElement>('sl-button[data-confirm]');
+    await waitUntil(confirm);
+    confirm()!.click();
+  }
+
+  it('changes nothing for the account until the change is confirmed', async () => {
+    const node = await mount('?source=reports&tool=reports_run_query');
+    await waitUntil(() => intent(node)?.querySelector('sl-select'));
+    const stored = mode;
+    const before = intent(node)!.querySelector('sl-select')!.value as string;
+    const other = before === 'required' ? 'off' : 'required';
+    const confirm = () => intent(node)!.querySelector<HTMLElement>('.confirm');
+    setMode(node, other);
+    await waitUntil(confirm);
+    expect(confirm()!.textContent!.replace(/\s+/g, ' ')).to.include(
+      'for every rule in this account?'
+    );
+    expect(mode).to.equal(stored);
+    const keep = [
+      ...confirm()!.querySelectorAll<HTMLElement>('sl-button'),
+    ].find((button) => !button.hasAttribute('data-confirm'))!;
+    keep.click();
+    await waitUntil(() => !confirm());
+    expect(intent(node)!.querySelector('sl-select')!.value).to.equal(before);
+    expect(mode).to.equal(stored);
+    await confirmMode(node, other);
+    await waitUntil(() => mode === other);
+  });
+
   it('retries failed reads without writing or inventing a default', async () => {
     unavailable = true;
     const node = await mount('?source=reports&tool=reports_run_query');
@@ -698,14 +731,17 @@ describe('Write a rule · inspection and account settings', () => {
     await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
     const select = intent(node)!.querySelector('sl-select')!;
     expect(select.value).to.equal('off');
-    expect(select.helpText).to.include('immediately');
+    expect(select.helpText).to.include('until you confirm');
+    setMode(node, 'required');
+    await node.updateComplete;
+    expect(changes(), 'choosing alone saves nothing').to.be.empty;
     expect(changes()).to.be.empty;
     mismatch = true;
-    setMode(node, 'required');
+    await confirmMode(node, 'required');
     await waitUntil(() => !!intent(node)?.textContent?.includes('Could not'));
     expect(select.value).to.equal('off');
     mismatch = false;
-    setMode(node, 'optional');
+    await confirmMode(node, 'optional');
     await waitUntil(() => !!intent(node)?.textContent?.includes('saved'));
     expect(changes().map((c) => c.body)).to.deep.equal([
       { justification_mode: 'required' },
@@ -729,7 +765,7 @@ describe('Write a rule · inspection and account settings', () => {
     pending = new Promise((resolve) => {
       release = resolve;
     });
-    setMode(node, 'required');
+    await confirmMode(node, 'required');
     setMode(node, 'optional');
     await waitUntil(() => !!intent(node)?.querySelector('sl-select')?.disabled);
     expect(changes()).to.have.length(1);

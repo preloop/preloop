@@ -84,6 +84,15 @@ FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
 # Kinds a person asked for and someone must decide. Everything else in the
 # Inbox is a notice: discoveries, failures, limits and assignments.
 DECISION_KINDS = ("approvals", "questions", "access")
+# Two places on the Inbox: what a person must decide, and what went wrong or
+# needs someone to act. New discoveries are a choice as well, so they stay
+# with the requests, after all of them and counted on their own.
+REQUESTS = "requests"
+PROBLEMS = "problems"
+GROUPS = {
+    REQUESTS: (*DECISION_KINDS, "discoveries"),
+    PROBLEMS: ("failures", "limits", "assignments"),
+}
 # Grouped sources are one aggregate row per decision identity, flow and
 # cause, or budget, so counts stay exact well past large accounts; the bound
 # only guards a runaway account.
@@ -182,6 +191,8 @@ class InboxAccess:
     decide_owner_consent: bool = False
     view_mcp_findings: bool = False
     connect_servers: bool = False
+    # Under the own-work rule nobody else is named, as on the approval case.
+    name_people: bool = False
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -478,14 +489,21 @@ def _approvals_query(
     history_status: str | None = None,
     tool: str | None = None,
     routed_to_me: bool = False,
+    for_others: bool = False,
 ) -> tuple[Query[models.ApprovalRequest], Any, Any] | None:
     """Return authorized rows with the requester and effective expiry predicates.
 
     With ``routed_to_me`` only requests whose rule names the caller (or one of
     their teams), and their own private consent requests, remain. The
     authorization above is unchanged: this only narrows it.
+
+    With ``for_others`` the opposite part of the same visible requests remains:
+    those this person neither decides, asked for nor voted on. Someone limited
+    to their own work gets none, not even a count.
     """
     if not (access.view_approvals or access.view_owner_consent) or not user.is_active:
+        return None
+    if for_others and not (access.view_approvals and access.name_people):
         return None
     model = models.ApprovalRequest
     status = "pending" if state == WAITING else None
@@ -502,18 +520,24 @@ def _approvals_query(
         halt_cutoff=cutoff if status else None,
     )
     mine = and_(requester, ~routed)
+    not_voted = or_(model.responses.is_(None), ~_voted(user))
+    involved = or_(routed, requester)
+    if for_others:
+        # A private request is visible only to its owner, who is never "others".
+        query = query.filter(~involved, not_voted)
+        involved = literal(True)
     if state == WAITING:
         query = query.filter(
             or_(model.expires_at.is_(None), model.expires_at > _naive(now)),
-            or_(routed, requester),
-            or_(model.responses.is_(None), ~_voted(user)),
+            involved,
+            not_voted,
         )
     else:
         decided = or_(
             model.status.in_(DECIDED_STATES),
             expired,
         )
-        query = query.filter(or_(and_(decided, or_(routed, requester)), _voted(user)))
+        query = query.filter(or_(and_(decided, involved), _voted(user)))
         if since is not None:
             query = query.filter(_decision_time(expired) >= _naive(since))
         query = _history_filter(query, history_status, tool, expired)
@@ -547,6 +571,35 @@ def _requesters(
     ).all()
     return {
         key: (full_name or "").strip() or username
+        for key, full_name, username in found
+        if (full_name or "").strip() or username
+    }
+
+
+def _voters(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[str, str]:
+    """Name the members who voted on these requests, in one read.
+
+    A vote stores only the voter's id. Ids that are no member of the caller's
+    account ("anonymous", someone who moved on) name nobody.
+    """
+    wanted: set[UUID] = set()
+    for row in rows:
+        for vote in row.responses or []:
+            try:
+                wanted.add(UUID(str(vote.get("user_id"))))
+            except (AttributeError, ValueError):
+                continue
+    if not wanted:
+        return {}
+    found = db.execute(
+        select(models.User.id, models.User.full_name, models.User.username).where(
+            models.User.id.in_(wanted), models.User.account_id == user.account_id
+        )
+    ).all()
+    return {
+        str(key): (full_name or "").strip() or username
         for key, full_name, username in found
         if (full_name or "").strip() or username
     }
@@ -658,13 +711,17 @@ def _approval_entry(
     asker: str | None = None,
     tool_source: str | None = None,
     destructive: bool = False,
+    voters: dict[str, str] | None = None,
+    for_others: bool = False,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view.
 
     ``requester`` names the person whose credential made the call, so a row
     can say who asked as well as which agent. ``asker`` names the agent or
     flow when the request itself stored no name. ``destructive`` is what the
-    tool's own server says about it.
+    tool's own server says about it. ``voters`` names members by id; ``None``
+    when the caller may not see other people. ``for_others`` marks a request
+    that somebody else decides: it is shown, and never offered to this person.
     """
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
@@ -691,8 +748,19 @@ def _approval_entry(
     revision = (
         f"{row.status}:{len(votes)}:{_epoch(row.resolved_at or row.requested_at)}"
     )
+    stopped = kind == "approvals" and bool(rule_context.get("caller_stopped_at"))
+    if stopped and row.status == "pending":
+        # The choice on show changed: approving no longer runs the call.
+        revision += ":stopped"
+    awaiting_poll = kind == "approvals" and row.awaiting_poll
+    if awaiting_poll and row.status == "approved":
+        # The row reads differently once the call has run.
+        revision += ":poll"
     evidence: dict[str, Any] = {
         "request_id": str(row.id),
+        "caller_stopped": stopped,
+        "did_not_run": row.did_not_run,
+        "awaiting_poll": awaiting_poll,
         "auto_approved_reason": row.auto_approved_reason,
         "agent": agent,
         "requester": requester,
@@ -700,7 +768,8 @@ def _approval_entry(
         "tool_source": tool_source,
         "server": row.server_name,
         "arguments": arguments,
-        "can_approve": can_approve,
+        "can_approve": can_approve and not for_others,
+        "for_others": for_others,
         "high_risk": destructive or names_danger(row.tool_name, arguments),
         "reasoning": row.agent_reasoning,
         "rule": rule_text(rule_context),
@@ -715,7 +784,11 @@ def _approval_entry(
         "votes": [
             {
                 "user_id": v.get("user_id"),
-                "username": v.get("username"),
+                "username": None
+                if voters is None and v is not mine
+                else (voters or {}).get(str(v.get("user_id"))) or v.get("username"),
+                "mine": v is mine,
+                "hidden": voters is None and v is not mine,
                 "approved": _approval_vote(v),
                 "at": v.get("timestamp") or v.get("at") or v.get("responded_at"),
             }
@@ -759,6 +832,7 @@ def _approval_entry(
     eligible = (
         state == WAITING
         and not own
+        and not for_others
         and mine is None
         and row.status == "pending"
         and not expired
@@ -1947,6 +2021,8 @@ def read_page(
     limit: int = 50,
     now: datetime | None = None,
     routed_to_me: bool = False,
+    group: str | None = None,
+    for_others: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return one page of the routed queue in tab order and the next cursor.
 
@@ -1968,6 +2044,9 @@ def read_page(
         routed_to_me: Only requests whose rule names the caller, and their
             own private consent requests. Other kinds are not routed to a
             named person and are left out.
+        group: Only the kinds of one place, a key of ``GROUPS``.
+        for_others: Only approvals and questions that other people decide, as
+            far as the caller may see them.
 
     Returns:
         Serialized rows and the cursor of the next page, or ``None``.
@@ -1979,6 +2058,11 @@ def read_page(
         raise ValueError("Unknown state")
     if kind is not None and kind not in KINDS:
         raise ValueError("Unknown kind")
+    if group is not None and group not in GROUPS:
+        raise ValueError("Unknown group")
+    kinds = tuple(
+        name for name in GROUPS.get(group or "", KINDS) if kind is None or kind == name
+    )
     moment = now or datetime.now(UTC)
     binding = hashlib.sha256(
         json.dumps(
@@ -1994,6 +2078,8 @@ def read_page(
                 status,
                 tool,
                 routed_to_me,
+                *([group] if group else []),
+                *(["others"] if for_others else []),
             ],
             sort_keys=True,
         ).encode()
@@ -2005,7 +2091,7 @@ def read_page(
     after = decode_cursor(cursor, state)
     history_filter = state == DECIDED and bool(status or tool)
     candidates: list[InboxEntry] = []
-    if kind in (None, "approvals", "questions"):
+    if "approvals" in kinds or "questions" in kinds:
         query = _approvals_query(
             db,
             user,
@@ -2018,6 +2104,7 @@ def read_page(
             history_status=status,
             tool=tool,
             routed_to_me=routed_to_me,
+            for_others=for_others,
         )
         if query is not None:
             rows = _approval_rows(
@@ -2025,6 +2112,7 @@ def read_page(
             )
             requests = [row for row, *_ in rows]
             names = _requesters(db, user, requests)
+            voters = _voters(db, user, requests) if access.name_people else None
             askers = request_askers(db, user, access, requests)
             sources = crud_approval_request.tool_sources(db, user.account_id, requests)
             destructive = crud_approval_request.marked_destructive(
@@ -2049,18 +2137,21 @@ def read_page(
                         requester=names.get(row.api_key_id) if row.api_key_id else None,
                         asker=askers.get(row.id),
                         destructive=row.id in destructive,
+                        voters=voters,
+                        for_others=for_others,
                     )
                 )
-    if not routed_to_me and not history_filter and kind in (None, "access"):
+    # Only approvals and questions have a route.
+    routed_to_me = routed_to_me or for_others
+    if not routed_to_me and not history_filter and "access" in kinds:
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
         candidates.extend(_server_requests(db, user, access, state, search, since))
-    if not routed_to_me and state == WAITING and kind not in ("approvals", "questions"):
-        candidates.extend(
-            _grouped(db, user, access, kind=kind, search=search, now=moment)
-        )
-    if not routed_to_me and not history_filter and kind in (None, "discoveries"):
+    if not routed_to_me and state == WAITING and set(kinds) - set(DECISION_KINDS):
+        grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
+        candidates.extend(entry for entry in grouped if entry.kind in kinds)
+    if not routed_to_me and not history_filter and "discoveries" in kinds:
         from . import discovery_review
 
         candidates.extend(
@@ -2110,6 +2201,30 @@ def _approval_after(
     )
 
 
+def _outcomes(query: Query[models.ApprovalRequest], expired: Any) -> dict[str, Any]:
+    """How the listed requests ended, in the scope and range of the list."""
+    model = models.ApprovalRequest
+    status = case((expired, "expired"), else_=cast(model.status, Text))
+    person = crud_approval_request.decided_by_person()
+    human = and_(status.in_(("approved", "declined")), person)
+    counted = func.count(model.id)
+    row = query.with_entities(
+        counted,
+        *(counted.filter(status == name) for name in ("pending", *DECIDED_STATES)),
+        counted.filter(crud_approval_request.did_not_run()),
+        counted.filter(human),
+        counted.filter(model.auto_approved_reason.is_not(None)),
+        func.avg(func.extract("epoch", model.resolved_at - model.requested_at)).filter(
+            human
+        ),
+    ).one()
+    names = ("total", "pending", *DECIDED_STATES, "did_not_run", "by_person", "auto")
+    return {
+        **{name: int(value) for name, value in zip(names, row, strict=False)},
+        "avg_response_minutes": None if row[-1] is None else round(float(row[-1]) / 60),
+    }
+
+
 def read_counts(
     db: Session,
     user: models.User,
@@ -2130,7 +2245,10 @@ def read_counts(
     of ``waiting`` that a person asked for (approvals, questions and access
     requests), so a page can count it apart from notices. ``routed_to_me`` is
     the part of the waiting approvals and questions whose rule names the
-    caller or one of their teams.
+    caller or one of their teams. ``outcomes`` splits the approvals and
+    questions within ``decided`` and is read only with ``history``.
+    ``for_others`` counts what other people decide, in the state asked for, and
+    is never part of the other numbers.
     """
     moment = now or datetime.now(UTC)
     by_kind: dict[str, int] = {kind: 0 for kind in KINDS}
@@ -2149,6 +2267,7 @@ def read_counts(
     next_expiry = None
     preview_count = 0
     tools: list[str] = []
+    outcomes: dict[str, Any] = {}
     mine_by_kind: dict[str, int] = {}
     routed_to_me = 0
     if waiting_query is not None:
@@ -2215,7 +2334,35 @@ def read_counts(
                     .order_by(model.tool_name)
                 ]
             authorized = _history_filter(authorized, status, tool, expired)
-            decided = int(authorized.with_entities(func.count(model.id)).scalar() or 0)
+            if history:
+                outcomes = _outcomes(authorized, expired)
+                decided = outcomes.pop("total")
+            else:
+                decided = int(
+                    authorized.with_entities(func.count(model.id)).scalar() or 0
+                )
+    others = 0
+    if kind in (None, "approvals", "questions"):
+        elsewhere = _approvals_query(
+            db,
+            user,
+            access,
+            state=DECIDED if history else WAITING,
+            kind=kind,
+            search=search,
+            since=since if history else None,
+            now=moment,
+            history_status=status if history else None,
+            tool=tool,
+            for_others=True,
+        )
+        if elsewhere is not None:
+            others = int(
+                elsewhere[0]
+                .with_entities(func.count(models.ApprovalRequest.id))
+                .scalar()
+                or 0
+            )
     coverage = InboxCoverage()
     for entry in _grouped(
         db, user, access, kind=None, search=search, now=moment, coverage=coverage
@@ -2252,6 +2399,7 @@ def read_counts(
         "waiting": waiting,
         "decisions": sum(by_kind[k] for k in DECISION_KINDS),
         "routed_to_me": routed_to_me,
+        "for_others": others,
         "count": preview_count,
         "next_expiry": next_expiry,
         "partial": coverage.partial,
@@ -2259,6 +2407,7 @@ def read_counts(
         "mine": mine,
         "mine_by_kind": mine_by_kind,
         "tools": tools,
+        "outcomes": outcomes,
         "by_kind": by_kind,
     }
 

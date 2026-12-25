@@ -80,7 +80,14 @@ export interface ApprovalCase {
   can_approve?: boolean;
   cannot_decide_reason: string | null;
   receipt: {
-    state: 'waiting' | 'received' | 'missing' | 'not_run';
+    /** `awaiting_poll`: approved, and runs when the agent asks again. */
+    state:
+      | 'waiting'
+      | 'awaiting_poll'
+      | 'running'
+      | 'received'
+      | 'missing'
+      | 'not_run';
     status: string | null;
     summary: string | null;
     /** Set when the audit log, not the tool's own result, says so. */

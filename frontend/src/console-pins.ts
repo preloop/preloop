@@ -4,6 +4,7 @@ import {
   INBOX_KINDS,
   INBOX_RANGES,
   INBOX_STATUSES,
+  groupOf,
   inboxHref,
   type InboxFilters,
 } from './console-inbox-item';
@@ -27,7 +28,10 @@ type Input = Record<string, unknown>;
 export interface PinDescriptor {
   list: string;
   tab?: string | null;
-  filters: Partial<Omit<InboxFilters, 'q'>> & { options?: Selection };
+  filters: Partial<Omit<InboxFilters, 'q' | 'state' | 'group'>> & {
+    state?: InboxFilters['state'] | 'problems';
+    options?: Selection;
+  };
 }
 export interface PinnedView {
   id: string;
@@ -114,12 +118,26 @@ const only = (input: object, keys: string[]): boolean =>
   Object.entries(input).every(([key, v]) => v == null || keys.includes(key));
 
 /** Keep the Inbox's aliases and status vocabulary in one place. */
-export function inboxPin(filters: Partial<InboxFilters>): PinnedView | null {
-  const { state = 'waiting', range = '30d', kind, status, tool } = filters;
+export function inboxPin(
+  filters: Partial<Omit<InboxFilters, 'state'>> & {
+    state?: InboxFilters['state'] | 'problems';
+  }
+): PinnedView | null {
+  // A kind says which place it is in, so only the whole list needs a name.
+  const problems =
+    filters.state === 'problems' ||
+    (filters.group === 'problems' &&
+      !filters.kind &&
+      filters.state !== 'decided');
+  // The list of other people's requests is a look aside, not a saved view.
+  if (filters.others) return null;
+  const { range = '30d', kind, status, tool } = filters;
+  const state = problems ? 'problems' : (filters.state ?? 'waiting');
+  if (problems && kind) return null;
   const kindLabel = INBOX_KINDS.find(([value]) => kind === value)?.[1];
   const statusLabel = INBOX_STATUSES.find(([value]) => status === value)?.[1];
   if (
-    !['waiting', 'decided'].includes(state) ||
+    !['waiting', 'decided', 'problems'].includes(state) ||
     // All time is a one-off look back, not a view the server keeps pinned.
     range === 'all' ||
     !INBOX_RANGES.includes(range) ||
@@ -139,7 +157,11 @@ export function inboxPin(filters: Partial<InboxFilters>): PinnedView | null {
     ...(status && { status }),
     ...(tool && { tool }),
   };
-  const href = inboxHref(clean);
+  const href = inboxHref(
+    problems
+      ? { range, state: 'waiting', group: 'problems' }
+      : { ...clean, state: state as InboxFilters['state'] }
+  );
   return {
     page: 'inbox',
     name: 'Inbox',
@@ -147,7 +169,11 @@ export function inboxPin(filters: Partial<InboxFilters>): PinnedView | null {
     href,
     descriptor: { list: 'inbox', filters: clean },
     summary: [
-      state === 'waiting' ? 'Waiting' : 'Decided',
+      state === 'decided'
+        ? 'Decided'
+        : problems || (kind && groupOf(kind) === 'problems')
+          ? 'Problems'
+          : 'Requests',
       kind === 'failures' ? 'Failures' : (kindLabel ?? 'All kinds'),
       statusLabel,
       tool,
