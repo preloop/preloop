@@ -82,6 +82,7 @@ import {
 import { isDecidableRequest } from '../../actions/approval-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
+import { claudePromptSettingLink } from '../../utils/claude-prompts';
 import { formatAnswerValue } from '../../utils/question-form';
 import {
   normalizeScopedToolRules,
@@ -363,6 +364,11 @@ export class ApprovalView extends AuthedElement {
         border: var(--console-card-border);
         border-radius: var(--console-card-radius);
         padding: 16px 18px;
+      }
+      [data-prompt-setting] {
+        flex-basis: 100%;
+        font-size: var(--console-text-meta);
+        color: var(--console-link-color);
       }
       .stroke {
         display: inline-block;
@@ -2305,6 +2311,12 @@ export class ApprovalView extends AuthedElement {
               ? this.renderPublicConsoleLinks(request)
               : nothing
       }
+      ${
+        // The New console's case keeps it beside the other actions.
+        isNewConsole()
+          ? nothing
+          : html`<p>${this.promptSettingLink(request)}</p>`
+      }
       ${callOpen ? nothing : this.renderPublicationDestinations(request)}
       ${isFileDiff || callOpen ? nothing : argsBlock}
       ${
@@ -2737,6 +2749,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ? ` ${formatRelativeTime(request.resolved_at)}`
               : ''
           }.`;
+    const unasked =
+      request.status === 'approved' && request.auto_approved_reason
+        ? ` ${approvalDecisionCause(request).description}`
+        : '';
     const voteList = votes.length
       ? html`<ul class="case-votes" data-testid="case-votes">
           ${votes.map(
@@ -2794,7 +2810,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       {
         id: 'approval',
         label: 'Approval',
-        body: html`${approval}${voteList}`,
+        body: html`${approval}${unasked}${voteList}`,
         tone: request.status === 'pending' ? 'warn' : undefined,
       },
       {
@@ -3115,8 +3131,20 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           >Show decided</sl-button
         >
         <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
+        ${this.promptSettingLink(request)}
       </div>
     </work-case>`;
+  }
+
+  /** From one of Claude Code's own prompts to the setting that answers them. */
+  private promptSettingLink(request: ApprovalRequest): unknown {
+    if (
+      this.publicOnly ||
+      !this.permissionsLoaded ||
+      !request.rule_context?.asked_locally_on_expiry
+    )
+      return nothing;
+    return claudePromptSettingLink(request.managed_agent_id, this.permissions);
   }
 
   /** The case editor resolves the tool without copying original arguments. */

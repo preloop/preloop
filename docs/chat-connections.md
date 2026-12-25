@@ -137,6 +137,28 @@ the validated DNS address while preserving TLS verification and the Host header;
 credential-bearing redirects are refused. The process must trust your server's CA
 through the system trust store or `SSL_CERT_FILE`.
 
+### Decide from the message
+
+An ordinary tool-call approval arrives in the bot's direct message with
+**Approve** and **Deny** buttons. A press records your vote as the linked Preloop
+user, through the same endpoint as the console, so permissions, eligibility and
+sign-in requirements still apply. The post then shows the outcome in place of
+the buttons. If Preloop refuses the vote, the buttons come back with a notice.
+
+Approve is left out when the post shortens or withholds a value. Questions,
+policy holds and runner consent keep their text prompt and links.
+
+Mattermost sends a press from its **server**, not from the member's device. The
+server needs outbound HTTPS to `/api/v1/chat/ingress/{connection_id}` on this
+instance's `PRELOOP_URL`, and must trust its certificate. If that address is
+private, an administrator has to add the host to **System Console > Environment >
+Developer > Allow untrusted internal connections**. No slash command, webhook or
+extra token is needed. Each button carries a signature that only Preloop can
+create and is valid for that one message and its recipient. Rotating the bot
+token disables the buttons on earlier messages; open those requests in Preloop.
+
+An instance with an `http` or loopback `PRELOOP_URL` sends links instead.
+
 ### Existing slash-command connections
 
 Existing connections retain token verification and team checks. The legacy

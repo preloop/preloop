@@ -11,7 +11,12 @@ from preloop.route_fields import RouteFields
 NATIVE_TOOL_APPROVALS_ENFORCE = "enforce"
 NATIVE_TOOL_APPROVALS_OFF = "off"
 CLAUDE_CODE_PROMPTS_ASK = "ask"
+CLAUDE_CODE_PROMPTS_RULES = "rules"
+CLAUDE_CODE_PROMPTS_AUTO = "auto"
 CLAUDE_CODE_PROMPTS_TERMINAL = "terminal"
+
+#: How prompts Claude Code raises itself are answered.
+ClaudeCodePrompts = Literal["ask", "rules", "auto", "terminal"]
 
 
 class SubjectGovernanceConfig(RouteFields):
@@ -40,14 +45,20 @@ class SubjectGovernanceConfig(RouteFields):
             'off until changed. Absent/None means "enforce".'
         ),
     )
-    claude_code_prompts: Optional[Literal["ask", "terminal"]] = Field(
+    claude_code_prompts: Optional[ClaudeCodePrompts] = Field(
         None,
         description=(
-            "Where prompts Claude Code raises itself are answered, when its "
+            "How prompts Claude Code raises itself are answered, when its "
             'PermissionRequest hook is installed: "ask" asks a person in '
-            'Preloop, "terminal" leaves them in the terminal. Independent of '
-            "native_tool_approvals. None inherits the account default. An "
-            "update that omits the field keeps the stored value."
+            'Preloop; "rules" lets an allow rule a person wrote, or an AI review '
+            "that approves, answer them and asks a person about the rest; "
+            '"auto" approves them at once, recorded as '
+            "auto_approved_reason='claude_code_prompts_auto'; \"terminal\" "
+            "leaves them in the terminal. Deny rules and rules that require "
+            'approval apply in every mode. Flow runs treat "rules" and '
+            '"auto" as "ask". Independent of native_tool_approvals. None '
+            "inherits the account default. An update that omits the field keeps "
+            "the stored value."
         ),
     )
 
@@ -96,7 +107,7 @@ class AccountGovernanceDefaults(RouteFields):
             '"enforce".'
         ),
     )
-    claude_code_prompts: Optional[Literal["ask", "terminal"]] = Field(
+    claude_code_prompts: Optional[ClaudeCodePrompts] = Field(
         None,
         description=(
             "Account default for prompts Claude Code raises itself. Agents "
