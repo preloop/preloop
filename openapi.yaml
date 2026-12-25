@@ -32472,7 +32472,12 @@ paths:
       - Budget
       - Budget
       summary: Get Budget Policies
-      description: Retrieve budget policies for the account, optionally filtered.
+      description: 'Retrieve budget policies for the account, optionally filtered.
+
+
+        Only metered budgets are listed unless ``basis`` asks for more, so a
+
+        client that adds amounts up never mixes spend with an estimate.'
       operationId: get_budget_policies_api_v1_budget_policies_get
       security:
       - bearerAuth: []
@@ -32493,6 +32498,17 @@ paths:
           - type: string
           - type: 'null'
           title: Subject Id
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - metered
+          - api_equivalent_estimate
+          - all
+          type: string
+          default: metered
+          title: Basis
       responses:
         '200':
           description: Successful Response
@@ -32569,6 +32585,17 @@ paths:
           - type: string
           - type: 'null'
           title: Model Alias
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - metered
+          - api_equivalent_estimate
+          - all
+          type: string
+          default: metered
+          title: Basis
       - name: cursor
         in: query
         required: false
@@ -61725,7 +61752,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -66694,6 +66720,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -66711,6 +66738,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -66746,6 +66774,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -66757,6 +66786,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -66839,6 +66869,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -66870,6 +66901,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -66886,6 +66918,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -66896,6 +66929,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -66906,6 +66940,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -66940,6 +66975,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -67265,6 +67301,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67410,6 +67457,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67490,6 +67548,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67551,6 +67620,15 @@ components:
           - type: number
           - type: 'null'
           title: Current Spend Usd
+          description: Metered spend in the current period. Null for a budget whose
+            basis is 'api_equivalent_estimate'.
+        current_estimate_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Estimate Usd
+          description: 'ESTIMATE, not a bill: usage in the current period at API prices.
+            Set only when the basis is ''api_equivalent_estimate''.'
         period_start:
           anyOf:
           - type: string
@@ -67677,9 +67755,17 @@ components:
         token:
           type: string
           title: Token
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
         current:
           type: number
           title: Current
+          description: Amount so far this period, on the budget's basis. An ESTIMATE
+            when the basis is 'api_equivalent_estimate'.
         reset:
           anyOf:
           - type: string
@@ -67721,6 +67807,7 @@ components:
       type: object
       required:
       - token
+      - basis
       - current
       - reset
       - other_limits
@@ -67753,6 +67840,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67814,6 +67912,15 @@ components:
           - type: number
           - type: 'null'
           title: Current Spend Usd
+          description: Metered spend in the current period. Null for a budget whose
+            basis is 'api_equivalent_estimate'.
+        current_estimate_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Estimate Usd
+          description: 'ESTIMATE, not a bill: usage in the current period at API prices.
+            Set only when the basis is ''api_equivalent_estimate''.'
         period_start:
           anyOf:
           - type: string
@@ -73642,11 +73749,9 @@ components:
       properties:
         measured:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -78163,20 +78268,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -78215,25 +78324,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -78247,6 +78361,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -95527,7 +95642,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -95544,7 +95658,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -117514,7 +117627,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

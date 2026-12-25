@@ -258,6 +258,8 @@ Open-source Preloop includes account, flow, API-key and managed-agent budgets wi
 !!! cloud "Cloud and Enterprise"
     Per-user and per-team budgets, soft and hard limit notifications, and negotiated price overrides come from the RBAC and billing plugins. See [Enterprise Billing & FinOps](../integrations/enterprise-billing.md).
 
+A budget on [estimated usage](cost-analytics.md#alert-on-estimated-usage) only alerts. The gateway never evaluates it before a request.
+
 ---
 
 ## Status codes

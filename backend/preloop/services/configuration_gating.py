@@ -90,8 +90,10 @@ def authorize_budget_configuration(
     db: Session, account_id: str, config: dict[str, Any], previous: Any = None
 ) -> None:
     """Basic limits are core; organizational scopes and notification routing are paid."""
+    from preloop.models.crud.budget import plain_budget_subject
+
     subject = config.get("subject_type", getattr(previous, "subject_type", None))
-    advanced = subject in {"user", "team"} or any(
+    advanced = plain_budget_subject(str(subject)) in {"user", "team"} or any(
         config.get(key, getattr(previous, key, False))
         for key in ("notify_on_soft", "notify_on_hard")
     )

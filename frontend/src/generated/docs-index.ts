@@ -1547,6 +1547,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Preloop compared with Preloop Cloud and Preloop Enterprise',
       'Console Surfaces',
       'Budget Enforcement',
+      'Alert on estimated usage',
       'Related',
     ],
     excerpt:
@@ -1578,7 +1579,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Export the CSV from Cursor',
       'Import with the CLI',
       'Re-importing is safe',
-      'Imported spend never touches your budgets',
+      'Imported spend never touches your metered budgets',
       'Doing it from the API',
       'Normalized events',
       'CSV upload',

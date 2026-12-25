@@ -11283,6 +11283,12 @@ export async function generatePolicyFromAudit(options?: {
   );
 }
 
+/**
+ * What a budget counts. `api_equivalent_estimate` is all usage at API prices,
+ * subscription usage included: an estimate, never a bill, and alert-only.
+ */
+export type BudgetBasis = 'metered' | 'api_equivalent_estimate';
+
 export interface BudgetPolicy {
   crossing?: string | null;
   id: string;
@@ -11301,11 +11307,16 @@ export interface BudgetPolicy {
   // month for monthly, ...), computed server-side from the period-aligned
   // budget spend buckets. Optional for backward compatibility.
   current_spend_usd?: number | null;
+  /** Absent on servers that only know metered budgets. */
+  basis?: BudgetBasis;
+  /** ESTIMATE, not a bill. Set only for `api_equivalent_estimate`. */
+  current_estimate_usd?: number | null;
   period_start?: string | null;
   period_end?: string | null;
 }
 
 export interface BudgetPolicyCreate {
+  basis?: BudgetBasis;
   subject_type: string;
   subject_id: string | null;
   model_alias: string | null;
@@ -11321,9 +11332,12 @@ export interface BudgetPolicyCreate {
 
 export async function getBudgetPolicies(
   subject_type?: string,
-  subject_id?: string
+  subject_id?: string,
+  basis?: BudgetBasis | 'all'
 ): Promise<BudgetPolicy[]> {
   const params = new URLSearchParams();
+  // Without it the server lists metered budgets only.
+  if (basis) params.append('basis', basis);
   if (subject_type) params.append('subject_type', subject_type);
   if (subject_id) params.append('subject_id', subject_id);
   const q = params.toString();

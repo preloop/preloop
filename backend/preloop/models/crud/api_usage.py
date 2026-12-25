@@ -876,7 +876,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         is_overhead = usage_purpose == REPLAY_VALIDATION_PURPOSE or (
             isinstance(usage_purpose, str) and usage_purpose.startswith("governance_")
         )
-        if estimated_cost and account_id and not is_overhead:
+        # A subscription call has no metered price. Its API-equivalent estimate
+        # reaches only the budgets whose basis is that estimate.
+        equivalent = (
+            (meta_data or {}).get("api_equivalent_cost")
+            if cost_source == "subscription"
+            else None
+        )
+        equivalent_cost = (
+            float(equivalent) if isinstance(equivalent, (int, float)) else 0.0
+        )
+        if (estimated_cost or equivalent_cost > 0) and account_id and not is_overhead:
             from .budget import record_spend_for_request
 
             try:
@@ -933,7 +943,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     subject_type=auth_subject_type,
                     subject_id=None,
                     model_alias=model_alias,
-                    estimated_cost=estimated_cost,
+                    estimated_cost=estimated_cost or 0.0,
+                    equivalent_cost=equivalent_cost,
                     timestamp=db_obj.timestamp,
                     subject_scopes=subject_scopes,
                 )
@@ -6065,6 +6076,67 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             db.commit()
             db.refresh(db_obj)
         return db_obj
+
+    def priced_import_bases(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        source: str,
+        conversation_ids: set[str],
+    ) -> set[tuple[str, str]]:
+        """Return ``(conversation_id, cost_basis)`` pairs already priced.
+
+        A billing export and a hook describe the same conversation twice. The
+        caller counts whichever arrived first.
+        """
+        if not conversation_ids:
+            return set()
+        rows = db.execute(
+            select(ApiUsage.conversation_id, ApiUsage.cost_basis)
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+                ApiUsage.provider_name == source,
+                ApiUsage.conversation_id.in_(conversation_ids),
+                ApiUsage.cost_basis.is_not(None),
+                ApiUsage.estimated_cost > 0,
+            )
+            .distinct()
+        )
+        return {(row.conversation_id, row.cost_basis) for row in rows}
+
+    def has_pushed_usage(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        source: str,
+        runtime_principal_id: str,
+        start: datetime,
+        end: datetime,
+    ) -> bool:
+        """Tell whether a hook already priced this agent's usage in a window.
+
+        Pushed records carry a ``cost_basis``; file imports do not.
+        """
+        return (
+            db.scalar(
+                select(ApiUsage.id)
+                .where(
+                    ApiUsage.account_id == account_id,
+                    ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+                    ApiUsage.provider_name == source,
+                    ApiUsage.runtime_principal_id == runtime_principal_id,
+                    ApiUsage.cost_basis.is_not(None),
+                    ApiUsage.estimated_cost > 0,
+                    ApiUsage.timestamp >= start,
+                    ApiUsage.timestamp <= end,
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     def _imported_cost_sum(
         self, *, account_id: str, start_date: datetime, end_date: datetime
