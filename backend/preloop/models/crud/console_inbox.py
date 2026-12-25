@@ -2233,7 +2233,7 @@ def read_page(
     if state == WAITING:
         from preloop.services import worker_inbox
 
-        worker_inbox.mark_unreachable(db, user, page)
+        worker_inbox.mark_delivery(db, user, page)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None

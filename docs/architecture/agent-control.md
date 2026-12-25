@@ -139,10 +139,15 @@ of Worker results. A row leaves when the worker is stopped on purpose, declares
 something newer, or its task is started again. Questions stay 30 days and
 failures 7 days.
 
-`POST /api/v1/console/inbox/workers/{spawn_id}/answer` sends an answer as an
-operator note or prompt. While the worker runs, it goes to the worker. After the
-exit it goes to the parent session, which was told about the question and
-decides whether to start the worker again. An answer that expires or cannot be
+`POST /api/v1/console/inbox/workers/{spawn_id}/answer` sends an answer.
+While the worker runs, it goes to the worker. After the exit it goes to the
+parent session, which was told about the question and decides whether to start
+the worker again. An answer is a follow-up, so it takes the path of
+`POST /agents/{agent_id}/control/prompts`: it starts a turn, or is queued as the
+next prompt during a turn, while the agent is offline, or for the hooks of a
+terminal session. It is an operator note only when no managed agent can take a
+prompt for that session. `evidence.answer_delivery` says which before sending,
+the receipt says which after. An answer that expires or cannot be
 delivered puts the question back.
 
 ## Flow execution on a persistent agent

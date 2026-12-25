@@ -52,6 +52,12 @@ export interface WorkerEvidence {
     message?: string | null;
     resume_command?: string | null;
   };
+  /** How the answer reaches that session; decided by the server. */
+  answer_delivery?: {
+    mode: 'prompt' | 'note';
+    queued: boolean;
+    reason?: string | null;
+  };
   undelivered_answer?: { state: string; text?: string | null };
   /** Set in Decided. */
   comment?: string | null;
@@ -72,6 +78,16 @@ function workerHref(evidence: WorkerEvidence): string | null {
         `/console/runtime-sessions/${encodeURIComponent(session)}?spawn_id=${encodeURIComponent(evidence.spawn_id)}`
       )
     : null;
+}
+
+/** How an answer is read, said before it is sent and after. */
+function reading(mode: 'prompt' | 'note', queued: boolean): string {
+  if (mode === 'note') {
+    return 'It is a note, read at the next step of that session.';
+  }
+  return queued
+    ? 'It is queued there as the next prompt.'
+    : 'It starts a turn there.';
 }
 
 /**
@@ -259,9 +275,7 @@ export class InboxWorker extends LitElement {
           approved: true,
           text:
             `Answer sent to ${readerName(evidence, receipt.delivered_to)}.` +
-            (receipt.delivery === 'note'
-              ? ' It is read at the next step of that session.'
-              : ''),
+            ` ${reading(receipt.delivery, receipt.queued)}`,
           href: consoleHref(
             `/console/runtime-sessions/${encodeURIComponent(receipt.delivered_to.session_id)}`
           ),
@@ -337,11 +351,14 @@ export class InboxWorker extends LitElement {
   /** Where the answer will go, said before anything is typed. */
   private destination(evidence: WorkerEvidence): string {
     const name = readerName(evidence);
-    return evidence.answer_to?.kind === 'worker'
-      ? evidence.running
-        ? `Your answer goes to ${name}, which is still running.`
-        : `Your answer goes to ${name} and resumes it.`
-      : `This worker has ended. Your answer goes to ${name}, which can start it again.`;
+    const way = evidence.answer_delivery;
+    const where =
+      evidence.answer_to?.kind === 'worker'
+        ? evidence.running
+          ? `Your answer goes to ${name}, which is still running.`
+          : `Your answer goes to ${name} and resumes it.`
+        : `This worker has ended. Your answer goes to ${name}, which can start it again.`;
+    return way ? `${where} ${reading(way.mode, way.queued)}` : where;
   }
 
   private renderAnswer(evidence: WorkerEvidence): unknown {

@@ -1,9 +1,11 @@
 """Routed Inbox reads shared by the console Inbox, Home and the badge."""
 
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -18,6 +20,7 @@ from preloop.models import models
 from preloop.models.crud import (
     console_inbox,
     console_preference,
+    crud_agent_control_command,
     crud_attention_dismissal,
     session_supervision,
 )
@@ -25,6 +28,7 @@ from preloop.models.db.session import get_db_session
 from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
+from preloop.schemas.agent_control import AgentControlSendMessageRequest
 from preloop.schemas.operator_notes import OperatorNoteCreate
 from preloop.services import operator_notes, worker_inbox
 from preloop.services.account_realtime import (
@@ -299,11 +303,74 @@ class WorkerAnswerReceipt(BaseModel):
     delivered_to: WorkerAnswerTarget
     delivery: Literal["prompt", "note"] = Field(
         description=(
-            "prompt: starts or queues a turn in that session. "
-            "note: read at the session's next step."
+            "prompt: runs as a turn of that session. "
+            "note: read at the session's next step, because no managed agent "
+            "can take a prompt for it."
         )
     )
+    queued: bool = Field(
+        description="The prompt waits for the running turn or a reconnect."
+    )
+    reason: str | None = Field(
+        default=None, description="Why it is queued, or why it is a note."
+    )
     state: str = Field(description="Delivery state of the note or prompt.")
+
+
+def _send_answer(
+    db: Session,
+    *,
+    request: Request,
+    current_user: models.User,
+    way: worker_inbox.AnswerDelivery,
+    session_id: UUID,
+    text: str,
+) -> tuple[models.AgentControlCommand, bool, str | None]:
+    """Deliver an answer the way :func:`worker_inbox.answer_delivery` chose.
+
+    A prompt takes the server path behind the Agent Control prompt endpoint,
+    which the mobile apps use, so every client delivers an answer alike.
+
+    Returns:
+        The stored command or note, whether it is queued, and why.
+    """
+    if way.mode == "note":
+        note = _create_note(
+            db,
+            request=request,
+            current_user=current_user,
+            payload=OperatorNoteCreate(text=text, runtime_session_id=session_id),
+            route_session=False,
+            commit=False,
+        )
+        return note, False, way.reason
+    from preloop.api.endpoints.agent_control import _route_managed_agent_prompt
+
+    # This handler runs on the threadpool; the prompt route is asynchronous.
+    sent = anyio.from_thread.run(
+        partial(
+            _route_managed_agent_prompt,
+            agent_id=str(way.agent_id),
+            request=AgentControlSendMessageRequest(
+                message=text,
+                target_session_id=session_id,
+                metadata={"source": "console"},
+            ),
+            current_user=current_user,
+            db=db,
+        )
+    )
+    record = crud_agent_control_command.get_for_consumer(
+        db,
+        account_id=current_user.account_id,
+        managed_agent_id=sent.managed_agent_id,
+        command_id=sent.command_id,
+    )
+    if record is None:
+        raise HTTPException(409, "The answer was not recorded. Check the session.")
+    queued = sent.delivery == "queued"
+    reason = sent.delivery_message or sent.control_offline_reason or way.reason
+    return record, queued, reason if queued else None
 
 
 @router.post("/inbox/workers/{spawn_id}/answer")
@@ -318,8 +385,9 @@ def answer_worker(
     """Send the owner's answer to the agent that can continue the work.
 
     A running worker reads it itself. A worker that has exited is not resumed:
-    the answer goes to the session that started it. The delivery uses the
-    operator note path, with its permission, audit entry and rate limit.
+    the answer goes to the session that started it. It is delivered as a prompt,
+    also in the middle of a turn, and as an operator note only when no managed
+    agent can take a prompt for that session.
     """
     ensure_permission_in_oss(db, current_user, CONTROL_PERMISSION)
     ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
@@ -352,29 +420,60 @@ def answer_worker(
         raise HTTPException(409, "No session is left that could read the answer")
     ensure_session_visible(db, current_user, target.session.id)
     [reader] = session_supervision.sessions_by_id(db, account_id, [target.session.id])
-    blocked = worker_inbox.blocked_reason(db, account_id, reader)
-    if blocked is not None:
-        raise HTTPException(409, blocked)
-    note = _create_note(
-        db,
-        request=request,
-        current_user=current_user,
-        payload=OperatorNoteCreate(
-            text=worker_inbox.answer_text(spawn, outcome, target.kind, answer),
-            runtime_session_id=target.session.id,
-        ),
-        commit=False,
+    way = worker_inbox.answer_delivery(db, account_id, reader)
+    if way.blocked is not None:
+        raise HTTPException(409, way.blocked)
+    text = worker_inbox.answer_text(spawn, outcome, target.kind, answer)
+
+    def record(reference: str) -> None:
+        crud_attention_dismissal.upsert(
+            db,
+            account_id=current_user.account_id,
+            item_id=item,
+            fingerprint=(
+                f"{session_supervision.ANSWER_PREFIX}{outcome.id}:{reference}"
+            ),
+            reason="fixed",
+            dismissed_by_user_id=current_user.id,
+        )
+
+    # The prompt route commits, which ends the lock above. Claim the question
+    # first, so that nobody else can answer it while this answer is sent.
+    earlier = crud_attention_dismissal.get_by_item(
+        db, account_id=current_user.account_id, item_id=item
     )
-    crud_attention_dismissal.upsert(
-        db,
-        account_id=current_user.account_id,
-        item_id=item,
-        fingerprint=(
-            f"{session_supervision.ANSWER_PREFIX}{outcome.id}:{note.command_id}"
-        ),
-        reason="fixed",
-        dismissed_by_user_id=current_user.id,
+    previous = (
+        {
+            "fingerprint": earlier.fingerprint,
+            "reason": earlier.reason,
+            "snooze_until": earlier.snooze_until,
+            "dismissed_by_user_id": earlier.dismissed_by_user_id,
+        }
+        if earlier
+        else None
     )
+    record(session_supervision.ANSWER_SENDING)
+    try:
+        sent, queued, reason = _send_answer(
+            db,
+            request=request,
+            current_user=current_user,
+            way=way,
+            session_id=target.session.id,
+            text=text,
+        )
+    except Exception:
+        db.rollback()
+        if previous is None:
+            crud_attention_dismissal.delete_by_item(
+                db, account_id=current_user.account_id, item_id=item
+            )
+        else:
+            crud_attention_dismissal.upsert(
+                db, account_id=current_user.account_id, item_id=item, **previous
+            )
+        raise
+    record(str(sent.command_id))
     emit_account_event(
         build_account_event(
             account_id=account_id,
@@ -387,6 +486,8 @@ def answer_worker(
     return WorkerAnswerReceipt(
         item_id=item,
         delivered_to=WorkerAnswerTarget(**target.to_dict()),
-        delivery="prompt" if note.kind == "command" else "note",
-        state=operator_notes.note_state(note),
+        delivery="note" if way.mode == "note" else "prompt",
+        queued=queued,
+        reason=reason,
+        state=operator_notes.note_state(sent),
     )

@@ -26841,9 +26841,11 @@ paths:
 
         A running worker reads it itself. A worker that has exited is not resumed:
 
-        the answer goes to the session that started it. The delivery uses the
+        the answer goes to the session that started it. It is delivered as a prompt,
 
-        operator note path, with its permission, audit entry and rate limit.'
+        also in the middle of a turn, and as an operator note only when no managed
+
+        agent can take a prompt for that session.'
       operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
       security:
       - bearerAuth: []
@@ -119615,8 +119617,18 @@ components:
           - prompt
           - note
           title: Delivery
-          description: 'prompt: starts or queues a turn in that session. note: read
-            at the session''s next step.'
+          description: 'prompt: runs as a turn of that session. note: read at the
+            session''s next step, because no managed agent can take a prompt for it.'
+        queued:
+          type: boolean
+          title: Queued
+          description: The prompt waits for the running turn or a reconnect.
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why it is queued, or why it is a note.
         state:
           type: string
           title: State
@@ -119626,6 +119638,7 @@ components:
       - item_id
       - delivered_to
       - delivery
+      - queued
       - state
       title: WorkerAnswerReceipt
       description: Where an answer went and how it will be read.

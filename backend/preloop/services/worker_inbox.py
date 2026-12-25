@@ -37,6 +37,8 @@ ROW_LIMIT = 2000
 ITEM_PREFIX = "worker:"
 #: Longest answer: with the question, it fits one operator note.
 ANSWER_LIMIT = 2000
+#: How long a claim hides a question while its answer is being sent.
+SENDING_WINDOW = timedelta(minutes=1)
 #: Longest part of a question quoted to a parent.
 QUOTE_LIMIT = 300
 #: Note states that say an answer will never be read.
@@ -104,28 +106,79 @@ def answer_target(
     return AnswerTarget("worker", worker) if worker is not None else None
 
 
-def blocked_reason(
-    db: Session, account_id: str, session: models.RuntimeSession
-) -> dict[str, str | None] | None:
-    """Why no text can reach this session any more, or None when it can.
+@dataclass(frozen=True)
+class AnswerDelivery:
+    """How text reaches a session: as a prompt, or as a note its hooks read."""
 
-    A session that has ended only takes text when Agent Control can resume it.
+    mode: str
+    queued: bool = False
+    reason: str | None = None
+    agent_id: UUID | None = None
+    #: Set when nothing can reach the session: why, and how to resume it.
+    blocked: dict[str, str | None] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """The part a reader needs before and after sending."""
+        return {"mode": self.mode, "queued": self.queued, "reason": self.reason}
+
+
+def answer_delivery(
+    db: Session, account_id: str, session: models.RuntimeSession
+) -> AnswerDelivery:
+    """Decide how an answer reaches a session.
+
+    An answer is a follow-up, so it is a prompt wherever the session has a
+    managed agent that takes prompts, also in the middle of a turn. The checks
+    are those of the Agent Control prompt route. A note is left only when no
+    managed agent can take a prompt.
     """
-    if session.ended_at is None:
-        return None
+    from preloop.api.endpoints.agent_control import HOOK_QUEUED_REASON_CODES
     from preloop.services.agent_control_dispatch import (
+        BUSY_TURN_STATES,
+        agent_has_control_config,
+        native_control_session,
         resolve_session_control_mode,
         resume_command,
+        session_reachable_by_control,
     )
 
     decision = resolve_session_control_mode(db, account_id=account_id, session=session)
-    if decision.mode == "command":
-        return None
-    return {
-        "code": decision.reason_code or "session_ended",
-        "message": decision.reason or "The session has ended.",
-        "resume_command": resume_command(session, decision.agent),
-    }
+    agent = decision.agent
+    native = native_control_session(agent, session)
+    command = decision.mode == "command"
+    if agent is not None and agent.lifecycle_state == "active":
+        pane = (session.terminal_location or {}).get("multiplexer") == "herdr"
+        takes_prompt = (
+            command or decision.reason_code in HOOK_QUEUED_REASON_CODES
+            if native
+            else command and session_reachable_by_control(agent, session)
+        )
+        if takes_prompt and (
+            (native and pane)
+            or agent_has_control_config(
+                db, account_id=str(agent.account_id), agent=agent
+            )
+        ):
+            busy = session.ended_at is None and session.turn_state in BUSY_TURN_STATES
+            return AnswerDelivery(
+                "prompt",
+                queued=not command or decision.queued or busy,
+                reason=decision.reason,
+                agent_id=agent.id,
+            )
+    ended = session.ended_at is not None and not command
+    # The codes for which a note still finds a hook of an open native session.
+    waits = decision.reason_code in HOOK_QUEUED_REASON_CODES | {"session_owner_unknown"}
+    if ended or (native and not command and not waits):
+        return AnswerDelivery(
+            "note",
+            blocked={
+                "code": decision.reason_code or "session_ended",
+                "message": decision.reason or "The session has ended.",
+                "resume_command": resume_command(session, agent),
+            },
+        )
+    return AnswerDelivery("note", reason=decision.reason)
 
 
 def _quoted(text: str | None, size: int) -> str:
@@ -340,14 +393,17 @@ def waiting_entries(
             given = answers.get(key)
             if given and outcome and given.outcome_id == outcome.id:
                 lost = _lost(given.note, now)
-                if lost is None:
+                # A claim left by a crash must not hide the question for long.
+                stale = given.sending and moment - given.answered_at > SENDING_WINDOW
+                if lost is None and not stale:
                     continue
-                evidence["undelivered_answer"] = {
-                    "state": lost,
-                    "at": _iso(given.answered_at),
-                    "text": _given_answer(spawn, outcome, given.note),
-                }
-                revision += f":{lost}"
+                if lost is not None:
+                    evidence["undelivered_answer"] = {
+                        "state": lost,
+                        "at": _iso(given.answered_at),
+                        "text": _given_answer(spawn, outcome, given.note),
+                    }
+                    revision += f":{lost}"
             target = answer_target(
                 spawn, sessions.get(spawn.runtime_session_id), parent
             )
@@ -386,10 +442,10 @@ def waiting_entries(
     return entries
 
 
-def mark_unreachable(
+def mark_delivery(
     db: Session, user: models.User, entries: Sequence[InboxEntry]
 ) -> None:
-    """Say on a listed question when its session can take no answer.
+    """Say on a listed question how an answer reaches its session, if it can.
 
     Asked only for the rows of one page and once per session, because Agent
     Control resolves each session on its own.
@@ -402,14 +458,19 @@ def mark_unreachable(
     ]
     ids = {UUID(entry.evidence["answer_to"]["session_id"]) for entry in open_rows}
     sessions = session_supervision.sessions_by_id(db, account_id, list(ids))
-    blocked = {
-        str(session.id): blocked_reason(db, account_id, session) for session in sessions
+    ways = {
+        str(session.id): answer_delivery(db, account_id, session)
+        for session in sessions
     }
     for entry in open_rows:
-        reason = blocked.get(entry.evidence["answer_to"]["session_id"])
-        if reason is not None:
+        way = ways.get(entry.evidence["answer_to"]["session_id"])
+        if way is None:
+            continue
+        if way.blocked is not None:
             entry.evidence["can_answer"] = False
-            entry.evidence["answer_blocked"] = reason
+            entry.evidence["answer_blocked"] = way.blocked
+        else:
+            entry.evidence["answer_delivery"] = way.to_dict()
 
 
 def answered_entries(
@@ -430,6 +491,7 @@ def answered_entries(
         answer.outcome_id: answer
         for answer in session_supervision.worker_answers(db, account_id).values()
         if (earliest is None or answer.answered_at >= earliest)
+        and not answer.sending
         and _lost(answer.note, now) is None
     }
     if not answers:

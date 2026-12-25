@@ -2048,8 +2048,12 @@ export interface WorkerAnswerReceipt {
     session_id: string;
     name: string | null;
   };
-  /** A prompt starts a turn; a note is read at the session's next step. */
+  /** A note only when no managed agent can take a prompt for the session. */
   delivery: 'prompt' | 'note';
+  /** The prompt waits for the running turn or for a reconnect. */
+  queued: boolean;
+  /** Why it is queued, or why it is a note. */
+  reason: string | null;
   state: string;
 }
 

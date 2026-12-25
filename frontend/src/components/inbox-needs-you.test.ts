@@ -398,6 +398,8 @@ describe('Needs you and the Inbox badge', () => {
             name: 'Release conductor',
           },
           delivery: 'prompt',
+          queued: false,
+          reason: null,
           state: 'pending',
         });
       return json({ items, next_cursor: null });

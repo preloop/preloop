@@ -88,6 +88,8 @@ describe('inbox-worker', () => {
               name: 'Release conductor',
             },
             delivery: 'note',
+            queued: false,
+            reason: null,
             state: 'pending',
           })
         : Response.json({ waiting: 0, decided: 0, mine: 0, by_kind: {} })
@@ -108,7 +110,7 @@ describe('inbox-worker', () => {
     send.click();
     const { detail } = (await decided) as CustomEvent<InboxDecidedDetail>;
     expect(detail.text).to.equal(
-      'Answer sent to Release conductor. It is read at the next step of that session.'
+      'Answer sent to Release conductor. It is a note, read at the next step of that session.'
     );
     expect(detail.linkLabel).to.equal('Open session');
     expect(detail.href).to.contain('/parent-session');
@@ -167,6 +169,23 @@ describe('inbox-worker', () => {
     expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
       'Your answer goes to worker docs-1, which is still running.'
     );
+  });
+
+  it('says how the answer will be read', async () => {
+    const lead =
+      'This worker has ended. Your answer goes to Release conductor, which can start it again.';
+    for (const [mode, queued, words] of [
+      ['prompt', false, 'It starts a turn there.'],
+      ['prompt', true, 'It is queued there as the next prompt.'],
+      ['note', false, 'It is a note, read at the next step of that session.'],
+    ] as const) {
+      const el = await mount(
+        workerRow({ answer_delivery: { mode, queued, reason: null } })
+      );
+      expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
+        `${lead} ${words}`
+      );
+    }
   });
 
   it('warns when the question changes under a draft', async () => {

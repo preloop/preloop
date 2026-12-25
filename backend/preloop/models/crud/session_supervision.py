@@ -819,6 +819,8 @@ def sessions_by_id(
 #: ``answer:<outcome id>:<note or command id>``. The delivery state of the
 #: answer stays on the note, so an answer that never arrived hides nothing.
 ANSWER_PREFIX = "answer:"
+#: Stands for the command id while an answer is on its way to the session.
+ANSWER_SENDING = "sending"
 
 
 @dataclass(frozen=True)
@@ -829,6 +831,7 @@ class WorkerAnswer:
     answered_at: datetime
     answered_by_id: UUID | None
     note: models.AgentControlCommand | None
+    sending: bool = False
 
 
 def worker_answers(db: Session, account_id: str) -> dict[str, WorkerAnswer]:
@@ -839,7 +842,11 @@ def worker_answers(db: Session, account_id: str) -> dict[str, WorkerAnswer]:
         .outerjoin(
             note,
             and_(
-                note.account_id == receipt.account_id,
+                # A shared agent keeps its commands in its own account.
+                or_(
+                    note.account_id == receipt.account_id,
+                    note.consuming_account_id == receipt.account_id,
+                ),
                 note.command_id == func.split_part(receipt.fingerprint, ":", 3),
             ),
         )
@@ -855,6 +862,10 @@ def worker_answers(db: Session, account_id: str) -> dict[str, WorkerAnswer]:
         except (IndexError, ValueError):
             continue
         answers[row.item_id] = WorkerAnswer(
-            outcome_id, row.created_at, row.dismissed_by_user_id, record
+            outcome_id,
+            row.created_at,
+            row.dismissed_by_user_id,
+            record,
+            sending=row.fingerprint.endswith(f":{ANSWER_SENDING}"),
         )
     return answers
