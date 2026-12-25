@@ -50,6 +50,7 @@ import '../../components/inbox-decision';
 import { heldCallNews, NOT_RUN_YET } from '../../utils/approvals';
 import {
   decidedLine,
+  decidedState,
   decidedTitle,
   decisionChip,
   reportRefusal,
@@ -297,7 +298,7 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question, row.evidence, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
+    }${decisionChip(decidedState(String(status), row.evidence), question, row.evidence, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
       at
         ? html`<time
             class="when"

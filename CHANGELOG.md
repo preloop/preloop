@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no rule or approval on record are left out.
 - Agent replies in sessions and reports are shown with their tables, lists and
   emphasis. The text is sanitised: HTML in it is not run, and images are links.
+- Claude Code's own prompts can be answered without a person. The setting
+  **Claude Code's own prompts**, on the agent and as account default, gets
+  **Follow my rules** (an allow rule you wrote, or an AI review that approves)
+  and **Approve automatically** (approved at once, recorded, no notification).
+  Asking a person stays the default. Deny rules, rules that require approval and
+  the emergency stop still apply. Needs an updated CLI on the agent's machine;
+  with an older one these prompts stay in the terminal. The approval of such a
+  prompt links to the setting.
+- Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
+  buttons that decide in place, with the request laid out in fields. The
+  Mattermost server needs outbound HTTPS to your Preloop address.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run
@@ -139,8 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: every page opens with the same frame. The title, the sentence
   under it, the tabs and the first control stand in one place on every list, and
   in one place on every detail page. Detail pages start with a breadcrumb.
-- New console: a button at the top left hides and shows the navigation from
-  768 px up, so a page can use the full width. The choice is kept in this
+- New console: a button at the start of the top bar hides and shows the
+  navigation from 768 px up. The page stays centred. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
 - New console: a person's page and **Delivery** no longer jump while they load.
 - New console: an agent, a run, a person, **Gateway traffic** and **Imports**
@@ -293,6 +304,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request nobody answered in time is called **Not answered** in the Inbox, the
   case page and the audit log, in both consoles. Before, it was "Expired" or
   "Timed out".
+- Claude Code and Codex: the result of an approval now reaches only the agent
+  or subagent that asked, and names the tool and the call. Before, the next
+  agent of the same session to make a call could get it.
+- Approval pushes are sent for immediate delivery. Ordinary requests used the
+  power-saving priority, so a sleeping phone could hold them back. On Android the
+  app now builds the notification, which lets it offer Approve and Decline.
+  Pushes stop at the request's deadline.
+- Emails, pushes, chat posts and escalations read the request again right before
+  sending, and are skipped once it is decided or expired.
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.
@@ -300,6 +320,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says "Timed out" and "The call did not run". It says "Not answered in
   Preloop", or "Allowed in the terminal" once Claude Code reports that the call
   ran. Inbox, case page and audit log agree. The second needs an updated CLI.
+- Agent hooks: a permission check that the server answers with "busy, ask again"
+  (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
+  time limit. Before, one busy answer denied the tool call. A check that stays
+  unanswered still denies, and no other error is repeated. Needs the new CLI.
+- Access rules: reading an account's subjects and resources no longer loads every
+  session of the account or the whole context of every API key, so it stays quick
+  for accounts with a long history. Rule outcomes are unchanged.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,

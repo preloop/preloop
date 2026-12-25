@@ -213,3 +213,56 @@ def test_decision_keys_and_receipts(
     assert item["evidence"]["my_vote"] is True
     assert item["evidence"]["votes"][0]["at"] == when
     assert _case(client, row)["my_decision"] == "approved"
+
+
+def test_claude_code_prompt_names_its_agent_and_an_automatic_answer(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Only Claude Code's own prompt names the agent whose setting decides it."""
+    agent = models.ManagedAgent(
+        account_id=test_user.account_id,
+        owner_user_id=test_user.id,
+        display_name="Laptop",
+        agent_kind="claude_code",
+        session_source_type="claude_code",
+        session_source_id=uuid4().hex,
+        lifecycle_updated_at=utcnow(),
+        last_seen_at=utcnow(),
+    )
+    db_session.add(agent)
+    db_session.flush()
+    flow = workflow(db_session, test_user)
+    prompt = request(
+        db_session,
+        test_user,
+        flow,
+        managed_agent_id=agent.id,
+        rule_context={"asked_locally_on_expiry": True},
+    )
+    ordinary = request(db_session, test_user, flow, managed_agent_id=agent.id)
+    automatic = request(
+        db_session,
+        test_user,
+        flow,
+        managed_agent_id=agent.id,
+        rule_context={"asked_locally_on_expiry": True},
+        status="approved",
+        resolved_at=utcnow(),
+        auto_approved_reason=models.AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO,
+    )
+    waiting = {
+        item["evidence"]["request_id"]: item["evidence"]
+        for item in page(db_session, test_user)
+        if "request_id" in item["evidence"]
+    }
+    assert waiting[str(prompt.id)]["prompt_agent_id"] == str(agent.id)
+    assert waiting[str(prompt.id)]["auto_approved_reason"] is None
+    assert waiting[str(ordinary.id)]["prompt_agent_id"] is None
+    decided = [
+        item["evidence"]
+        for item in page(db_session, test_user, state="decided")
+        if item["evidence"].get("request_id") == str(automatic.id)
+    ]
+    assert [row["auto_approved_reason"] for row in decided] == [
+        "claude_code_prompts_auto"
+    ]

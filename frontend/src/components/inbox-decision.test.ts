@@ -15,8 +15,10 @@ import type { InboxDecision } from './inbox-decision';
 import {
   decidedBy,
   decidedLine,
+  decidedState,
   decidedText,
   decidedTitle,
+  decisionChip,
   mustReview,
   requestLine,
   requestTitle,
@@ -1111,6 +1113,51 @@ describe('inbox-decision', () => {
         el.shadowRoot!.querySelector('sl-badge')!.textContent!.trim()
       ).to.equal(label);
     }
+  });
+
+  it('says that an unanswered Claude Code prompt goes to the terminal', async () => {
+    for (const timeout_decision of ['deny', 'approve']) {
+      const el = await mount(
+        row({ asked_locally_on_expiry: true, timeout_decision })
+      );
+      const said = el.shadowRoot!.querySelector('.consequence')!.textContent!;
+      expect(said).to.contain(
+        'With no answer in 4 min, Claude Code asks in its terminal.'
+      );
+      expect(said).not.to.contain('does not run');
+    }
+  });
+
+  it("links one of Claude Code's own prompts to its setting", async () => {
+    const link = (el: { shadowRoot: ShadowRoot | null }) =>
+      el.shadowRoot!.querySelector('[data-prompt-setting]');
+    const asked = { asked_locally_on_expiry: true, prompt_agent_id: 'agent-1' };
+    expect(link(await mount(row(asked)))!.getAttribute('href')).to.contain(
+      '/console/agents/agent-1?tab=tools#claude-code-prompts'
+    );
+    expect(
+      link(
+        await mount(
+          row(
+            { ...asked, status: 'approved' },
+            { state: 'decided', eligible: false }
+          )
+        )
+      )
+    ).to.exist;
+    expect(link(await mount(row({})))).to.not.exist;
+  });
+
+  it('marks an approval nobody gave', async () => {
+    const auto = { auto_approved_reason: 'claude_code_prompts_auto' };
+    expect(decidedState('approved', auto)).to.equal('auto_approved');
+    expect(decidedState('approved', {})).to.equal('approved');
+    expect(decidedState('approved', null)).to.equal('approved');
+    expect(decidedState('declined', auto)).to.equal('declined');
+    const chip = await fixture<HTMLElement>(
+      html`<div>${decisionChip('auto_approved')}</div>`
+    );
+    expect(chip.textContent).to.contain('Auto-approved');
   });
 
   it('formats deadlines, argument lines and rule drafts', () => {
