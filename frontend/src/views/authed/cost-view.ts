@@ -428,7 +428,10 @@ export class CostView extends AuthedElement {
   @state() private ownerAttributionAvailable = true;
   // Tool cost flags fetched here so the Tools tab can choose between the full
   // <tool-cost-flags-panel> (when flags exist) and a small inline notice.
-  @state() private toolFlagCount = 0;
+  /** Null until the analysis answered: then nothing is said about it. */
+  @state() private toolFlagCount: number | null = null;
+  /** The load that already asks for the count. */
+  private toolFlagsAsked?: number;
   // Tracks which tabs have already triggered their lazy auxiliary fetch, so we
   // fetch per-tab data only when a tab is first opened (see D). Reset on every
   // core reload (e.g. date-range change) so the aux data re-fetches for the new
@@ -1536,7 +1539,14 @@ export class CostView extends AuthedElement {
 
   // Fetch the tool cost flag count so the Tools tab can decide between the full
   // <tool-cost-flags-panel> and a lightweight inline notice.
+  // The features may arrive after the tab has started: then they start it.
   private async loadToolFlagCount(generation: number) {
+    if (
+      !flagsToolCosts(this.featureFlags) ||
+      this.toolFlagsAsked === generation
+    )
+      return;
+    this.toolFlagsAsked = generation;
     const flags = await getToolCostFlags();
     if (generation === this.loadGeneration) this.toolFlagCount = flags.length;
   }
@@ -1876,6 +1886,12 @@ export class CostView extends AuthedElement {
           if (generation !== this.loadGeneration) return;
           this.featureFlags = features.features || {};
           if (this.teamBudgetsEnabled) void this.loadTeamNames(generation);
+          if (
+            this.sectionStates.tools === 'loading' ||
+            this.loadedTabs.has('tools')
+          )
+            // An answer that fails leaves the tab without the notice.
+            void this.loadToolFlagCount(generation).catch(() => undefined);
           if (this.section === 'imports' && this.reconciliationEnabled)
             void this.loadTab('reconciliation', generation);
           // The whole list, not only the active rows: an expired or disabled
@@ -2039,9 +2055,7 @@ export class CostView extends AuthedElement {
           ? this.loadCostDetail(tab, generation)
           : undefined,
         tab === 'users' ? this.loadAgentOwners(generation) : undefined,
-        tab === 'tools' && flagsToolCosts(this.featureFlags)
-          ? this.loadToolFlagCount(generation)
-          : undefined,
+        tab === 'tools' ? this.loadToolFlagCount(generation) : undefined,
         tab === 'sessions' ? this.sessionPages.reset() : undefined,
         tab === 'reconciliation'
           ? this.loadReconciliation(generation)
@@ -5035,7 +5049,8 @@ export class CostView extends AuthedElement {
   // we degrade to a single-line muted notice rather than a full standalone card.
   private renderToolCostFlagsNotice() {
     // Without the analysis nothing was looked at, so nothing is said.
-    if (!flagsToolCosts(this.featureFlags)) return nothing;
+    if (!flagsToolCosts(this.featureFlags) || this.toolFlagCount === null)
+      return nothing;
     if (this.toolFlagCount > 0) {
       return html`
         <div class="tool-cost-flags-section">

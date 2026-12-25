@@ -386,6 +386,60 @@ describe('CostView', () => {
     }
   });
 
+  describe('expensive tool definitions on a direct link to Tools', () => {
+    const NONE = 'No expensive tool definitions flagged';
+
+    async function open(features: Record<string, boolean>, status = 200) {
+      history.replaceState({}, '', '/console/cost?tab=tools');
+      featuresPayload = features;
+      const asked: ((response: Response) => void)[] = [];
+      fetchStub
+        .withArgs(sinon.match(/billing\/cost\/tool-flags/))
+        .callsFake(() => new Promise((resolve) => asked.push(resolve)));
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(
+        () => element['pricingContextReady'] && element['summary']
+      );
+      return {
+        element,
+        asked,
+        reply: (flags: object[]) =>
+          asked[0](new Response(JSON.stringify({ flags }), { status })),
+        said: () => element.shadowRoot!.textContent!.includes(NONE),
+      };
+    }
+
+    it('asks once the features are known and says nothing before the answer', async () => {
+      const view = await open({
+        billing: true,
+        provider_billing_reconciliation: true,
+      });
+      await waitUntil(() => view.asked.length > 0, 'the analysis is read');
+      expect(view.said()).to.equal(false);
+      view.reply([]);
+      await waitUntil(view.said);
+      expect(view.asked).to.have.length(1);
+    });
+
+    it('says nothing when the analysis cannot be read', async () => {
+      const failed = await open(
+        { billing: true, provider_billing_reconciliation: true },
+        500
+      );
+      await waitUntil(() => failed.asked.length > 0);
+      failed.reply([]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(failed.said()).to.equal(false);
+    });
+
+    it('asks for nothing where the server has no such analysis', async () => {
+      const view = await open({ billing: true });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(view.asked).to.have.length(0);
+      expect(view.said()).to.equal(false);
+    });
+  });
+
   it('shows prices before the totals answer', async () => {
     history.replaceState({}, '', '/console/spend/pricing');
     featuresPayload = { billing: true, model_price_overrides: true };
