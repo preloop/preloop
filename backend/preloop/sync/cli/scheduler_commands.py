@@ -396,6 +396,30 @@ async def run_scheduler_async(
         next_run_time=datetime.now(pytz.utc) + timedelta(minutes=1),
     )
 
+    # Table sizes and growth, from the catalog. Runs here rather than as a
+    # worker task because growth needs the previous sample, and only the
+    # scheduler is a single process.
+    from preloop.services.database_size_sampler import (
+        SAMPLE_INTERVAL,
+        sample_database_size,
+    )
+    from preloop.services.db_pool_monitor import db_monitoring_enabled
+
+    async def _sample_database_size() -> None:
+        await asyncio.to_thread(sample_database_size)
+
+    if db_monitoring_enabled():
+        scheduler.add_job(
+            _sample_database_size,
+            trigger=IntervalTrigger(seconds=int(SAMPLE_INTERVAL.total_seconds())),
+            id="database_size_sample",
+            name="Sample Database Size",
+            replace_existing=True,
+            max_instances=1,
+            misfire_grace_time=600,
+            next_run_time=datetime.now(pytz.utc) + timedelta(minutes=2),
+        )
+
     # Hourly workspace retention pass: delete captured workspace snapshots
     # and Docker agent-workspace-* volumes older than the retention window.
     async def _publish_workspace_cleanup() -> None:

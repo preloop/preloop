@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -17,6 +16,9 @@ type managedAgentGovernanceResponse struct {
 	SubjectType string                 `json:"subject_type"`
 	SubjectID   string                 `json:"subject_id"`
 	Config      map[string]interface{} `json:"config"`
+	// Absent on servers that predate the follow switch.
+	FollowNewReleases *bool                     `json:"follow_new_releases_effective,omitempty"`
+	ModelAccess       []managedAgentModelAccess `json:"model_access,omitempty"`
 }
 
 func managedAgentGovernancePath(agentID string) string {
@@ -41,7 +43,11 @@ func fetchManagedAgentGovernance(
 // Matching contract: backend/preloop/services/model_allowlist.py
 // Non-string JSON values are dropped, not stringified.
 func governanceAllowedModels(config map[string]interface{}) []string {
-	raw, ok := config["allowed_models"].([]interface{})
+	return governanceModelEntries(config, "allowed_models")
+}
+
+func governanceModelEntries(config map[string]interface{}, field string) []string {
+	raw, ok := config[field].([]interface{})
 	if !ok {
 		return nil
 	}
@@ -56,63 +62,33 @@ func governanceAllowedModels(config map[string]interface{}) []string {
 	return entries
 }
 
-// Match only native Anthropic releases. Keep snapshots and context sizes
-// out of version comparisons, as in model_allowlist.py.
-var claudeRelease = regexp.MustCompile(`^(?:anthropic/)?claude-(opus|sonnet|haiku|fable)((?:-[0-9]{1,6})+)(?:-[0-9]{8})?(?:\[1m\])?$`)
-
-func newerClaudeRelease(entry, candidate string) bool {
-	old := claudeRelease.FindStringSubmatch(strings.TrimSpace(entry))
-	next := claudeRelease.FindStringSubmatch(strings.TrimSpace(candidate))
-	return old != nil && next != nil && old[1] == next[1] &&
-		compareVersionSortKeys(modelVersionSortKey(next[2]), modelVersionSortKey(old[2])) > 0
-}
-
-// allowedModelsCoverSelection reports whether any allowlist entry names the
-// chosen model. Matching contract: backend/preloop/services/model_allowlist.py
-// Aliases (and their bare tails) compare exactly; model names and ids
-// compare case-insensitively.
+// allowedModelsCoverSelection reports whether an allowlist alone admits the
+// chosen model, by name or as a newer release of a listed one.
 func allowedModelsCoverSelection(
 	allowed []string,
 	alias string,
 	model *aiModelResponse,
 ) bool {
-	alias = strings.TrimSpace(alias)
-	tail := ""
-	if idx := strings.Index(alias, "/"); idx >= 0 {
-		tail = strings.TrimSpace(alias[idx+1:])
+	return agentModelPolicy{Allowed: allowed}.covers(alias, model)
+}
+
+// allowlistEntryNames reports whether one entry names the chosen model.
+// Aliases (and their bare tails) compare exactly; model names and ids
+// compare case-insensitively.
+func allowlistEntryNames(entry, alias string, model *aiModelResponse) bool {
+	entry, alias = strings.TrimSpace(entry), strings.TrimSpace(alias)
+	if entry == "" {
+		return false
 	}
-	identifier := alias
-	if model != nil {
-		identifier = ""
-		if strings.EqualFold(strings.TrimSpace(model.ProviderName), "anthropic") {
-			identifier = strings.TrimSpace(model.ModelIdentifier)
-		}
+	if _, tail, _ := strings.Cut(alias, "/"); entry == alias || entry == strings.TrimSpace(tail) {
+		return true
 	}
-	for _, entry := range allowed {
-		entry = strings.TrimSpace(entry)
-		if newerClaudeRelease(entry, identifier) {
-			return true
-		}
-		if alias != "" && entry == alias {
-			return true
-		}
-		if tail != "" && entry == tail {
-			return true
-		}
-		if model == nil {
-			continue
-		}
-		if name := strings.TrimSpace(model.Name); name != "" && strings.EqualFold(entry, name) {
-			return true
-		}
-		if id := strings.TrimSpace(model.ID); id != "" && strings.EqualFold(entry, id) {
-			return true
-		}
-		if modelAlias := strings.TrimSpace(gatewayAliasForAIModel(*model)); modelAlias != "" && entry == modelAlias {
-			return true
-		}
+	if model == nil {
+		return false
 	}
-	return false
+	return strings.EqualFold(entry, strings.TrimSpace(model.Name)) ||
+		strings.EqualFold(entry, strings.TrimSpace(model.ID)) ||
+		entry == strings.TrimSpace(gatewayAliasForAIModel(*model))
 }
 
 func formatAllowedModelsList(allowed []string) string {
@@ -147,8 +123,9 @@ func selectedModelOutsideAllowedModels(client *api.Client, managedAgentID, alias
 	if err != nil {
 		return false
 	}
-	allowed := governanceAllowedModels(governance.Config)
-	return len(allowed) > 0 && !allowedModelsCoverSelection(allowed, alias, model)
+	policy := modelPolicyFromGovernance(governance)
+	// Listing a blocked model would not admit it, so do not offer to.
+	return !policy.blocks(alias, model) && !policy.covers(alias, model)
 }
 
 // ensureSelectedModelAllowed warns when the chosen gateway alias is outside the
@@ -199,8 +176,17 @@ func ensureSelectedModelAllowedMode(
 		) //nolint:errcheck
 		return nil
 	}
-	allowed := governanceAllowedModels(governance.Config)
-	if len(allowed) == 0 || allowedModelsCoverSelection(allowed, alias, model) {
+	policy := modelPolicyFromGovernance(governance)
+	if policy.blocks(alias, model) {
+		fmt.Fprintf(
+			output,
+			"Note: %s is blocked for this agent. Gateway requests for it will be denied until an administrator unblocks it.\n",
+			alias,
+		) //nolint:errcheck
+		return nil
+	}
+	allowed := policy.Allowed
+	if len(allowed) == 0 || policy.covers(alias, model) {
 		return nil
 	}
 	fmt.Fprintf(

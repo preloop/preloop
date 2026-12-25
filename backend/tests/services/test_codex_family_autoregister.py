@@ -26,6 +26,7 @@ from preloop.models.crud import (
     crud_managed_agent_ai_model_binding,
 )
 from preloop.models.models import ManagedAgent
+from preloop.services.model_allowlist import ModelScopePolicy
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import OpenAIGatewayService
@@ -488,10 +489,13 @@ def test_codex_catalog_honors_each_allowlist(
     _agent, pinned, service = _enrolled_service(db_session, test_user)
     monkeypatch.setattr(
         service,
-        "_subject_model_allowlists",
+        "_subject_model_policies",
         lambda: [
-            ([str(pinned.id), "openai/gpt-6.3-astra", "gpt-6.3-other"], False),
-            ([PINNED_ALIAS, "gpt-6.3-astra"], False),
+            ModelScopePolicy(
+                "managed_agents",
+                (str(pinned.id), "openai/gpt-6.3-astra", "gpt-6.3-other"),
+            ),
+            ModelScopePolicy("api_keys", (PINNED_ALIAS, "gpt-6.3-astra")),
         ],
     )
     monkeypatch.setattr(
@@ -588,7 +592,9 @@ def test_codex_catalog_lists_allowed_registered_custom_alias(
         obj_in={"meta_data": {"gateway": {"enabled": True, "model_alias": alias}}},
     )
     monkeypatch.setattr(
-        service, "_subject_model_allowlists", lambda: [([alias], False)]
+        service,
+        "_subject_model_policies",
+        lambda: [ModelScopePolicy("managed_agents", (alias,))],
     )
     monkeypatch.setattr(
         settings, "model_gateway_codex_family_autoregister_enabled", False

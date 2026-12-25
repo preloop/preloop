@@ -2712,7 +2712,11 @@ def update_api_key_governance(
 ) -> SubjectGovernanceResponse:
     try:
         account = key_governance.update_limits(
-            db, user=current_user, key_id=key_id, config=payload.model_dump()
+            db,
+            user=current_user,
+            key_id=key_id,
+            config=payload.model_dump(),
+            sent=payload.model_fields_set,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
