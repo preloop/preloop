@@ -69,6 +69,7 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.db.session import get_db_session
+from preloop.models.crud.approval_request import local_prompt_outcome
 from preloop.models.crud.billing import billing
 from preloop.models.crud.console_inbox_usage import (
     answered_models,
@@ -2378,6 +2379,9 @@ class AgentRecentCase(BaseModel):
     server_name: Optional[str] = None
     summary: Optional[str] = None
     status: str
+    #: The agent asked again at its own prompt after nobody answered: ``ran``
+    #: when it reported the call, ``unknown`` when it did not.
+    local_prompt: Optional[Literal["ran", "unknown"]] = None
     approver: Optional[str] = None
     approver_hidden: bool = False
     decided_by_rule: bool = False
@@ -2607,6 +2611,7 @@ def read_agent_activity(
                 server_name=row.server_name,
                 summary=row.summary,
                 status=str(row.status),
+                local_prompt=local_prompt_outcome(row),
                 approver=name,
                 approver_hidden=decisive is not None and person is None,
                 decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
