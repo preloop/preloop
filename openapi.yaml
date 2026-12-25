@@ -81469,6 +81469,8 @@ components:
             - cli
             - github_mcp
             - gitlab_mcp
+            - bitbucket_mcp
+            - atlassian_mcp
             - webhook
           - type: 'null'
           title: Source

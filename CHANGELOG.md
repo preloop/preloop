@@ -69,6 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating a flow from an implementation preset asks for the repository's test
   or lint command, with a suggestion, or for **Docs only for now**. A run
   blocked because no checks are set links to the form.
+- Spend by pull request includes interactive sessions that pushed the pull
+  request's branch, also when the pull request was opened in the web page of
+  GitHub, GitLab or Bitbucket Cloud. Calls to Bitbucket and Atlassian MCP tools
+  count too. Needs an updated CLI on the agent's machine and a small database
+  migration.
 
 ### Changed
 

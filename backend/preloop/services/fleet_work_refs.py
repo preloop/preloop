@@ -9,6 +9,9 @@ metadata:
 * the GitHub and GitLab MCP servers, by server-name pattern and tool name
   (untested against live servers; tool names follow github/github-mcp-server
   and gitlab-mcp),
+* Atlassian and Bitbucket MCP servers: Atlassian's own tool names
+  (``createJiraIssue``, ``createBitbucketRepoPullRequest``) and the snake and
+  camel case names of the common community servers (untested live),
 * ``gh`` and ``glab`` commands run through a native ``Bash`` tool, seen by the
   PreToolUse permission hook.
 
@@ -29,7 +32,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-Via = Literal["builtin", "cli", "github_mcp", "gitlab_mcp"]
+Via = Literal[
+    "builtin", "cli", "github_mcp", "gitlab_mcp", "bitbucket_mcp", "atlassian_mcp"
+]
 Kind = Literal["issue", "pull_request"]
 
 MAX_REFS = 5
@@ -376,6 +381,93 @@ def _gitlab(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
+# Atlassian's names: developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools
+_BITBUCKET: dict[str, tuple[Kind, str]] = {
+    "createBitbucketRepoPullRequest": ("pull_request", "opened"),
+    "updateBitbucketRepoPullRequest": ("pull_request", "pull_request_updated"),
+    "declineBitbucketRepoPullRequest": ("pull_request", "pull_request_updated"),
+    "mergeBitbucketRepoPullRequest": ("pull_request", "merged"),
+    "approveBitbucketRepoPullRequest": ("pull_request", "reviewed"),
+    "requestChangesOnBitbucketRepoPullRequest": ("pull_request", "reviewed"),
+    "addBitbucketRepoPullRequestComment": ("pull_request", "commented"),
+    "createPullRequest": ("pull_request", "opened"),
+    "updatePullRequest": ("pull_request", "pull_request_updated"),
+    "declinePullRequest": ("pull_request", "pull_request_updated"),
+    "mergePullRequest": ("pull_request", "merged"),
+    "approvePullRequest": ("pull_request", "reviewed"),
+    "addPullRequestComment": ("pull_request", "commented"),
+    "create_pull_request": ("pull_request", "opened"),
+    "update_pull_request": ("pull_request", "pull_request_updated"),
+    "decline_pull_request": ("pull_request", "pull_request_updated"),
+    "merge_pull_request": ("pull_request", "merged"),
+    "approve_pull_request": ("pull_request", "reviewed"),
+    "add_pull_request_comment": ("pull_request", "commented"),
+}
+_JIRA: dict[str, tuple[Kind, str]] = {
+    "createJiraIssue": ("issue", "issue_opened"),
+    "editJiraIssue": ("issue", "issue_updated"),
+    "transitionJiraIssue": ("issue", "issue_updated"),
+    "addOrEditJiraIssueComment": ("issue", "commented"),
+    "addCommentToJiraIssue": ("issue", "commented"),
+    "create_issue": ("issue", "issue_opened"),
+    "update_issue": ("issue", "issue_updated"),
+    "transition_issue": ("issue", "issue_updated"),
+    "add_comment": ("issue", "commented"),
+}
+
+
+def _argument(args: dict[str, Any], *names: str) -> Any:
+    """Read an argument whatever its case style: ``repoSlug`` or ``repo_slug``."""
+    folded = {re.sub(r"[_-]", "", str(k)).lower(): v for k, v in args.items()}
+    return _number(folded, *names)
+
+
+def _bitbucket(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    entry = _table_entry(_BITBUCKET, tool)
+    if entry is None:
+        return None
+    name, (kind, action) = entry
+    workspace = _bounded(_argument(args, "workspace", "workspaceslug"), 100)
+    slug = _bounded(_argument(args, "reposlug", "repositoryslug", "repo"), 200)
+    slug = slug or _bounded(_argument(args, "repository", "reponame"), 200)
+    # A Data Center server names a project, not a workspace: without the
+    # host its repository is not identified, so nothing is linked.
+    repo = _repo(slug if slug and "/" in slug else f"{workspace or ''}/{slug or ''}")
+    number = _argument(args, "pullrequestid", "pullrequestnumber", "prid", "prnumber")
+    ref = parse_reference(number, repo=repo, kind=kind) if number else None
+    if ref:
+        ref["host"] = ref["host"] or "bitbucket.org"
+    review_state = None
+    if action == "reviewed":
+        review_state = "approved" if "approve" in name else "changes_requested"
+    text = None
+    if action == "opened":
+        text = f"{args.get('title') or ''}\n{args.get('description') or ''}"
+    return _result(
+        "bitbucket_mcp",
+        kind,
+        action,
+        ref,
+        repo=repo,
+        review_state=review_state,
+        text=text,
+    )
+
+
+def _jira(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    entry = _table_entry(_JIRA, tool)
+    if entry is None or "confluence" in tool.lower():
+        return None
+    _, (kind, action) = entry
+    found = _result("atlassian_mcp", kind, action)
+    key = _bounded(_argument(args, "issueidorkey", "issuekey"), 64)
+    if key and _TRACKER_KEY.fullmatch(key.upper()):
+        found["key"] = key.upper()
+    elif action != "issue_opened":
+        return None
+    return found
+
+
 def classify_tool_call(
     server_name: str | None, tool_name: str | None, arguments: Any
 ) -> dict[str, Any] | None:
@@ -400,6 +492,8 @@ def classify_tool_call(
             return _github(tool, arguments)
         if "gitlab" in server:
             return _gitlab(tool, arguments)
+        if "bitbucket" in server or "atlassian" in server or "jira" in server:
+            return _bitbucket(tool, arguments) or _jira(tool, arguments)
     except Exception:  # noqa: BLE001 - classification must never fail a call
         return None
     return None

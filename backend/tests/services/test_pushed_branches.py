@@ -21,6 +21,8 @@ from preloop.services import pull_request_refresh as refresh
 from preloop.services.fleet_work_refs import (
     PushedRef,
     classify_push,
+    classify_tool_call,
+    work_key,
     work_url,
 )
 from preloop.sync.exceptions import TrackerRateLimitError
@@ -62,6 +64,90 @@ def test_classify_push(command: str, current: str | None, branch: str | None) ->
     found = classify_push(command, remote=REMOTE, current_branch=current)
     expected = PushedRef("bitbucket.org", "example-team/storefront", branch or "")
     assert found == (expected if branch else None)
+
+
+@pytest.mark.parametrize(
+    ("server", "tool", "arguments", "action", "key"),
+    [
+        (
+            "atlassian",
+            "mergeBitbucketRepoPullRequest",
+            {
+                "workspace": "example-team",
+                "repoSlug": "storefront",
+                "pullRequestId": 41,
+            },
+            "merged",
+            ("pull_request", "example-team/storefront#41"),
+        ),
+        (
+            "bitbucket",
+            "approvePullRequest",
+            {"workspace": "example-team", "repo_slug": "storefront", "pr_id": "41"},
+            "reviewed",
+            ("pull_request", "example-team/storefront#41"),
+        ),
+        (
+            "bitbucket-cloud",
+            "create_pull_request",
+            {"workspace": "example-team", "repo_slug": "storefront", "title": "Cart"},
+            "opened",
+            None,
+        ),
+        (
+            "bitbucket-datacenter",
+            "merge_pull_request",
+            {"project": "WEB", "repository": "storefront", "prId": 41},
+            "merged",
+            None,
+        ),
+        (
+            "atlassian",
+            "editJiraIssue",
+            {"cloudId": "example", "issueIdOrKey": "APP-12"},
+            "issue_updated",
+            ("issue", "APP-12"),
+        ),
+        (
+            "mcp-atlassian",
+            "jira_add_comment",
+            {"issue_key": "app-12", "comment": "Done"},
+            "commented",
+            ("issue", "APP-12"),
+        ),
+    ],
+)
+def test_atlassian_tool_names(
+    server: str,
+    tool: str,
+    arguments: dict[str, Any],
+    action: str,
+    key: tuple[str, str] | None,
+) -> None:
+    """Official and community tool names classify to one reference."""
+    ref = classify_tool_call(server, tool, arguments)
+    assert ref is not None and ref["action"] == action
+    assert work_key(ref) == key
+    if key and key[0] == "pull_request":
+        assert work_url(ref) == (
+            "https://bitbucket.org/example-team/storefront/pull-requests/41"
+        )
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("getBitbucketRepoPullRequest", {"workspace": "a", "repoSlug": "b"}),
+        ("getJiraIssue", {"issueIdOrKey": "APP-12"}),
+        ("confluence_add_comment", {"page_id": "9", "comment": "Hi"}),
+        ("editJiraIssue", {"issueIdOrKey": "10042"}),
+    ],
+)
+def test_atlassian_reads_and_unnamed_targets(
+    tool: str, arguments: dict[str, Any]
+) -> None:
+    """Reads, Confluence and an opaque numeric id name no work item."""
+    assert classify_tool_call("atlassian", tool, arguments) is None
 
 
 def bitbucket_pull(number: int, branch: str, **fields: Any) -> dict[str, Any]:
