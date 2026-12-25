@@ -800,6 +800,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/approvals/timeout-decisions/',
     headings: [
+      'Before you choose',
+      'Votes before the deadline',
       'Where automatic approval is available',
       'Native tool hooks',
       'MCP client timeouts',

@@ -266,6 +266,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hook. The calls are still refused. A paused or removed agent whose gate is
   released shows its notice once per session instead of on every call, and the
   console's Remove dialog shows the command that restores the machine.
+- An approval for an agent's own tool that nobody answers in time goes back to
+  the agent's own permission prompt, so the person at the keyboard can decide.
+  It used to deny the call. This covers Claude Code, Codex, and Cursor's shell
+  and MCP calls, while nobody on the account has chosen a timeout decision. Any
+  saved choice keeps its effect for the whole account, and flows, headless runs,
+  runner sessions and protected tools still deny. To keep the denial, save an
+  approval route with **If nobody answers in time** set to **Decline**. The audit
+  log says which of the two happened. Needs an updated CLI.
 
 ### Fixed
 

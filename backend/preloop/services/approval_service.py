@@ -1393,12 +1393,20 @@ class ApprovalService:
                 }
             if tool_source := recorded_tool_source(approval_request.rule_context):
                 audit_details = {**(audit_details or {}), "tool_source": tool_source}
-            from preloop.services.approval_window import asked_locally_on_expiry
+            from preloop.services.approval_window import (
+                ASKED_LOCALLY_BY,
+                asked_locally_on_expiry,
+                handed_to_agent_on_expiry,
+            )
 
             if approval_request.status == "expired" and asked_locally_on_expiry(
                 approval_request.rule_context
             ):
                 audit_details = {**(audit_details or {}), "asked_locally": True}
+                if handed_to_agent_on_expiry(approval_request.rule_context):
+                    audit_details["asked_locally_by"] = approval_request.rule_context[
+                        ASKED_LOCALLY_BY
+                    ]
             await self._enqueue_lifecycle(
                 account_id=str(approval_request.account_id),
                 approval_id=approval_request.id,
@@ -3541,15 +3549,22 @@ class ApprovalService:
             from preloop.services.approval_window import (
                 AI_REVIEW_MAY_APPROVE,
                 asked_locally_on_expiry,
+                handed_to_agent_on_expiry,
             )
 
             # A question the program also asks its own user is for a person.
             # The AI review is kept as advice. It decides only where a setting
             # lets it approve, and even then it cannot refuse.
-            person_only = asked_locally_on_expiry(rule_context) and not (
-                ai_result.decision == "approve"
-                and (rule_context or {}).get(AI_REVIEW_MAY_APPROVE) is True
-                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            # An ordinary held call keeps the route's AI review as it was.
+            person_only = (
+                asked_locally_on_expiry(rule_context)
+                and not handed_to_agent_on_expiry(rule_context)
+                and not (
+                    ai_result.decision == "approve"
+                    and (rule_context or {}).get(AI_REVIEW_MAY_APPROVE) is True
+                    and ai_result.confidence
+                    >= approval_workflow.ai_confidence_threshold
+                )
             )
             fallback = (
                 "escalate" if person_only else approval_workflow.ai_fallback_behavior

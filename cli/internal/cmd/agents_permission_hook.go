@@ -122,6 +122,9 @@ type permissionCheckRequest struct {
 	// AcceptsPromptAnswers says this CLI reads prompt_answered_by, so a setting
 	// may answer Claude Code's own prompt without a person.
 	AcceptsPromptAnswers bool `json:"accepts_prompt_answers,omitempty"`
+	// AcceptsLocalPrompt says a person sits at the agent and this CLI can put
+	// an unanswered call to the agent's own prompt (acceptsLocalPrompt).
+	AcceptsLocalPrompt bool `json:"accepts_local_prompt,omitempty"`
 	// ExtensionContentHash is the inventory hash of the skill, command or
 	// subagent a Claude Code call invokes, resolved on this device. With
 	// runtime denial on, Preloop denies an approved definition whose hash was
@@ -142,8 +145,11 @@ type permissionCheckResponse struct {
 	RequestID          string  `json:"request_id"`
 	OperatorNote       *string `json:"operator_note,omitempty"`
 	// TimedOut distinguishes unanswered approval expiry from explicit denial.
-	// Both remain deny: a local prompt cannot replace required central approval.
+	// Both remain deny unless AskLocally is set too.
 	TimedOut bool `json:"timed_out,omitempty"`
+	// AskLocally, only with TimedOut, hands the call to the agent's own prompt:
+	// the account never chose what an unanswered approval means.
+	AskLocally bool `json:"ask_locally,omitempty"`
 	// DecidedBy names who decided a held approval (username, "AI review" or
 	// "policy"); empty when no approval was involved.
 	DecidedBy       string           `json:"decided_by,omitempty"`
@@ -178,8 +184,8 @@ type approvalOutcome struct {
 // hookDecision is the normalized outcome the adapter maps into each agent's
 // native hook response format.
 //
-// Central enforcement returns allow or deny. The renderer also understands
-// native "ask" envelopes for callers that explicitly need a local prompt.
+// Central enforcement returns allow or deny. "ask" is used only for an approval
+// nobody answered on an account that never chose what that means.
 type hookDecision struct {
 	UpdatedInput map[string]interface{}
 	Behavior     string // "allow", "deny", or "ask"
@@ -551,6 +557,12 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 		attachClaudeDefinitionHash(&req)
 	}
 	req.ApprovalRequestID = newApprovalRequestID()
+	if route.pinned == nil {
+		var event map[string]interface{}
+		if json.Unmarshal(raw, &event) == nil {
+			req.AcceptsLocalPrompt = acceptsLocalPrompt(source, event)
+		}
+	}
 	deadline := permissionHookDeadline(cred)
 	if route.tlsTimeout == 0 && cred.TLSHandshakeTimeoutSeconds != nil {
 		seconds := *cred.TLSHandshakeTimeoutSeconds
@@ -561,7 +573,11 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 	}
 	resp, err := callPermissionCheckWithTLS(baseURL, cred.Token, req, deadline, route.tlsTimeout)
 	if err != nil && errors.Is(err, errPermissionWaitExpired) && req.ApprovalRequestID != "" {
-		return hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
+		decision, askLocally := hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
+		if askLocally && req.AcceptsLocalPrompt {
+			return handedBackDecision(source, raw)
+		}
+		return decision
 	}
 	if err != nil {
 		if route.pinned != nil {
@@ -578,6 +594,10 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 			err,
 			permissionHookRemediation(source),
 		))
+	}
+
+	if resp.AskLocally && resp.TimedOut && resp.Decision == "deny" && req.AcceptsLocalPrompt {
+		return handedBackDecision(source, raw)
 	}
 
 	if resp.NativeHookReleased && resp.Decision == "allow" && os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" {
@@ -643,6 +663,10 @@ func approvalWaitNotice(baseURL string, req permissionCheckRequest, deadline tim
 	ending := fmt.Sprintf("it is denied if nobody answers within %s", approvalWaitDuration(seconds))
 	if req.Source == permissionSourceClaudeCode && req.HookEventName == claudePromptHookEvent {
 		ending = "if nobody answers in time, Claude Code asks in its terminal"
+	} else if req.AcceptsLocalPrompt {
+		// The account's timeout decision is not known yet, so name both.
+		ending = fmt.Sprintf("if nobody answers within %s, %s asks you here, unless your account chose to deny it",
+			approvalWaitDuration(seconds), permissionSourceDisplayName(req.Source))
 	}
 	return fmt.Sprintf(
 		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s; %s.",
@@ -696,8 +720,10 @@ var approvalExpireTimeout = 5 * time.Second
 
 // hookDeadlineDecision expires the held approval on the server so no surface
 // keeps offering Approve or Deny, and denies with a reason that names the
-// timeout. A decision that landed just before the expire still wins.
-func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Duration) hookDecision {
+// timeout. A decision that landed just before the expire still wins. The
+// second result is true when the server leaves the expired call to the agent's
+// own prompt.
+func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Duration) (hookDecision, bool) {
 	base := strings.TrimRight(baseURL, "/")
 	waited := int((deadline - permissionCheckHTTPHeadroom) / time.Second)
 	if waited < 0 {
@@ -717,7 +743,7 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 			reason = firstNonEmptyString(strings.TrimSpace(expired.Comment), "Approved via Preloop.")
 		}
 		resp := permissionCheckResponse{Decision: behavior, Reason: strings.TrimSpace(expired.Comment), DecidedBy: expired.DecidedBy}
-		return hookDecision{Behavior: behavior, Reason: reason, SystemMessage: approvalDecidedMessage(behavior, resp), ApprovalOutcome: expired.ApprovalOutcome}
+		return hookDecision{Behavior: behavior, Reason: reason, SystemMessage: approvalDecidedMessage(behavior, resp), ApprovalOutcome: expired.ApprovalOutcome}, false
 	}
 	short := approvalID
 	if len(short) > 8 {
@@ -734,7 +760,7 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 			"Preloop approval %s was not answered within %d min (open it at %s/console/approval/%s)",
 			short, minutes, base, approvalID,
 		),
-	}
+	}, expired.Status == "expired" && expired.AskLocally
 }
 
 // approvalExpireResult is the approval as the expire call left it.
@@ -742,6 +768,7 @@ type approvalExpireResult struct {
 	Status          string           `json:"status"`
 	Comment         string           `json:"approver_comment"`
 	DecidedBy       string           `json:"decided_by"`
+	AskLocally      bool             `json:"ask_locally,omitempty"`
 	ApprovalOutcome *approvalOutcome `json:"approval_outcome,omitempty"`
 }
 
@@ -1291,7 +1318,7 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 	}
 	var decoded permissionCheckResponse
 	destinations := map[string]interface{}{
-		"decision": &decoded.Decision, "reason": &decoded.Reason, "timed_out": &decoded.TimedOut,
+		"decision": &decoded.Decision, "reason": &decoded.Reason, "timed_out": &decoded.TimedOut, "ask_locally": &decoded.AskLocally,
 		"request_id": &decoded.RequestID, "operator_note": &decoded.OperatorNote,
 		"decided_by": &decoded.DecidedBy, "parked": &decoded.Parked,
 		"native_hook_released": &decoded.NativeHookReleased,

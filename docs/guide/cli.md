@@ -265,7 +265,10 @@ auto-approve and record these escalations. An outage still denies: reachable-ser
 When a native call needs human approval, the hook waits for a decision in
 **Console > Approvals**, including when email is the only notification channel
 or no channel is configured. Approve the pending request before the hook
-deadline to let that call proceed. A decline or timeout denies the call.
+deadline to let that call proceed. A decline denies the call. If nobody answers
+in time, Claude Code, Codex and Cursor ask at their own permission prompt until
+your account chooses a [timeout decision](approvals/timeout-decisions.md). Other
+agents, flows and headless runs deny the call.
 A retry starts a new permission check. The Approvals page shows a delivery
 warning for these requests, including after expiry. To hear about future
 requests outside the console, configure a notification destination.

@@ -60874,6 +60874,13 @@ components:
             Claude Code's own prompt without a person. Without it such a call is left
             to the terminal prompt.
           default: false
+        accepts_local_prompt:
+          type: boolean
+          title: Accepts Local Prompt
+          description: 'A person sits at the agent and the hook reads ask_locally:
+            it can put a call nobody answered in Preloop to the agent''s own permission
+            prompt. Never sent by a headless or flow run.'
+          default: false
         evaluation_phase:
           type: string
           enum:
@@ -60958,6 +60965,13 @@ components:
           description: True when the deny is only the expiry of an unanswered approval
             request, not a human decision. It remains a denial; adapters must not
             replace required central approval with a local prompt.
+          default: false
+        ask_locally:
+          type: boolean
+          title: Ask Locally
+          description: 'Only with timed_out: nobody answered in Preloop and the account
+            never chose what silence means, so the agent''s own permission prompt
+            decides. The decision stays ''deny'' for a hook that cannot ask.'
           default: false
         review_url:
           anyOf:
@@ -63437,6 +63451,11 @@ components:
           - type: 'null'
           title: Decided By
           description: Who decided, when a decision landed before the expiry
+        ask_locally:
+          type: boolean
+          title: Ask Locally
+          description: The expired call goes to the agent's own permission prompt
+          default: false
         approval_outcome:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
@@ -64730,6 +64749,13 @@ components:
           - type: string
           - type: 'null'
           title: Account Id
+        timeout_decision_set:
+          type: boolean
+          title: Timeout Decision Set
+          description: True once somebody chose timeout_decision. While no route of
+            the account has a choice, an unanswered native-tool approval of an interactive
+            agent goes back to the agent's own permission prompt.
+          default: false
         generated:
           anyOf:
           - type: boolean

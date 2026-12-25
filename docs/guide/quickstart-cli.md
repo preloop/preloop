@@ -110,7 +110,7 @@ Each agent shows its **onboarding state**:
 | `Waiting for local configuration` | Manual setup is pending: apply the printed change, then run `preloop agents onboard --resume <name>`. |
 | `Incomplete` | Detected but not fully managed yet. Run `preloop agents onboard <name>` to connect it. |
 
-An agent can also carry an **unverified** note ("Live check throttled, unverified" or "Upstream refused, unverified"): enrollment succeeded, but the direct gateway route/accounting probe was throttled or refused upstream. Retry it with `preloop agents validate <name> --live`. The probe does not launch the application; even a successful probe leaves application behavior unverified.
+An agent can also carry an **unverified** note when its test request through the gateway did not succeed and you kept the Preloop configuration anyway. Without that choice, onboarding restores the agent's previous configuration. Retry the request with `preloop agents validate <name> --live`. The probe does not launch the application; even a successful probe leaves application behavior unverified.
 
 Batch onboarding continues past individual failures. Use `--verbose` for the detailed per-agent results.
 
