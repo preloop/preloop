@@ -38837,9 +38837,9 @@ paths:
       description: 'Apply the access and daily cap to each eligible person.
 
 
-        The cap limits the built-in model, so the account''s own default model can
+        The cap limits what the server pays, so a default model on the account''s
 
-        be turned on without one.'
+        own key can be turned on without one.'
       operationId: save_agent_settings_api_v1_agent_settings_put
       security:
       - bearerAuth: []
@@ -75025,9 +75025,9 @@ components:
       description: 'Confirmed cost and the remaining reservations are distinct amounts.
 
 
-        Only the built-in model is reserved. For the account''s own model
+        Nothing is reserved for a model on the account''s own key: ``reserved`` is
 
-        ``reserved`` is null, and ``measured`` is null while a call has no price.'
+        then null, and ``measured`` is null while a call has no price.'
     ConversationStart:
       properties:
         message:

@@ -737,17 +737,23 @@ def pays_for_own_model(model: Any, account_id: Any) -> bool:
     """Whether this account's own key pays for the model.
 
     The agent's price bound, reservation and daily cap limit what the
-    deployment pays, so they do not apply to such a model. The stored owner
-    decides; a model without an owner, or with another one, stays bounded.
+    deployment pays, so they do not apply to such a model. The stored row
+    decides. A model without an owner, with another one, or that runs on the
+    server's own cloud identity stays bounded, as does one without a key.
 
     Args:
         model: The stored model row, or its gateway snapshot.
         account_id: The account the conversation belongs to.
 
     Returns:
-        True only when the account owns the model.
+        True only when the account owns the model and its stored key.
     """
-    return model.account_id is not None and str(model.account_id) == str(account_id)
+    return (
+        model.account_id is not None
+        and str(model.account_id) == str(account_id)
+        and model.credentials_secret_id is not None
+        and not model.uses_ambient_credentials
+    )
 
 
 def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
@@ -891,8 +897,8 @@ def reserve_agent_request(
     """Pin admission to this owner's live attempt and reserve what Preloop pays.
 
     The conversation's bound model decides who pays, never the request: any
-    other model is refused first. The account's own model then needs no
-    reservation. A built-in model is always bounded, reserved and capped.
+    other model is refused first. A model on the account's own key then needs
+    no reservation. Every other model is bounded, reserved and capped.
 
     Args:
         db: Database session.
@@ -901,8 +907,8 @@ def reserve_agent_request(
         payload: The gateway request body.
 
     Returns:
-        The reservation, or None for other traffic and for the account's own
-        model.
+        The reservation, or None for other traffic and for a model on the
+        account's own key.
 
     Raises:
         BudgetDenialError: The request is not authorized or cannot be reserved.
@@ -939,7 +945,16 @@ def reserve_agent_request(
             raise ValueError("This agent request is no longer authorized.") from exc
         if pays_for_own_model(model, row.account_id):
             return None
-        return agent_reservation.reserve(db, row, maximum_agent_cost(model, payload))
+        pricing = (
+            None
+            if model.account_id is None
+            else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+                model, payload
+            )
+        )
+        return agent_reservation.reserve(
+            db, row, maximum_agent_cost(model, payload, pricing)
+        )
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         message = (
             str(exc)

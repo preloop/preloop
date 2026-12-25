@@ -1035,13 +1035,13 @@ The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
 `PRELOOP_AGENT_ACCOUNTS` list), `admins`, or `all` (every active member of an
 active account). Unknown values admit nobody. Only the New console offers
 chat. The account needs one visible default language model on the gateway and
-direct upload for hosted checkpoints. The built-in model also needs a price and
-a positive daily USD cap.
+direct upload for hosted checkpoints. A model that the deployment pays for also
+needs a price and a positive daily USD cap.
 
 Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
 The first Send creates the policy and private flow under the account lock,
-using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap on the built-in
-model. Reading eligibility
+using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap on what the
+deployment pays. Reading eligibility
 creates neither. An explicit account setting always wins, including an admin's
 decision to turn the agent off. Without this option, admins enable the agent
 in account settings.
@@ -1061,7 +1061,7 @@ The account's own default model wins whenever the agent can use it. When the
 account has no default, or its own cannot be used, and the deployment provides
 hosted models, the agent uses the single enabled, non-retired built-in default
 the gateway can price and bound. Eligibility then reports why the own default was
-passed over in `model_fallback_reason`: `hidden`, `ambiguous`,
+passed over in `model_fallback_reason`: `hidden`, `ambiguous`, `unpriced`,
 `no_alias`, `runner_hosted`, `no_key`, `credentials_rejected` or
 `personal_sign_in`. The panel states it before the first Send. When the built-in
 cannot be used either, `model_status` describes the account's own default. Two candidates are ambiguous and nothing is
@@ -1079,18 +1079,20 @@ verify the current balance. It offers model selection to people who can change
 the default and directs other members to an account administrator.
 
 The daily cap and its reservations limit what the deployment pays, so they apply
-only to the built-in model. The account's own model runs on the account's key: it
-needs no price or known token limits, and it has no reservation, no `daily_cap`
-or `cap_missing` reason and no worst-case bound. Budgets the account sets on the
+only when the deployment pays: to the built-in model, and to an account's own
+model that runs on the server's cloud identity. An own model on the account's own
+key needs no price or known token limits, and it has no reservation, no
+`daily_cap` or `cap_missing` reason and no worst-case bound. Eligibility reports
+this as `model_capped: false`. Budgets the account sets on the
 gateway apply to both. The gateway first refuses any model other than the one
-bound to the conversation, then reads that stored row's owner, so nothing in a
+bound to the conversation, then reads that stored row's owner and credentials, so nothing in a
 request can select the uncapped path. Calls without a price are recorded with an
 unknown cost.
 
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside
 the harness until the turn finishes. A held request requires a fresh human
-session and revalidation of the original request. For the built-in model, the
+session and revalidation of the original request. When the deployment pays, the
 gateway reserves a maximum per request against the owner's UTC day and releases
 unused credit only on measured usage. Emergency stop, disabling the agent and loss of access invalidate
 pending work. Recovery requires a new request.

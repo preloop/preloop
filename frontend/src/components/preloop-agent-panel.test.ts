@@ -356,6 +356,7 @@ describe('Preloop agent panel', () => {
     it('shows no daily limit while the account’s own model pays', async () => {
       state = access({
         model_source: 'own',
+        model_capped: false,
         daily_usd: 5,
         remaining_usd: null,
       });
@@ -399,7 +400,7 @@ describe('Preloop agent panel', () => {
     });
 
     it('makes no allowance read for an own model, without model access or while closed', async () => {
-      state = access({ model_source: 'own' });
+      state = access({ model_source: 'own', model_capped: false });
       route = hostedRoute(0);
       const el = await opened();
       expect(q(el, '[data-testid="agent-payer"]')!.textContent).to.contain(
@@ -684,6 +685,7 @@ describe('Preloop agent panel', () => {
       model_changed: true,
       model_id: 'm2',
       model_source: 'own',
+      model_capped: false,
     });
     await el.show();
     await waitUntil(() => !!q(el, '[data-testid=agent-new-conversation]'));
@@ -1849,9 +1851,17 @@ describe('who pays for a turn', () => {
   });
 
   it('names the payer and the personal cap, never an account balance', () => {
-    const own = payerCopy(access({ model_source: 'own' }), 'unknown')!;
+    const own = payerCopy(
+      access({ model_source: 'own', model_capped: false }),
+      'unknown'
+    )!;
     expect(own).to.equal(
       'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.'
+    );
+    expect(
+      payerCopy(access({ model_source: 'own', model_capped: true }), 'unknown')
+    ).to.equal(
+      'Uses the account’s own model with this server’s cloud credentials.'
     );
     const hosted = payerCopy(access({ model_source: 'built_in' }), 'open')!;
     expect(hosted).to.contain(

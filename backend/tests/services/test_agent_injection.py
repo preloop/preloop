@@ -182,17 +182,17 @@ def build_rig(
         revision=console_preference.get(db_session, test_user).revision,
         changes={"new_console": True},
     )
-    model = crud_ai_model.create(
+    model = crud_ai_model.create_with_account(
         db_session,
+        account_id=test_user.account_id,
         obj_in=dict(
             name="Example model",
-            account_id=test_user.account_id,
             provider_name="openai",
             model_identifier="fixture-model",
             is_default=True,
             model_parameters={"context_window": 4096, "max_output_tokens": 1024},
+            api_key="example-key",
             meta_data={
-                "provider_runtime": {"ambient_credentials": True},
                 "gateway": {"enabled": True},
                 "pricing": {"input_price_per_1k": 0.01, "output_price_per_1k": 0.02},
             },

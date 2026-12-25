@@ -14,6 +14,7 @@ from preloop.models.crud import crud_ai_model, crud_api_key, crud_flow
 from preloop.models.crud import agent_reservation as ledger
 from preloop.plugins.base import get_plugin_manager
 from preloop.services import builtin_conversation as agent
+from preloop.services.gateway_execution import GatewayModelSnapshot
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget_enforcer import (
     ModelGatewayBudgetEnforcer,
@@ -643,13 +644,63 @@ def test_request_cannot_choose_who_pays(
     assert ledger.charged(rig.db, row.account_id, rig.user.id) > Decimal(0)
 
 
-def test_only_the_conversations_account_pays_for_its_model() -> None:
-    """A model of another account, or of none, stays priced and capped."""
-    account = uuid4()
-    assert pays_for_own_model(models.AIModel(account_id=account), account)
-    assert not pays_for_own_model(models.AIModel(account_id=uuid4()), account)
-    assert not pays_for_own_model(models.AIModel(account_id=None), account)
-    assert not pays_for_own_model(models.AIModel(account_id=None), None)
+def test_only_the_accounts_own_key_pays() -> None:
+    """Another owner, no key or the server's identity stays priced and capped."""
+    account, secret = uuid4(), uuid4()
+
+    def model(**values: Any) -> models.AIModel:
+        """Build one row that only the changed value can disqualify."""
+        return models.AIModel(
+            **{
+                "account_id": account,
+                "credentials_secret_id": secret,
+                "provider_name": "openai",
+                **values,
+            }
+        )
+
+    assert pays_for_own_model(model(), account)
+    ambient = {"provider_runtime": {"ambient_credentials": True}}
+    entra = {"provider_runtime": {"azure_auth": "entra"}}
+    for other in (
+        model(account_id=uuid4()),
+        model(account_id=None),
+        model(credentials_secret_id=None),
+        model(meta_data=ambient),
+        model(provider_name="azure", meta_data=entra),
+    ):
+        assert not pays_for_own_model(other, account)
+        snapshot = GatewayModelSnapshot.from_model(other)
+        assert not pays_for_own_model(snapshot, account)
+    assert not pays_for_own_model(model(account_id=None), None)
+
+
+def test_own_model_on_server_credentials_stays_priced_and_capped(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deployment's identity pays, so ownership alone lifts nothing."""
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    hosted(monkeypatch, meter=Meter())
+    model = built_in(rig.db)
+    rig.model.meta_data = {
+        **(rig.model.meta_data or {}),
+        "provider_runtime": {"ambient_credentials": True},
+    }
+    rig.db.flush()
+    assert rig.save(daily_usd=None).status_code == 422
+    row = rig.start()
+    state = rig.state()
+    assert state["model_source"] == "own" and state["model_capped"]
+    auth = runtime_auth(rig, row)
+    assert reserve_agent_request(rig.db, auth, rig.model, {})
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) > Decimal(0)
+    monkeypatch.setattr(ledger, "charged", lambda *_: Decimal(1))
+    assert rig.state()["reason"] == "daily_cap"
+    with pytest.raises(BudgetDenialError):
+        reserve_agent_request(rig.db, auth, rig.model, {})
+    remove_own_price(rig)
+    assert agent.choose_model(rig.db, rig.user) == (model, "ready", "unpriced")
 
 
 def test_account_budgets_still_apply_to_the_own_model(
@@ -688,16 +739,23 @@ def test_account_budgets_still_apply_to_the_own_model(
     ("costs", "measured"),
     [((None, None), None), ((0.25, None), None), ((0.25, 0.5), "0.75")],
 )
+@pytest.mark.parametrize("reserved", [False, True])
 def test_own_model_spend_is_unknown_without_a_price(
     rig: Fixture,  # noqa: F811
     costs: tuple[float | None, ...],
     measured: str | None,
+    reserved: bool,
 ) -> None:
-    """Recorded usage is counted; a missing price never reads as zero."""
+    """Recorded usage is counted; a missing price never reads as zero.
+
+    A reservation from before own models stopped being reserved hides nothing.
+    """
     row = rig.start()
     path = f"/api/v1/agent/conversations/{row.id}/spend"
     empty = rig.client.get(path).json()
     assert empty["requests"] == 0 and Decimal(empty["measured"]) == 0
+    if reserved:
+        ledger.reserve(rig.db, row, Decimal("0.1"))
     for cost in costs:
         rig.db.add(
             models.ApiUsage(

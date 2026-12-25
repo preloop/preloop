@@ -105,13 +105,15 @@ def default_cap() -> Decimal | None:
     return None
 
 
-def _model_problem(user: models.User, model: models.AIModel) -> str | None:
+def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str | None:
     """Name the first reason the agent cannot run this model.
 
-    Only a built-in model needs a price and known token limits: they bound what
-    the deployment pays. The account pays for its own model with its own key.
+    A model needs a price and known token limits only when the deployment pays:
+    a built-in one, or one on the server's own cloud identity. They have no use
+    for a model on the account's own key.
 
     Args:
+        db: Database session.
         user: The person who would own the conversation.
         model: A default already selected for that person.
 
@@ -122,8 +124,10 @@ def _model_problem(user: models.User, model: models.AIModel) -> str | None:
         maximum_agent_cost,
         pays_for_own_model,
     )
+    from preloop.services.pricing_overrides import resolve_pricing_override
 
-    if not effective_gateway_alias(model):
+    alias = effective_gateway_alias(model)
+    if not alias:
         return "no_alias"
     if model.runner_id:
         return "runner_hosted"
@@ -135,8 +139,13 @@ def _model_problem(user: models.User, model: models.AIModel) -> str | None:
         return "credentials_rejected"
     if pays_for_own_model(model, user.account_id):
         return None
+    override = None
+    if model.account_id is not None:
+        override = resolve_pricing_override(
+            db, account_id=user.account_id, ai_model=model, requested_alias=alias
+        )
     try:
-        maximum_agent_cost(model, {})
+        maximum_agent_cost(model, {}, dict(override) if override else None)
     except ValueError:
         return "unpriced"
     return None
@@ -174,7 +183,7 @@ def _built_in_default(
         )
     ):
         return None, "incompatible"
-    status = _status(_model_problem(user, model))
+    status = _status(_model_problem(db, user, model))
     return (model if status == "ready" else None), status
 
 
@@ -225,7 +234,7 @@ def choose_model(
     elif not visible:
         problem, status = "hidden", "missing"
     else:
-        problem = _model_problem(user, visible[0])
+        problem = _model_problem(db, user, visible[0])
         status = _status(problem)
         if problem is None:
             return visible[0], status, None
@@ -346,11 +355,13 @@ def eligibility(
     )
     cap = policy.daily_usd if policy else default_cap()
     # The cap limits what the deployment pays. It has no meaning while the
-    # account's own model, and so its own key, serves the conversation.
-    own = model is not None and model.account_id is not None
+    # account's own key serves the conversation.
+    from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
+
+    capped = model is None or not pays_for_own_model(model, user.account_id)
     remaining = (
         max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
-        if cap and not own
+        if cap and capped
         else None
     )
     tools = policy.tools if policy else list(TOOLS)
@@ -435,9 +446,9 @@ def eligibility(
         )
     ):
         reason = "no_access"
-    elif not own and not cap:
+    elif capped and not cap:
         reason = "cap_missing"
-    elif not own and not remaining:
+    elif capped and not remaining:
         reason = "daily_cap"
     history = _readable_history(db, user, flow) if flag and member else None
     return dict(
@@ -471,7 +482,11 @@ def eligibility(
         # Who pays for a turn: the deployment's built-in model draws on the
         # account allowance, the account's own model on its own provider. The
         # gateway's metered reservation stays the authority on the allowance.
-        model_source=None if model is None else "own" if own else "built_in",
+        model_source=(
+            None if model is None else "built_in" if model.account_id is None else "own"
+        ),
+        # An own model on the server's cloud identity is capped as well.
+        model_capped=capped,
         # Why the built-in model replaces the account's own default, if it does.
         model_fallback_reason=fallback_reason,
         effective_tools=[name for name in effective if name in tools],

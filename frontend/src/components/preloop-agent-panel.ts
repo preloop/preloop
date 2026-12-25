@@ -84,6 +84,8 @@ export interface AgentAccess {
   model?: string;
   /** Which model pays for a turn: the built-in one or the account's own. */
   model_source?: 'built_in' | 'own' | null;
+  /** False only when the account's own key pays, so nothing is capped. */
+  model_capped?: boolean;
   /** Why the built-in model replaces the account's own default, if it does. */
   model_fallback_reason?: string | null;
   daily_usd: number | string | null;
@@ -212,7 +214,9 @@ export function payerCopy(
   hint: AllowanceHint
 ): string | null {
   if (access.model_source === 'own')
-    return 'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.';
+    return access.model_capped !== false
+      ? 'Uses the account’s own model with this server’s cloud credentials.'
+      : 'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.';
   if (access.model_source !== 'built_in') return null;
   const note =
     hint === 'spent'
@@ -226,6 +230,7 @@ export function payerCopy(
 const FALLBACK_REASONS = new Map([
   ['hidden', 'you do not have access to it'],
   ['ambiguous', 'more than one model is set as the default'],
+  ['unpriced', 'its price or token limits are not set'],
   ['no_alias', 'it is not available through the gateway'],
   ['runner_hosted', 'it runs on a private runner'],
   ['no_key', 'it has no API key'],
@@ -278,7 +283,7 @@ export function unavailableCopy(access: AgentAccess): {
       return {
         title: 'The Preloop agent is off.',
         body: access.can_manage
-          ? 'Turn it on in the agent settings with a model and a daily cap.'
+          ? 'Turn it on in the agent settings. The built-in model also needs a daily cap.'
           : 'An account admin can turn it on. Find still works.',
         action: access.can_manage
           ? {

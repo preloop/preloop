@@ -63,8 +63,8 @@ interface Access {
   stopped: boolean;
   model?: string;
   model_status?: string;
-  /** Which model pays: only the built-in one is capped. */
-  model_source?: 'built_in' | 'own' | null;
+  /** False only when the account's own key pays, so nothing is capped. */
+  model_capped?: boolean;
   effective_tools?: string[];
   daily_usd: number | null;
   remaining_usd: number | null;
@@ -711,7 +711,7 @@ export class BuiltinAgentSettings extends LitElement {
     if (
       this.mode === 'settings' &&
       ((this.cap !== '' && !(Number(this.cap) > 0)) ||
-        (this.enabled && !this.cap && data.model_source !== 'own'))
+        (this.enabled && !this.cap && data.model_capped !== false))
     ) {
       this.error =
         this.cap === ''
@@ -1099,7 +1099,7 @@ export class BuiltinAgentSettings extends LitElement {
       case 'cost':
         return html`<section class="links">
           <h2>Your daily allowance</h2>
-          ${data.model_source === 'own' ? this.item('No cap', 'The account’s own key pays for its default model.') : this.item(data.remaining_usd === null ? 'No cap set' : formatUsd(Number(data.remaining_usd)) + ' left', 'Includes reserved requests. Resets at midnight UTC.')}
+          ${data.model_capped === false ? this.item('No cap', 'The account’s own key pays for its default model.') : this.item(data.remaining_usd === null ? 'No cap set' : formatUsd(Number(data.remaining_usd)) + ' left', 'Includes reserved requests. Resets at midnight UTC.')}
           ${data.can_cost ? html`<a href="/console/spend">Open Spend</a>` : nothing}
         </section>`;
       case 'extensions':
@@ -1178,7 +1178,7 @@ export class BuiltinAgentSettings extends LitElement {
                     ${this.item('Daily cap', this.cap ? formatUsd(Number(this.cap)) : 'No cap')}
                     ${data.enabled ? html`<p>Saving ends current conversations and cancels pending changes.</p>` : nothing} `
                 : html`<p>
-                      ${data.model_source === 'own' ? 'The daily cap applies only to the built-in model. The account’s own default model does not need one.' : 'The switch requires a model and a daily cap.'}
+                      ${data.model_capped === false ? 'The daily cap applies only when this server pays. A default model on the account’s own key does not need one.' : 'The switch requires a model and a daily cap.'}
                     </p>
                     <label class="check"
                       ><input
@@ -1354,7 +1354,7 @@ export class BuiltinAgentSettings extends LitElement {
                 <div>
                   <small>Daily cap per person</small
                   ><strong
-                    >${data.model_source === 'own' ? 'None on your own model' : data.daily_usd ? formatUsd(Number(data.daily_usd)) : 'Not set'}</strong
+                    >${data.model_capped === false ? 'None on your own key' : data.daily_usd ? formatUsd(Number(data.daily_usd)) : 'Not set'}</strong
                   >
                 </div>
               </div>`

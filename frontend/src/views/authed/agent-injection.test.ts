@@ -33,7 +33,7 @@ function eligibility() {
     revision: 'first',
     daily_usd: 1 as number | null,
     remaining_usd: 1 as number | null,
-    model_source: 'built_in',
+    model_capped: true,
     model: 'Example model',
     tools: ['preloop_find_operations'],
     held: ['person.invite'],
@@ -279,7 +279,7 @@ describe('Hosted agent owner controls', () => {
   for (const source of ['own', 'built_in'])
     it(`${source === 'own' ? 'turns on without a cap for' : 'still needs a cap for'} the ${source} model`, async () => {
       Object.assign(state, {
-        model_source: source,
+        model_capped: source !== 'own',
         daily_usd: null,
         remaining_usd: null,
       });
@@ -300,7 +300,7 @@ describe('Hosted agent owner controls', () => {
       submit();
       await waitUntil(() => !dialog.open);
       expect(writes[0]).to.include({ enabled: true, daily_usd: null });
-      expect(root.textContent).to.include('None on your own model');
+      expect(root.textContent).to.include('None on your own key');
     });
   it('preserves a saved pair without implicitly adding dry runs', async () => {
     state.tools = ['preloop_find_operations', 'preloop_call'];
