@@ -1308,6 +1308,8 @@
   create_mcp_oauth_authorize_token_api_v1_mcp_servers__server_id__oauth_authorize_token_post
 - P POST /api/v1/mcp-servers/{server_id}/oauth/disconnect
   disconnect_mcp_oauth_api_v1_mcp_servers__server_id__oauth_disconnect_post
+- P POST /api/v1/mcp-servers/{server_id}/oauth/register-client
+  register_mcp_oauth_client_api_v1_mcp_servers__server_id__oauth_register_client_post
 - H PUT /api/v1/mcp-servers/{server_id}/reviewed
   update_reviewed_mcp_server_api_v1_mcp_servers__server_id__reviewed_put
 - P POST /api/v1/mcp-servers/{server_id}/rule-suggestions

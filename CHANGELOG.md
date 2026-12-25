@@ -56,6 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
+- Delivery Report on Jira and Bitbucket: closed Jira tickets show the verdict of
+  the completion audit, and a line with a setup link names the Jira projects
+  where the audit is not enabled. Jira keys in pull request titles link the
+  change to its ticket. File-based risk flags now work on Bitbucket Cloud.
+- New console: a scheduled Delivery Report that fails raises one Inbox item,
+  from the first failure until a scheduled run succeeds. It counts the failures
+  in a row and says why the latest one failed.
 - Budgets on estimated usage. A budget on a person or a team can count
   **Estimated usage**, all usage at API prices, so an alert can fire for
   subscription seats and Cursor. It only alerts and never refuses a request.
@@ -219,6 +226,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - The `Signup` analytics goal also fires after a signup with an OAuth provider. It
   only fired on the email form.
+- Signing in to an MCP server no longer ends in a silent "Sign-in in progress".
+  The console says before you leave that you need your own account at the
+  provider. If the provider never sends you back, it says so, what to check and
+  whom to ask. Administrators see who got stuck twice in a row.
+- MCP servers: Preloop recovers from a provider that no longer recognises the
+  registered client. If the provider says so when a token is refreshed, the next
+  sign-in registers again. If it only shows an error page, an administrator can
+  choose **Register again** on the server. A client ID you entered yourself is
+  never replaced.
+- MCP servers: signing in again keeps the working connection until the new one
+  completes. Before, an abandoned sign-in disconnected it.
+- The audit log records MCP sign-ins that started, returned, failed or expired.
 - Pages no longer slow down every few seconds on busy accounts. Summing up agent
   activity failed when there was a lot of it, and the same heavy work was repeated
   each time. The same limit could stop a large import of provider costs.
@@ -503,6 +522,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server batches them to the gateway and blank separators are dropped:
   with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
   (#2760). Older runners and servers keep the one-frame protocol.
+- Delivery Report runs over several repositories start on execution clusters
+  whose identity may not create Secrets. Every such run failed with "Could not
+  deliver repository setup". Setup now falls back to the transport private
+  runners use; grant `secrets` create to keep it out of the Job. If delivery
+  still fails, the error names the repositories, the file and the cluster's
+  answer.
 
 ### Added
 

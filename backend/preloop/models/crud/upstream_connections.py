@@ -322,7 +322,7 @@ def write_token(
     row.is_service_key = service_key
     row.encrypted_config = encrypt_value(json.dumps({field: value}))
     row.state = "connected"
-    row.sign_in_error = None
+    row.sign_in_error = row.attempt_id = None
     row.version += 1
     row.authorization_id = uuid4()
 
@@ -653,6 +653,7 @@ def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
             models.User.username,
             _display_state().label("state"),
             models.UpstreamConnection.last_used_at,
+            models.UpstreamConnection.expired_attempts,
         )
         .outerjoin(
             models.UpstreamConnection,
@@ -670,6 +671,7 @@ def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
             "username": row.username,
             "state": row.state or "disconnected",
             "last_used_at": row.last_used_at,
+            "expired_attempts": row.expired_attempts or 0,
         }
         for row in rows
     ]
@@ -694,7 +696,7 @@ def revoke_member(db: Session, server: models.MCPServer, user_id: UUID) -> None:
         synchronize_session=False
     )
     row.encrypted_config = row.provider_identity = None
-    row.sign_in_error = None
+    row.sign_in_error = row.attempt_id = None
     row.lease_id = row.lease_until = row.retry_at = None
     row.version += 1
     row.authorization_id = uuid4()

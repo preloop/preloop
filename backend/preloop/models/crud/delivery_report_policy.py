@@ -11,6 +11,7 @@ model still produces the shipped, closed and open sections.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -26,6 +27,7 @@ from preloop.models import models
 _CLOSED_STATES = ("closed", "done", "resolved", "completed")
 #: Upper bound on rows a deterministic run reads per section.
 MAX_FACT_ROWS = 500
+_JIRA_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9_]+-[1-9]\d*\b")
 
 
 def _uuid(value: Any) -> uuid.UUID:
@@ -363,6 +365,82 @@ def report_spend_since(db: Session, *, account_id: Any, since: datetime) -> floa
     return float(total or Decimal(0))
 
 
+def jira_verdict_projects(db: Session, *, account_id: Any) -> Dict[str, bool]:
+    """Whether each active Jira project has its completion audit switched on.
+
+    Args:
+        db: Session.
+        account_id: Owning account.
+
+    Returns:
+        ``{project key: enabled}``. Enabled means the project's
+        ``issue_lifecycle.audit_flow_id`` names an enabled flow of the account.
+    """
+    account = _uuid(account_id)
+    rows = db.execute(
+        select(models.Project.slug, models.Project.identifier, models.Project.settings)
+        .join(
+            models.Organization,
+            models.Organization.id == models.Project.organization_id,
+        )
+        .join(models.Tracker, models.Tracker.id == models.Organization.tracker_id)
+        .where(
+            models.Tracker.account_id == account,
+            models.Tracker.tracker_type == "jira",
+            models.Tracker.is_active.is_(True),
+            models.Tracker.is_deleted.is_(False),
+            models.Project.is_active.is_(True),
+        )
+    ).all()
+    if not rows:
+        return {}
+    flows = {
+        str(flow_id)
+        for flow_id in db.scalars(
+            select(models.Flow.id).where(
+                models.Flow.account_id == account, models.Flow.is_enabled.is_(True)
+            )
+        )
+    }
+    projects: Dict[str, bool] = {}
+    for slug, identifier, settings in rows:
+        lifecycle = (settings or {}).get("issue_lifecycle")
+        flow_id = lifecycle.get("audit_flow_id") if isinstance(lifecycle, dict) else ""
+        key = str(slug or identifier or "").upper()
+        # The same key on two Jira sites counts as enabled only when both are.
+        projects[key] = projects.get(key, True) and str(flow_id) in flows
+    return projects
+
+
+def _title_issue_keys(
+    db: Session, *, account: uuid.UUID, rows: Sequence[models.IssueCostPullRequest]
+) -> Dict[uuid.UUID, List[str]]:
+    """Synced Jira tickets named in pull request titles, by pull request.
+
+    ``APP-12 Save the theme`` is how a Bitbucket pull request names its
+    ticket. Only keys of synced Jira issues count, so ``UTF-8`` never does.
+    """
+    named = {
+        row.id: list(dict.fromkeys(_JIRA_KEY_RE.findall(row.title or "")))
+        for row in rows
+    }
+    candidates = {key for keys in named.values() for key in keys}
+    if not candidates:
+        return {}
+    known = set(
+        db.scalars(
+            select(models.Issue.key)
+            .join(models.Tracker, models.Tracker.id == models.Issue.tracker_id)
+            .where(
+                models.Tracker.account_id == account,
+                models.Tracker.tracker_type == "jira",
+                models.Issue.key.in_(candidates),
+            )
+        )
+    )
+    return {pr: [key for key in keys if key in known] for pr, keys in named.items()}
+
+
 def _iso(value: Optional[datetime]) -> Optional[str]:
     if value is None:
         return None
@@ -384,7 +462,8 @@ def pull_request_facts(
 
     Each dict carries ``url`` (the canonical PR URL the ledger keys on),
     ``merged_at``, ``state``, ``created_at``, ``head_sha`` and the
-    ``linked_issues`` keys from the PR issue link table.
+    ``linked_issues`` keys from the PR issue link table and, for synced Jira
+    tickets, from the PR title.
 
     Args:
         db: Session.
@@ -423,6 +502,9 @@ def pull_request_facts(
         ).all():
             if key:
                 links.setdefault(pr_id, []).append(key)
+        for pr_id, keys in _title_issue_keys(db, account=account, rows=rows).items():
+            linked = links.setdefault(pr_id, [])
+            linked.extend(key for key in keys if key not in linked)
     return [
         {
             "url": row.pr_key,
