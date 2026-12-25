@@ -308,9 +308,12 @@ def test_redaction_of_stored_rows(
     assert again.stores[STORE_ACTIVITY].changed == 0
 
 
-def test_context_of_a_held_call_is_not_rewritten(
-    db_session: Session, test_user: models.User
+@pytest.mark.parametrize("held_by", ["session", "execution"])
+def test_context_shared_with_a_held_call(
+    db_session: Session, test_user: models.User, held_by: str
 ) -> None:
+    """The held call keeps the original; every other call reads a redacted copy."""
+    email = "jane.doe@example.com"
     config = SensitiveDataConfig.model_validate(
         {
             "rules": [
@@ -323,19 +326,52 @@ def test_context_of_a_held_call_is_not_rewritten(
             ]
         }
     )
-    for held in (True, False):
-        session = runtime_session(db_session, test_user.account_id, held=held)
-        record_session(db_session, session, _calls("jane.doe@example.com"))
-    apply_to_stored_rows(
-        db_session,
-        account_id=test_user.account_id,
-        stores=[STORE_ACTIVITY],
-        config=config,
-        dry_run=False,
+    account_id = test_user.account_id
+    held = runtime_session(db_session, account_id, held=held_by == "session")
+    (held_row,) = record_session(db_session, held, _calls(email))
+    if held_by == "execution":
+        execution = flow_execution(db_session, account_id)
+        execution.legal_hold = True
+        held_row.flow_execution_id = execution.id
+    others = []
+    for _ in range(3):
+        session = runtime_session(db_session, account_id)
+        others += record_session(db_session, session, _calls(email))
+    assert db_session.query(Context).count() == 2
+    db_session.commit()
+
+    def full(row: models.RuntimeSessionActivity) -> dict[str, Any]:
+        return crud_gateway_call_body.load_gateway_call(
+            db_session, _usage_id(row), account_id=account_id
+        )
+
+    original = full(held_row)
+    options = dict(
+        account_id=account_id, stores=[STORE_ACTIVITY], config=config, batch_size=1
     )
-    contexts = [row.body for row in db_session.query(Context)]
-    assert len(contexts) == 2
-    assert all("jane.doe@example.com" in str(body) for body in contexts)
+    dry = apply_to_stored_rows(db_session, **options)
+    assert dry.stores[STORE_ACTIVITY].changed == 3
+    assert db_session.query(Context).count() == 2
+
+    report = apply_to_stored_rows(db_session, dry_run=False, **options)
+
+    assert report.complete, report.error
+    assert report.stores[STORE_ACTIVITY].changed == 3
+    assert report.stores[STORE_ACTIVITY].skipped_legal_hold == 1
+    db_session.expire_all()
+    assert email in str(original["request"]["system"])
+    assert email in str(original["request"]["tools"])
+    assert full(held_row) == original
+    for row in others:
+        payload = full(row)
+        assert "Follow the rules." in str(payload["request"]["system"])
+        assert payload["request"]["tools"]
+        assert "jane" not in json.dumps(payload)
+    # One copy of each for all of them, in different batches.
+    assert db_session.query(Context).count() == 4
+    again = apply_to_stored_rows(db_session, dry_run=False, **options)
+    assert again.stores[STORE_ACTIVITY].changed == 0
+    assert db_session.query(Context).count() == 4
 
 
 def test_credential_maintenance(db_session: Session, test_user: models.User) -> None:

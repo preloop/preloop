@@ -606,7 +606,8 @@ class _Pass:
         """Rewrite the content that these rows' model calls keep elsewhere.
 
         Account-wide rules apply, like for the metadata the content used to be
-        part of. Shared context that a held call refers to stays as it is.
+        part of. Shared context that a held call uses too stays as it is, and
+        these calls get a rewritten copy.
 
         Returns:
             Ids of the calls whose content changed.
@@ -617,16 +618,21 @@ class _Pass:
             self.db, account_id=self.account_id, bodies=bodies
         )
         changed: set[Any] = set()
-        for context in contexts:
+        for context, used_by_held in contexts:
             result = self.outcome(context.body, StorageScope(), store)
             if not result.changed:
                 continue
-            changed.update(
-                body.id
+            users = [
+                body
                 for body in bodies
                 if context.id in (body.tools_context_id, body.system_context_id)
-            )
-            if not dry_run:
+            ]
+            changed.update(body.id for body in users)
+            if dry_run:
+                continue
+            if used_by_held:
+                crud_stored.move_to_copy(self.db, context, result.value, users)
+            else:
                 context.body = result.value
         if not dry_run:
             self.db.flush()

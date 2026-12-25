@@ -402,7 +402,9 @@ How it behaves:
   window. It never holds the removed values.
 - **Legal holds and pending approvals are skipped.** Rows of a held runtime
   session, execution or approval are counted as `skipped_legal_hold` and not
-  touched. Pending approvals are counted as `skipped_pending`, because an
+  touched. A system prompt or tool list that a held call shares with other
+  calls is copied: the held call keeps the original, the others get the
+  redacted copy. Pending approvals are counted as `skipped_pending`, because an
   approver is still deciding on what they show.
 
 ### The audit chain after a rewrite

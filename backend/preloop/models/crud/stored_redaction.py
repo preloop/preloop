@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Optional, Sequence, Tuple
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.orm import Session
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud.gateway_call_body import crud_gateway_call_body
 from preloop.models.crud.legal_hold import execution_in_account
+from preloop.services.gateway_call_body import context_sha256
 
 #: ``(timestamp, id)`` of the last row a batch handled.
 Cursor = Optional[Tuple[datetime, Any]]
@@ -145,8 +146,12 @@ def call_bodies(
 
 def request_contexts(
     db: Session, *, account_id: Any, bodies: Sequence[models.GatewayCallBody]
-) -> list[models.GatewayRequestContext]:
-    """Shared context of ``bodies``, locked, unless a held call uses it too."""
+) -> list[tuple[models.GatewayRequestContext, bool]]:
+    """Shared context of ``bodies``, locked, and whether a held call uses it.
+
+    A session counts as held here when any of its activity belongs to a held
+    execution. Too many held ones cost a copy, too few would change evidence.
+    """
     ids = {
         value
         for body in bodies
@@ -156,21 +161,76 @@ def request_contexts(
     if not ids:
         return []
     table, body = models.GatewayRequestContext, models.GatewayCallBody
-    held = crud_gateway_call_body.held_filter(account_id)
-    return list(
-        db.execute(
-            select(table)
-            .where(
-                table.id.in_(ids),
-                *(
-                    ~select(body.id).where(column == table.id, held).exists()
-                    for column in (body.tools_context_id, body.system_context_id)
-                ),
+    activity, execution = models.RuntimeSessionActivity, models.FlowExecution
+    held = or_(
+        crud_gateway_call_body.held_filter(account_id),
+        body.runtime_session_id.in_(
+            select(activity.runtime_session_id).where(
+                activity.flow_execution_id.in_(
+                    select(execution.id).where(
+                        execution_in_account(account_id),
+                        execution.legal_hold.is_(True),
+                    )
+                )
             )
-            .order_by(table.id)
-            .with_for_update()
-        ).scalars()
+        ),
     )
+    contexts = db.execute(
+        select(table).where(table.id.in_(ids)).order_by(table.id).with_for_update()
+    ).scalars()
+    return [
+        (
+            context,
+            any(
+                db.execute(
+                    select(body.id).where(column == context.id, held).limit(1)
+                ).first()
+                for column in (body.tools_context_id, body.system_context_id)
+            ),
+        )
+        for context in contexts.all()
+    ]
+
+
+def move_to_copy(
+    db: Session,
+    context: models.GatewayRequestContext,
+    value: dict[str, Any],
+    bodies: Sequence[models.GatewayCallBody],
+) -> None:
+    """Point ``bodies`` at a copy of ``context`` that has ``value`` instead.
+
+    For context that a held call uses too: that call keeps the original. The
+    id of the copy follows from both, so later batches find it again.
+
+    Args:
+        db: Database session. Flushed. The caller commits.
+        context: The original, locked by the caller.
+        value: The rewritten content.
+        bodies: Calls to move, locked. Others are not touched.
+    """
+    table = models.GatewayRequestContext
+    copy_id = uuid5(context.id, context_sha256(value))
+    if db.get(table, copy_id, with_for_update=True) is None:
+        db.add(
+            table(
+                id=copy_id,
+                account_id=context.account_id,
+                # Like any rewritten context: no later call may be given it.
+                sha256=None,
+                kind=context.kind,
+                body=value,
+                first_seen=context.first_seen,
+                last_seen=context.last_seen,
+            )
+        )
+        db.flush()
+    for body in bodies:
+        if body.tools_context_id == context.id:
+            body.tools_context_id = copy_id
+        if body.system_context_id == context.id:
+            body.system_context_id = copy_id
+    db.flush()
 
 
 def search_documents_batch(
