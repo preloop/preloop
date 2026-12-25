@@ -214,6 +214,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - The `Signup` analytics goal also fires after a signup with an OAuth provider. It
   only fired on the email form.
+- Signing in to an MCP server no longer ends in a silent "Sign-in in progress".
+  The console says before you leave that you need your own account at the
+  provider. If the provider never sends you back, it says so, what to check and
+  whom to ask. Administrators see who got stuck twice in a row.
+- MCP servers: Preloop recovers from a provider that no longer recognises the
+  registered client. If the provider says so when a token is refreshed, the next
+  sign-in registers again. If it only shows an error page, an administrator can
+  choose **Register again** on the server. A client ID you entered yourself is
+  never replaced.
+- MCP servers: signing in again keeps the working connection until the new one
+  completes. Before, an abandoned sign-in disconnected it.
+- The audit log records MCP sign-ins that started, returned, failed or expired.
 - Pages no longer slow down every few seconds on busy accounts. Summing up agent
   activity failed when there was a lot of it, and the same heavy work was repeated
   each time. The same limit could stop a large import of provider costs.

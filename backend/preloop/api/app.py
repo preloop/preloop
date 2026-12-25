@@ -510,6 +510,17 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         discovery_candidate_purge_sweeper = get_discovery_candidate_purge_sweeper()
         await discovery_candidate_purge_sweeper.start()
 
+    # Record MCP sign-ins that the provider never returned. Always on: the
+    # audit row and the administrator's notice depend on it.
+    mcp_sign_in_expiry_sweeper = None
+    if not is_testing and is_api_role:
+        from preloop.services.mcp_sign_in_expiry import (
+            get_mcp_sign_in_expiry_sweeper,
+        )
+
+        mcp_sign_in_expiry_sweeper = get_mcp_sign_in_expiry_sweeper()
+        await mcp_sign_in_expiry_sweeper.start()
+
     # Start the scheduled issue cost rebuild (skip in testing mode). It records
     # finished executions that no terminal hook recorded and refreshes issue
     # estimates. Idempotent, additive and per-account locked, so several API
@@ -917,6 +928,12 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.error(
                 f"Error stopping discovery candidate purge: {type(e).__name__}"
             )
+
+    if not is_testing and mcp_sign_in_expiry_sweeper:
+        try:
+            await mcp_sign_in_expiry_sweeper.stop()
+        except Exception as e:
+            logger.error(f"Error stopping MCP sign-in expiry: {type(e).__name__}")
 
     if readiness_sweeper:
         await readiness_sweeper.stop()

@@ -120,6 +120,7 @@ import {
   personalServer,
   signInError,
   temporarySignInFailure,
+  registerClientAgain,
 } from '../../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
@@ -3300,6 +3301,16 @@ export class ToolsView extends LitElement {
     }
   }
 
+  private async _handleRegisterOAuth(serverId: string): Promise<void> {
+    const action = this.serverAction();
+    const current = () => action() && this.canEditOAuth(serverId);
+    const server = this.mcpServers.find((item) => item.id === serverId);
+    if (!server || !current()) return;
+    const result = await registerClientAgain(server, current);
+    if (result && current())
+      showToast(result.message, result.ok ? 'success' : 'warning');
+  }
+
   /** Refresh server health and return only the diagnostic from this scan. */
   private async _handleScanMCPServer(serverId: string): Promise<string> {
     this.error = null;
@@ -4510,6 +4521,7 @@ export class ToolsView extends LitElement {
         @tool-updated=${() => this.loadData()}
         @connect-oauth=${(e: CustomEvent) => this._handleConnectOAuth(e.detail)}
         @disconnect-oauth=${(e: CustomEvent) => this._handleDisconnectOAuth(e.detail)}
+        @register-oauth=${(e: CustomEvent) => this._handleRegisterOAuth(e.detail)}
         @scan-server=${(e: CustomEvent) => this._handleScanMCPServer(e.detail)}
         @suggest-rules=${(e: CustomEvent) =>
           this._openRuleSuggestions(e.detail)}
