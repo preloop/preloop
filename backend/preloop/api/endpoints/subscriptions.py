@@ -26,6 +26,8 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.subscription_quota import (
+    ParentHint,
+    SubscriptionOverview,
     ProviderSeatRead,
     ProviderSubscriptionRead,
     SubscriptionAgent,
@@ -50,7 +52,11 @@ from preloop.schemas.provider_subscription import (
 )
 from preloop.services import provider_plans as plans
 from preloop.services.subscription_quota import anthropic_window_label
-from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
+)
 from preloop.utils.reporting_window import as_utc
 
 router = APIRouter(prefix="/account/subscriptions", tags=["Subscriptions"])
@@ -199,7 +205,7 @@ def list_subscriptions(
     Returns:
         The stored logins, their subscription and seat membership, and provider coverage.
     """
-    return _project(account, db)
+    return _project(account, db, current_user)
 
 
 @router.get("/seats/count")
@@ -224,9 +230,10 @@ def page_seats(
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=50),
     cursor: UUID | None = None,
+    include_overview: bool = True,
 ) -> SubscriptionListResponse:
     """Load quota and login details for only the requested seats."""
-    ids, devices = seat_directory.page(
+    ids, devices, positions = seat_directory.page(
         db,
         account.id,
         q,
@@ -235,13 +242,30 @@ def page_seats(
         limit=limit,
         cursor=cursor,
     )
-    return _project(account, db, seat_ids=ids, org_seats=devices)
+    result = _project(
+        account,
+        db,
+        current_user,
+        seat_ids=ids,
+        org_seats=devices,
+        first=include_overview and not offset and not cursor,
+        search=q,
+    )
+    # The pager takes its next cursor from the last rendered seat. Restore
+    # directory order after the separate enrollment projection.
+    result.provider_subscriptions.sort(
+        key=lambda g: positions.get(g.id, len(positions))
+    )
+    return result
 
 
 def _project(
     account: models.Account,
     db: Session,
+    current_user: models.User,
     *,
+    first: bool = True,
+    search: str = "",
     seat_ids: list[UUID] | None = None,
     org_seats: list[dict[str, Any]] | None = None,
 ) -> SubscriptionListResponse:
@@ -251,6 +275,29 @@ def _project(
         if seat_ids is not None
         else provider_subscription.list_for_account(db, account.id)
     )
+    if seat_ids is not None:
+        # Keep the database cursor order even when a group has several logins.
+        position = {key: i for i, key in enumerate(seat_ids)}
+        entries.sort(key=lambda entry: position[entry["seat"].id])
+    inventory = None
+    if seat_ids is not None:
+        ids = None if first else list({entry["subscription"].id for entry in entries})
+        inventory = provider_subscription.directory_billing(db, account.id, ids)
+        # A team can be purchased before any named seats exist. Include these
+        # cards on the first page without consuming a seat cursor.
+        for plan, members in inventory.items():
+            facts = f"{plan.provider} {_PROVIDER_LABELS.get(plan.provider, '')} {plan.plan_label or ''}"
+            if not members and search.strip().casefold() in facts.casefold():
+                entries.append(
+                    dict(
+                        subscription=plan,
+                        seat=None,
+                        login=None,
+                        secret=None,
+                        agents=[],
+                        models=[],
+                    )
+                )
     user_ids = {
         agent["owner_user_id"] for entry in entries for agent in entry["agents"]
     }
@@ -283,15 +330,17 @@ def _project(
     rows: List[SubscriptionRead] = []
     counts: Dict[str, int] = {"anthropic": 0, "openai-codex": 0}
     model_names = {str(m.id): m.name for entry in entries for m in entry["models"]}
-    billing_seats: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
-    for entry in entries:
-        member = entry["seat"]
-        if member is not None:
-            billing_seats.setdefault(member.subscription_id, {})[member.id] = member
-    if seat_ids is not None and billing_seats:
-        billing_seats = provider_subscription.seats_for_billing(
-            db, account.id, list(billing_seats)
-        )
+    if inventory is None:
+        # The Classic list already has its seats. Count each one once even
+        # when several credentials point to the same seat.
+        inventory = {}
+        counted: set[UUID] = set()
+        for entry in entries:
+            members = inventory.setdefault(entry["subscription"], [])
+            member = entry["seat"]
+            if member is not None and member.id not in counted:
+                members.append((member, 1))
+                counted.add(member.id)
     for entry in entries:
         sub, seat, login = entry["subscription"], entry["seat"], entry["login"]
         provider = "openai-codex" if sub.provider == "openai" else sub.provider
@@ -321,9 +370,9 @@ def _project(
                     reason = "The login identity could not be read. Preloop retries after a day."
                 else:
                     reason = "The login is waiting for its identity lookup."
-            members = list(billing_seats.get(sub.id, {}).values())
+            members = inventory[sub]
             price = plans.resolve_price(sub)
-            monthly = plans.monthly_cost(sub, members)
+            monthly = plans.grouped_monthly_cost(sub, members)
             groups[sub_id] = ProviderSubscriptionRead(
                 price=price,
                 monthly_cost=monthly.quantize(Decimal("0.01"))
@@ -334,7 +383,7 @@ def _project(
                 else None,
                 plan_key=sub.plan_key,
                 catalog_date=plans.CATALOG.as_of,
-                seats_seen=len(members),
+                seats_seen=sum(n for _, n in members),
                 seats_purchased=sub.seats_purchased,
                 started_on=sub.started_on,
                 ended_on=sub.ended_on,
@@ -356,6 +405,7 @@ def _project(
                 id=seat_id,
                 email=seat.email,
                 tier=seat.seat_tier,
+                price_override=seat.price_amount,
                 price=plans.resolve_price(sub, seat),
                 assigned_user=users.get(str(seat.assigned_user_id)),
                 identity_source=seat.identity_source,
@@ -410,6 +460,18 @@ def _project(
                 quota=quota_read,
                 created_at=secret.created_at,
                 last_reading_at=last_reading,
+                last_used_at=entry.get("last_used_at"),
+                stale=now
+                - max(
+                    as_utc(t)
+                    for t in (
+                        secret.created_at,
+                        entry.get("last_used_at"),
+                        entry.get("refreshed"),
+                    )
+                    if t
+                )
+                >= timedelta(days=30),
                 idle_days=days if days >= 1 else None,
             )
         )
@@ -447,7 +509,30 @@ def _project(
             note=_CURSOR_NOTE,
         ),
     ]
+    overview = None
+    if first:
+        overview = SubscriptionOverview()
+        today = now.date()
+        for item, members in inventory.items():
+            if (item.ended_on and item.ended_on < today) or (
+                item.started_on and item.started_on > today
+            ):
+                continue
+            overview.active += 1
+            overview.seats += sum(n for _, n in members)
+            cost = plans.grouped_monthly_cost(item, members)
+            if cost is None:
+                overview.unpriced += 1
+            else:
+                overview.monthly[item.currency] = overview.monthly.get(
+                    item.currency, Decimal(0)
+                ) + cost.quantize(Decimal("0.01"))
+        if not inventory and not groups and not search:
+            hint = provider_subscription.parent_overview(db, account, current_user)
+            if hint and user_holds_permission(db, hint[0], "view_cost"):
+                overview.parent = ParentHint(name=hint[1], count=hint[2])
     return SubscriptionListResponse(
+        overview=overview,
         subscriptions=rows,
         providers=providers,
         provider_subscriptions=list(groups.values()),
@@ -551,6 +636,22 @@ def get_login_identity(
     return SubscriptionLoginIdentity(
         masked_email=masked, subscription_label=plan, matches_local=matches
     )
+
+
+@router.get("/members")
+@require_permission("manage_budgets")
+def list_assignable_members(
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> list[SubscriptionPerson]:
+    """List active account members without exposing user administration data."""
+    ensure_permission_in_oss(db, current_user, "manage_budgets")
+    return [
+        SubscriptionPerson(id=str(key), name=name)
+        for key, name in provider_subscription.assignment_options(
+            db, current_user.account_id
+        )
+    ]
 
 
 @router.get("/plans")

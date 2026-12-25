@@ -548,6 +548,41 @@ def list_for_account(
     if not result:
         return entries
     secret_ids = list(result)
+    usage, model, audit = models.ApiUsage, models.AIModel, models.AuditLog
+    # Look up the latest gateway request per bound model through the existing
+    # timestamp index. A quota reading can belong to a different login.
+    last_request = (
+        select(usage.timestamp)
+        .where(
+            usage.account_id == account_id,
+            usage.ai_model_id == model.id,
+            usage.action_type == "model_gateway",
+        )
+        .order_by(usage.timestamp.desc(), usage.id.desc())
+        .limit(1)
+        .correlate(model)
+        .scalar_subquery()
+    )
+    for key, used in db.execute(
+        select(model.credentials_secret_id, func.max(last_request))
+        .where(
+            model.account_id == account_id, model.credentials_secret_id.in_(secret_ids)
+        )
+        .group_by(model.credentials_secret_id)
+    ):
+        result[key]["last_used_at"] = used
+    for secret_id, refreshed in db.execute(
+        select(audit.resource_id, func.max(audit.timestamp))
+        .where(
+            audit.account_id == account_id,
+            audit.resource_type == "secret_reference",
+            audit.action == "subscription.refreshed",
+            audit.status == "success",
+            audit.resource_id.in_([str(key) for key in secret_ids]),
+        )
+        .group_by(audit.resource_id)
+    ):
+        result[UUID(secret_id)]["refreshed"] = refreshed
     ai_models = (
         db.execute(
             select(models.AIModel)
@@ -778,19 +813,6 @@ def finish_identity(
     db.flush()
 
 
-def seats_for_billing(
-    db: Session, account_id: UUID, ids: list[UUID]
-) -> dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]]:
-    """Include off-page seats when pricing subscriptions on a filtered page."""
-    seat = models.ProviderSubscriptionSeat
-    result: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
-    for member in db.scalars(
-        select(seat).where(seat.account_id == account_id, seat.subscription_id.in_(ids))
-    ):
-        result.setdefault(member.subscription_id, {})[member.id] = member
-    return result
-
-
 def fee_subscription_scope(
     account_id: UUID, start: datetime, end: datetime
 ) -> ColumnElement[bool]:
@@ -879,3 +901,72 @@ def covers_copilot_organization(
         )
         is not None
     )
+
+
+def directory_billing(
+    db: Session, account_id: UUID, ids: list[UUID] | None = None
+) -> dict[
+    models.ProviderSubscription, list[tuple[models.ProviderSubscriptionSeat, int]]
+]:
+    """Group seats by pricing inputs in SQL, optionally for just the visible plans."""
+    sub, seat = models.ProviderSubscription, models.ProviderSubscriptionSeat
+    result: dict[
+        models.ProviderSubscription, list[tuple[models.ProviderSubscriptionSeat, int]]
+    ] = {}
+    query = (
+        select(sub, seat.seat_tier, seat.price_amount, func.count(seat.id))
+        .select_from(sub)
+        .outerjoin(
+            seat, and_(seat.account_id == account_id, seat.subscription_id == sub.id)
+        )
+        .where(sub.account_id == account_id)
+        .group_by(sub.id, seat.seat_tier, seat.price_amount)
+    )
+    if ids is not None:
+        query = query.where(sub.id.in_(ids))
+    for plan, tier, amount, count in db.execute(query):
+        groups = result.setdefault(plan, [])
+        if count:
+            groups.append((seat(seat_tier=tier, price_amount=amount), count))
+    return result
+
+
+def parent_overview(
+    db: Session, account: models.Account, user: models.User
+) -> tuple[models.User, str, int] | None:
+    """Return only the count for a parent with an explicit active membership."""
+    if (
+        not account.parent_account_id
+        or not user.person_id
+        or account.id != user.account_id
+    ):
+        return None
+    member, parent, sub = models.User, models.Account, models.ProviderSubscription
+    row = db.execute(
+        select(member, parent.organization_name, func.count(sub.id))
+        .select_from(member)
+        .join(parent, parent.id == member.account_id)
+        .join(sub, sub.account_id == parent.id)
+        .where(
+            member.person_id == user.person_id,
+            member.is_active,
+            parent.id == account.parent_account_id,
+            parent.is_active,
+        )
+        .group_by(member.id, parent.id)
+    ).first()
+    return (row[0], row[1] or "Parent account", row[2]) if row else None
+
+
+def assignment_options(db: Session, account_id: UUID) -> list[tuple[UUID, str]]:
+    """Read only display names and IDs for the account member picker."""
+    user = models.User
+    name = func.coalesce(func.nullif(user.full_name, ""), user.username)
+    return [
+        (key, label)
+        for key, label in db.execute(
+            select(user.id, name)
+            .where(user.account_id == account_id, user.is_active)
+            .order_by(name, user.id)
+        )
+    ]

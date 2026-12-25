@@ -200,6 +200,8 @@
   update_seat_api_v1_account_subscriptions__subscription_id__seats__seat_id__patch
 - P DELETE /api/v1/account/subscriptions/{subscription_id}/seats/{seat_id}
   delete_seat_api_v1_account_subscriptions__subscription_id__seats__seat_id__delete
+- R GET /api/v1/account/subscriptions/members
+  list_assignable_members_api_v1_account_subscriptions_members_get
 - R GET /api/v1/account/subscriptions/logins/{secret_id}/identity
   get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get
 - P POST /api/v1/account/subscriptions/seats/{seat_id}/merge-logins
