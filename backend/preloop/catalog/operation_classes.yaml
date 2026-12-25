@@ -906,6 +906,8 @@
   read_inbox_count_api_v1_console_inbox_count_get
 - R GET /api/v1/console/inbox/dismissed
   read_inbox_dismissed_api_v1_console_inbox_dismissed_get
+- R GET /api/v1/console/inbox/home
+  read_home_inbox_api_v1_console_inbox_home_get
 - R GET /api/v1/console/me
   read_preferences_api_v1_console_me_get
 - R GET /api/v1/console/me/agent-work
