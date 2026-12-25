@@ -2,7 +2,7 @@ import { LitElement, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { createUser, fetchWithAuth } from '../api';
+import { ApiError, createUser, fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
@@ -13,7 +13,7 @@ import {
   type ToolSet,
 } from '../services/tool-sets';
 import { accessStyles } from './access-request-dialog';
-import type { DirectDraft } from './invite-person';
+import type { DirectDraft, PendingInvitation } from './invite-person';
 
 /** Name every missing required field, in form order. */
 export function missingFields(values: {
@@ -35,6 +35,8 @@ export function missingFields(values: {
  *
  * An address with a pending invitation keeps the access of that invitation,
  * and the server settles it. Otherwise the form asks which tools they get.
+ * The request names that invitation, or says that there was none, so the
+ * server refuses instead of applying access that nobody saw here.
  */
 @customElement('member-create-dialog')
 export class MemberCreateDialog extends LitElement {
@@ -49,10 +51,13 @@ export class MemberCreateDialog extends LitElement {
   @property({ attribute: false }) draft: DirectDraft | null = null;
   @state() private sets: ToolSet[] = [];
   @state() private canAssign = false;
-  /** '' is everything the account allows, 'none' an explicit empty set. */
-  @state() private tools = '';
-  /** Access of the pending invitation for this address, null without one. */
-  @state() private invited: string | null = null;
+  /**
+   * '' is everything the account allows, 'none' an explicit empty set. Null
+   * once an invitation ended here: then nothing is chosen for the person.
+   */
+  @state() private tools: string | null = '';
+  /** The pending invitation for this address, null without one. */
+  @state() private invited: PendingInvitation | null = null;
   private checked = '';
   private session = currentConsoleSession();
 
@@ -66,9 +71,9 @@ export class MemberCreateDialog extends LitElement {
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('draft') && this.draft) {
       this.email = this.draft.email;
-      this.invited = this.draft.access ?? null;
-      this.checked = this.draft.access ? this.email.toLowerCase() : '';
-      if (!this.draft.access) void this.checkInvitation();
+      this.invited = this.draft.invitation ?? null;
+      this.checked = this.invited ? this.email.toLowerCase() : '';
+      if (!this.invited) void this.checkInvitation();
     }
   }
 
@@ -106,13 +111,48 @@ export class MemberCreateDialog extends LitElement {
       if (!response.ok) return;
       const { items } = await response.json();
       const row = (
-        items as { email?: string | null; tool_set_name?: string | null }[]
-      ).find((item) => item.email?.toLowerCase() === email);
+        items as {
+          kind: string;
+          id: string;
+          email?: string | null;
+          tool_set_name?: string | null;
+        }[]
+      ).find(
+        (item) =>
+          item.kind === 'invitation' && item.email?.toLowerCase() === email
+      );
       if (row && this.checked === email)
-        this.invited = row.tool_set_name || 'No tool set';
+        this.invited = {
+          id: row.id,
+          access: row.tool_set_name || 'No tool set',
+        };
     } catch {
-      // The new person's page shows the access that was applied.
+      // The server refuses the account if an invitation is pending after all.
     }
+  }
+
+  /**
+   * The invitation this form showed ended, or one appeared. Nothing was
+   * created: show the access that applies now, or ask for it.
+   */
+  private async reviewAgain(refusal: ApiError): Promise<void> {
+    const appeared = refusal.code === 'invitation_pending';
+    this.checked = '';
+    this.invited = null;
+    if (!appeared) this.tools = null;
+    await this.checkInvitation();
+    const id = refusal.detail?.invitation_id;
+    if (appeared && !this.invited && typeof id === 'string')
+      this.invited = { id, access: 'as chosen when they were invited' };
+    this.error = appeared
+      ? 'This address has been invited in the meantime, so no account was created. Check the access below and create it, or cancel the invitation first.'
+      : `${refusal.message} No account was created. ${
+          this.invited
+            ? 'There is another invitation: check its access below.'
+            : this.canAssign
+              ? 'Choose which tools they get.'
+              : 'Without it they get the tools this account allows its members.'
+        }`;
   }
 
   private close(): void {
@@ -137,6 +177,10 @@ export class MemberCreateDialog extends LitElement {
       this.error = `Enter ${missing.join(', ').replace(/, ([^,]*)$/, ' and $1')}.`;
       return;
     }
+    if (this.tools === null && !this.invited && this.canAssign) {
+      this.error = 'Choose which tools they get.';
+      return;
+    }
     this.busy = true;
     this.error = '';
     try {
@@ -145,7 +189,8 @@ export class MemberCreateDialog extends LitElement {
         email: this.email.trim(),
         password: this.password,
         ...(this.fullName.trim() ? { full_name: this.fullName.trim() } : {}),
-        ...(this.invited !== null || !this.tools
+        invitation_id: this.invited?.id ?? null,
+        ...(this.invited || !this.tools
           ? {}
           : this.tools === 'none'
             ? { no_tools: true }
@@ -157,10 +202,18 @@ export class MemberCreateDialog extends LitElement {
         new CustomEvent('member-created', { detail: user.id })
       );
     } catch (error) {
-      this.error =
-        error instanceof Error
-          ? error.message
-          : 'Could not create the account.';
+      if (
+        error instanceof ApiError &&
+        ['invitation_pending', 'invitation_not_pending'].includes(
+          error.code ?? ''
+        )
+      )
+        await this.reviewAgain(error);
+      else
+        this.error =
+          error instanceof Error
+            ? error.message
+            : 'Could not create the account.';
     } finally {
       this.busy = false;
     }
@@ -190,10 +243,10 @@ export class MemberCreateDialog extends LitElement {
   }
 
   private renderAccess() {
-    if (this.invited !== null)
+    if (this.invited)
       return html`<p data-testid="invited-access">
-        <strong>Access from their invitation:</strong> ${this.invited}. Creating
-        the account completes the pending invitation.
+        <strong>Access from their invitation:</strong> ${this.invited.access}.
+        Creating the account completes the pending invitation.
       </p>`;
     if (!this.canAssign)
       return html`<p class="meta">
@@ -207,6 +260,13 @@ export class MemberCreateDialog extends LitElement {
           this.tools = (e.target as HTMLSelectElement).value;
         }}
       >
+        ${
+          this.tools === null
+            ? html`<option value="choose" disabled .selected=${true}>
+                Choose their tools
+              </option>`
+            : nothing
+        }
         <option value="" .selected=${this.tools === ''}>
           Everything the account allows
         </option>
