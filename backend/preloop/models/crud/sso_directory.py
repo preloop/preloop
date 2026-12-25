@@ -7,8 +7,10 @@ member's access. Every function flushes and leaves the commit to the caller.
 Admin reads and writes take the account id and reach the row through its
 connection, so an id from another account behaves like an unknown id. A
 background pass works on one leased row; ``lease`` is the ``lease_expires_at``
-value ``take_lease`` returned, and a write whose lease was taken over by
-another replica changes nothing and returns ``False``.
+value ``take_lease`` returned. Once another replica took the lease over, a
+write to the sync row changes nothing and returns ``False``, and a write to a
+member raises ``DirectoryLeaseLostError`` so the caller's transaction, with any
+access change in it, rolls back.
 """
 
 from __future__ import annotations
@@ -54,6 +56,38 @@ DIRECTORY_CONFIG_FIELDS = frozenset(
 )
 #: Rows kept in a stored preview; the total is stored beside them.
 MAX_PREVIEW_ROWS = 200
+
+
+class DirectoryLeaseLostError(RuntimeError):
+    """The pass no longer holds the lease; roll its transaction back."""
+
+
+def _require_lease(
+    db: Session, *, connection_id: Any, lease: Optional[datetime]
+) -> None:
+    """Lock the leased row until commit, so no replica takes over in between.
+
+    Args:
+        db: Database session.
+        connection_id: Connection the pass works on.
+        lease: ``lease_expires_at`` from ``take_lease``, or ``None`` for a
+            write that is not part of a pass, which needs no lease.
+
+    Raises:
+        DirectoryLeaseLostError: ``lease`` is not the current lease.
+    """
+    if lease is None:
+        return
+    held = db.scalar(
+        select(SsoDirectorySync.id)
+        .where(
+            SsoDirectorySync.connection_id == connection_id,
+            SsoDirectorySync.lease_expires_at == lease,
+        )
+        .with_for_update()
+    )
+    if held is None:
+        raise DirectoryLeaseLostError("Directory sync lease was lost")
 
 
 def _connection_in_account(
@@ -425,20 +459,51 @@ class CRUDSsoDirectorySync(_ThroughConnection, _AccountScopedCRUD[SsoDirectorySy
         )
 
     def set_hold(
-        self, db: Session, *, sync: SsoDirectorySync, reason: Optional[str]
-    ) -> SsoDirectorySync:
-        """Hold the plan for ``reason``, or clear the hold; caller commits."""
-        sync.hold_reason = reason
-        db.flush()
-        return sync
+        self, db: Session, *, sync_id: Any, lease: datetime, reason: Optional[str]
+    ) -> bool:
+        """Hold the pass's plan for ``reason``, or clear it; caller commits.
+
+        Returns:
+            Whether the lease was still held; nothing is stored otherwise.
+        """
+        return self._write_leased(
+            db, sync_id=sync_id, lease=lease, values={"hold_reason": reason}
+        )
+
+    def release_hold(self, db: Session, *, connection_id: Any, account_id: Any) -> bool:
+        """Clear a hold on an admin's request; the caller commits.
+
+        Returns:
+            Whether the account's sync was on hold.
+        """
+        row = self.get_for_connection(
+            db, connection_id=connection_id, account_id=account_id
+        )
+        if row is None:
+            return False
+        released = db.scalar(
+            update(SsoDirectorySync)
+            .where(
+                SsoDirectorySync.id == row.id,
+                SsoDirectorySync.hold_reason.is_not(None),
+            )
+            .values(hold_reason=None)
+            .returning(SsoDirectorySync)
+            .execution_options(populate_existing=True, synchronize_session=False)
+        )
+        return released is not None
 
     def set_stale_applied(
-        self, db: Session, *, sync: SsoDirectorySync, at: Optional[datetime]
-    ) -> SsoDirectorySync:
-        """Record when the stale window was acted on, or clear it."""
-        sync.stale_applied_at = at
-        db.flush()
-        return sync
+        self, db: Session, *, sync_id: Any, lease: datetime, at: Optional[datetime]
+    ) -> bool:
+        """Record when the pass acted on the stale window, or clear it.
+
+        Returns:
+            Whether the lease was still held; nothing is stored otherwise.
+        """
+        return self._write_leased(
+            db, sync_id=sync_id, lease=lease, values={"stale_applied_at": at}
+        )
 
 
 class CRUDSsoDirectoryMember(
@@ -496,6 +561,7 @@ class CRUDSsoDirectoryMember(
         account_id: Any,
         user_id: Any,
         state: str,
+        lease: Optional[datetime],
         external_id: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> tuple[SsoDirectoryMember, bool]:
@@ -504,7 +570,8 @@ class CRUDSsoDirectoryMember(
         ``state_changed_at`` moves only when ``state`` differs from the stored
         value, ``last_seen_at`` only when the directory returned the person
         (any state but ``unmatched``). A known ``external_id`` is kept when
-        none is given.
+        none is given. ``lease`` has no default: a pass gives its lease, a
+        write outside a pass (such as a sign-in) states ``None``.
 
         Returns:
             The row, and whether it is new or its state changed.
@@ -512,10 +579,12 @@ class CRUDSsoDirectoryMember(
         Raises:
             CrossAccountReferenceError: The connection or the member is not
                 the account's.
+            DirectoryLeaseLostError: The pass no longer holds its lease.
             ValueError: ``state`` is not a known state.
         """
         if state not in SSO_DIRECTORY_MEMBER_STATES:
             raise ValueError(f"Unknown directory state: {state}")
+        _require_lease(db, connection_id=connection_id, lease=lease)
         _connection_in_account(db, connection_id=connection_id, account_id=account_id)
         if (
             db.scalar(
@@ -563,9 +632,19 @@ class CRUDSsoDirectoryMember(
         return row, changed
 
     def set_offboarded(
-        self, db: Session, *, member: SsoDirectoryMember, at: Optional[datetime]
+        self,
+        db: Session,
+        *,
+        member: SsoDirectoryMember,
+        at: Optional[datetime],
+        lease: Optional[datetime],
     ) -> SsoDirectoryMember:
-        """Record that the sync ended this member's access, or clear it."""
+        """Record that the sync ended this member's access, or clear it.
+
+        Raises:
+            DirectoryLeaseLostError: The pass no longer holds its lease.
+        """
+        _require_lease(db, connection_id=member.connection_id, lease=lease)
         member.offboarded_at = at
         db.flush()
         return member

@@ -407,6 +407,7 @@ export class SsoSettings extends LitElement {
           !!entry[1]
       )
     );
+    if (!this.groups) this.loadGroupPicker();
   }
 
   private directoryOf(connection: string): DirectorySync | null {
@@ -424,10 +425,25 @@ export class SsoSettings extends LitElement {
     this.directories = { ...this.directories, [connection]: status };
   }
 
+  /** The picker is shown but its list has not arrived. */
+  private get groupsPending(): boolean {
+    return (
+      !!this.directoryOf(this.mappingConnection)?.credential_set &&
+      !this.groups &&
+      !this.groupsError
+    );
+  }
+
   private resetGroups(): void {
     this.groupGeneration++;
     this.groups = null;
     this.groupsError = false;
+  }
+
+  /** Status and connection choice arrive in either order; list groups once. */
+  private loadGroupPicker(): void {
+    if (this.directoryOf(this.mappingConnection)?.credential_set)
+      void this.searchGroups('');
   }
 
   private async searchGroups(query: string): Promise<void> {
@@ -501,6 +517,11 @@ export class SsoSettings extends LitElement {
       if (!this.current(generation)) return;
       this.setDirectory(connection, status);
       this.closeDirectoryDetails();
+      if (this.mappingConnection === connection) {
+        // A new key may read a different directory.
+        this.resetGroups();
+        this.loadGroupPicker();
+      }
       showToast('Directory sync saved.', 'success');
     });
   }
@@ -750,8 +771,7 @@ export class SsoSettings extends LitElement {
     this.mappingConnection = connection;
     this.mappings = [];
     this.resetGroups();
-    if (this.directoryOf(connection)?.credential_set)
-      void this.searchGroups('');
+    this.loadGroupPicker();
     const generation = this.generation;
     const request = ++this.mappingGeneration;
     try {
@@ -771,6 +791,12 @@ export class SsoSettings extends LitElement {
     const data = new FormData(event.currentTarget as HTMLFormElement);
     const role = String(data.get('role') ?? '').trim();
     const team = String(data.get('team_id') ?? '').trim();
+    // A disabled field is absent from the form data.
+    const group = String(data.get('idp_group') ?? '').trim();
+    if (!group) {
+      this.error = 'Choose an identity provider group.';
+      return;
+    }
     if ((!role && !team) || role.toLowerCase() === 'owner') {
       this.error = 'Choose a team or a role other than owner.';
       return;
@@ -779,7 +805,7 @@ export class SsoSettings extends LitElement {
     if (!connection) return;
     await this.run(async (generation) => {
       await ssoApi.addMapping(this.accountId, connection, {
-        idp_group: String(data.get('idp_group')).trim(),
+        idp_group: group,
         role: role || null,
         team_id: team || null,
       });
@@ -1669,7 +1695,10 @@ export class SsoSettings extends LitElement {
                   >
                 </div>
                 ${roleGuide(this.roles)}
-                <sl-button type="submit" ?loading=${this.busy}
+                <sl-button
+                  type="submit"
+                  ?loading=${this.busy}
+                  ?disabled=${this.groupsPending}
                   >Add mapping</sl-button
                 >
               </form>`

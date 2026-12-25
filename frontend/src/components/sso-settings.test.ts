@@ -1080,6 +1080,54 @@ describe('SSO account settings', () => {
       );
     });
 
+    it('cannot add a mapping while groups are loading', async () => {
+      await mountCard(directory());
+      requests.directoryGroups.returns(new Promise(() => undefined));
+      await chooseMappingConnection();
+      const add = [
+        ...element.shadowRoot!.querySelectorAll('#mapping-form sl-button'),
+      ].find((button) => button.textContent!.trim() === 'Add mapping')!;
+      expect(add.hasAttribute('disabled')).to.equal(true);
+      fill('role', 'viewer');
+      submit('#mapping-form');
+      await element.updateComplete;
+      expect(text()).to.contain('Choose an identity provider group.');
+      expect(requests.addMapping).not.to.have.been.called;
+    });
+
+    it('lists groups when the first key is saved for the selected connection', async () => {
+      await mountCard({ configured: false });
+      await chooseMappingConnection();
+      expect(requests.directoryGroups).not.to.have.been.called;
+      requests.directoryGroups.resolves([
+        { email: 'engineering@example.com', name: 'Engineering' },
+      ]);
+      requests.saveDirectory.resolves(directory());
+      click('Set up directory sync');
+      await element.updateComplete;
+      chooseKey({
+        type: 'service_account',
+        client_email: 'sync@project.example.com',
+        private_key: 'synthetic-directory-key',
+      });
+      fill('customer_id', 'C0example');
+      submit('#directory-form');
+      await waitUntil(() => text().includes('engineering@example.com'));
+    });
+
+    it('lists groups when the status arrives after the connection is chosen', async () => {
+      requests.connections.resolves([google()]);
+      let arrive!: (status: DirectorySync) => void;
+      requests.directory.returns(new Promise((done) => (arrive = done)));
+      requests.directoryGroups.resolves([
+        { email: 'engineering@example.com', name: 'Engineering' },
+      ]);
+      await mount();
+      await chooseMappingConnection();
+      arrive(directory());
+      await waitUntil(() => text().includes('engineering@example.com'));
+    });
+
     it('falls back to typing a group when Google cannot list them', async () => {
       await mountCard(directory());
       requests.directoryGroups.rejects(new Error('synthetic failure'));

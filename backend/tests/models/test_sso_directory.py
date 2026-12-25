@@ -26,7 +26,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud import sso_group_grants as grants
 from preloop.models.crud.enterprise_sso import CrossAccountReferenceError
-from preloop.models.crud.sso_directory import MAX_PREVIEW_ROWS
+from preloop.models.crud.sso_directory import MAX_PREVIEW_ROWS, DirectoryLeaseLostError
 
 NOW = datetime(2030, 1, 1, 12, 0, 0)
 
@@ -268,7 +268,7 @@ def test_removal_drops_the_sync_and_its_member_states_only(
 ) -> None:
     scope = {"connection_id": sync.connection_id, "account_id": test_user.account_id}
     crud_sso_directory_member.upsert_state(
-        db_session, user_id=test_user.id, state="active", now=NOW, **scope
+        db_session, user_id=test_user.id, state="active", lease=None, now=NOW, **scope
     )
     removed = crud_sso_directory_sync.remove_config(db_session, **scope)
     assert removed is not None and removed.connection_id == scope["connection_id"]
@@ -430,18 +430,31 @@ def test_preview_keeps_totals_and_caps_rows(
     assert sync.preview["counts"] == {"offboard_count": MAX_PREVIEW_ROWS + 5}
 
 
-def test_hold_and_stale_markers_can_be_set_and_cleared(
-    db_session: Session, sync: models.SsoDirectorySync
+def test_hold_and_stale_markers_need_the_lease_and_an_admin_can_release(
+    db_session: Session, sync: models.SsoDirectorySync, test_user: models.User
 ) -> None:
     crud = crud_sso_directory_sync
-    crud.set_hold(db_session, sync=sync, reason="mass_offboard")
-    crud.set_stale_applied(db_session, sync=sync, at=NOW)
-    db_session.refresh(sync)
-    assert (sync.hold_reason, sync.stale_applied_at) == ("mass_offboard", NOW)
-    crud.set_hold(db_session, sync=sync, reason=None)
-    crud.set_stale_applied(db_session, sync=sync, at=None)
+    old = _take(db_session, sync)
+    lease = _take(db_session, sync, now=old + timedelta(seconds=1))
+    assert not crud.set_hold(
+        db_session, sync_id=sync.id, lease=old, reason="mass_offboard"
+    )
+    assert not crud.set_stale_applied(db_session, sync_id=sync.id, lease=old, at=NOW)
     db_session.refresh(sync)
     assert (sync.hold_reason, sync.stale_applied_at) == (None, None)
+    assert crud.set_hold(
+        db_session, sync_id=sync.id, lease=lease, reason="mass_offboard"
+    )
+    assert crud.set_stale_applied(db_session, sync_id=sync.id, lease=lease, at=NOW)
+    assert (sync.hold_reason, sync.stale_applied_at) == ("mass_offboard", NOW)
+    assert crud.set_stale_applied(db_session, sync_id=sync.id, lease=lease, at=None)
+    assert sync.stale_applied_at is None
+    other = _other_account(db_session)
+    scope = {"connection_id": sync.connection_id}
+    assert not crud.release_hold(db_session, account_id=other.id, **scope)
+    assert crud.release_hold(db_session, account_id=test_user.account_id, **scope)
+    assert sync.hold_reason is None
+    assert not crud.release_hold(db_session, account_id=test_user.account_id, **scope)
 
 
 # --- member state -------------------------------------------------------------------
@@ -462,6 +475,7 @@ def test_member_upsert_moves_state_time_only_on_change(
             user_id=test_user.id,
             state=state,
             external_id=external_id,
+            lease=None,
             now=NOW + timedelta(minutes=minutes),
             **scope,
         )
@@ -475,7 +489,7 @@ def test_member_upsert_moves_state_time_only_on_change(
     row, changed = put("unmatched", 2)
     assert changed and row.state_changed_at == NOW + timedelta(minutes=2)
     assert row.last_seen_at == NOW + timedelta(minutes=1)
-    crud_sso_directory_member.set_offboarded(db_session, member=row, at=NOW)
+    crud_sso_directory_member.set_offboarded(db_session, member=row, at=NOW, lease=None)
     row, changed = put("suspended", 3)
     assert changed and row.offboarded_at == NOW
     listed = crud_sso_directory_member.list_for_connection(
@@ -487,6 +501,38 @@ def test_member_upsert_moves_state_time_only_on_change(
     )
     with pytest.raises(ValueError):
         put("paused", 4)
+
+
+def test_member_writes_of_a_pass_that_lost_its_lease_are_refused(
+    db_session: Session, sync: models.SsoDirectorySync, test_user: models.User
+) -> None:
+    crud = crud_sso_directory_member
+
+    def put(lease: datetime, state: str) -> models.SsoDirectoryMember:
+        return crud.upsert_state(
+            db_session,
+            connection_id=sync.connection_id,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            state=state,
+            lease=lease,
+            now=NOW,
+        )[0]
+
+    old = _take(db_session, sync)
+    row = put(old, "active")
+    lease = _take(db_session, sync, now=old + timedelta(seconds=1))
+    with pytest.raises(DirectoryLeaseLostError):
+        put(old, "suspended")
+    with pytest.raises(DirectoryLeaseLostError):
+        crud.set_offboarded(db_session, member=row, at=NOW, lease=old)
+    db_session.refresh(row)
+    assert (row.state, row.offboarded_at) == ("active", None)
+    assert put(lease, "suspended").state == "suspended"
+    assert (
+        crud.set_offboarded(db_session, member=row, at=NOW, lease=lease).offboarded_at
+        == NOW
+    )
 
 
 def test_member_state_never_crosses_accounts(
@@ -509,10 +555,15 @@ def test_member_state_never_crosses_accounts(
     for scope, user_id in ((own, stranger.id), (foreign, stranger.id)):
         with pytest.raises(CrossAccountReferenceError):
             crud_sso_directory_member.upsert_state(
-                db_session, user_id=user_id, state="active", now=NOW, **scope
+                db_session,
+                user_id=user_id,
+                state="active",
+                lease=None,
+                now=NOW,
+                **scope,
             )
     crud_sso_directory_member.upsert_state(
-        db_session, user_id=test_user.id, state="active", now=NOW, **own
+        db_session, user_id=test_user.id, state="active", lease=None, now=NOW, **own
     )
     crud = crud_sso_directory_member
     assert crud.list_for_connection(db_session, **foreign) == []
