@@ -474,6 +474,23 @@ def test_fast_budget_stays_well_under_job_timeout() -> None:
     assert worst <= ci_select.FAST_TIMEOUT_MINUTES * 60 / 2
 
 
+def test_seed_hook_generator_runs_plugin_suite() -> None:
+    """protects=seed coverage when only the managed hook generator changes;
+    fails_when=the PR workflow or main selector skips the plugin suite;
+    no_claim=path selection only, the image runs in the plugin workflow.
+    """
+    import yaml
+
+    path = "backend/preloop/services/claude_org_hooks.py"
+    workflow = ROOT / ".github/workflows/claude-org-plugin.yml"
+    triggers = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["on"]
+    assert any(matches(path, pattern) for pattern in triggers["pull_request"]["paths"])
+    result = select(
+        [path], POLICY, INVENTORY, event="push", ref="refs/heads/main", graph={}
+    )
+    assert result["live"]["claude_org_plugin"]
+
+
 def test_claude_org_plugin_main_paths_and_manual_events() -> None:
     """Debounce the existing plugin test paths without duplicating their PR runs."""
     path = "runtime-plugins/claude-org-governance/tests/test_hooks.py"

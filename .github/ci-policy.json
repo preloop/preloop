@@ -2,6 +2,7 @@
   "version": 1,
   "main_claude_org_plugin": [
     "runtime-plugins/claude-org-governance/**",
+    "backend/preloop/services/claude_org_hooks.py",
     "cli/internal/cmd/agents_inventory_extension_hash*",
     "cli/internal/cmd/agents_plugin_hook*",
     "examples/claude-org-plugin-image/**",
