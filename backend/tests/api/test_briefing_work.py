@@ -181,6 +181,73 @@ def test_digest_puts_exceptions_first_and_folds_routine(
     assert "digest" not in client.get(path + "?filter=errors").json()["details"]
 
 
+def test_digest_counts_one_refusal_once(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Two calls a person denied and three a rule refused count two and three."""
+    _save(client, new_console=True)
+    agent = _seed(db_session, test_user, "agent")
+    workflow = _seed(db_session, test_user, "workflow")
+    stamp = datetime.now(UTC)
+    who = {
+        "runtime_principal_type": "managed_agent",
+        "runtime_principal_id": str(agent.id),
+    }
+
+    def log(action: str, status: str, seconds: int, **details: Any) -> None:
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            stamp - timedelta(seconds=seconds),
+            details,
+            "create_refund",
+        )
+
+    # An approved call whose notification could not be sent was not refused.
+    for number, state in enumerate(("declined", "declined", "approved")):
+        request = models.ApprovalRequest(
+            account_id=test_user.account_id,
+            approval_workflow_id=workflow.id,
+            managed_agent_id=agent.id,
+            status=state,
+            tool_name="create_refund",
+            tool_args={"amount": 140 + number},
+            correlation_id=f"held-{number}",
+            requested_at=(stamp - timedelta(seconds=60)).replace(tzinfo=None),
+            resolved_at=(stamp - timedelta(seconds=31)).replace(tzinfo=None),
+        )
+        db_session.add(request)
+        db_session.flush()
+        link = {"approval_id": str(request.id), "correlation_id": f"held-{number}"}
+        log("approval_created", "created", 60, **link)
+        log("approval_notification_sent", "failed", 59, **link)
+        if state == "declined":
+            log("approval_denied", "denied", 31, **link)
+        log(
+            "tool_call",
+            "executed" if state == "approved" else "declined",
+            30,
+            correlation_id=f"held-{number}",
+            **who,
+        )
+    for number in range(3):
+        log("policy_deny", "deny", 10 + number, correlation_id=f"rule-{number}", **who)
+        log(
+            "tool_call", "declined", 10 + number, correlation_id=f"rule-{number}", **who
+        )
+    db_session.flush()
+    digest = client.get(ROOT + "activity").json()["details"]["digest"]
+    assert [
+        (row["status"], row["count"])
+        for row in digest["exceptions"]
+        if row["object_name"] == "create_refund" or row["subject"] == "create_refund"
+    ] == [("declined", 3), ("declined", 2)]
+    # Only calls are named: opening a refusal never leads to a notification.
+    assert [len(row["ids"]) for row in digest["exceptions"]] == [3, 2]
+
+
 def test_digest_says_what_became_of_each_held_call(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

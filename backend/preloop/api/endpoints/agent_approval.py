@@ -187,7 +187,12 @@ def discovery_summary(
 ) -> dict[str, Any]:
     """Report only decisions and machine gaps the caller can review."""
     from preloop.api.endpoints.console_navigation import operator_id
-    from preloop.models.crud import agent_directory, console_preference, discovery_rule
+    from preloop.models.crud import (
+        agent_directory,
+        console_preference,
+        discovery_rule,
+        tool_sets,
+    )
     from preloop.models.crud.discovery_progress import governance_counts
     from preloop.plugins.base import get_plugin_manager
     from preloop.services.discovery_coverage import fleet_coverage
@@ -225,7 +230,7 @@ def discovery_summary(
                 current_user,
                 include_fleet=False,
                 require_evidence=True,
-                admin=viewer_is_account_admin(db, current_user),
+                admin=tool_sets.can_manage(db, current_user),
             )
         )
     return result

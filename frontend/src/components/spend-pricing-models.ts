@@ -9,7 +9,11 @@ import {
   type AttentionDismissal,
 } from '../api';
 import { INBOX_CHANGED_EVENT, refreshInboxCount } from '../console-inbox-item';
-import { currentConsoleSession } from '../console-session';
+import {
+  currentConsoleSession,
+  forgetKept,
+  readKept,
+} from '../console-session';
 import { readPriceGaps, type PriceGap } from '../price-gap-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { GatewayUsageByModel } from '../types';
@@ -167,13 +171,36 @@ export class SpendPricingModels extends LitElement {
     this.gapsFailed = false;
     try {
       // A person's own dismissal hides the notice, not the missing price.
-      const page = await readPriceGaps({ includeDismissed: true, signal });
+      const read = readKept(
+        { resource: 'pricing.gaps' },
+        (inner) => readPriceGaps({ includeDismissed: true, signal: inner }),
+        signal
+      );
+      if (read.hit && !this.gaps) {
+        this.gaps = read.hit.value.items;
+        this.gapsComplete = read.hit.value.complete;
+      }
+      const page = await read.refresh;
       if (signal.aborted) return;
       this.gaps = page.items;
       this.gapsComplete = page.complete;
     } catch {
       if (!signal.aborted) this.gapsFailed = true;
     }
+  }
+
+  private settled = false;
+
+  /** Both lists have their height: the page may draw what follows them. */
+  private settle(): void {
+    if (
+      this.settled ||
+      (!this.gaps && !this.gapsFailed) ||
+      (!this.usage && !this.usageFailed)
+    )
+      return;
+    this.settled = true;
+    this.dispatchEvent(new CustomEvent('models-settled'));
   }
 
   private async loadFree(): Promise<void> {
@@ -261,6 +288,7 @@ export class SpendPricingModels extends LitElement {
   }
 
   protected updated(): void {
+    this.settle();
     if (this.opened || !this.openFirst || !this.canSetPrice || !this.gaps)
       return;
     this.opened = true;
@@ -292,6 +320,7 @@ export class SpendPricingModels extends LitElement {
   }
 
   private changed(): void {
+    forgetKept('pricing.gaps');
     currentConsoleSession()?.cache?.invalidate(
       'console.inbox',
       'console.inbox.count',
@@ -594,7 +623,7 @@ export class SpendPricingModels extends LitElement {
                 : html`<p class="meta">Every model used has a price.</p>`
         }
       </section>
-      <section aria-labelledby="zero">
+      <section aria-labelledby="zero" ?hidden=${!gaps && !this.gapsFailed}>
         <h2 id="zero">Models recorded at $0</h2>
         ${
           !this.usage

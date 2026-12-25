@@ -133,7 +133,7 @@ describe('ApprovalWorkflowDialog', () => {
     expect(options).to.include('standard');
     expect((el as any)._closeOnDecline).to.be.true;
     expect(el.shadowRoot!.textContent).to.include(
-      'One decline closes the request'
+      'One denial closes the request'
     );
     expect(options).to.include('slack');
     expect(options).to.include('mattermost');
@@ -240,7 +240,7 @@ describe('ApprovalWorkflowDialog', () => {
     await waitUntil(() => requests().length === 1);
   });
 
-  it('starts on Decline and saves an explicit timeout approval', async () => {
+  it('starts on Deny and saves an explicit timeout approval', async () => {
     fetchStub.callsFake(async () => new Response('{}', { status: 200 }));
     const el = await fixture<ApprovalWorkflowDialog>(
       html`<approval-workflow-dialog .open=${true}></approval-workflow-dialog>`

@@ -176,6 +176,9 @@ export const reportStyles = [
       padding: var(--sl-spacing-small);
       resize: vertical;
     }
+    .reports .dialog-body > [role='alert'] {
+      scroll-margin-block: var(--sl-spacing-medium);
+    }
     .reports dialog p {
       margin: 0;
     }
@@ -298,6 +301,16 @@ export function warm(session: ConsoleSession, path: string): void {
     .refresh.catch(() => undefined);
 }
 
+/** A refusal that says where the person can put it right. */
+export class DialogProblem extends Error {
+  constructor(
+    message: string,
+    readonly next: { href: string; label: string }
+  ) {
+    super(message);
+  }
+}
+
 interface Dialog {
   title: string;
   body: () => unknown;
@@ -321,6 +334,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
   private modal?: Dialog;
   private saving = false;
   private problem = '';
+  private next?: DialogProblem['next'];
   private unavailable = false;
   private verified = '';
   private cards = false;
@@ -439,6 +453,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
     if (!this.active) return;
     this.modal = dialog;
     this.problem = '';
+    this.next = undefined;
     this.verified = '';
     this.changed();
     void this.host.updateComplete.then(() => {
@@ -457,6 +472,15 @@ export abstract class ReportsPage<T extends { id: string }, D> {
       this.modal === modal &&
       !!this.host.renderRoot.querySelector('dialog[open]');
   }
+  /** A dialog can scroll, and the refusal stands after its last field. */
+  private async showProblem(): Promise<void> {
+    await this.host.updateComplete;
+    const alert = this.host.renderRoot.querySelector<HTMLElement>(
+      '.dialog-body > [role=alert]'
+    );
+    alert?.focus({ preventScroll: true });
+    alert?.scrollIntoView({ block: 'nearest' });
+  }
   private submit = async (): Promise<void> => {
     if (!this.modal || this.saving) return;
     const current = this.modal;
@@ -474,9 +498,11 @@ export abstract class ReportsPage<T extends { id: string }, D> {
           : error instanceof Error
             ? error.message
             : 'Could not verify yet. Check again.';
+      this.next = error instanceof DialogProblem ? error.next : undefined;
     } finally {
       this.saving = false;
       this.changed();
+      if (this.problem) void this.showProblem();
     }
   };
   protected primary(
@@ -560,7 +586,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
               </header>
               <div class="dialog-body">
                 ${this.verified ? html`<p role="status">${this.verified}</p>` : modal.body()}
-                ${this.problem ? html`<p role="alert">${this.problem}</p>` : nothing}
+                ${this.problem ? html`<p role="alert" tabindex="-1">${this.problem} ${this.next ? html`<a href=${this.next.href}>${this.next.label}</a>` : nothing}</p>` : nothing}
               </div>
               <footer>
                 ${this.verified ? html`<sl-button variant="primary" @click=${close}>Done</sl-button>` : html`<button @click=${close}>Cancel</button><sl-button variant="primary" ?loading=${this.saving} @click=${this.submit}>${modal.action}</sl-button>`}

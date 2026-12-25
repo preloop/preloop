@@ -317,3 +317,24 @@ def test_latest_session_scan_keeps_each_owners_cutoff(
     )
     assert result[direct] == ("anthropic/claude-opus-5-5", "anthropic")
     assert result[indirect] == ("older", "synthetic")
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_an_agent_without_an_identity_still_lists_its_sessions(
+    db_session: Session, test_user: Any, stored: bool
+) -> None:
+    """No agent of the account has a name to leave out, so nothing is left out."""
+    from preloop.models.crud.managed_agent import _last_owned_session_requests
+
+    agent = _agent_with_trailing_summary(db_session, test_user)
+    agent.session_source_id = ""
+    _set_backfill_ready(db_session, stored)
+
+    newest = _last_owned_session_requests(
+        db_session,
+        account_id=str(test_user.account_id),
+        principals=[(agent.session_source_type, "")],
+        use_stored_totals=stored,
+    )
+
+    assert list(newest) == [(agent.session_source_type, "")]

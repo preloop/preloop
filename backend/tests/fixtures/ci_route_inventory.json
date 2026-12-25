@@ -275,6 +275,7 @@
   "GET /api/v1/console/inbox": "deny",
   "GET /api/v1/console/inbox/count": "deny",
   "GET /api/v1/console/inbox/dismissed": "deny",
+  "GET /api/v1/console/inbox/home": "deny",
   "GET /api/v1/console/map": "deny",
   "GET /api/v1/console/map/edges": "deny",
   "GET /api/v1/console/map/kinds/{kind}": "deny",

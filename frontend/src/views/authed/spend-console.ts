@@ -17,6 +17,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/button-group/button-group.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -32,6 +33,7 @@ import {
   type ConsoleSession,
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
+import { Router } from '../../router';
 import { consoleHref } from '../../console-route-aliases';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import {
@@ -40,7 +42,12 @@ import {
   resolveTimeRange,
   type TimeRangeKey,
 } from '../../utils/time-range';
-import { type RequestScope, requestScope } from './cost-investigation';
+import {
+  investigationClock,
+  investigationHref,
+  type RequestScope,
+  requestScope,
+} from './cost-investigation';
 import {
   type GroupQuery,
   type GroupState,
@@ -363,6 +370,9 @@ export async function warmSpend({
   );
 }
 
+/** Which amounts the chart shows, remembered on this device. */
+const CHART_KEY = 'preloop.spend.chart';
+
 @customElement('spend-console')
 export class SpendConsole extends LitElement {
   static styles = [
@@ -464,6 +474,19 @@ export class SpendConsole extends LitElement {
         outline: 2px solid var(--sl-color-primary-500);
         outline-offset: 4px;
         border-radius: var(--sl-border-radius-medium);
+      }
+      .chart-tools {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: var(--sl-spacing-small);
+      }
+      .bar {
+        fill: var(--sl-color-primary-500);
+      }
+      .bar.active {
+        fill: var(--sl-color-primary-700);
       }
       .axis {
         fill: var(--console-meta-color);
@@ -712,6 +735,18 @@ export class SpendConsole extends LitElement {
         .graph {
           height: 6rem;
         }
+        .chart-head {
+          flex-direction: column;
+          gap: var(--sl-spacing-small);
+        }
+        .chart-tools {
+          align-self: stretch;
+          justify-content: space-between;
+        }
+        .chart-tools sl-button::part(base) {
+          min-height: var(--hit, 2.75rem);
+          align-items: center;
+        }
         .headline {
           margin-bottom: var(--sl-spacing-small);
         }
@@ -812,6 +847,8 @@ export class SpendConsole extends LitElement {
   @state() private openKey: string | undefined;
   @state() private work: Region<SpendWork> = { status: 'loading' };
   @state() private activePoint: number | null = null;
+  @state() private chart: 'daily' | 'total' =
+    localStorage.getItem(CHART_KEY) === 'total' ? 'total' : 'daily';
   @state() private reviewOpen = false;
   @state() private repriceOpen = false;
   @state() private repriceFrom = '';
@@ -1415,7 +1452,27 @@ export class SpendConsole extends LitElement {
         Spend over
         time${this.selection.only ? html`<small class="meta"> · Whole account</small>` : nothing}
       </h2>
-      ${this.periodOptions(value?.window)}
+      <div class="chart-tools">
+        <sl-button-group label="Amounts in the chart">
+          ${(
+            [
+              ['daily', 'Daily'],
+              ['total', 'Total so far'],
+            ] as const
+          ).map(
+            ([mode, label]) =>
+              html`<sl-button
+                size="small"
+                variant=${this.chart === mode ? 'primary' : 'default'}
+                ?outline=${this.chart === mode}
+                aria-pressed=${this.chart === mode}
+                @click=${() => this.chooseChart(mode)}
+                >${label}</sl-button
+              >`
+          )}
+        </sl-button-group>
+        ${this.periodOptions(value?.window)}
+      </div>
     </div>`;
     if (region.status === 'error' && !value)
       return html`<section class="card" aria-label="Spend over time">
@@ -1435,6 +1492,7 @@ export class SpendConsole extends LitElement {
                 >
                 ${this.renderVolume(value)}
                 <span class="meta">${this.limitText(value)}</span>
+                ${this.renderDayPicker(value)}
                 ${
                   value.unpriced_requests
                     ? html`<span class="meta"
@@ -1487,23 +1545,80 @@ export class SpendConsole extends LitElement {
     return `${left} · ${series.limit.label} ${formatUsd(series.limit.limit_usd)}${note}`;
   }
 
+  private chooseChart(mode: 'daily' | 'total'): void {
+    this.chart = mode;
+    this.activePoint = null;
+    localStorage.setItem(CHART_KEY, mode);
+  }
+
+  /** The breakdown of one UTC day. */
+  private openDay(date: string): void {
+    const start = date.slice(0, 10) + 'T00:00:00Z';
+    const until = new Date(start);
+    until.setUTCDate(until.getUTCDate() + 1);
+    const query = new URL(
+      investigationHref(
+        'spend',
+        'custom',
+        investigationClock(),
+        { startDate: start, endDate: until.toISOString() },
+        requestScope()
+      ),
+      location.origin
+    ).search;
+    Router.go('/console/spend/breakdowns' + query);
+  }
+
+  /** The days that cost something, the most expensive first. */
+  private renderDayPicker(series: SpendSeries) {
+    const days = series.points
+      .filter((p) => (p.amount ?? 0) > 0)
+      .sort((a, b) => (b.amount ?? 0) - (a.amount ?? 0));
+    if (!days.length) return nothing;
+    return html`<select
+      class="days"
+      aria-label="Investigate one day"
+      @change=${(event: Event) => {
+        const field = event.target as HTMLSelectElement;
+        const day = field.value;
+        field.value = '';
+        if (day) this.openDay(day);
+      }}
+    >
+      <option value="">Investigate day…</option>
+      ${days.map(
+        (p) =>
+          html`<option value=${p.date}>
+            ${shortDate(p.date)} · ${formatUsd(p.amount ?? 0)}
+          </option>`
+      )}
+    </select>`;
+  }
+
   private renderGraph(series: SpendSeries) {
+    const daily = this.chart === 'daily';
     const width = 1000;
     const height = 160;
-    const left = 56;
+    // Room for the amounts, also where the chart is a phone wide.
+    const left = this.narrow ? 160 : 56;
     const bottom = 22;
-    const values = series.points.map((p) => p.cumulative);
-    const limit = series.limit?.limit_usd ?? 0;
+    const values = series.points.map((p) =>
+      daily ? (p.cumulative === null ? null : (p.amount ?? 0)) : p.cumulative
+    );
+    // The limit is for the whole period, so it has no place among single days.
+    const limit = daily ? 0 : (series.limit?.limit_usd ?? 0);
     const peak = Math.max(limit, ...values.map((v) => v ?? 0), 0.01);
     const step = niceStep(peak, 3);
     // As few round steps as cover the peak, so a limit sits on the top line.
     const steps = Math.max(1, Math.ceil(peak / step - 1e-9));
     const top = step * steps;
     const n = Math.max(series.points.length - 1, 1);
-    const x = (index: number): number => left + ((width - left) * index) / n;
+    const slot = (width - left) / Math.max(series.points.length, 1);
+    const x = (index: number): number =>
+      daily ? left + slot * (index + 0.5) : left + ((width - left) * index) / n;
     const y = (amount: number): number =>
       (height - bottom) * (1 - amount / top);
-    const runs = lineRuns(values);
+    const runs = daily ? [] : lineRuns(values);
     const tickCount = this.narrow ? 3 : 6;
     const ticks = new Set<number>();
     for (let t = 0; t < tickCount; t++)
@@ -1514,9 +1629,9 @@ export class SpendConsole extends LitElement {
     });
     const active = this.activePoint;
     const activePoint = active !== null ? series.points[active] : undefined;
-    const label = `Cumulative spend, ${series.window.label}. ${formatUsd(series.total)} estimated${
+    const label = `${daily ? 'Spend per day' : 'Cumulative spend'}, ${series.window.label}. ${formatUsd(series.total)} estimated${
       series.limit ? `, ${this.limitText(series)}` : ''
-    }. Use the arrow keys to read each day.`;
+    }. Use the arrow keys to read each day${daily ? ' and Enter to open it' : ''}.`;
     return html`<div
       class="graph"
       tabindex="0"
@@ -1524,6 +1639,13 @@ export class SpendConsole extends LitElement {
       aria-label=${label}
       @keydown=${(event: KeyboardEvent) => this.onGraphKey(event, last)}
       @pointermove=${(event: PointerEvent) => this.onGraphPointer(event, n, left, width)}
+      @click=${(event: PointerEvent) => {
+        // A finger first reads the amount; a second tap opens the day.
+        const read = this.activePoint;
+        this.onGraphPointer(event, n, left, width);
+        if (event.pointerType !== 'touch' || read === this.activePoint)
+          this.openActiveDay();
+      }}
       @pointerleave=${() => (this.activePoint = null)}
       @blur=${() => (this.activePoint = null)}
     >
@@ -1537,8 +1659,17 @@ export class SpendConsole extends LitElement {
           return svg`<line class="grid" x1=${left} x2=${width} y1=${y(amount)} y2=${y(amount)}></line>`;
         })}
         ${
-          series.limit
+          series.limit && !daily
             ? svg`<line class="limit" x1=${left} x2=${width} y1=${y(limit)} y2=${y(limit)}></line>`
+            : nothing
+        }
+        ${
+          daily
+            ? values.map((v, index) =>
+                v
+                  ? svg`<rect class="bar ${active === index ? 'active' : ''}" x=${x(index) - slot * 0.35} width=${slot * 0.7} y=${Math.min(y(v), height - bottom - 1)} height=${Math.max(height - bottom - y(v), 1)}></rect>`
+                  : nothing
+              )
             : nothing
         }
         ${runs.map((run) =>
@@ -1549,7 +1680,7 @@ export class SpendConsole extends LitElement {
                 .join(' ')}></polyline>`
         )}
         ${
-          activePoint && activePoint.cumulative !== null
+          !daily && activePoint && activePoint.cumulative !== null
             ? svg`<line class="grid" x1=${x(active!)} x2=${x(active!)} y1="0" y2=${height - bottom}></line>`
             : nothing
         }
@@ -1561,7 +1692,7 @@ export class SpendConsole extends LitElement {
         style="position:absolute;inset:0;pointer-events:none"
       >
         ${
-          last >= 0
+          last >= 0 && !daily
             ? svg`<circle cx=${x(last)} cy=${y(values[last] ?? 0)} r="4" fill="var(--sl-color-neutral-900)" vector-effect="non-scaling-stroke"></circle>`
             : nothing
         }
@@ -1577,7 +1708,7 @@ export class SpendConsole extends LitElement {
       ${[...ticks].map(
         (index) =>
           html`<span
-            style="position:absolute;bottom:0;left:${(x(index) / width) * 100}%;transform:translateX(${index === 0 ? '0' : index === n ? '-100%' : '-50%'});font-size:12px;white-space:nowrap;color:var(--console-meta-color)"
+            style="position:absolute;bottom:0;left:${((index === 0 ? left : index === n ? width : x(index)) / width) * 100}%;transform:translateX(${index === 0 ? '0' : index === n ? '-100%' : '-50%'});font-size:12px;white-space:nowrap;color:var(--console-meta-color)"
             >${shortDate(series.points[index]?.date ?? '')}</span
           >`
       )}
@@ -1599,6 +1730,14 @@ export class SpendConsole extends LitElement {
     </div>`;
   }
 
+  private openActiveDay(): void {
+    const point =
+      this.activePoint === null
+        ? undefined
+        : this.series.value?.points[this.activePoint];
+    if (this.chart === 'daily' && point?.amount) this.openDay(point.date);
+  }
+
   private onGraphKey(event: KeyboardEvent, last: number): void {
     const points = this.series.value?.points ?? [];
     if (!points.length) return;
@@ -1610,6 +1749,9 @@ export class SpendConsole extends LitElement {
     else if (event.key === 'End') next = Math.max(last, 0);
     else if (event.key === 'Escape') {
       this.activePoint = null;
+      return;
+    } else if (event.key === 'Enter') {
+      this.openActiveDay();
       return;
     } else return;
     event.preventDefault();
@@ -1625,7 +1767,11 @@ export class SpendConsole extends LitElement {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     if (!box.width) return;
     const ratio = ((event.clientX - box.left) / box.width) * width;
-    const index = Math.round(((ratio - left) / (width - left)) * n);
+    const across = (ratio - left) / (width - left);
+    const index =
+      this.chart === 'daily'
+        ? Math.floor(across * (n + 1))
+        : Math.round(across * n);
     this.activePoint = Math.min(Math.max(index, 0), n);
   }
 

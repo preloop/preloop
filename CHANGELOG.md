@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: end a session, or stop its runner, from the **Live** page.
 - Inbox: `A` approves and `D` denies the selected request. Decided requests
   can be listed for all time.
+- New console, **What moved**: under **Help** at any time, with every page that
+  has another name or place.
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
@@ -119,6 +121,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Use Classic** and **New console** build the page again, so no page of one
+  console stays inside the other. Unsaved edits, also an unsaved flow draft, are
+  asked about first; **Stay** keeps the page and the console.
+- New console: a decision the server refuses never looks like a success. A line
+  above every page says who decided and that yours did not count, until you put
+  it away. A decision that lost a race answers 409 instead of 200.
+- New console: a lower role takes effect on the next page.
+- New console, **Audit log**: the list shows the arguments, the key and who
+  decided, with the same access checks and masking as the event.
+- New console, **Inbox**: a request names the API key when no agent stands
+  behind it. A plan step handed to you is listed under **Requests** with its own
+  kind, `steps`, and new discoveries are named instead of "Nothing needs your
+  decision".
+- New console, **Home**: a refused call counts once. While an update is held
+  back, the strip says how many requests wait.
+- New console, **Spend**: the daily bars are back. The Agents list remembers
+  **Cards** in both consoles.
+- New console, **Tools**: **Ask** uses the only approval route when none is the
+  default, and lets you choose when there are several.
+- New console: budgets say when they reset, and why one cannot be edited here.
+  Report and extension dialogs bring a refusal or a missing field into view.
+- App consent: an app that asks for no scope is judged by your rules, as its
+  calls are, instead of "Cannot tell yet" on every line.
+- An invited person is signed in after choosing a password. An account that asks
+  for a second factor or single sign-on still sends them to sign in.
+- **Notifications**: email is shown as unavailable when the server cannot send.
+- New console: agent, run and session pages and Home open faster. Their parts
+  are read side by side, and nothing is read twice. The Inbox badge shows its
+  last known number until the page has loaded, two seconds at most.
+  Home reads the Inbox rows and count in one request.
+  On a busy agent, recent cases show at once and no longer wait for the
+  counts. Those, and the cost, are counted several times faster. A Spend
+  breakdown reads its rows beside the totals.
 - New console: one wording for what use cost, on Agents, Sessions, Spend and
   Home. Use that a subscription covers says **Covered by subscription** with its
   value at list price where there is one, instead of $0.00. **Spend** also shows
@@ -181,6 +216,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   navigation from 768 px up. The page stays centred. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
 - New console: a person's page and **Delivery** no longer jump while they load.
+- New console: an agent, a run, a person, **Gateway traffic** and **Imports**
+  show their last answer at once when you return, then update. A kept answer
+  belongs to one person in one account and is dropped at sign-out, on an account
+  switch or when access is refused. The menu is drawn the same way after a
+  reload, so it no longer waits on grey bars.
+- New console: Runners, Webhooks, Cost breakdowns, Extensions, the weekly review,
+  Imports, Pricing and the agent page move less, or not at all, while they load.
+- Permission checks read a role in one database statement instead of one for each
+  permission. A runner policy provider can answer for a whole roster at once.
 - New console: people who may not read the audit log no longer see **Audit log**
   in the menu. The entry is named **Records** or **Artifacts**, the page they can
   open.
@@ -193,6 +237,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list instead of a second row of tabs.
 - New console, **Models**: one filter for models without a price. An incomplete
   cost says why on the amount itself.
+- New console: notices for you, such as one about your runner, are listed on the
+  **Inbox** page and counted beside **Inbox** in the menu. They stay apart from
+  the number of decisions waiting. Reading one updates the count at once.
+- New console, **Audit log**: **Group by call** shows one line per call with its
+  rule, decision and result, and opens its events. The address keeps the choice.
+- New console map: a person opens their own page and a server opens in the tools
+  list, instead of a wrong or missing page. The plan's **Reports** step opens the
+  delivery reports.
+- Account settings are respected in more places in the new console.
 
 - New console, first run: each step of the plan opens the matching form with what
   is known filled in, leads on to the next step, and is ticked when you return.
@@ -327,7 +380,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and MCP calls, while nobody on the account has chosen a timeout decision. Any
   saved choice keeps its effect for the whole account, and flows, headless runs,
   runner sessions and protected tools still deny. To keep the denial, save an
-  approval route with **If nobody answers in time** set to **Decline**. The audit
+  approval route with **If nobody answers in time** set to **Deny**. The audit
   log says which of the two happened. Needs an updated CLI.
 
 - Model gateway calls take less database space. Text a call only resends is no
@@ -372,6 +425,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flow or retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
   with **Details** to open it. A running run has one **Stop**.
+- A request a person denied is called **Denied** wherever its state shows, in
+  both consoles. Before, the agent page, the activity feed, the session page and
+  the bell said "Declined". When a call went back to the agent's own prompt, the
+  agent page and the session say **Not answered in Preloop**.
 - Self-hosted servers that push through the hosted push proxy: iPhone and iPad
   notifications now carry their action buttons and are grouped by subject, and
   an Android phone that Google reports as gone is removed. The last part needs a

@@ -60,6 +60,7 @@ Kind = Literal[
     "approvals",
     "questions",
     "access",
+    "steps",
     "discoveries",
     "failures",
     "limits",
@@ -94,6 +95,21 @@ class InboxCount(BaseModel):
     mine_by_kind: dict[str, int]
     #: How the decided approvals and questions ended, on ``state=decided``.
     outcomes: dict[str, int | None] = {}
+
+
+class HomeInbox(BaseModel):
+    """The waiting queue as Home shows it, from one evaluation.
+
+    A part that could not be read is null and named in ``failed``. The caller
+    can then ask for that part alone.
+    """
+
+    scope: str
+    page: InboxPage | None
+    #: The first budget notices and failures, whatever ``page`` reaches.
+    behind: dict[str, list[dict[str, Any]]] | None
+    counts: InboxCount | None
+    failed: list[Literal["notices", "workers", "items", "counts"]] = []
 
 
 class InboxDismissed(BaseModel):
@@ -264,6 +280,47 @@ def read_inbox_count(
     )
     response.headers["Cache-Control"] = "private, no-store"
     return InboxCount(scope=console_preference.scope_key(user, _operator), **counts)
+
+
+#: Home shows a few rows and names the failing flows behind them.
+HOME_ROWS = 10
+HOME_BEHIND_ROWS = 50
+
+
+@router.get("/inbox/home")
+def read_home_inbox(
+    response: Response,
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> HomeInbox:
+    """Return the first waiting rows, the notices behind them and the counts.
+
+    The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+    cursor continues on ``/inbox``. Nothing is kept between requests.
+    """
+    period: InboxRange = "30d"
+    scope = console_preference.scope_key(user, _operator)
+    home = console_inbox.read_home(
+        db,
+        user,
+        inbox_access(db, user),
+        since=_since(period),
+        cursor_scope=scope,
+        period=period,
+        limit=HOME_ROWS,
+        behind_limit=HOME_BEHIND_ROWS,
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return HomeInbox(
+        scope=scope,
+        page=None
+        if home.items is None
+        else InboxPage(scope=scope, items=home.items, next_cursor=home.next_cursor),
+        behind=home.behind,
+        counts=None if home.counts is None else InboxCount(scope=scope, **home.counts),
+        failed=home.failed,
+    )
 
 
 @router.get("/inbox/dismissed")

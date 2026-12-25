@@ -792,6 +792,7 @@ export async function searchNames(
     body: JSON.stringify({ scope, kinds, query }),
     signal,
     passive: true,
+    readOnly: true,
     cache: 'no-store',
   });
   if (!response.ok) throw new Error('Could not search names.');

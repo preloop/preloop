@@ -77,6 +77,7 @@ describe('Reviewed console rules', () => {
   let made = 0;
   let rows: unknown[];
   let native: unknown;
+  let defaultsDown = false;
   let denied: boolean;
   let renewed: string;
   let canSave = true;
@@ -250,6 +251,8 @@ describe('Reviewed console rules', () => {
           overrides: 1,
           route: flow,
         });
+      if (path.endsWith('/governance-defaults') && defaultsDown)
+        return Response.json({}, { status: 500 });
       if (path.endsWith('/governance-defaults'))
         return Response.json({
           defaults: {
@@ -1046,6 +1049,30 @@ describe('Reviewed console rules', () => {
     expect(writes).to.be.empty;
   });
 
+  it('ends the wait when the account default cannot be read', async () => {
+    defaultsDown = true;
+    const root = await mount('native');
+    try {
+      await waitUntil(() => root.querySelector('[role=alert]'));
+      const summary = root.querySelector('main > details > summary')!;
+      expect(summary.querySelector('sl-skeleton')).to.equal(null);
+      expect(summary.textContent!.trim()).to.equal(
+        'Account default not loaded'
+      );
+      const alert = root.querySelector('[role=alert]')!;
+      expect(alert.textContent).to.contain(
+        'Could not load the account default.'
+      );
+      const again = alert.querySelector('sl-button')!;
+      expect(again.textContent!.trim()).to.equal('Try again');
+      defaultsDown = false;
+      again.click();
+      await waitUntil(() => summary.textContent!.includes('Enforce'));
+      expect(root.querySelector('[role=alert]')).to.equal(null);
+    } finally {
+      defaultsDown = false;
+    }
+  });
   it('omits native changes and imports for readers', async () => {
     session.permissions = ['view_tools'];
     const root = await mount('native');

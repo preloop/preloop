@@ -3,6 +3,7 @@ import {
   formatCurrencyAmountExact,
 } from '../utils/money';
 import { tableScrollStyles } from '../styles/table-scroll';
+import { forgetKept, readKept } from '../console-session';
 import { parseUTCDate } from '../utils/date';
 import { html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -51,6 +52,8 @@ export class CopilotUsagePanel extends AuthedElement {
   @state() private formToken = '';
   @state() private formEnterpriseToken = '';
   @state() private formSeatPrice = '';
+  /** The range by name, so a return finds the answer kept a minute ago. */
+  @property({ attribute: false }) keptRange = '';
   private loadSeq = 0;
 
   static styles = [
@@ -137,13 +140,25 @@ export class CopilotUsagePanel extends AuthedElement {
     this.loading = true;
     this.error = null;
     try {
-      const summary = await getCopilotUsage({
-        startDate: this.startDate,
-        endDate: this.endDate,
-      });
+      const read = readKept(
+        {
+          resource: 'imports.copilot',
+          range: this.keptRange || `${this.startDate}/${this.endDate}`,
+        },
+        () =>
+          getCopilotUsage({ startDate: this.startDate, endDate: this.endDate })
+      );
+      const kept = read.hit?.value;
+      if (kept) {
+        this.summary = kept;
+        if (!kept.connection) this.editing = true;
+      }
+      const summary = await read.refresh;
       if (seq !== this.loadSeq) return;
       this.summary = summary;
       if (!summary.connection) this.editing = true;
+      // Connected elsewhere since the kept copy: the setup form is not needed.
+      else if (kept && !kept.connection) this.editing = false;
     } catch (error) {
       if (seq !== this.loadSeq) return;
       this.error =
@@ -203,6 +218,7 @@ export class CopilotUsagePanel extends AuthedElement {
       this.editing = false;
       this.formToken = '';
       this.formEnterpriseToken = '';
+      forgetKept('imports.copilot');
       await this.load();
     } catch (error) {
       this.actionError =
@@ -240,6 +256,7 @@ export class CopilotUsagePanel extends AuthedElement {
         seat_price_monthly: connection.seat_price_monthly,
         is_active: true,
       });
+      forgetKept('imports.copilot');
       await this.load();
     } catch (error) {
       this.actionError =
@@ -252,6 +269,7 @@ export class CopilotUsagePanel extends AuthedElement {
     this.notice = null;
     try {
       await deleteCopilotConnection();
+      forgetKept('imports.copilot');
       await this.load();
     } catch (error) {
       this.actionError =

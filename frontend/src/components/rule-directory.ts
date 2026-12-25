@@ -350,6 +350,8 @@ export class RuleDirectory extends LitElement {
   @state() private defaults?: Awaited<
     ReturnType<typeof getAccountGovernanceDefaults>
   >;
+  /** The account default could not be read: say so instead of waiting on. */
+  @state() private defaultsFailed = false;
   @state() private plan?: Plan;
   @state() private presetDenied = false;
   @state() private mode = 'enforce';
@@ -620,6 +622,7 @@ export class RuleDirectory extends LitElement {
     if (document.activeElement === document.body) focusRulesPage(this);
   }
   private async loadDefaults(signal: AbortSignal): Promise<void> {
+    this.defaultsFailed = false;
     const saved = this.session.cache.read(
       { resource: 'native.defaults' },
       () => getAccountGovernanceDefaults(),
@@ -630,7 +633,10 @@ export class RuleDirectory extends LitElement {
       const row = await saved.refresh;
       if (!signal.aborted) this.defaults = row;
     } catch {
-      if (!signal.aborted) this.error = 'Could not load the account default.';
+      if (!signal.aborted) {
+        this.defaultsFailed = true;
+        this.error = 'Could not load the account default.';
+      }
     }
   }
   private refresh(): void {
@@ -1877,7 +1883,7 @@ export class RuleDirectory extends LitElement {
         this.native && this.can('view_policies')
           ? html`<details @toggle=${this.toggleExceptions}>
               <summary>
-                ${this.defaults ? 'Account default · ' + (this.defaults.defaults.native_tool_approvals === 'off' ? 'Approve automatically' : 'Enforce') + ' · ' + overrides?.length + (overrides?.length === 1 ? ' override' : ' overrides') : html`<sl-skeleton effect="none"></sl-skeleton>`}
+                ${this.defaults ? 'Account default · ' + (this.defaults.defaults.native_tool_approvals === 'off' ? 'Approve automatically' : 'Enforce') + ' · ' + overrides?.length + (overrides?.length === 1 ? ' override' : ' overrides') : this.defaultsFailed ? 'Account default not loaded' : html`<sl-skeleton effect="none"></sl-skeleton>`}
               </summary>
               <p>
                 No device evidence. A missing approval check can leave calls
@@ -1913,7 +1919,7 @@ export class RuleDirectory extends LitElement {
                   if (this.native)
                     void this.loadDefaults(this.controller!.signal);
                 }}
-                >Retry</sl-button
+                >${this.defaultsFailed ? 'Try again' : 'Retry'}</sl-button
               >
             </p>`
           : nothing

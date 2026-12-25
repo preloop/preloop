@@ -315,6 +315,8 @@ export class SettingsSections implements ReactiveController {
           );
           if (!response.ok) throw Error();
           const prefs = await response.json();
+          const { features } = await getFeatures();
+          if (features?.email_delivery === false) return 'Email unavailable';
           return prefs.enable_email ? 'Email on' : 'Email off';
         });
       }

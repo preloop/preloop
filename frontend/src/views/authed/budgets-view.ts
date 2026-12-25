@@ -975,13 +975,18 @@ export class BudgetsView extends LitElement {
         'user',
         'ai_model',
       ].includes(row.subject_type) || isEstimate(row);
-    const editable =
-      supported &&
-      (this.advanced ||
-        (!row.notify_on_soft &&
-          !row.notify_on_hard &&
-          row.subject_type !== 'user'));
+    // Without advanced administration these stay as they are. Say why.
+    const locked =
+      !supported || this.advanced
+        ? ''
+        : row.subject_type === 'user'
+          ? 'Budgets for one person need advanced administration to edit.'
+          : row.notify_on_soft || row.notify_on_hard
+            ? 'This budget sends notifications. Editing it needs advanced administration.'
+            : '';
+    const editable = supported && !locked;
     return html`${editable ? html`<sl-button size="small" @click=${() => (detail ? this.openEditor(row) : void this.inspect(row, true))}>Edit budget</sl-button>` : nothing}
+    ${locked && this.capabilitiesReady ? html`<span class="meta" data-locked>${locked}</span>` : nothing}
     ${this.advanced && (row.notify_on_soft || row.notify_on_hard) ? html`<sl-button size="small" @click=${() => this.test(row)}>Send test warning</sl-button>` : nothing}
     ${this.advanced && row.receipts.some((r) => r.email === 'failed' || r.mobile === 'failed') ? html`<sl-button size="small" @click=${() => this.test(row, true)}>Retry delivery</sl-button>` : nothing}
     ${

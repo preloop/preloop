@@ -23,7 +23,8 @@ import {
   OUTCOME_WORD,
   previewActions,
 } from './effective-access-preview';
-import { currentConsoleSession } from '../console-session';
+import { SectionRefused } from '../console-read-cache';
+import { currentConsoleSession, readKept } from '../console-session';
 import type {
   PlannedAccess,
   EffectiveAccess,
@@ -461,7 +462,7 @@ export class WhatThisAllows extends LitElement {
     ]);
     if (key === this.inputKey) return;
     this.inputKey = key;
-    void this.refresh();
+    void this.refresh(true);
   }
 
   private body(): Record<string, unknown> | null {
@@ -476,8 +477,41 @@ export class WhatThisAllows extends LitElement {
     return body;
   }
 
-  /** Re-read the samples. Stale responses are ignored. */
-  async refresh(): Promise<void> {
+  private async readSamples(
+    body: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<AccessSample[]> {
+    const response = await fetchWithAuth(`${API}/samples`, {
+      signal,
+      method: 'POST',
+      readOnly: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 401 || response.status === 403)
+      throw new SectionRefused();
+    if (!response.ok) {
+      const detail = await response.json().catch(() => null);
+      throw new Error(typeof detail?.detail === 'string' ? detail.detail : '');
+    }
+    const data = await response.json();
+    if (
+      body.key_binding &&
+      (!Array.isArray(data.samples) ||
+        data.samples.some(
+          (row: AccessSample) => row.preview?.scope !== 'proposed'
+        ))
+    )
+      throw new Error('Could not verify the proposed key limits.');
+    return data.samples ?? [];
+  }
+
+  /**
+   * Re-read the samples. Stale responses are ignored. Only the `first` read
+   * of a subject may show the kept answer: a read asked for by the person,
+   * or after a change, waits for the live one.
+   */
+  async refresh(first = false): Promise<void> {
     if (this.denied) return;
     const request = ++this.request;
     this.refreshRead?.abort();
@@ -498,40 +532,35 @@ export class WhatThisAllows extends LitElement {
       return;
     }
     this.loading = true;
-    this.emit();
     try {
-      this.refreshRead = new AbortController();
-      const response = await fetchWithAuth(`${API}/samples`, {
-        signal: this.refreshRead.signal,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const { signal } = (this.refreshRead = new AbortController());
+      // Only the saved settings of a known subject are kept, never a change
+      // under review. A kept answer is shown but is not `fresh`.
+      const saved = Object.keys(body).length === 1 && !!this.subject?.id;
+      const read =
+        saved && this.subject?.kind !== 'invitee'
+          ? readKept<AccessSample[]>(
+              {
+                resource: 'access-samples',
+                filters: { kind: this.subject!.kind, id: this.subject!.id },
+              },
+              (inner) => this.readSamples(body, inner),
+              signal
+            )
+          : { refresh: this.readSamples(body, signal) };
+      if (read.hit && first) this.loaded = read.hit.value;
+      this.emit();
+      const samples = await read.refresh;
       if (request !== this.request) return;
-      if (response.status === 401 || response.status === 403) {
-        this.denied = true;
-        this.loaded = [];
-      } else if (!response.ok) {
-        const detail = await response.json().catch(() => null);
-        throw new Error(
-          typeof detail?.detail === 'string' ? detail.detail : ''
-        );
-      } else {
-        const data = await response.json();
-        if (request !== this.request) return;
-        if (
-          this.keyBinding &&
-          (!Array.isArray(data.samples) ||
-            data.samples.some(
-              (row: AccessSample) => row.preview?.scope !== 'proposed'
-            ))
-        )
-          throw new Error('Could not verify the proposed key limits.');
-        this.loaded = data.samples ?? [];
-        this.fresh = true;
-      }
+      this.loaded = samples;
+      this.fresh = true;
     } catch (error) {
       if (request !== this.request) return;
+      this.loaded = [];
+      if (error instanceof SectionRefused) {
+        this.denied = true;
+        return;
+      }
       this.error =
         (error as Error).message || 'Could not load a reliable preview.';
     } finally {
@@ -709,7 +738,10 @@ export class WhatThisAllows extends LitElement {
       }
       ${this.renderBody()}
       ${
-        this.allowCustom && this.subject && this.fresh && !this.denied
+        this.allowCustom &&
+        this.subject &&
+        (this.fresh || (this.loading && this.loaded.length)) &&
+        !this.denied
           ? html`<div class="actions">
               <effective-access-preview
                 collapsed
