@@ -187,8 +187,9 @@ def classify_request(
     ):
         return KIND_SIDE
     # Only the unanswered end: an earlier turn may well ask for a summary.
-    messages = payload.get("messages")
-    runs = input_runs(messages) if isinstance(messages, list) else []
+    raw = payload.get("messages")
+    messages: List[Any] = raw if isinstance(raw, list) else []
+    runs = input_runs(messages)
     prompt = _last_user_text(messages[runs[-1].start :]) if runs else None
     if prompt and any(mark in prompt[:_FORK_PROMPT_WINDOW] for mark in _FORK_PROMPTS):
         return KIND_SIDE
