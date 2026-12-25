@@ -5112,6 +5112,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         from preloop.models.crud.flow_execution_log import (
             storable_log_message,
             storable_log_metadata,
+            stored_log_metadata,
         )
         from preloop.models.models.flow_execution_log import FlowExecutionLog
 
@@ -5141,7 +5142,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             execution_id=execution_id,
             log_type=log_data.get("type", "log"),
             message=storable_log_message(message),
-            metadata_=storable_log_metadata(metadata),
+            metadata_=stored_log_metadata(
+                db,
+                execution_id,
+                log_data.get("type"),
+                storable_log_metadata(metadata),
+            ),
         )
         db.add(log_entry)
         if commit:

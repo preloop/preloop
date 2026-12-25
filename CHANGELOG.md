@@ -784,6 +784,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
   and `/wp-admin` instead of the console single-page app.
 
+### Changed
+
+- The content of a model call is stored once, in the new `gateway_call_body`
+  table, instead of on its session activity or flow log row. Tool definitions
+  and system prompts are stored once per account in `gateway_request_context`.
+  Calls stored before the upgrade stay where they are and read the same.
+  Lists shorten a message to 2,000 characters; the console loads the full
+  text when you open it.
+- `GET /api/v1/flows/executions/{id}/logs` leaves model calls out by default.
+  Pass `exclude_model_calls=false` to include them.
+- `GATEWAY_ACTIVITY_BODY_RETENTION_ENABLED` now also removes the content of
+  model calls made by flow executions, after the evidence retention period.
+  Content is removed a month at a time.
+
 ## [1.1.0-rc.13] - 2026-12-09
 
 ### Security
