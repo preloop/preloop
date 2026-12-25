@@ -74,6 +74,59 @@ export function renderToolMarkdown(text: string): string {
   });
 }
 
+/** An image names its target instead of loading it when the page opens. */
+export function imageAsLink(href: string, text: string): string {
+  const escape = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const label = 'Image' + (text.trim() ? ': ' + escape(text.trim()) : '');
+  return /^https?:/i.test(href)
+    ? `<a href="${escape(href)}">${label}</a>`
+    : label;
+}
+
+const agentMarkdown = new Marked({
+  breaks: true,
+  gfm: true,
+  renderer: {
+    // Tags in an agent's text are usually quoted code. Show them as written.
+    html(token) {
+      const tag = token.text.trim();
+      if (/^<br\s*\/?>$/i.test(tag)) return '<br>';
+      const literal = token.text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return token.block ? `<p>${literal}</p>` : literal;
+    },
+    image: (token) => imageAsLink(token.href, token.text),
+    checkbox: ({ checked }) => (checked ? '[x] ' : '[ ] '),
+    // The page has its own title: a reply's headings sit below it.
+    heading({ tokens, depth }) {
+      const level = Math.min(depth + 3, 6);
+      return `<h${level}>${this.parser.parseInline(tokens)}</h${level}>`;
+    },
+  },
+});
+
+/**
+ * What an agent wrote: a session reply or a run's report.
+ *
+ * The same allowlist as {@link renderUntrustedMarkdown}, because an agent
+ * repeats text it read elsewhere. Nothing it wrote disappears: raw HTML shows
+ * as text and an image becomes a link.
+ */
+export function renderAgentMarkdown(source: string | null | undefined): string {
+  const text = source || '';
+  if (!text.trim()) return '';
+  return sanitizeUntrusted(
+    agentMarkdown.parse(text, { async: false })
+  ).html.trim();
+}
+
 /**
  * Markdown written by a third party, for example an extension author.
  *
@@ -114,17 +167,18 @@ export function renderUntrustedMarkdownChecked(
   const text = source || '';
   if (!text.trim()) return { html: '', omitted: 0 };
   const parsed = marked.parse(text, { async: false, gfm: true, breaks: false });
-  const fragment = DOMPurify.sanitize(
-    typeof parsed === 'string' ? parsed : '',
-    {
-      ALLOWED_TAGS: UNTRUSTED_TAGS,
-      ALLOWED_ATTR: ['href'],
-      ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
-      ALLOW_DATA_ATTR: false,
-      ALLOW_ARIA_ATTR: false,
-      RETURN_DOM_FRAGMENT: true,
-    }
-  );
+  return sanitizeUntrusted(typeof parsed === 'string' ? parsed : '');
+}
+
+function sanitizeUntrusted(parsed: string): { html: string; omitted: number } {
+  const fragment = DOMPurify.sanitize(parsed, {
+    ALLOWED_TAGS: UNTRUSTED_TAGS,
+    ALLOWED_ATTR: ['href'],
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+    RETURN_DOM_FRAGMENT: true,
+  });
   if (!fragment) return { html: '', omitted: 1 };
   let omitted = 0;
   for (const entry of DOMPurify.removed as Array<{
@@ -233,5 +287,28 @@ export const markdownBodyCss = `
     border-bottom: 1px solid var(--console-hairline);
     padding: 4px 8px;
     text-align: left;
+  }
+`;
+
+/** For {@link renderAgentMarkdown}: put it before the host's own text rules. */
+export const agentMarkdownCss = `${markdownBodyCss}
+  .markdown-body h5,
+  .markdown-body h6 {
+    font-size: inherit;
+    font-weight: var(--sl-font-weight-semibold);
+    margin: var(--sl-spacing-small) 0 var(--sl-spacing-2x-small);
+  }
+  .markdown-body h4 {
+    font-size: inherit;
+  }
+  /* Agents align plain text with spaces. */
+  .markdown-body p {
+    white-space: pre-wrap;
+  }
+  .markdown-body table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    margin-bottom: var(--sl-spacing-small);
   }
 `;

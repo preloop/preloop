@@ -295,7 +295,7 @@ describe('session-chat-view', () => {
     );
     const rows = [...element.shadowRoot!.querySelectorAll('.bubble')];
     expect(
-      rows.map((row) => row.querySelector('pre')?.textContent)
+      rows.map((row) => row.querySelector('.bubble-text')?.textContent?.trim())
     ).to.deep.equal(['Message 0', 'Message 1', 'Message 2']);
   });
 
@@ -1837,6 +1837,34 @@ describe('session-chat-view terminal-ordered turns', () => {
     await el.updateComplete;
     const footer = el.shadowRoot!.querySelector('[data-testid="turn-footer"]')!;
     expect(footer.textContent!.trim()).to.match(/^Worked for 3m 24s • /);
+  });
+
+  it('renders Markdown in agent replies only', async () => {
+    const el = await fixture<SessionChatView>(html`
+      <session-chat-view
+        .events=${[
+          previewEvent('e1', '2026-08-06T10:00:00Z', [
+            { role: 'user', text: '**typed**' },
+            {
+              role: 'assistant',
+              text: '**said** <script>alert(1)</script>',
+              source: 'response',
+            },
+          ]),
+        ]}
+      ></session-chat-view>
+    `);
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const reply = root.querySelector(
+      '.bubble[data-kind="agent_response"] .bubble-text'
+    )!;
+    expect(reply.querySelector('strong')!.textContent).to.equal('said');
+    expect(reply.querySelector('script')).to.not.exist;
+    expect(
+      root.querySelector('.bubble[data-kind="user_prompt"] .bubble-text')!
+        .textContent
+    ).to.equal('**typed**');
   });
 
   it('agent prose uses the body face', async () => {

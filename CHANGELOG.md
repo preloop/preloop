@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- New console: a run's page shows why it failed or stopped under the title and
+  lists its sessions beside the calls. The run's last message is shown as text
+  instead of event lines; the **Output** tab keeps the full record. Steps with
+  no rule or approval on record are left out.
+- Agent replies in sessions and reports are shown with their tables, lists and
+  emphasis. The text is sanitised: HTML in it is not run, and images are links.
 - Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
   buttons that decide in place, with the request laid out in fields. The
   Mattermost server needs outbound HTTPS to your Preloop address.
@@ -128,6 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool, a rule, another route or an agent uses stays an ordinary route.
   `GET /approval-routes` still returns all of them, marks these with `generated`,
   and leaves them out with `include_generated=false`.
+- **Find** also finds runs and pull requests: by number, title, link or run id.
+  It shows only runs you can open in **Runs**.
 - **Models**: use that a subscription covered no longer reads "$0.00".
 - Home says what its flow and model counts leave out. The cost per output is
   known again when one call failed before it used a token, and Classic no longer

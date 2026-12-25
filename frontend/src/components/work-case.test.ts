@@ -41,7 +41,7 @@ describe('work-case', () => {
     await setViewport({ width: 1440, height: 900 });
   });
 
-  it('puts the cause of a failure under the title on a phone', async () => {
+  it('puts the cause of a failure under the title on every screen', async () => {
     await setViewport({ width: 390, height: 844 });
     const el = await fixture<WorkCase>(
       html`<work-case
@@ -55,8 +55,8 @@ describe('work-case', () => {
     expect(cause.getBoundingClientRect().height).to.be.greaterThan(0);
     expect(cause.getBoundingClientRect().bottom).to.be.lessThan(400);
     await setViewport({ width: 1440, height: 900 });
-    // The chain on the same screen already says it.
-    expect(cause.getBoundingClientRect().height).to.equal(0);
+    expect(cause.getBoundingClientRect().height).to.be.greaterThan(0);
+    expect(cause.getBoundingClientRect().bottom).to.be.lessThan(400);
   });
 
   it('paints the chain labels, title and chip slots before any data', async () => {

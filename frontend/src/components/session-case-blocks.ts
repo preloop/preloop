@@ -16,6 +16,9 @@ import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
 import { NO_LONGER_WAITING } from '../utils/approvals';
 import { formatRelativeTime } from '../utils/date';
+import { agentText } from '../utils/agent-text';
+import { agentMarkdownCss } from '../utils/markdown';
+import { readRunOutput } from '../utils/run-output';
 import './session-model-spend';
 
 const STATE_WORDS: Record<SessionCase['result']['state'], string> = {
@@ -114,6 +117,7 @@ export class SessionCaseBlocks extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    unsafeCSS(agentMarkdownCss),
     css`
       :host {
         display: block;
@@ -178,6 +182,8 @@ export class SessionCaseBlocks extends LitElement {
       }
       .summary {
         margin-top: 4px;
+        color: var(--console-meta-color);
+        line-height: inherit;
         display: -webkit-box;
         -webkit-line-clamp: 4;
         -webkit-box-orient: vertical;
@@ -284,7 +290,7 @@ export class SessionCaseBlocks extends LitElement {
           ${result.stop_reason ? html`<p class="meta">Stopped: ${result.stop_reason.replace(/_/g, ' ')}</p>` : nothing}
           ${
             result.summary
-              ? html`<p class="summary">${result.summary}</p>`
+              ? agentText(readRunOutput(result.summary).text, 'summary')
               : html`<p class="meta">No summary was recorded.</p>`
           }
           ${

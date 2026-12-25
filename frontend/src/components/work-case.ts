@@ -10,6 +10,7 @@
  * the data arrives, and never covers content with a spinner. Page bodies own
  * their data: this element renders what it is given.
  */
+import { agentMarkdownCss } from '../utils/markdown';
 import { pageCrumb } from './page-crumb';
 import { pageFrameStyles } from '../styles/page-frame';
 import {
@@ -85,7 +86,7 @@ export class WorkCase extends LitElement {
   @property() chip = '';
   @property() chipTone: ChipTone = '';
   @property({ attribute: false }) facts: string[] = [];
-  /** Why it failed. On a phone the chain that says so is a screen lower. */
+  /** Why it failed or stopped. The chain that says so is further down. */
   @property() cause = '';
   /** What the state means for the person, under the heading at every width. */
   @property() note = '';
@@ -145,6 +146,8 @@ export class WorkCase extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     reducedMotionStyles,
+    // The Result step of a run draws the agent's report in this root.
+    unsafeCSS(agentMarkdownCss),
     css`
       :host {
         display: block;
@@ -203,7 +206,17 @@ export class WorkCase extends LitElement {
         font-size: var(--console-text-meta);
       }
       .cause {
-        display: none;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 4;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        max-width: 90ch;
+        margin: var(--sl-spacing-x-small) 0 0;
+        font-size: var(--console-text-body);
+      }
+      .cause.bad {
+        color: var(--sl-color-danger-700);
       }
       .note {
         margin: var(--sl-spacing-x-small) 0 0;
@@ -412,15 +425,6 @@ export class WorkCase extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        .cause {
-          display: -webkit-box;
-          -webkit-box-orient: vertical;
-          -webkit-line-clamp: 4;
-          overflow: hidden;
-          overflow-wrap: anywhere;
-          margin: var(--sl-spacing-x-small) 0 0;
-          font-size: var(--console-text-body);
-        }
         /* One column, so the bar's place is the end of the whole case. It is
            in the flow there: at the end of the page it covers nothing. */
         .pins {
@@ -810,7 +814,7 @@ export class WorkCase extends LitElement {
               }
               ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
             </div>
-            ${this.cause ? html`<p class="cause page-below" data-testid="case-cause">${this.cause}</p>` : nothing}
+            ${this.cause ? html`<p class="cause page-below ${this.chipTone}" data-testid="case-cause">${this.cause}</p>` : nothing}
             ${this.note ? html`<p class="note page-below" role="status" data-testid="case-note">${this.note}</p>` : nothing}
           </div>
           ${below ? nothing : actions}

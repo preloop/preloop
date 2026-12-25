@@ -1,3 +1,6 @@
+import { agentText } from '../../utils/agent-text';
+import { agentMarkdownCss } from '../../utils/markdown';
+import { readRunOutput, type RunOutput } from '../../utils/run-output';
 import { disclose } from '../../console-motion';
 import { caseLines, readPull, type PullDetail } from '../../pull-request-cost';
 import { SpendReadError } from '../../spend-api';
@@ -649,6 +652,7 @@ export class FlowExecutionView extends LitElement {
     unsafeCSS(consoleStyles),
     unsafeCSS(executionSubjectCss),
     unsafeCSS(executionModelCss),
+    unsafeCSS(agentMarkdownCss),
     css`
       sl-button.pending {
         opacity: 0.7;
@@ -3355,7 +3359,6 @@ export class FlowExecutionView extends LitElement {
   }
 
   /** Host sessions for the execution on screen, never a previous one. */
-  @state() private runSessions?: { id: string; count: number; more: boolean };
 
   private currentHostSessions(): HostExecSessionsResponse | null {
     const sessions = this.hostSessions;
@@ -4857,7 +4860,7 @@ export class FlowExecutionView extends LitElement {
           Only the commit status was published. This review is incomplete.
           ${count ? `It contains ${count} provisional finding${count === 1 ? '' : 's'}.` : ''}
         </p>
-        <pre class="output-summary">${review}</pre>
+        ${isNewConsole() ? agentText(review) : html`<pre class="output-summary">${review}</pre>`}
       </section>
     `;
   }
@@ -5028,6 +5031,11 @@ export class FlowExecutionView extends LitElement {
             : ''
         }
         ${
+          isNewConsole() && !this.incompleteReviewText(execution)
+            ? this.renderReported(execution)
+            : nothing
+        }
+        ${
           execution.result
             ? html`
                 <section class="output-section">
@@ -5038,11 +5046,11 @@ export class FlowExecutionView extends LitElement {
             : ''
         }
         ${
-          execution.model_output_summary
+          execution.model_output_summary && this.showRecorded(execution)
             ? html`
                 <section class="output-section">
                   <h2 class="section-title">
-                    Summary
+                    ${isNewConsole() ? 'Output as recorded' : 'Summary'}
                     <sl-copy-button
                       value=${execution.model_output_summary}
                       copy-label="Copy summary"
@@ -5070,6 +5078,26 @@ ${execution.model_output_summary}</pre>
         }
       </div>
     `;
+  }
+
+  /** The report in readable form; the recorded output stays below it. */
+  private renderReported(execution: FlowExecution) {
+    const { text, events } = this.runAnswer(execution);
+    if (!text && !events) return nothing;
+    return html`<section class="output-section" data-testid="reported">
+      <h2 class="section-title">What it reported</h2>
+      ${text ? agentText(text) : html`<p>It recorded no final message.</p>`}
+    </section>`;
+  }
+
+  /** Not twice: plain output that is already the report above is left out. */
+  private showRecorded(execution: FlowExecution): boolean {
+    if (!isNewConsole()) return true;
+    const answer = this.runAnswer(execution);
+    return (
+      answer.text !== execution.model_output_summary?.trim() ||
+      !!this.incompleteReviewText(execution)
+    );
   }
 
   private renderTranscriptPanel(running: boolean) {
@@ -6502,12 +6530,12 @@ ${execution.resolved_input_prompt}</pre>
 
   /** Keep a call's decision, enforcement and actual result independent. */
   private approvalSteps(items: LinkedApproval[]): CaseStep[] {
-    const rules = {
+    if (!items.length) return [];
+    const rules: Record<string, string> = {
       matched: 'Access rule matched. Approval required.',
       default: 'The default required approval.',
       hook: 'The permission hook requested approval.',
       error: 'Rule evaluation failed. Approval requested.',
-      unavailable: 'Rule evidence unavailable.',
     };
     const enforcement = {
       allowed: 'Hook allowed the call',
@@ -6521,68 +6549,65 @@ ${execution.resolved_input_prompt}</pre>
       refused: 'Call refused',
       cancelled: 'Call cancelled',
     };
-    return [
+    const ruled = items.filter((item) => rules[item.rule]);
+    const steps: CaseStep[] = [
       {
         id: 'rules',
         label: 'Rules evaluated',
-        unavailable: !items.length,
-        body: items.length
-          ? html`${items.map(
-              (item) =>
-                html`<div class="run-check">
-                  <b>${item.tool_name}</b> · ${rules[item.rule]}
-                  <div class="meta">
-                    ${[
-                      formatLocalTime(item.called_at),
-                      item.source === 'decision'
-                        ? 'Decision snapshot'
-                        : item.source === 'request'
-                          ? 'Request snapshot'
-                          : null,
-                      items.length === 1 ? 'Recent linked calls only' : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                </div>`
-            )}
-            ${items.length > 1 ? html`<div class="meta">Recent linked calls only</div>` : nothing}`
-          : 'Rule evidence unavailable.',
+        body: html`${ruled.map(
+          (item) =>
+            html`<div class="run-check">
+              <b>${item.tool_name}</b> · ${rules[item.rule]}
+              <div class="meta">
+                ${[
+                  formatLocalTime(item.called_at),
+                  item.source === 'decision'
+                    ? 'Decision snapshot'
+                    : item.source === 'request'
+                      ? 'Request snapshot'
+                      : null,
+                  ruled.length === 1 ? 'Recent linked calls only' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            </div>`
+        )}
+        ${ruled.length > 1 ? html`<div class="meta">Recent linked calls only</div>` : nothing}`,
       },
       {
         id: 'approval',
         label: 'Approval',
-        unavailable: !items.length,
-        body: items.length
-          ? html`${repeat(
-              items,
-              (item) => item.approval_id,
-              (item) =>
-                html`<div class="run-check">
-                  <a
-                    href=${consoleHref(item.link.href)}
-                    aria-label=${item.link.label + ' · ' + formatLocalTime(item.called_at)}
-                    >${item.tool_name}</a
-                  >
-                  · ${approvalResult(item)}
-                  <div class="meta">
-                    ${[
-                      items.length > 1 ? formatLocalTime(item.called_at) : null,
-                      item.outcome
-                        ? outcomes[item.outcome]
-                        : 'Call outcome unavailable',
-                      item.enforcement
-                        ? enforcement[item.enforcement]
-                        : 'Enforcement unavailable',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                </div>`
-            )}`
-          : 'Approval evidence unavailable.',
+        body: html`${repeat(
+          items,
+          (item) => item.approval_id,
+          (item) =>
+            html`<div class="run-check">
+              <a
+                href=${consoleHref(item.link.href)}
+                aria-label=${item.link.label + ' · ' + formatLocalTime(item.called_at)}
+                >${item.tool_name}</a
+              >
+              · ${approvalResult(item)}
+              <div class="meta">
+                ${[
+                  items.length > 1 ? formatLocalTime(item.called_at) : null,
+                  item.outcome
+                    ? outcomes[item.outcome]
+                    : 'Call outcome unavailable',
+                  item.enforcement
+                    ? enforcement[item.enforcement]
+                    : 'Enforcement unavailable',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            </div>`
+        )}`,
       },
     ];
+    // A step with nothing on record says nothing, so it is left out.
+    return steps.filter((step) => step.id !== 'rules' || ruled.length);
   }
 
   /**
@@ -6737,7 +6762,11 @@ ${execution.resolved_input_prompt}</pre>
       { id: 'triggered', label: 'Triggered by', body: triggered },
       { id: 'flow', label: 'Flow', body: flowStep },
       ...this.approvalSteps(approvals),
-      { id: 'calls', label: 'Calls', body: calls },
+      {
+        id: 'calls',
+        label: 'Calls',
+        body: html`${calls}${this.renderInvestigation(execution.id)}`,
+      },
       {
         id: 'result',
         label: 'Result',
@@ -6817,24 +6846,13 @@ ${execution.resolved_input_prompt}</pre>
     ></run-repair>`;
   }
 
-  private countRunSessions = (
-    event: CustomEvent<{ id: string; count: number; more: boolean }>
-  ): void => {
-    this.runSessions = event.detail;
-  };
-
   /** What the closed part holds, so nobody opens it to find out. */
-  private runDetailsLabel(execution: FlowExecution): string {
-    const sessions =
-      this.runSessions?.id === execution.id ? this.runSessions : null;
+  private runDetailsLabel(): string {
     const hosts = this.currentHostSessions()?.sessions.length ?? 0;
     return (
       'Run details: ' +
       [
         'usage',
-        sessions?.count
-          ? `${sessions.count}${sessions.more ? '+' : ''} session${sessions.count === 1 && !sessions.more ? '' : 's'}`
-          : '',
         hosts ? `${hosts} host session${hosts === 1 ? '' : 's'}` : '',
         'records',
       ]
@@ -6844,9 +6862,9 @@ ${execution.resolved_input_prompt}</pre>
   }
 
   /** The run's own words for what it produced, whatever its result shape. */
-  private runAnswer(execution: FlowExecution): string {
+  private runAnswer(execution: FlowExecution): RunOutput {
     const result = execution.result;
-    return (
+    return readRunOutput(
       [
         result?.summary,
         result?.review,
@@ -6855,8 +6873,8 @@ ${execution.resolved_input_prompt}</pre>
       ].find(
         (value): value is string =>
           typeof value === 'string' && value.trim().length > 0
-      ) ?? ''
-    ).trim();
+      )
+    );
   }
 
   /**
@@ -6898,9 +6916,9 @@ ${text}</pre>`;
         ${this.renderPublishedPrs(execution)}
       </div>
       ${
-        answer
+        answer.text || answer.events
           ? html`<div style="margin-top:var(--sl-spacing-small)">
-                What it reported
+                ${answer.text ? 'What it reported' : 'It recorded no final message.'}
                 <sl-button
                   variant="text"
                   size="small"
@@ -6909,7 +6927,19 @@ ${text}</pre>`;
                   >Open output</sl-button
                 >
               </div>
-              ${box('run-answer', answer)}`
+              ${
+                answer.text
+                  ? html`<div
+                      data-testid="run-answer"
+                      tabindex="0"
+                      role="region"
+                      aria-label="What it reported"
+                      style="margin-top:var(--sl-spacing-x-small);padding:var(--sl-spacing-small);max-height:360px;overflow:auto;border-radius:var(--sl-border-radius-medium);background:var(--sl-color-neutral-100)"
+                    >
+                      ${agentText(answer.text)}
+                    </div>`
+                  : nothing
+              }`
           : nothing
       }`;
   }
@@ -7066,11 +7096,8 @@ ${text}</pre>`;
             ></preloop-execution-tree>
             ${this.renderOperatorNotes(execution)}
             ${this.renderTimelinePanel(running)}
-            <details
-              class="case-run-details"
-              @run-sessions=${this.countRunSessions}
-            >
-              <summary>${this.runDetailsLabel(execution)}</summary>
+            <details class="case-run-details">
+              <summary>${this.runDetailsLabel()}</summary>
               ${this.renderSummaryStrip(execution)}
               ${this.renderContinuationNavigation(execution)}
               <preloop-execution-continuation
@@ -7079,7 +7106,6 @@ ${text}</pre>`;
               <execution-routing-receipt
                 .executionId=${execution.id}
               ></execution-routing-receipt>
-              ${this.renderInvestigation(execution.id)}
               ${this.renderHostSessions()}
               ${
                 ['FAILED', 'SUCCEEDED'].includes(execution.status) ||
@@ -7111,7 +7137,7 @@ ${text}</pre>`;
         chip=${chip.label}
         chipTone=${chip.tone}
         .facts=${facts}
-        cause=${failed ? errorLine : ''}
+        cause=${(failed && errorLine) || stopLine || ''}
         .steps=${this.runCaseSteps(execution, data, approvals, errorLine, stopLine)}
         .links=${links}
         .record=${data?.record}
