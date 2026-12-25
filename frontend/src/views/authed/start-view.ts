@@ -46,6 +46,7 @@ import { acceptedReader, sameReader } from '../../utils/console-reader';
 import { disclose } from '../../console-motion';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
+import { agentSetupHelp } from '../../components/agent-setup-help';
 import { findWords } from '../../components/agent-ask';
 import { DOCS_SITE } from '../../console-docs-search';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -801,6 +802,14 @@ export class StartView extends LitElement {
         <div>
           <h1 tabindex="-1">What should Preloop do first?</h1>
           <div class="state">Choose one or more. You can come back later.</div>
+          ${
+            this.outcomes?.landing === 'start'
+              ? agentSetupHelp(
+                  'Help me get started with Preloop. Which setup steps should I take first?',
+                  'Ask the Preloop agent for setup help'
+                )
+              : nothing
+          }
         </div>
         ${denied ? nothing : next('beside')}
       </header>

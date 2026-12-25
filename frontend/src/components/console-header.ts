@@ -2407,6 +2407,7 @@ export class ConsoleHeader extends LitElement {
           <slot name="find"></slot>
           <span class="grow"></span>
           ${this.newFrame ? html`<live-notice></live-notice>` : nothing}
+          ${this.newFrame ? html`<slot name="agent"></slot>` : nothing}
           <slot name="add"></slot>
           <!-- Open talk windows, left of the bell: they belong to the
                operator's current work, not to the notification history. -->

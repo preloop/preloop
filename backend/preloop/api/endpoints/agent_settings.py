@@ -75,14 +75,7 @@ def reviewed(
         )
     if state["revision"] != body.revision:
         raise HTTPException(409, "Review the change again.")
-    policy = crud.get(db, user.account_id) or models.AgentSettings(
-        account_id=user.account_id,
-        enabled=False,
-        daily_usd=state["daily_usd"],
-        tools=state["tools"],
-        held=state["held"],
-        revision=0,
-    )
+    policy = crud.get(db, user.account_id) or agent.initial_policy(user, state)
     return policy, state
 
 

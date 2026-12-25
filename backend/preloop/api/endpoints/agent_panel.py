@@ -254,7 +254,7 @@ def conversation_events(
     if (
         not thread
         or thread.owner_user_id != current_user.id
-        or thread.flow_id != state["history_flow_id"]
+        or thread.flow_id != (state.get("panel_flow_id") or state["history_flow_id"])
     ):
         raise HTTPException(404, "Conversation unavailable.")
     turns = flow_conversation.messages(db, thread.id, limit=200)

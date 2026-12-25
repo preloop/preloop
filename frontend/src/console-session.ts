@@ -20,6 +20,8 @@ import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 export interface ConsoleSession {
   /** The person chose the new frame and both frames are available. */
   enabled: boolean;
+  /** The New console has a panel for setup help in this membership. */
+  agentOffered?: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;
   /** Decision subtotal for the approval preview. Missing until the scoped read succeeds. */

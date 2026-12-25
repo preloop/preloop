@@ -110,6 +110,7 @@ def test_reviewed_console_writes_are_person_only() -> None:
     """Even explicit operation grants cannot dispatch reviewed console writes."""
     from preloop.api.endpoints import (
         cost,
+        flow_conversations,
         invitations,
         mcp_servers,
         upstream_connections,
@@ -117,7 +118,13 @@ def test_reviewed_console_writes_are_person_only() -> None:
     from preloop.api.auth.ci_policy import restricted_route_inventory
 
     app = FastAPI()
-    for module in (cost, invitations, mcp_servers, upstream_connections):
+    for module in (
+        cost,
+        flow_conversations,
+        invitations,
+        mcp_servers,
+        upstream_connections,
+    ):
         app.include_router(module.router, prefix="/api/v1")
     bridge = ManagementBridge(app, AsyncMock())
     inventory = restricted_route_inventory(app)
@@ -126,6 +133,9 @@ def test_reviewed_console_writes_are_person_only() -> None:
         "/reviewed"
     )
     for method, path in (
+        ("POST", "/api/v1/agent/conversations"),
+        ("POST", "/api/v1/agent/conversations/{conversation_id}/messages"),
+        ("POST", "/api/v1/agent/conversations/{conversation_id}/end"),
         ("POST", "/api/v1/invitations/reviewed/create"),
         ("POST", "/api/v1/cost/reprice/reviewed"),
         ("POST", "/api/v1/mcp-servers/reviewed/create"),

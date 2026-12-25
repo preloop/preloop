@@ -15,7 +15,7 @@ import {
   enterConsolePage,
   consoleDialogMotion,
 } from '../console-transition';
-import { Router } from '../router';
+import { askPreloopAgent } from './agent-ask';
 import {
   isNewConsole,
   getConsolePreferences,
@@ -55,13 +55,12 @@ interface Access {
   can_audit: boolean;
   can_cost: boolean;
   can_decisions: boolean;
-  can_models: boolean;
+  can_choose_model: boolean;
   can_view: boolean;
   can_invite: boolean;
   can_pause: boolean;
   hosted: boolean;
   stopped: boolean;
-  flow_id?: string;
   model?: string;
   model_status?: string;
   effective_tools?: string[];
@@ -93,7 +92,9 @@ const reasons: Record<string, string> = {
   instance_off:
     'The Preloop agent is not enabled here. Your installation administrator can enable it.',
   account_off: 'The Preloop agent is off.',
-  rollout: 'The Preloop agent is not available for your role.',
+  cap_missing: 'An account admin can set a daily limit in the agent settings.',
+  rollout: 'The Preloop agent is not available for this account yet.',
+  admins_only: 'The Preloop agent is for owners and admins of this account.',
   no_model: 'Choose one visible default model that uses the hosted gateway.',
   host_unavailable: 'Check the default model and hosted checkpoint storage.',
   emergency_stop: 'Emergency stop is active. New requests are blocked.',
@@ -150,7 +151,7 @@ export class BuiltinAgentSettings extends LitElement {
   @state() private retryRead = false;
   @state() private notice = '';
   @state() private busy = false;
-  @state() private mode: 'settings' | 'rule' | 'ask' | 'end' = 'settings';
+  @state() private mode: 'settings' | 'rule' | 'end' = 'settings';
   @state() private review = false;
   @state() private confirmed = false;
   @state() private enabled = false;
@@ -168,8 +169,6 @@ export class BuiltinAgentSettings extends LitElement {
   }
   @state() private held = new Set<string>();
   @state() private sample = 'flow.pause';
-  @state() private prompt = '';
-  private requestId = '';
   private selected?: Thread;
   private status = '';
   private abort = new AbortController();
@@ -517,8 +516,7 @@ export class BuiltinAgentSettings extends LitElement {
     this.dialog?.close();
     this.access = undefined;
     this.retryRead = this.disabledHere = false;
-    this.prompt =
-      this.query =
+    this.query =
       this.model =
       this.date =
       this.cap =
@@ -527,7 +525,7 @@ export class BuiltinAgentSettings extends LitElement {
         '';
     this.held = new Set();
     this.selected = undefined;
-    this.status = this.requestId = '';
+    this.status = '';
     this.continuable = this.busy = this.confirmed = this.review = false;
   }
 
@@ -601,7 +599,7 @@ export class BuiltinAgentSettings extends LitElement {
       this.pager = undefined;
       this.dialog?.close();
       this.selected = undefined;
-      this.prompt = this.requestId = this.cap = '';
+      this.cap = '';
       this.held = new Set();
       this.access = undefined;
       this.error = this.disabledHere
@@ -693,13 +691,12 @@ export class BuiltinAgentSettings extends LitElement {
   private get dialog(): HTMLDialogElement | null {
     return this.renderRoot?.querySelector('dialog') ?? null;
   }
-  private async open(mode: 'settings' | 'rule' | 'ask' | 'end'): Promise<void> {
+  private async open(mode: 'settings' | 'rule' | 'end'): Promise<void> {
     if (!this.access) return;
     this.mode = mode;
     this.review = this.confirmed = false;
     this.notice = this.error = '';
     if (mode === 'settings') this.resetDraft(this.access);
-    if (mode === 'ask' && !this.requestId) this.requestId = crypto.randomUUID();
     await this.updateComplete;
     this.dialog?.showModal();
   }
@@ -747,24 +744,6 @@ export class BuiltinAgentSettings extends LitElement {
           'agent.threads.count'
         );
         void this.pager?.refresh();
-        return;
-      }
-      if (this.mode === 'ask') {
-        const result = await request<{ id: string }>(
-          '/flows/' + data.flow_id + '/conversations',
-          signal,
-          {
-            message: this.prompt,
-            request_id: this.requestId,
-            origin: 'console',
-          },
-          'POST'
-        );
-        if (!signal.aborted) {
-          this.prompt = this.requestId = '';
-          this.dialog?.close();
-          Router.go('/console/flow-conversations/' + result.id + '/talk');
-        }
         return;
       }
       const body =
@@ -1100,7 +1079,7 @@ export class BuiltinAgentSettings extends LitElement {
           ${this.item('Hosted runtime', 'OpenCode · Private conversations', statusBadge(data.hosted ? 'Available' : 'Unavailable'))}
           ${this.item('Acts as you', 'Your permissions are checked again on every call.')}
           ${this.item('Tool set', (data.effective_tools ?? data.tools).length ? 'Management tools within your access' : 'No management tools')}
-          ${this.item('Rollout', 'Eligible administrators in this account.')}
+          ${this.item('Rollout', 'Active members included in the instance rollout.')}
           ${!data.can_manage ? html`<p>Only a person with account management access can change these settings.</p>` : nothing}
         </section>`;
       case 'rules':
@@ -1138,8 +1117,7 @@ export class BuiltinAgentSettings extends LitElement {
   }
 
   private editor(data: Access): unknown {
-    const ask = this.mode === 'ask',
-      rule = this.mode === 'rule';
+    const rule = this.mode === 'rule';
     const changes = data.actions.filter(
       (a) => this.held.has(a.id) !== data.held.includes(a.id)
     );
@@ -1147,11 +1125,9 @@ export class BuiltinAgentSettings extends LitElement {
     const ending = this.mode === 'end';
     const title = ending
       ? 'End conversation?'
-      : ask
-        ? 'Ask the Preloop agent'
-        : rule
-          ? 'Save held changes'
-          : 'Preloop agent settings';
+      : rule
+        ? 'Save held changes'
+        : 'Preloop agent settings';
     return html`<dialog
       data-console-panel
       aria-labelledby="dialog-title"
@@ -1179,103 +1155,87 @@ export class BuiltinAgentSettings extends LitElement {
                   You will need a new conversation to ask again. Pending changes
                   will be cancelled and this record will remain in Sessions.
                 </p>`
-            : ask
-              ? html`<label
-                    >What would you like to do?<textarea
-                      rows="4"
-                      autofocus
-                      .value=${this.prompt}
-                      @input=${(e: Event) => {
-                        this.prompt = (e.target as HTMLTextAreaElement).value;
-                        this.requestId = crypto.randomUUID();
-                      }}
-                    ></textarea>
-                  </label>
-                  <p>Acts as you in ${data.account}. Saved under Sessions.</p>`
-              : rule
-                ? html`
-                    <p>
-                      Ask the person before these changes. Fixed restrictions
-                      stay in force.
+            : rule
+              ? html`
+                  <p>
+                    Ask the person before these changes. Fixed restrictions stay
+                    in force.
+                  </p>
+                  ${changes.map((a) => this.item(a.title, this.held.has(a.id) ? 'Ask the requester' : 'Remove the additional hold'))}
+                  ${narrowing ? html`<label class="check"><input type="checkbox" .checked=${this.confirmed} @change=${(e: Event) => (this.confirmed = (e.target as HTMLInputElement).checked)} />I confirm the narrower set of held changes.</label>` : nothing}
+                `
+              : this.review
+                ? html`<p>
+                      Apply this access and daily cap to each eligible person in
+                      ${data.account}.
                     </p>
-                    ${changes.map((a) => this.item(a.title, this.held.has(a.id) ? 'Ask the requester' : 'Remove the additional hold'))}
-                    ${narrowing ? html`<label class="check"><input type="checkbox" .checked=${this.confirmed} @change=${(e: Event) => (this.confirmed = (e.target as HTMLInputElement).checked)} />I confirm the narrower set of held changes.</label>` : nothing}
-                  `
-                : this.review
-                  ? html`<p>
-                        Apply this access and daily cap to each eligible person
-                        in ${data.account}.
-                      </p>
-                      ${this.item(this.enabled ? 'On' : 'Off', this.allowedTools.join(', ') || 'No management tools')}
-                      ${this.item('Daily cap', this.cap ? formatUsd(Number(this.cap)) : 'No cap')}
-                      ${data.enabled ? html`<p>Saving ends current conversations and cancels pending changes.</p>` : nothing} `
-                  : html`<p>The switch requires a model and a daily cap.</p>
-                      <label class="check"
-                        ><input
-                          type="checkbox"
-                          .checked=${this.enabled}
-                          @change=${(e: Event) => (this.enabled = (e.target as HTMLInputElement).checked)}
-                        />Enable the Preloop agent for ${data.account}</label
-                      >
-                      <div class="fields">
-                        <label
-                          >Daily USD per person<input
-                            type="number"
-                            step="any"
-                            min="0"
-                            .value=${this.cap}
-                            @input=${(e: Event) => (this.cap = (e.target as HTMLInputElement).value)}
-                        /></label>
-                        <label
-                          >Tool set<select
-                            @change=${(e: Event) => (this.scope = (e.target as HTMLSelectElement).value)}
-                          >
-                            <option
-                              value="all"
-                              ?selected=${this.scope === 'all'}
-                            >
-                              All management tools, including dry runs
-                            </option>
-                            <option
-                              value="preloop_find_operations,preloop_call"
-                              ?selected=${this.scope === 'preloop_find_operations,preloop_call'}
-                            >
-                              Find and call operations
-                            </option>
-                            ${this.scope.includes('preloop_code_mode') ? html`<option value=${this.scope} selected>${this.allowedTools.map((name) => toolNames[name]).join(', ')}</option>` : nothing}
-                            <option
-                              value="preloop_find_operations"
-                              ?selected=${this.scope === 'preloop_find_operations'}
-                            >
-                              Find operations only
-                            </option>
-                            <option
-                              value="preloop_call"
-                              ?selected=${this.scope === 'preloop_call'}
-                            >
-                              Call an operation only
-                            </option>
-                            <option
-                              value="none"
-                              ?selected=${this.scope === 'none'}
-                            >
-                              No management tools
-                            </option>
-                          </select></label
+                    ${this.item(this.enabled ? 'On' : 'Off', this.allowedTools.join(', ') || 'No management tools')}
+                    ${this.item('Daily cap', this.cap ? formatUsd(Number(this.cap)) : 'No cap')}
+                    ${data.enabled ? html`<p>Saving ends current conversations and cancels pending changes.</p>` : nothing} `
+                : html`<p>The switch requires a model and a daily cap.</p>
+                    <label class="check"
+                      ><input
+                        type="checkbox"
+                        .checked=${this.enabled}
+                        @change=${(e: Event) => (this.enabled = (e.target as HTMLInputElement).checked)}
+                      />Enable the Preloop agent for ${data.account}</label
+                    >
+                    <div class="fields">
+                      <label
+                        >Daily USD per person<input
+                          type="number"
+                          step="any"
+                          min="0"
+                          .value=${this.cap}
+                          @input=${(e: Event) => (this.cap = (e.target as HTMLInputElement).value)}
+                      /></label>
+                      <label
+                        >Tool set<select
+                          @change=${(e: Event) => (this.scope = (e.target as HTMLSelectElement).value)}
                         >
-                      </div>
-                      <p>
-                        Hosted runtime
-                        ${data.hosted ? 'available' : 'unavailable'} ·
-                        ${data.model ?? (data.model_status === 'unpriced' ? 'Fix price and token limits' : 'No compatible default')}
-                        ${data.can_models ? html`<a href="/console/models">Open Models</a>` : nothing}
-                      </p>
-                      ${this.examples(data)}
-                      <p>
-                        Eligible administrators act within their own access.
-                        Page search stays available when the agent is off.
-                        <a href=${rulePath}>Built-in rule</a>
-                      </p>`
+                          <option value="all" ?selected=${this.scope === 'all'}>
+                            All management tools, including dry runs
+                          </option>
+                          <option
+                            value="preloop_find_operations,preloop_call"
+                            ?selected=${this.scope === 'preloop_find_operations,preloop_call'}
+                          >
+                            Find and call operations
+                          </option>
+                          ${this.scope.includes('preloop_code_mode') ? html`<option value=${this.scope} selected>${this.allowedTools.map((name) => toolNames[name]).join(', ')}</option>` : nothing}
+                          <option
+                            value="preloop_find_operations"
+                            ?selected=${this.scope === 'preloop_find_operations'}
+                          >
+                            Find operations only
+                          </option>
+                          <option
+                            value="preloop_call"
+                            ?selected=${this.scope === 'preloop_call'}
+                          >
+                            Call an operation only
+                          </option>
+                          <option
+                            value="none"
+                            ?selected=${this.scope === 'none'}
+                          >
+                            No management tools
+                          </option>
+                        </select></label
+                      >
+                    </div>
+                    <p>
+                      Hosted runtime
+                      ${data.hosted ? 'available' : 'unavailable'} ·
+                      ${data.model ?? (data.model_status === 'unpriced' ? 'Fix price and token limits' : 'No compatible default')}
+                      ${data.can_choose_model ? html`<a href="/console/models">Open Models</a>` : nothing}
+                    </p>
+                    ${this.examples(data)}
+                    <p>
+                      Each person acts within their own access. Page search
+                      stays available when the agent is off.
+                      <a href=${rulePath}>Built-in rule</a>
+                    </p>`
         }
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       </div>
@@ -1289,9 +1249,9 @@ export class BuiltinAgentSettings extends LitElement {
           variant=${ending ? 'danger' : 'primary'}
           data-save
           ?loading=${this.busy}
-          ?disabled=${this.busy || (!ending && (ask ? !this.prompt.trim() : rule ? narrowing && !this.confirmed : this.enabled && (!data.model || !data.hosted || data.stopped)))}
+          ?disabled=${this.busy || (!ending && (rule ? narrowing && !this.confirmed : this.enabled && (!data.model || !data.hosted || data.stopped)))}
           @click=${this.save}
-          >${ending ? 'End conversation' : ask ? 'Send' : this.review ? 'Confirm' : rule ? 'Save held changes' : 'Save agent settings'}</sl-button
+          >${ending ? 'End conversation' : this.review ? 'Confirm' : rule ? 'Save held changes' : 'Save agent settings'}</sl-button
         >
       </footer>
     </dialog>`;
@@ -1301,8 +1261,9 @@ export class BuiltinAgentSettings extends LitElement {
     const data = this.access,
       rule = this.page === 'rule',
       sessions = this.page === 'conversations';
-    const setup =
-      data?.model_status === 'unpriced'
+    const setup = !data?.can_choose_model
+      ? 'Ask an account admin to choose a default model you can use.'
+      : data.model_status === 'unpriced'
         ? 'Fix the model price and token limits.'
         : data?.model_status === 'ambiguous'
           ? 'Choose one default model.'
@@ -1349,7 +1310,12 @@ export class BuiltinAgentSettings extends LitElement {
                 : data?.available
                   ? html`<sl-button
                       variant="primary"
-                      @click=${() => this.open('ask')}
+                      data-ask
+                      @click=${(event: MouseEvent) =>
+                        askPreloopAgent({
+                          fresh: true,
+                          trigger: event.currentTarget as HTMLElement,
+                        })}
                       >Ask the Preloop agent</sl-button
                     >`
                   : nothing
@@ -1361,7 +1327,7 @@ export class BuiltinAgentSettings extends LitElement {
       <header>
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${this.error && !this.dialog?.open ? html`<div class="info" role="alert">${this.error} ${this.retryRead ? html`<sl-button @click=${this.load}>Retry</sl-button>` : nothing}</div>` : nothing}
-        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_models && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
+        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_choose_model && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
         ${
           data && this.page === 'agent'
             ? html`<div class="facts">

@@ -18,6 +18,7 @@ import {
   takePendingAsk,
   takePendingAsks,
   type AskDetail,
+  type AgentStatus,
 } from './agent-ask';
 import {
   LitElement,
@@ -73,10 +74,12 @@ export interface AgentAccess {
   enabled: boolean;
   can_manage: boolean;
   can_models: boolean;
+  can_choose_model?: boolean;
   can_audit: boolean;
   can_sessions?: boolean;
   effective_tools?: string[];
-  flow_id?: string;
+  flow_id?: string | null;
+  model_changed?: boolean;
   model_id?: string;
   model?: string;
   /** Which model pays for a turn: the built-in one or the account's own. */
@@ -161,9 +164,9 @@ export const STARTERS: readonly string[] = [
   'Send the weekly report to Microsoft Teams',
 ];
 
-/** Why the agent cannot answer, in the words the person sees. */
 /** What the allowance read may truthfully add; `unknown` says nothing. */
-export type AllowanceHint = 'unknown' | 'open' | 'held' | 'spent';
+export type AllowanceHint =
+  'unknown' | 'open' | 'held' | 'spent' | 'insufficient';
 
 /**
  * Read the account allowance from the hosted catalog for a built-in model.
@@ -201,13 +204,7 @@ export function allowanceHint(
   return Number(allowance.held_usd ?? 0) > 0 ? 'held' : 'spent';
 }
 
-/**
- * One sentence on who pays for a turn, before anything is sent. The personal
- * daily limit sits in the footer facts beside it. The account allowance is
- * named only when the hosted catalog verified it: a deployment default alone
- * does not prove a metered balance, and prepaid credit may still pay once
- * the allowance is used.
- */
+/** Name the payer even when the catalog cannot verify the current balance. */
 export function payerCopy(
   access: AgentAccess,
   hint: AllowanceHint
@@ -215,16 +212,16 @@ export function payerCopy(
   if (access.model_source === 'own')
     return 'Uses the account’s own model, billed by its provider.';
   if (access.model_source !== 'built_in') return null;
-  if (hint === 'unknown') return 'Uses the built-in model.';
   const note =
     hint === 'spent'
-      ? ' The allowance looks used up; Send may be refused unless prepaid credit covers it.'
+      ? ' The allowance is used up. Prepaid credit may still cover this turn.'
       : hint === 'held'
-        ? ' Calls in progress are holding the allowance; Send may wait.'
+        ? ' Calls in progress are holding the allowance. Send may wait.'
         : '';
   return `Uses the built-in model, paid from the account allowance.${note}`;
 }
 
+/** Why the agent cannot answer, in the words the person sees. */
 export function unavailableCopy(access: AgentAccess): {
   title: string;
   body: string;
@@ -243,11 +240,18 @@ export function unavailableCopy(access: AgentAccess): {
       };
     case 'no_model':
       return {
-        title: 'Find or ask',
-        body: 'Add a model to describe an outcome in your own words.',
-        action: access.can_models
+        title: 'No usable default model.',
+        body: access.can_choose_model
+          ? 'Choose a compatible default model to start a conversation.'
+          : 'Ask an account admin to choose a default model you can use.',
+        action: access.can_choose_model
           ? { label: 'Open Models', href: '/console/models' }
           : undefined,
+      };
+    case 'cap_missing':
+      return {
+        title: 'A daily limit is required.',
+        body: 'An account admin can set a daily limit in the agent settings.',
       };
     case 'account_off':
       return {
@@ -716,6 +720,8 @@ export class PreloopAgentPanel extends LitElement {
   @state() private revising = '';
   @state() source: InputSource = 'typed';
   @state() sending = false;
+  /** After acceptance, the previous snapshot cannot tell us the turn is idle. */
+  @state() private awaitingSnapshot = false;
   @state() notice = '';
   @state() layout: PanelLayout = 'overlay';
   @state() private person = '';
@@ -749,6 +755,10 @@ export class PreloopAgentPanel extends LitElement {
   private timer: number | null = null;
   private generation = 0;
   private returnFocus: HTMLElement | null = null;
+  private restoreSetup?: () => void;
+  private seenReply = '';
+  private reportedStatus?: AgentStatus;
+  private readNumber = 0;
   private media: MediaQueryList[] = [];
 
   static styles = [
@@ -994,6 +1004,7 @@ export class PreloopAgentPanel extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(ASK_EVENT, this.onAsk as EventListener);
+    document.addEventListener('visibilitychange', this.reportStatus);
     window.addEventListener('online', this.onOnline);
     window.addEventListener('offline', this.onOnline);
     this.media = [matchMedia(SESSION_NARROW_QUERY), matchMedia(PUSH_QUERY)];
@@ -1007,12 +1018,13 @@ export class PreloopAgentPanel extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener(ASK_EVENT, this.onAsk as EventListener);
+    document.removeEventListener('visibilitychange', this.reportStatus);
+    this.reset();
     window.removeEventListener('online', this.onOnline);
     window.removeEventListener('offline', this.onOnline);
     for (const media of this.media)
       media.removeEventListener('change', this.onLayout);
     window.removeEventListener('resize', this.onLayout);
-    this.stopFollowing();
     this.setPush(false);
     super.disconnectedCallback();
   }
@@ -1023,7 +1035,44 @@ export class PreloopAgentPanel extends LitElement {
       this.reset();
     if (changed.has('open') || changed.has('layout'))
       this.setPush(this.open && this.layout === 'push');
+    this.reportStatus();
   }
+
+  private get working(): boolean {
+    const events = this.events;
+    return !!(
+      this.awaitingSnapshot ||
+      events?.pending_turn ||
+      events?.state === 'working' ||
+      events?.state === 'starting'
+    );
+  }
+
+  private get needsDecision(): boolean {
+    return (
+      !!this.events?.holds.some((hold) => hold.status === 'held') ||
+      ['preview', 'awaiting'].includes(this.events?.plan?.status ?? '')
+    );
+  }
+
+  /** Only a status leaves the panel. An idle runtime is also called waiting. */
+  private reportStatus = (): void => {
+    const message = last(this.events?.messages);
+    const reply =
+      message?.answer && message.status === 'completed' ? message.id : '';
+    if (reply && this.open && !document.hidden && this.stream.following)
+      this.seenReply = reply;
+    const status: AgentStatus = this.needsDecision
+      ? 'decision'
+      : this.sending || this.working
+        ? 'working'
+        : reply && this.seenReply !== reply
+          ? 'unread'
+          : 'idle';
+    if (this.reportedStatus === status) return;
+    this.reportedStatus = status;
+    this.dispatchEvent(new CustomEvent('agent-status', { detail: status }));
+  };
 
   private onLayout = (): void => {
     this.layout = panelLayout();
@@ -1047,7 +1096,20 @@ export class PreloopAgentPanel extends LitElement {
     // A draft replaces an empty draft, never a different one.
     else if (detail.text && (!this.draft.trim() || this.draft === detail.text))
       this.setDraft(detail.text, detail.source ?? 'typed');
+    const dialog = detail.dialog;
+    if (dialog?.isConnected && dialog.open) {
+      // Preserve the step, selections and unsaved form while the panel owns focus.
+      const display = dialog.style.display;
+      dialog.modal.activateExternal();
+      dialog.style.display = 'none';
+      this.restoreSetup = () => {
+        dialog.style.display = display;
+        dialog.modal.deactivateExternal();
+        this.restoreSetup = undefined;
+      };
+    }
     void this.show();
+    if (detail.trigger) this.returnFocus = detail.trigger;
   }
 
   /**
@@ -1115,7 +1177,7 @@ export class PreloopAgentPanel extends LitElement {
       this.stopFollowing();
       this.events = null;
       this.conversationId = entry.conversationId;
-      this.follow();
+      void this.follow();
     }
     this.setDraft(entry.text, entry.source);
     void this.updateComplete.then(() => this.input?.focus());
@@ -1141,7 +1203,7 @@ export class PreloopAgentPanel extends LitElement {
       this.open = true;
     }
     void this.loadAccess();
-    if (this.conversationId) this.follow();
+    if (this.conversationId) void this.follow();
     await this.updateComplete;
     (
       this.input ?? this.renderRoot.querySelector<HTMLElement>('.icon')
@@ -1151,12 +1213,18 @@ export class PreloopAgentPanel extends LitElement {
   /** Close keeps the thread and the draft. */
   close(): void {
     this.open = this.requestingAccess = false;
-    this.stopFollowing();
+    if (!this.working && !this.needsDecision && !this.sending)
+      this.stopFollowing();
+    this.restoreSetup?.();
     this.returnFocus?.focus?.();
     this.returnFocus = null;
   }
 
   private reset(): void {
+    this.restoreSetup?.();
+    this.returnFocus = null;
+    this.seenReply = '';
+    this.sending = false;
     this.revising = '';
     this.stopFollowing();
     this.generation++;
@@ -1271,8 +1339,8 @@ export class PreloopAgentPanel extends LitElement {
 
   // --- following one conversation -----------------------------------------
 
-  private follow(): void {
-    if (!this.conversationId) return;
+  private async follow(): Promise<void> {
+    if (!this.conversationId || !this.isConnected) return;
     if (!this.sync && this.account)
       this.sync = new SessionSync(
         this.account,
@@ -1282,10 +1350,12 @@ export class PreloopAgentPanel extends LitElement {
         },
         () => void this.refresh()
       );
-    void this.refresh();
+    await this.refresh();
   }
 
   private stopFollowing(): void {
+    this.readNumber++;
+    this.awaitingSnapshot = false;
     this.sync?.close();
     this.sync = null;
     if (this.timer !== null) window.clearTimeout(this.timer);
@@ -1296,15 +1366,16 @@ export class PreloopAgentPanel extends LitElement {
   async refresh(): Promise<void> {
     const id = this.conversationId;
     if (!id) return;
-    const generation = this.generation;
+    const read = ++this.readNumber;
     if (this.timer !== null) window.clearTimeout(this.timer);
     this.timer = null;
     try {
       const next = await recordRead<AgentEvents>(eventsPath(id));
-      if (generation !== this.generation || id !== this.conversationId) return;
+      if (read !== this.readNumber || id !== this.conversationId) return;
+      this.awaitingSnapshot = false;
       this.events = mergeEvents(this.events, next);
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (read !== this.readNumber) return;
       const status = (error as { status?: number }).status;
       if (status === 404 || status === 403 || status === 401) {
         // Access lost or thread gone: clear it, keep the draft.
@@ -1315,11 +1386,12 @@ export class PreloopAgentPanel extends LitElement {
         return;
       }
     }
-    if (this.open && generation === this.generation)
+    if (this.open || this.working || this.needsDecision || !this.events)
       this.timer = window.setTimeout(
         () => void this.refresh(),
-        this.events?.pending_turn ? 1500 : 8000
+        this.working ? 1500 : 8000
       );
+    else this.stopFollowing();
   }
 
   private messageKey(message: AgentMessage): string {
@@ -1393,7 +1465,9 @@ export class PreloopAgentPanel extends LitElement {
   private get blocked(): string {
     const events = this.events;
     if (this.offline) return 'You are offline. Your draft stays here.';
-    if (events?.pending_turn || this.sending) return 'Wait for this reply.';
+    if (this.conversationId && this.access?.model_changed)
+      return 'The default model changed. Start a new conversation.';
+    if (this.working || this.sending) return 'Wait for this reply.';
     if (events && events.turns >= events.max_turns)
       return 'This conversation reached its limit. Start a new conversation.';
     if (events && (events.state === 'ended' || events.state === 'failed'))
@@ -1418,22 +1492,24 @@ export class PreloopAgentPanel extends LitElement {
     this.notice = '';
     const body = {
       message: text,
+      model_id: access.model_id,
       request_id: this.requestId,
       input_source: this.source,
     };
     try {
       if (!this.conversationId) {
-        if (!access.flow_id) throw Object.assign(Error(), { status: 409 });
         const started = await recordRead<{ id: string }>(
-          '/flows/' + encodeURIComponent(access.flow_id) + '/conversations',
+          '/agent/conversations',
           undefined,
-          { ...body, origin: 'console' }
+          body
         );
         if (generation !== this.generation) return;
         this.conversationId = started.id;
+        if (this.access === access && access.model_changed)
+          this.access = { ...access, model_changed: false };
       } else {
         await recordRead(
-          '/flow-conversations/' +
+          '/agent/conversations/' +
             encodeURIComponent(this.conversationId) +
             '/messages',
           undefined,
@@ -1443,9 +1519,10 @@ export class PreloopAgentPanel extends LitElement {
       }
       this.draft = this.requestId = this.requestText = '';
       this.source = 'typed';
+      this.awaitingSnapshot = true;
       this.stream.resume();
-      this.follow();
-      await this.refresh();
+      await this.follow();
+      if (generation !== this.generation) return;
       this.sync?.post('send', this.events?.revision ?? '');
     } catch (error) {
       if (generation !== this.generation) return;
@@ -1466,10 +1543,14 @@ export class PreloopAgentPanel extends LitElement {
                   : status === 410
                     ? message || 'This conversation can no longer continue.'
                     : 'Could not verify yet. Check again.';
-      if (status === 403) void this.loadAccess();
+      if (status === 402 && access.model_source === 'built_in') {
+        this.allowanceRead++;
+        if (this.allowance !== 'spent') this.allowance = 'insufficient';
+      }
+      if (status === 403 || status === 409) void this.loadAccess();
       if (status === 409) void this.refresh();
     } finally {
-      this.sending = false;
+      if (generation === this.generation) this.sending = false;
     }
   }
 
@@ -1480,14 +1561,17 @@ export class PreloopAgentPanel extends LitElement {
     const ok = await confirmDialog({
       title: 'End conversation?',
       message: 'You will need a new conversation to ask again.',
-      detail: 'Pending changes are cancelled. The record stays under Sessions.',
+      detail:
+        this.access?.can_sessions === false
+          ? 'Pending changes are cancelled.'
+          : 'Pending changes are cancelled. The record stays under Sessions.',
       confirmLabel: 'End conversation',
       variant: 'danger',
     });
     if (!ok || id !== this.conversationId) return;
     try {
       await recordRead(
-        '/flow-conversations/' + encodeURIComponent(id) + '/end',
+        '/agent/conversations/' + encodeURIComponent(id) + '/end',
         undefined,
         {}
       );
@@ -1515,6 +1599,7 @@ export class PreloopAgentPanel extends LitElement {
       void this.send();
     } else if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       this.close();
     }
   };
@@ -1561,18 +1646,19 @@ export class PreloopAgentPanel extends LitElement {
     const access = this.access;
     const id = 'thread-' + this.conversationId;
     // On a phone the session opens full screen in place, never in a popup.
-    const windowLink = !this.conversationId
-      ? nothing
-      : this.layout === 'full' || this.windowBlocked
-        ? html`<a href=${sessionCaseHref(id)} data-testid="agent-open-live"
-            >Open Live</a
-          >`
-        : html`<a
-            href=${sessionCaseHref(id, { popup: true })}
-            data-testid="agent-open-window"
-            @click=${this.openWindow}
-            >Open in window</a
-          >`;
+    const windowLink =
+      !this.conversationId || access?.can_sessions === false
+        ? nothing
+        : this.layout === 'full' || this.windowBlocked
+          ? html`<a href=${sessionCaseHref(id)} data-testid="agent-open-live"
+              >Open Live</a
+            >`
+          : html`<a
+              href=${sessionCaseHref(id, { popup: true })}
+              data-testid="agent-open-window"
+              @click=${this.openWindow}
+              >Open in window</a
+            >`;
     return html`<header>
       <div class="who">
         <h2 id="agent-panel-title">Preloop agent</h2>
@@ -1744,10 +1830,11 @@ export class PreloopAgentPanel extends LitElement {
     const events = this.events;
     const blocked = this.blocked;
     const ended =
-      !!events &&
-      (events.turns >= events.max_turns ||
-        events.state === 'ended' ||
-        events.state === 'failed');
+      (this.conversationId && access.model_changed) ||
+      (!!events &&
+        (events.turns >= events.max_turns ||
+          events.state === 'ended' ||
+          events.state === 'failed'));
     const remaining =
       access.remaining_usd === null ? null : Number(access.remaining_usd);
     const payer = access.available ? payerCopy(access, this.allowance) : null;
@@ -1771,8 +1858,22 @@ export class PreloopAgentPanel extends LitElement {
         @keydown=${this.onKeydown}
       ></textarea>
       ${
-        !this.conversationId && !blocked && payer
+        payer &&
+        ((!this.conversationId && !blocked) || this.allowance === 'spent')
           ? html`<p class="meta" data-testid="agent-payer">${payer}</p>`
+          : nothing
+      }
+      ${
+        ['spent', 'insufficient'].includes(this.allowance) &&
+        access.model_source === 'built_in'
+          ? html`<p class="meta" data-testid="agent-model-choice">
+              ${
+                access.can_choose_model
+                  ? html`<a href="/console/models">Open Models</a> to choose
+                      your own default model.`
+                  : 'Ask an account admin to choose the account’s own default model.'
+              }
+            </p>`
           : nothing
       }
       ${
@@ -1867,6 +1968,7 @@ export class PreloopAgentPanel extends LitElement {
           ended
             ? html`<sl-button
                 size="small"
+                data-testid="agent-new-conversation"
                 @click=${() => this.newConversation()}
                 >New conversation</sl-button
               >`

@@ -1862,7 +1862,16 @@ class FlowTriggerService:
             reserve_triage_execution,
         )
 
-        await self._authorize_flow_run(flow, authorization_context)
+        from preloop.services import builtin_conversation as agent
+
+        if getattr(flow, "builtin_agent", False) is True and agent.everyone():
+            if not isinstance(precreated_execution, models.FlowExecution):
+                raise PermissionError("Private conversation required.")
+            await run_db_off_loop(
+                lambda: agent.authorize_dispatch(self.db, flow, precreated_execution)
+            )
+        else:
+            await self._authorize_flow_run(flow, authorization_context)
 
         if isinstance(precreated_execution, models.FlowExecution):
             await run_db_off_loop(
@@ -3917,12 +3926,18 @@ class FlowTriggerService:
             raise ValueError(f"Flow {flow_id} not found")
         reject_retired_flow(flow)
 
-        await self._authorize_flow_run(flow, authorization_context)
+        from preloop.services import builtin_conversation as agent
 
-        if getattr(flow, "builtin_agent", False) is True and not conversation_id:
+        builtin = getattr(flow, "builtin_agent", False) is True
+        if builtin and not conversation_id:
             raise PermissionError(
                 "Start the Preloop agent from its private conversation."
             )
+        # Private admission is checked below against the locked, starting
+        # conversation. No caller-supplied event field can select this path.
+        private = builtin and agent.everyone()
+        if not private:
+            await self._authorize_flow_run(flow, authorization_context)
 
         from preloop.services.read_only_review import reject_human_read_only_trigger
 
@@ -4055,6 +4070,11 @@ class FlowTriggerService:
                     or conversation.state != "starting"
                 ):
                     raise PermissionError("Conversation owner required.")
+                if private:
+                    owner = authorization_context.user
+                    await run_db_off_loop(
+                        lambda: agent.require_admission(self.db, owner, flow.id)
+                    )
             turn = conversations.messages(
                 self.db, conversation.id, after=conversation.turns - 1, limit=1
             )[0]
@@ -4068,9 +4088,16 @@ class FlowTriggerService:
         source_execution = None
         pin_kind = None
         if pin_source_id is not None:
-            source_execution = load_source_execution_for_flow(
-                self.db, flow, pin_source_id
-            )
+            if private and conversation is not None:
+                if conversation.execution_id != pin_source_id:
+                    raise PermissionError("Conversation execution changed.")
+                source_execution = conversations.current_execution(
+                    self.db, conversation
+                )
+            else:
+                source_execution = load_source_execution_for_flow(
+                    self.db, flow, pin_source_id
+                )
             if source_execution is None:
                 raise ModelRoutingError("source execution not found for this flow")
             pin_kind = "retry" if retry_of_execution_id is not None else "continuation"

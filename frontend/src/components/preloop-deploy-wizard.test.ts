@@ -1,3 +1,5 @@
+import { takePendingAsk } from './agent-ask';
+import { currentConsoleSession } from '../console-session';
 import {
   html,
   fixture,
@@ -2451,6 +2453,34 @@ describe('PreloopDeployWizard guide intent', () => {
     );
     el.addEventListener('deploy-wizard-done', () => (doneCount += 1));
     return { el, intents, done: () => doneCount };
+  }
+
+  for (const enabled of [false, true]) {
+    it(`offers help with the current wizard step only in New (enabled ${enabled})`, async () => {
+      startTestSession(enabled);
+      try {
+        currentConsoleSession()!.agentOffered = true;
+        const { el } = await mount();
+        option(el, 'Govern Existing Agents').click();
+        await el.updateComplete;
+        const help = el.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid=agent-setup-help]'
+        );
+        expect(Boolean(help)).to.equal(enabled);
+        help?.click();
+        if (enabled)
+          expect(takePendingAsk('account')?.text).to.include(
+            'Where do you run your agent?'
+          );
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => String(c.args[0]).includes('/agent/'))
+        ).to.be.false;
+      } finally {
+        endTestSession();
+      }
+    });
   }
 
   // Protects AC 22: the first choice is what the Overview records. Rejects

@@ -7,6 +7,7 @@ from uuid import UUID
 import jwt
 from anyio import from_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import ConfigDict
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -200,6 +201,29 @@ async def dispatch(
         raise HTTPException(422, str(exc)) from exc
 
 
+class AgentSend(ConversationSend):
+    """Pin Send to the default whose payer the panel displayed."""
+
+    model_config = ConfigDict(extra="forbid")
+    model_id: UUID
+
+
+@router.post("/agent/conversations")
+def start_agent_conversation(
+    body: AgentSend,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> ConversationResponse:
+    """Start a private conversation without accepting a client-selected flow."""
+    session = agent.human(current_user, authorization)
+    if not body.message.strip():
+        raise HTTPException(422, "Enter a message in the console.")
+    flow = agent.start_host(db, current_user, body.model_id)
+    start = ConversationStart.model_validate(body.model_dump(exclude={"model_id"}))
+    return _start(db, current_user, flow, start, session)
+
+
 @router.post("/flows/{flow_id}/conversations", response_model=ConversationResponse)
 @require_permission("execute_flows")
 def start_conversation(
@@ -219,6 +243,18 @@ def start_conversation(
             raise HTTPException(422, "Enter a message in the console.")
         agent_settings.get(db, current_user.account_id, lock=True)
         agent.require_admission(db, current_user, flow_id)
+    return _start(db, current_user, flow, body, session)
+
+
+def _start(
+    db: Session,
+    current_user: models.User,
+    flow: models.Flow,
+    body: ConversationStart,
+    session: str | None,
+) -> ConversationResponse:
+    """Admit and dispatch the first turn after route-specific authorization."""
+    flow_id = flow.id
     try:
         policy = interactive_settings(flow.agent_type, flow.agent_config)
     except ValueError as exc:
@@ -335,6 +371,49 @@ def get_conversation(
     )
 
 
+def _panel_thread(
+    db: Session, user: models.User, conversation_id: UUID
+) -> tuple[models.FlowConversation, models.Flow]:
+    """Lock in account order and accept only the owner's bound private host."""
+    policy = agent_settings.get(db, user.account_id, lock=True)
+    state = agent.eligibility(db, user)
+    host = state["panel_flow_id"] or state["history_flow_id"]
+    if not policy or not host or host != policy.flow_id:
+        raise HTTPException(404, "Conversation unavailable.")
+    if not agent.everyone() and not state["can_end"]:
+        raise HTTPException(403, "Flow execution permission required.")
+    row = crud.get(db, conversation_id, user.account_id, lock=True)
+    if not row or row.owner_user_id != user.id or row.flow_id != host:
+        raise HTTPException(404, "Conversation unavailable.")
+    flow = crud_flow.get(db, id=host, account_id=user.account_id, include_builtin=True)
+    if not flow or not flow.builtin_agent:
+        raise HTTPException(404, "Conversation unavailable.")
+    reconcile(db, row)
+    row = crud.get(db, conversation_id, user.account_id, lock=True)
+    if not row or row.owner_user_id != user.id or row.flow_id != host:
+        raise HTTPException(404, "Conversation unavailable.")
+    return row, flow
+
+
+@router.post("/agent/conversations/{conversation_id}/messages")
+def send_agent_message(
+    conversation_id: UUID,
+    body: AgentSend,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> ConversationResponse:
+    """Continue only this signed-in person's private agent conversation."""
+    session = agent.human(current_user, authorization)
+    row, flow = _panel_thread(db, current_user, conversation_id)
+    state = agent.require_admission(db, current_user, flow.id)
+    if body.model_id != state["model_id"]:
+        raise HTTPException(409, "The default model changed. Review it before sending.")
+    if not body.message.strip():
+        raise HTTPException(422, "Enter a message in the console.")
+    return _send(db, current_user, row, flow, body, session)
+
+
 @router.post(
     "/flow-conversations/{conversation_id}/messages",
     response_model=ConversationResponse,
@@ -356,6 +435,18 @@ def send_message(
         agent.require_admission(db, current_user, row.flow_id)
         if not body.message.strip():
             raise HTTPException(422, "Enter a message in the console.")
+    return _send(db, current_user, row, flow, body, session)
+
+
+def _send(
+    db: Session,
+    current_user: models.User,
+    row: models.FlowConversation,
+    flow: models.Flow,
+    body: ConversationSend,
+    session: str | None,
+) -> ConversationResponse:
+    """Apply the same idempotency, runtime limits and checkpoint checks."""
     duplicate = crud.find_request(db, row.id, body.request_id)
     if duplicate:
         if (
@@ -369,16 +460,17 @@ def send_message(
     notice = admission_notice(row)
     if notice:
         raise HTTPException(409, notice)
-    try:
-        from_thread.run(
-            FlowTriggerService(db)._authorize_flow_run,
-            flow,
-            AuthorizationContext(
-                account_id=current_user.account_id, db=db, user=current_user
-            ),
-        )
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
+    if not (session and flow.builtin_agent and agent.everyone()):
+        try:
+            from_thread.run(
+                FlowTriggerService(db)._authorize_flow_run,
+                flow,
+                AuthorizationContext(
+                    account_id=current_user.account_id, db=db, user=current_user
+                ),
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
     limit = budget_notice(db, row, flow)
     if limit:
         crud.save(
@@ -415,6 +507,19 @@ def send_message(
     return response(db, row, user=current_user)
 
 
+@router.post("/agent/conversations/{conversation_id}/end")
+def end_agent_conversation(
+    conversation_id: UUID,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> ConversationResponse:
+    """End the owner's private thread, even after reaching the daily limit."""
+    agent.human(current_user, authorization)
+    row, flow = _panel_thread(db, current_user, conversation_id)
+    return _end(db, current_user, row, flow)
+
+
 @router.post(
     "/flow-conversations/{conversation_id}/end", response_model=ConversationResponse
 )
@@ -426,7 +531,17 @@ def end_conversation(
 ) -> ConversationResponse:
     """End a conversation; the runtime saves its checkpoint before shutdown."""
     row = conversation(db, current_user, conversation_id, write=True)
-    if visible_flow(db, current_user, row.flow_id).builtin_agent:
+    return _end(db, current_user, row, visible_flow(db, current_user, row.flow_id))
+
+
+def _end(
+    db: Session,
+    current_user: models.User,
+    row: models.FlowConversation,
+    flow: models.Flow,
+) -> ConversationResponse:
+    """End only the authorized conversation and cancel its pending holds."""
+    if flow.builtin_agent:
         agent_settings.cancel(
             db, row.account_id, "You ended this conversation.", thread_id=row.id
         )

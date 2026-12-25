@@ -1,6 +1,12 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { currentConsoleSession } from '../console-session';
+import {
+  startTestSession,
+  endTestSession,
+} from '../test-helpers/console-session';
+import { takePendingAsk } from './agent-ask';
 import './preloop-agent-deployer';
 import type { PreloopAgentDeployer } from './preloop-agent-deployer';
 
@@ -71,6 +77,22 @@ describe('PreloopAgentDeployer', () => {
     await el.updateComplete;
     return el;
   }
+
+  it('keeps help available when the wizard hands off to deployment', async () => {
+    startTestSession(true);
+    try {
+      currentConsoleSession()!.agentOffered = true;
+      const el = await mount();
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid=agent-setup-help]'
+      )!.click();
+      expect(takePendingAsk('account')?.text).to.include(
+        'Choose where the agent runs'
+      );
+    } finally {
+      endTestSession();
+    }
+  });
 
   function stepText(el: PreloopAgentDeployer): string {
     return (

@@ -10,7 +10,6 @@ from preloop.models import models
 from preloop.models.crud import (
     agent_settings,
     crud_flow,
-    crud_flow_execution,
     flow_conversation,
 )
 from preloop.services import builtin_conversation as agent
@@ -186,9 +185,7 @@ def admission(
     proof = session if human_release else row.broker_session
     if not proof:
         return None
-    run = crud_flow_execution.get(
-        db, id=execution, account_id=str(account), refresh=True
-    )
+    run = flow_conversation.current_execution(db, row)
     if not run or not run.runtime_attempt_id or run.status != "RUNNING":
         return None
     attempt = UUID(str(run.runtime_attempt_id))

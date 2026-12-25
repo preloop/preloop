@@ -52,8 +52,11 @@ async def authorize_dispatched_run(execution_id: uuid.UUID | str) -> None:
         authorize,
         get_authorizer,
     )
+    from preloop.services import builtin_conversation as agent
 
-    if get_authorizer() is None:
+    # Recovery and resume must recheck the private binding even in OSS.
+    private_rollout = agent.everyone()
+    if not private_rollout and get_authorizer() is None:
         return
 
     def _check() -> None:
@@ -65,7 +68,10 @@ async def authorize_dispatched_run(execution_id: uuid.UUID | str) -> None:
         try:
             execution = crud_flow_execution.get(db, id=execution_id)
             flow = execution.flow if execution is not None else None
-            if flow is None:
+            if flow is None or execution is None:
+                return
+            if private_rollout and getattr(flow, "builtin_agent", False) is True:
+                agent.authorize_dispatch(db, flow, execution)
                 return
             decision = authorize(
                 AuthorizationContext(
