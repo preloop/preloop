@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,6 +45,12 @@ import (
 // processes serialize that read-modify-write with an exclusive flock on a
 // sibling lockfile and write through a temp file plus os.Rename so a reader
 // never observes a torn JSON document.
+//
+// The outcome of a held approval uses the same spool with one difference: it
+// belongs to the agent that asked. A session and all its subagents share one
+// session id, so an outcome carries the agent_id of the asking event (none is
+// the main agent) and only that agent's next call takes it. When that agent
+// never calls again the outcome expires unread.
 
 // operatorNoteSpoolDirName is the directory under ~/.preloop/agents that holds
 // note blocks claimed by a hook event that cannot render them.
@@ -53,8 +60,9 @@ const operatorNoteSpoolDirName = "hook-notes"
 // render in a day is stale advice and is dropped rather than delivered late.
 const operatorNoteSpoolTTL = 24 * time.Hour
 
-// operatorNoteSpoolMaxEntries caps a session's spool, mirroring the five notes
-// the server renders into one block. Older entries are dropped first.
+// operatorNoteSpoolMaxEntries caps a session's notes, mirroring the five notes
+// the server renders into one block, and separately each agent's outcomes.
+// Older entries are dropped first.
 const operatorNoteSpoolMaxEntries = 5
 
 // cursorAdditionalContextLimit is the maximum additional_context Cursor accepts
@@ -62,12 +70,28 @@ const operatorNoteSpoolMaxEntries = 5
 // spooled blocks instead of letting the harness drop all of them.
 const cursorAdditionalContextLimit = 10000
 
+// approvalOutcomeHeading opens the block that tells the model how a held
+// approval ended.
+const approvalOutcomeHeading = "Preloop approval outcome"
+
+// approvalCallMaxRunes bounds the call text in a spooled outcome.
+const approvalCallMaxRunes = 200
+
 // operatorNoteSpoolEntry is one claimed-but-unrendered note block.
 type operatorNoteSpoolEntry struct {
 	Source    string    `json:"source,omitempty"`
 	SessionID string    `json:"session_id,omitempty"`
 	Note      string    `json:"note"`
 	SpooledAt time.Time `json:"spooled_at"`
+	// Outcome marks an approval outcome, which only AgentID may take. An empty
+	// AgentID is the session's main agent.
+	Outcome bool   `json:"outcome,omitempty"`
+	AgentID string `json:"agent_id,omitempty"`
+}
+
+// takenBy reports whether this agent's next call may carry the entry.
+func (e operatorNoteSpoolEntry) takenBy(agentID string) bool {
+	return !e.Outcome || e.AgentID == agentID
 }
 
 // hookEventCarriesOperatorNote reports whether this hook event's response has a
@@ -118,6 +142,42 @@ func hookEventSessionID(raw []byte) string {
 	return hookEventFieldFromRaw(raw, "sessionId", "session_id", "conversation_id", "thread_id")
 }
 
+// hookEventAgentID names the subagent whose call the event is about, or "" for
+// the main agent. Claude Code and Codex share one session id between them and
+// send agent_id only from inside a subagent.
+func hookEventAgentID(source string, raw []byte) string {
+	if source != permissionSourceClaudeCode && source != permissionSourceCodexCLI {
+		return ""
+	}
+	return hookEventFieldFromRaw(raw, "agent_id")
+}
+
+// spooledOutcome names the call an outcome is about. By the time the agent
+// reads it, it is making another one.
+func spooledOutcome(outcome string, raw []byte) string {
+	var event map[string]interface{}
+	if json.Unmarshal(raw, &event) != nil {
+		return outcome
+	}
+	tool := firstStringField(event, "tool_name")
+	if tool == "" {
+		return outcome
+	}
+	input := coerceToolInput(event["tool_input"])
+	call := firstStringField(input, "command", "file_path", "notebook_path", "path", "url", "pattern", "query")
+	if call == "" && len(input) > 0 {
+		call = compactJSON(input)
+	}
+	if runes := []rune(call); len(runes) > approvalCallMaxRunes {
+		call = string(runes[:approvalCallMaxRunes]) + "..."
+	}
+	about := " for your earlier " + tool + " call"
+	if call != "" {
+		about += " " + strconv.Quote(call)
+	}
+	return strings.Replace(outcome, approvalOutcomeHeading, approvalOutcomeHeading+about, 1)
+}
+
 func hookEventFieldFromRaw(raw []byte, keys ...string) string {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return ""
@@ -136,8 +196,11 @@ func hookEventFieldFromRaw(raw []byte, keys ...string) string {
 func (route permissionRoute) applyOperatorNoteDelivery(
 	decision hookDecision, source, hookEvent string, raw []byte,
 ) hookDecision {
-	claimed := strings.TrimSpace(decision.OperatorNote)
-	decision.OperatorNote = ""
+	note := strings.TrimSpace(decision.OperatorNote)
+	outcome := strings.TrimSpace(decision.OutcomeNote)
+	claimed := strings.TrimSpace(note + "\n\n" + outcome)
+	decision.OperatorNote, decision.OutcomeNote = "", ""
+	agentID := hookEventAgentID(source, raw)
 	sessionID := strings.TrimSpace(hookEventSessionID(raw))
 	carries := hookEventCarriesOperatorNote(source, hookEvent, decision.Behavior)
 	if sessionID == "" {
@@ -151,12 +214,18 @@ func (route permissionRoute) applyOperatorNoteDelivery(
 		return decision
 	}
 	if !carries {
-		if claimed != "" {
-			route.spoolOperatorNote(source, sessionID, claimed)
+		if note != "" {
+			route.spoolOperatorNote(source, sessionID, note)
+		}
+		if outcome != "" {
+			route.spool(operatorNoteSpoolEntry{
+				Source: source, SessionID: sessionID, Note: spooledOutcome(outcome, raw),
+				Outcome: true, AgentID: agentID,
+			})
 		}
 		return decision
 	}
-	blocks := route.drainOperatorNoteSpool(source, sessionID)
+	blocks := route.drainOperatorNoteSpool(source, sessionID, agentID)
 	if claimed != "" {
 		blocks = append(blocks, claimed)
 	}
@@ -202,6 +271,11 @@ func operatorNoteSpoolLockPath(path string) string {
 // can render it. Spooling is best effort: a failure here loses the note, which
 // is exactly what happens without a spool at all, so it never fails the hook.
 func (route permissionRoute) spoolOperatorNote(source, sessionID, note string) {
+	route.spool(operatorNoteSpoolEntry{Source: source, SessionID: sessionID, Note: note})
+}
+
+func (route permissionRoute) spool(entry operatorNoteSpoolEntry) {
+	source, sessionID := entry.Source, entry.SessionID
 	if strings.TrimSpace(sessionID) == "" {
 		return
 	}
@@ -209,27 +283,12 @@ func (route permissionRoute) spoolOperatorNote(source, sessionID, note string) {
 	if err != nil {
 		return
 	}
-	entry := operatorNoteSpoolEntry{
-		Source:    source,
-		SessionID: sessionID,
-		Note:      note,
-		SpooledAt: time.Now().UTC(),
-	}
+	entry.SpooledAt = time.Now().UTC()
 	var dropped []operatorNoteSpoolEntry
 	err = withOperatorNoteSpoolLock(path, func() error {
-		entries := append(readOperatorNoteSpool(path), entry)
-		if len(entries) > operatorNoteSpoolMaxEntries {
-			dropped = entries[:len(entries)-operatorNoteSpoolMaxEntries]
-			entries = entries[len(entries)-operatorNoteSpoolMaxEntries:]
-		}
-		data, err := json.Marshal(entries)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		return writeOperatorNoteSpoolAtomic(path, data)
+		var entries []operatorNoteSpoolEntry
+		entries, dropped = capOperatorNoteSpool(append(readOperatorNoteSpool(path), entry), entry)
+		return writeOperatorNoteSpoolEntries(path, entries)
 	})
 	if err != nil {
 		return
@@ -239,9 +298,45 @@ func (route permissionRoute) spoolOperatorNote(source, sessionID, note string) {
 	route.purgeExpiredOperatorNoteSpoolFiles(path)
 }
 
-// drainOperatorNoteSpool returns the unexpired blocks spooled for this session
-// and removes the spool, so a note is rendered exactly once.
-func (route permissionRoute) drainOperatorNoteSpool(source, sessionID string) []string {
+// capOperatorNoteSpool drops the oldest entries beyond the cap among those that
+// share the added entry's reader. A busy subagent must not push out the notes
+// of the session or another agent's outcome.
+func capOperatorNoteSpool(entries []operatorNoteSpoolEntry, added operatorNoteSpoolEntry) (kept, dropped []operatorNoteSpoolEntry) {
+	same := func(e operatorNoteSpoolEntry) bool {
+		return e.Outcome == added.Outcome && e.AgentID == added.AgentID
+	}
+	excess := -operatorNoteSpoolMaxEntries
+	for _, entry := range entries {
+		if same(entry) {
+			excess++
+		}
+	}
+	for _, entry := range entries {
+		if same(entry) && excess > 0 {
+			excess--
+			dropped = append(dropped, entry)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept, dropped
+}
+
+func writeOperatorNoteSpoolEntries(path string, entries []operatorNoteSpoolEntry) error {
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeOperatorNoteSpoolAtomic(path, data)
+}
+
+// drainOperatorNoteSpool takes what this agent's call may carry: every note of
+// the session and the agent's own approval outcomes. Outcomes of other agents
+// stay until they expire. Each entry is rendered at most once.
+func (route permissionRoute) drainOperatorNoteSpool(source, sessionID, agentID string) []string {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
@@ -251,8 +346,22 @@ func (route permissionRoute) drainOperatorNoteSpool(source, sessionID string) []
 	}
 	var entries []operatorNoteSpoolEntry
 	err = withOperatorNoteSpoolLock(path, func() error {
-		entries = readOperatorNoteSpool(path)
+		var kept []operatorNoteSpoolEntry
+		for _, entry := range readOperatorNoteSpool(path) {
+			if entry.takenBy(agentID) || time.Since(entry.SpooledAt) > operatorNoteSpoolTTL {
+				entries = append(entries, entry)
+			} else {
+				kept = append(kept, entry)
+			}
+		}
 		if len(entries) == 0 {
+			return nil
+		}
+		if len(kept) > 0 {
+			if err := writeOperatorNoteSpoolEntries(path, kept); err != nil {
+				entries = nil
+				return err
+			}
 			return nil
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -55,6 +55,11 @@ import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
+import {
+  CLAUDE_PROMPT_CHOICES,
+  CLAUDE_PROMPTS_ANCHOR,
+  claudePromptChoice,
+} from '../../utils/claude-prompts';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatRelativeTime } from '../../utils/date';
@@ -566,6 +571,7 @@ export class AgentDetailView extends LitElement {
   /** Account default for Claude Code's own prompts; unset means ask. */
   @state()
   private accountClaudeCodePrompts: ClaudeCodePrompts | null = null;
+  private linkedSettingShown: string | null = null;
 
   @state()
   private allowedModelsText = '';
@@ -629,6 +635,27 @@ export class AgentDetailView extends LitElement {
     css`
       :host {
         display: block;
+      }
+
+      /* Each choice explains itself on its own line below its name. */
+      .claude-prompts sl-option::part(base) {
+        flex-wrap: wrap;
+      }
+      .claude-prompts sl-option::part(label) {
+        flex: 1 1 calc(100% - 3em);
+      }
+      .claude-prompts sl-option::part(suffix) {
+        display: block;
+        flex: 0 0 100%;
+        min-width: 0;
+        padding-inline-start: 1.75rem;
+        white-space: normal;
+      }
+      .claude-prompts sl-option [slot='suffix'] {
+        display: block;
+        margin: 0;
+        /* Inherits the option's colour, so it stays readable when marked. */
+        font-size: var(--console-text-meta, 13px);
       }
 
       /* The session pane sits straight in the tab: a card here put the
@@ -1618,6 +1645,23 @@ export class AgentDetailView extends LitElement {
     ) {
       void this.ensureEditorContext();
     }
+    this.showLinkedSetting();
+  }
+
+  /** A link from one of Claude Code's prompts lands on its setting, once. */
+  private showLinkedSetting(): void {
+    if (location.hash !== `#${CLAUDE_PROMPTS_ANCHOR}`) return;
+    if (this.linkedSettingShown === this.agentId || !this.editorContextReady)
+      return;
+    const control = this.renderRoot.querySelector<HTMLElement>(
+      '#agent-claude-code-prompts'
+    );
+    if (!control) return;
+    this.linkedSettingShown = this.agentId;
+    requestAnimationFrame(() => {
+      control.scrollIntoView({ block: 'center' });
+      control.focus({ preventScroll: true });
+    });
   }
 
   disconnectedCallback(): void {
@@ -4292,7 +4336,9 @@ export class AgentDetailView extends LitElement {
   }
 
   private saveClaudeCodePrompts(value: string): void {
-    const next = value === 'ask' || value === 'terminal' ? value : null;
+    const next =
+      CLAUDE_PROMPT_CHOICES.find((choice) => choice.value === value)?.value ??
+      null;
     if ((this.governance.claude_code_prompts ?? null) === next) return;
     this.governance = { ...this.governance, claude_code_prompts: next };
     void this.saveGovernance();
@@ -4306,20 +4352,28 @@ export class AgentDetailView extends LitElement {
     );
   }
 
+  /** How this agent's own prompts are answered, after inheritance. */
+  private effectiveClaudeCodePrompts() {
+    return claudePromptChoice(
+      this.governance.claude_code_prompts ?? this.accountClaudeCodePrompts
+    );
+  }
+
   /** The route also decides Claude Code's own prompts, whatever the mode. */
   private approvalRouteApplies(): boolean {
     return (
       this.effectiveNativeToolApprovals() !== 'off' ||
       (this.isClaudeCode() &&
-        (this.governance.claude_code_prompts ??
-          this.accountClaudeCodePrompts) !== 'terminal')
+        this.effectiveClaudeCodePrompts().value !== 'terminal')
     );
   }
 
   private renderClaudeCodePrompts() {
     if (!this.isClaudeCode()) return nothing;
+    const current = this.effectiveClaudeCodePrompts();
     return html`
       <div
+        class="claude-prompts"
         style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sl-spacing-small) var(--sl-spacing-medium);"
       >
         <div style="flex: 1 1 260px; min-width: 0;">
@@ -4327,8 +4381,12 @@ export class AgentDetailView extends LitElement {
           <div class="meta-line">
             Questions Claude Code still asks itself, for example before it
             removes files with a wildcard. The setting above does not affect
-            them. They reach Preloop once the hook is installed on the machine
-            and an approval route is set up.
+            them. They reach Preloop once the hook is installed on the machine.
+            Whatever you choose, a deny rule refuses, and a rule that requires
+            approval asks a person.
+          </div>
+          <div class="meta-line" data-prompts-now>
+            <strong>Now: ${current.label}.</strong> ${current.says}
           </div>
         </div>
         <sl-select
@@ -4336,20 +4394,23 @@ export class AgentDetailView extends LitElement {
           id="agent-claude-code-prompts"
           size="small"
           hoist
-          style="width: 250px; max-width: 100%;"
+          style="width: 320px; max-width: 100%;"
           .value=${this.governance.claude_code_prompts ?? ''}
           @sl-change=${(e: Event) =>
             this.saveClaudeCodePrompts((e.target as HTMLSelectElement).value)}
         >
           <sl-option value=""
-            >${
-              this.accountClaudeCodePrompts === 'terminal'
-                ? 'Default: terminal'
-                : 'Default: ask in Preloop'
-            }</sl-option
+            >Account default:
+            ${claudePromptChoice(this.accountClaudeCodePrompts).label}</sl-option
           >
-          <sl-option value="ask">Ask in Preloop</sl-option>
-          <sl-option value="terminal">Leave in the terminal</sl-option>
+          ${CLAUDE_PROMPT_CHOICES.map(
+            (choice) => html`
+              <sl-option value=${choice.value}
+                >${choice.label}
+                <span slot="suffix">${choice.says}</span></sl-option
+              >
+            `
+          )}
         </sl-select>
       </div>
     `;

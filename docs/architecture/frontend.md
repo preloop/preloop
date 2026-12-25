@@ -364,11 +364,12 @@ Links to related pages go in the header's More menu. A new page adds the styles
 last in `static styles`. `tests/csp/page-frame.spec.ts` walks the routes at 1440
 and 390 pixels and fails when a page leaves the frame.
 
-From 768 pixels up the shell's `.frame-nav-toggle` hides and shows the sidebar
-or the rail. `utils/console-nav-choice.ts` keeps the choice in this browser, and
+From 768 pixels up the shell's `.frame-nav-toggle`, the first item of the top
+bar, hides and shows the sidebar or the rail. `utils/console-nav-choice.ts` keeps the choice in this browser, and
 the shell reads it before its first render. A hidden navigation is inert, has no
-width and sets `--console-main-offset` to 0; the page then also drops its maximum
-width. The width moves only after a click, with the console motion tokens.
+width and sets `--console-main-offset` to 0; the page keeps its maximum width and
+stays centred. The width moves only after a click, with the console motion
+tokens.
 
 ### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
 
