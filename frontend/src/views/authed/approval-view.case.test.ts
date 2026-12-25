@@ -183,6 +183,37 @@ describe('ApprovalView in the new console', () => {
     localStorage.clear();
   });
 
+  it("links one of Claude Code's own prompts to its setting", async () => {
+    const prompt = {
+      managed_agent_id: 'a-1',
+      rule_context: { asked_locally_on_expiry: true },
+    };
+    stubFetch(request(prompt), caseOf());
+    const { view } = await mount();
+    const links = view.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+      '[data-prompt-setting]'
+    );
+    expect(links.length).to.equal(1);
+    expect(links[0].getAttribute('href')).to.contain(
+      '/console/agents/a-1?tab=tools#claude-code-prompts'
+    );
+    expect(links[0].closest('[slot="side"]'), 'beside the actions').to.exist;
+  });
+
+  it('says that nobody reviewed an automatic approval', async () => {
+    stubFetch(
+      request({
+        managed_agent_id: 'a-1',
+        rule_context: { asked_locally_on_expiry: true },
+        status: 'approved',
+        auto_approved_reason: 'claude_code_prompts_auto',
+      }),
+      caseOf({ status: 'approved', can_decide: false })
+    );
+    const { frame } = await mount();
+    expect(text(frame.shadowRoot)).to.contain('No person reviewed this call.');
+  });
+
   it('learns of a decision made while live updates were away and keeps the typed comment', async () => {
     startLive();
     try {

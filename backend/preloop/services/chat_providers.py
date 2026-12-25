@@ -151,9 +151,12 @@ def verify_ingress(
     signing_keys: list[dict[str, Any]] | None = None,
 ) -> ChatIngress:
     """Verify a provider signature before trusting any identity or message."""
-    if (config.provider != "teams" and not config.verification_secret) or len(
-        raw
-    ) > MAX_EVENT_BYTES:
+    # Direct-message Mattermost connections have no slash-command secret. Their
+    # button presses are authenticated by the signed context below.
+    if (
+        config.provider not in {"teams", "mattermost"}
+        and not config.verification_secret
+    ) or len(raw) > MAX_EVENT_BYTES:
         raise ChatProviderError("Invalid request")
     headers = {k.lower(): v for k, v in headers.items()}
     now = time.time() if now is None else now
@@ -329,6 +332,14 @@ def verify_ingress(
             inbound,
         )
     if config.provider == "mattermost":
+        if headers.get("content-type", "").split(";")[0] == "application/json":
+            from preloop.services.mattermost_approvals import verify_context
+
+            body = _object(raw)
+            verify_context(config, body)
+            return ChatIngress({}, interaction=body)
+        if not config.verification_secret:
+            raise ChatProviderError("Invalid request")
         # Mattermost slash commands use a per-command verification token. The
         # immutable trigger/post ID is also persisted for replay deduplication.
         try:
@@ -428,6 +439,7 @@ async def send_private_reply(
     conversation_id: str = "",
     receipt: dict[str, str] | None = None,
     card: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> str:
     """Open a verified recipient's DM and send a bounded, unmentioned reply.
 
@@ -569,7 +581,12 @@ async def send_private_reply(
         channel = _string(dm.get("id"), "DM channel")
         result = await post(
             base + "/posts",
-            {"channel_id": channel, "message": text, "pending_post_id": delivery_id},
+            {
+                "channel_id": channel,
+                "message": text,
+                "pending_post_id": delivery_id,
+                **({"props": {"attachments": attachments}} if attachments else {}),
+            },
         )
         return _string(result.get("id"), "message ID")
     if config.provider == "discord":
@@ -599,6 +616,7 @@ async def edit_private_reply(
     text: str,
     *,
     card: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> None:
     """Replace the original bot DM using its provider-issued message address."""
     from preloop.services.chat_setup import provider_request
@@ -621,7 +639,8 @@ async def edit_private_reply(
             config,
             "PUT",
             f"/posts/{message}/patch",
-            payload={"message": text},
+            # Always replace the attachments: a closed prompt must lose its buttons.
+            payload={"message": text, "props": {"attachments": attachments or []}},
             delivery=True,
         )
     elif config.provider == "discord":

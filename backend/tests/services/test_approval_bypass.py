@@ -483,6 +483,49 @@ class TestCreateAndNotifyIntegration:
         approval_service.send_notifications.assert_not_called()
         approval_service._auto_approve_via_bypass.assert_awaited_once()
 
+    async def test_an_automatic_prompt_answer_is_recorded_at_once(
+        self, approval_service, workflow, account_id
+    ):
+        """No notification and no model call, but its own reason on the record."""
+        created = MagicMock(spec=ApprovalRequest)
+        created.id = uuid.uuid4()
+        created.account_id = uuid.UUID(account_id)
+        created.tool_name = "Bash"
+        created.tool_args = {"command": "rm -rf build/*"}
+        created.rule_context = {"asked_locally_on_expiry": True}
+        created.execution_id = None
+        created.managed_agent_id = None
+        created.status = "pending"
+        update = AsyncMock(return_value=created)
+        approval_service.create_approval_request = AsyncMock(return_value=created)
+        approval_service.update_approval_request = update
+        approval_service._broadcast_approval_update = AsyncMock()
+        approval_service.send_notifications = AsyncMock()
+
+        with patch(
+            "preloop.services.approval_summary.generate_approval_summary",
+            AsyncMock(return_value=None),
+        ) as summary:
+            await approval_service.create_and_notify(
+                account_id=account_id,
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow=workflow,
+                tool_name="Bash",
+                tool_args={"command": "rm -rf build/*"},
+                standing_bypass_reason=AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO,
+                standing_bypass_text="Prompts are approved automatically.",
+            )
+
+        summary.assert_not_awaited()
+        approval_service.send_notifications.assert_not_called()
+        stored = update.await_args.args[1]
+        assert stored.status == "approved"
+        assert stored.auto_approved_reason == "claude_code_prompts_auto"
+        assert stored.approver_comment == "Prompts are approved automatically."
+        assert update.await_args.kwargs["audit_details"] == {
+            "auto_approved_reason": "claude_code_prompts_auto"
+        }
+
     async def test_standing_bypass_records_and_suppresses_notification(
         self, approval_service, workflow, account_id
     ):
