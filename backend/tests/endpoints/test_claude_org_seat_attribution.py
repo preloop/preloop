@@ -432,3 +432,62 @@ def test_agent_owner_is_marked_claimed(
     items = listed.get("agents", listed.get("items", listed))
     seat = next(a for a in items if a["id"] == str(agent_id))
     assert seat["owner_claimed"] is True
+
+
+def test_verified_local_agent_survives_inventory_refresh(
+    real_client: TestClient, db_session: Session, test_user: models.User, org: dict
+) -> None:
+    """protects=one profile; fails_when=inventory replaces it; no_claim=seat deletion."""
+    from sqlalchemy import select
+    from preloop.models.crud.agent_directory import _agent_rows
+
+    member = _member(db_session, test_user)
+    enrolled = _enroll(real_client, org, MEMBER_EMAIL)
+    device = db_session.query(models.ClaudeOrgDevice).one()
+    device.identity_state, device.verified_via = "verified", "admin"
+    device.enrollment_os_user = "member"
+    db_session.commit()
+    _runner_report(real_client, enrolled)
+    candidate = db_session.query(models.DiscoveredAgentCandidate).one()
+    seat_id = candidate.managed_agent_id
+    agent = crud_managed_agent.upsert_external_agent(
+        db_session,
+        account_id=member.account_id,
+        session_source_type="claude_code",
+        session_source_id=str(uuid.uuid4()),
+        agent_kind="claude_code",
+        display_name="Local Claude",
+        commit=False,
+    )
+    agent.owner_user_id = member.id
+    candidate.managed_agent_id, candidate.status = agent.id, "onboarded"
+    agent.enrollment_os_user = candidate.os_user = "member"
+    key, _ = crud_api_key.create_runtime_key(
+        db_session,
+        name="local",
+        account_id=member.account_id,
+        user_id=member.id,
+        scopes=[],
+        commit=False,
+    )
+    db_session.add(
+        models.ManagedAgentCredential(
+            account_id=member.account_id,
+            managed_agent_id=agent.id,
+            api_key_id=key.id,
+            name="local",
+            last_issued_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+    )
+    db_session.commit()
+    _runner_report(real_client, enrolled)
+    db_session.refresh(candidate)
+    assert candidate.managed_agent_id == agent.id
+    assert seat_id and seat_id != agent.id
+    rows = _agent_rows(member, models.ManagedAgent.account_id == member.account_id)
+    assert set(db_session.scalars(select(rows.c.agent_id))) == {agent.id}
+    limited = _agent_rows(member, models.ManagedAgent.id.in_([seat_id]))
+    assert seat_id in db_session.scalars(select(limited.c.agent_id)).all()
+    key.is_active = False
+    db_session.flush()
+    assert seat_id in db_session.scalars(select(rows.c.agent_id)).all()

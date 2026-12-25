@@ -899,6 +899,24 @@ describe('Preloop agent panel', () => {
     }
   });
 
+  it('says that nobody answered a held change in time, as elsewhere', async () => {
+    route = () => json({ ...card(), expires_at: new Date(0).toISOString() });
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval
+        request-id=${HOLD}
+        conversation-id=${THREAD}
+      ></agent-approval>`
+    );
+    await waitUntil(() => q(el, '[data-testid=approval-card]'));
+    const said = q(el, '[data-testid=approval-card]')!;
+    expect(said.querySelector('sl-badge')!.textContent!.trim()).to.equal(
+      'Not answered'
+    );
+    expect(said.querySelector('.head + .meta')!.textContent).to.match(
+      /Acts as .* ·\s+Not answered\.\s+The built-in rule/s
+    );
+  });
+
   it('custom examples send only typed inputs and the frozen review, then discard a stale card', async () => {
     setNewConsoleForTest(true);
     try {

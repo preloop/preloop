@@ -537,6 +537,8 @@ class FlowExecution(Base):
     resume_of: Mapped[Optional[str]] = query_expression()
     # Parked execution this run continued after approval or child completion.
     park_resume_of: Mapped[Optional[str]] = query_expression()
+    # Status of the ended run that continued a row still marked RESUMING.
+    continuation_status: Mapped[Optional[str]] = query_expression()
     repair_stop_reason: Mapped[Optional[str]] = query_expression()
     retry_kind: Mapped[Optional[str]] = query_expression()
 

@@ -316,6 +316,18 @@ async def run_scheduler_async(
         misfire_grace_time=30,
     )
 
+    async def _recover_usage_receipts() -> None:
+        await event_bus_service.publish_task("recover_usage_receipts")
+
+    scheduler.add_job(
+        _recover_usage_receipts,
+        trigger=IntervalTrigger(minutes=1),
+        id="pending_usage_receipts",
+        replace_existing=True,
+        max_instances=1,
+        misfire_grace_time=30,
+    )
+
     # Hourly hygiene: deactivate keys of runs that ended, drop REST traffic
     # rows past retention, and expire manual-mode enrollments nobody resumed.
     # Every pass is bounded.

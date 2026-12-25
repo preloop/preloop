@@ -82,6 +82,7 @@ def test_drift(schema: dict[str, Any], path: str, method: str) -> None:
         ("GET", "/api/v1/agents/{agent_id}/credentials/{credential_id}/first-use"),
         ("POST", "/api/v1/invitations/accept/existing"),
         ("POST", "/api/v1/policies/proposals"),
+        ("POST", "/api/v1/policies/proposals/{pid}/resubmit"),
         ("POST", "/api/v1/scoped-rules/apply"),
         ("POST", "/api/v1/scoped-rules/review"),
         ("DELETE", "/api/v1/scoped-rules/clients/{rule_id}"),

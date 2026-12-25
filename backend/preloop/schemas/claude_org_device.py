@@ -331,6 +331,15 @@ class PluginNotice(BaseModel):
     mode: str
 
 
+class LocalSetupTarget(BaseModel):
+    """Match the signed-in member and installed runner. Grants no authority."""
+
+    account_id: uuid.UUID
+    member_id: uuid.UUID
+    connection_id: uuid.UUID
+    runner_id: uuid.UUID
+
+
 class PluginPolicy(BaseModel):
     """How the plugin behaves; always fetched, never baked in."""
 
@@ -340,6 +349,9 @@ class PluginPolicy(BaseModel):
     unknown_policy: str
     allow_opt_out: bool
     notice: PluginNotice
+    local_setup: LocalSetupTarget | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PluginDecisionsRef(BaseModel):

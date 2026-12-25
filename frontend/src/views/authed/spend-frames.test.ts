@@ -136,6 +136,51 @@ describe('Spend and Gateway traffic frames', () => {
     expect(root.querySelector('spend-console') === null).to.equal(false);
   });
 
+  it('reads the rows of a breakdown beside the totals', async () => {
+    const totals = Promise.withResolvers<Response>();
+    const asked: string[] = [];
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/auth/users/me'))
+        return json({ permissions: ['view_cost', 'manage_budgets'] });
+      if (!url.pathname.endsWith('/cost/summary'))
+        return json({ detail: 'not in this test' }, 500);
+      const projection = url.searchParams.get('projection') ?? '';
+      asked.push(projection);
+      if (projection === 'headline') return totals.promise;
+      return json({ ...summary, attribution: [] });
+    });
+    const summary = {
+      period_start: '2026-12-01T00:00:00Z',
+      period_end: '2026-12-24T00:00:00Z',
+      total_requests: 3,
+      successful_requests: 3,
+      failed_requests: 0,
+      estimated_cost: 1.5,
+      token_usage: { total_tokens: 30 },
+      requests_by_day: [],
+      usage_by_model: [],
+      usage_by_flow: [],
+      usage_by_session: [],
+    };
+    history.replaceState({}, '', '/console/spend/breakdowns');
+    setNewConsoleForTest(true);
+    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+    const root = element.shadowRoot!;
+    await waitUntil(() => asked.includes('attribution'));
+    expect(asked).to.include('headline');
+    // An early answer waits for the totals it belongs to.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(root.querySelector('sl-tab-panel')).to.equal(null);
+    expect(root.querySelector('[aria-busy="true"]')).to.not.equal(null);
+    totals.resolve(json(summary));
+    await waitUntil(() => root.querySelector('sl-tab-panel[name="agents"]'));
+    await waitUntil(
+      () => !root.querySelector('[data-section="agents"][aria-busy="true"]')
+    );
+    expect(asked.filter((name) => name === 'attribution').length).to.equal(1);
+  });
+
   it('settles a denied direct link on one message, not a loading page', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), location.origin);

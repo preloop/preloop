@@ -382,9 +382,17 @@ length of the patch, before hashing. No credential or network fetch is used.
 (`base_unknown`), history/objects are unavailable (`history_unavailable`,
 including shallow checkouts), the merge base is ambiguous
 (`ambiguous_merge_base`), revisions are invalid (`invalid_revision`), HEAD does
-not match (`head_mismatch`), or the path list exceeds the 64 KiB receipt limit
+not match (`head_mismatch`), or the serialized diff receipt exceeds 4 MiB
 (`receipt_too_large`), or a changed path cannot be represented as UTF-8
-(`unsupported_path_encoding`). `not_recorded` identifies older receipts;
+(`unsupported_path_encoding`). Older hosted workers capped the receipt at 64 KiB. Hosted startup now sends
+large receipts in bounded parts. The controller checks SHA-256 over the full
+diff identity and path list at assembly and again on read. Missing or corrupt
+parts cannot establish a changed-file match. The limit covers the serialized
+diff receipt only, excluding patch contents and later completion metadata.
+The account-authenticated execution result endpoint also reports
+`diff_unavailable_reason` at the top level without exposing private receipt fields.
+
+`not_recorded` identifies older receipts;
 `unverified_receipt` means the stored receipt no longer passes its startup or
 admitted-revision checks. Missing facts
 are never inferred from a model's binding fields. A publisher that requires
@@ -3252,6 +3260,10 @@ a model-written envelope is not authority to recover a run. The selected
 answer must pass the same schema, binding, inspection and integrity checks as
 live finalization, and the flow's evidence requirement (at least captured).
 Clipped or unknown bound reads are refused during recovery.
+
+For a previously validated answer rejected by the controller, preview checks
+the schema without the controller's `_review_integrity` annotation only when
+it matches the recorded rejection. The rejection still prevents recovery.
 
 Stopped, cancelled and timed out runs never qualify. Neither do recorded review
 gate rejections, `result_schema_invalid` after repairs, absent answers, missing

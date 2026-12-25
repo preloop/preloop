@@ -19,6 +19,7 @@ from preloop.models.crud.approval_workflow import member_route, member_route_id
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.route_fields import RouteFields
 from preloop.services.agent_guard import secret_field
+from preloop.services.agent_visibility import agent_fact_allowed
 from preloop.services.approval_window import (
     can_approve_on_timeout,
     resolve_approval_window,
@@ -39,7 +40,6 @@ from preloop.services.subject_governance import (
     SUBJECT_TYPE_MEMBERS,
 )
 from preloop.tools.native_defs import NATIVE_TOOLS
-from preloop.utils.permissions import user_holds_permission
 
 
 class RuleChange(DraftToolRule, RouteFields):
@@ -178,7 +178,7 @@ class Routing:
         if workflows is None:
             workflows = store.workflows(db, account.id, lock=lock)
         self.flows = {w.id: w for w in workflows}
-        self.named = can_view_others_work(db, user) and user_holds_permission(
+        self.named = can_view_others_work(db, user) and agent_fact_allowed(
             db, user, "view_users"
         )
         self.deciders = sorted(
@@ -190,8 +190,8 @@ class Routing:
         self.dependencies = store.dependencies(db, account.id)
         self.show_rules = (
             can_view_others_work(db, user)
-            and user_holds_permission(db, user, "view_policies")
-            and user_holds_permission(db, user, "view_tools")
+            and agent_fact_allowed(db, user, "view_policies")
+            and agent_fact_allowed(db, user, "view_tools")
         )
 
     def describe(
@@ -414,6 +414,8 @@ def catalogue(
                 config=config,
                 rules=by_config[config.id] if config else [],
                 fields=fields(schema),
+                # Discovery refreshes updated_at even when the schema is unchanged.
+                proposal_schema_revision=digest(schema, row and row["id"]),
                 schema_revision=digest(
                     schema, row and row["id"], row and row["updated_at"]
                 ),
@@ -625,12 +627,12 @@ def ordered(
     return rules, draft, existing
 
 
-def target_revision(target: dict[str, Any]) -> str:
+def target_revision(target: dict[str, Any], *, scoped_proposal: bool = False) -> str:
     """Bind the form to the rule order and schema shown when it opened."""
     config = target["config"]
     return digest(
         target["id"],
-        target["schema_revision"],
+        target["proposal_schema_revision" if scoped_proposal else "schema_revision"],
         config and (config.id, config.updated_at),
         [serialize(r) for r in target["rules"]],
     )

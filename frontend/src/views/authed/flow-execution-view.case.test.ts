@@ -712,6 +712,80 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(frame.shadowRoot)).to.contain('4 tool calls');
   });
 
+  it('keeps the run for a return and forgets it once the server refuses it', async () => {
+    let refused = false;
+    stubFetch(execution(), runCase(), undefined, null, (url, method) =>
+      refused && method === 'GET' && url.endsWith('/executions/exec-1')
+        ? Promise.resolve(json({ detail: 'Not found' }, 404))
+        : null
+    );
+    const cache = await activate('viewer', ['view_flows', 'view_cost']);
+    const kept = (resource: string) =>
+      cache.peek({ resource, filters: { id: 'exec-1' } });
+    const { view } = await mount();
+    await waitUntil(() => kept('run') && kept('run-logs') && kept('run-calls'));
+    view.remove();
+    expect(kept('run'), 'leaving the page dropped its copy').to.exist;
+    refused = true;
+    const back = await fixture<FlowExecutionView>(
+      html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+    );
+    await waitUntil(
+      () => !kept('run') && !kept('run-logs') && !kept('run-calls')
+    );
+    await back.updateComplete;
+    expect(text(back.shadowRoot)).not.to.contain('PR reviewer');
+  });
+
+  it('keeps nothing of a read that was under way when the price was withheld', async () => {
+    stubFetch(execution(), runCase());
+    const cache = await activate('viewer', ['view_flows', 'view_cost']);
+    const { view } = await mount();
+    const query = { resource: 'run-calls', filters: { id: 'exec-1' } };
+    await waitUntil(() => cache.peek(query));
+    cache.expire('run-calls');
+    const held = Promise.withResolvers<unknown>();
+    const { refresh } = cache.read(query, () => held.promise);
+    view['withholdUsage']();
+    held.resolve([{ cost: 4 }]);
+    await refresh;
+    expect(cache.peek(query)).to.equal(undefined);
+  });
+
+  it('replaces the kept run with the live answer', async () => {
+    const shown = execution({ status: 'WAITING_FOR_HUMAN', end_time: null });
+    stubFetch(shown, runCase({ status: 'WAITING_FOR_HUMAN' }));
+    await activate('viewer', ['view_flows', 'view_cost']);
+    const first = await mount();
+    first.view.remove();
+    // Decided, and the run ended, while nobody looked.
+    Object.assign(shown, execution({ status: 'SUCCEEDED' }));
+    const { view } = await mount();
+    await waitUntil(() => view['execution']?.status === 'SUCCEEDED');
+  });
+
+  it('does not come back to a wait the person already saw end', async () => {
+    let hang = false;
+    const shown = execution({ status: 'WAITING_FOR_HUMAN', end_time: null });
+    stubFetch(shown, runCase(), undefined, null, (url, method) =>
+      hang && method === 'GET' && url.endsWith('/executions/exec-1')
+        ? new Promise<Response>(() => {})
+        : null
+    );
+    await activate('viewer', ['view_flows', 'view_cost']);
+    const { view } = await mount();
+    Object.assign(shown, { status: 'SUCCEEDED' });
+    await view['refreshExecutionMetadata']();
+    expect(view['execution']?.status).to.equal('SUCCEEDED');
+    view.remove();
+    hang = true;
+    const back = await fixture<FlowExecutionView>(
+      html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(back['execution']?.status).not.to.equal('WAITING_FOR_HUMAN');
+  });
+
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
     stubFetch(continuation(), runCase());
     await activate('viewer', ['view_flows', 'view_cost']);
@@ -1767,5 +1841,54 @@ describe('FlowExecutionView in the new console', () => {
     ) as HTMLElement & { actions: { id: string }[] };
     expect(actions.actions.map((a) => a.id)).not.to.include('retry');
     expect(text(view.shadowRoot)).not.to.include('Fix and run again');
+  });
+
+  it('asks for the case and the timeline beside the run, and for each thing once', async () => {
+    const run = Promise.withResolvers<Response>();
+    const seen: string[] = [];
+    stubFetch(execution(), runCase(), undefined, null, (url, method) => {
+      if (method === 'GET') seen.push(url.split('/api/v1')[1] ?? url);
+      return url.endsWith('/flows/executions/exec-1') ? run.promise : null;
+    });
+    await activate('reader', ['view_flows', 'view_cost']);
+    const mounting = mount();
+    const first = (part: string) => (url: string) => url.includes(part);
+    await waitUntil(
+      () =>
+        seen.includes('/cases/run/exec-1') &&
+        seen.some(first('/exec-1/logs')) &&
+        seen.some(first('/exec-1/gateway-events'))
+    );
+    run.resolve(json(execution()));
+    const { view } = await mounting;
+    await waitUntil(() =>
+      view.shadowRoot!.querySelector('execution-records-card')
+    );
+    await waitUntil(() => seen.some((url) => url.endsWith('/evidence-status')));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const times = (end: string) =>
+      seen.filter((url) => url.endsWith(end)).length;
+    expect(times('/cases/run/exec-1')).to.equal(1);
+    expect(seen.filter(first('/exec-1/logs')).length).to.equal(1);
+    expect(seen.filter(first('/exec-1/gateway-events')).length).to.equal(1);
+    // The stub refuses the first, so the card asks once more for itself.
+    expect(times('/evidence-status')).to.equal(2);
+  });
+
+  it('shares the evidence status with the records card', async () => {
+    let reads = 0;
+    stubFetch(execution(), runCase(), undefined, null, (url) =>
+      url.endsWith('/evidence-status')
+        ? (reads++,
+          Promise.resolve(
+            json({ execution_id: 'exec-1', status: 'not_retained' })
+          ))
+        : null
+    );
+    const { view } = await mount();
+    const card = () =>
+      view.shadowRoot!.querySelector('execution-records-card')?.shadowRoot;
+    await waitUntil(() => card()?.querySelector('.facts'));
+    expect(reads).to.equal(1);
   });
 });

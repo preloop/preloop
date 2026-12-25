@@ -3998,8 +3998,12 @@ def get_flow_execution_result(
         raise HTTPException(status_code=404, detail="Flow execution not found")
     if result_availability(execution) != "available" or not _is_terminal(execution):
         _raise_result_missing(execution)
+    from preloop.services.read_only_review import public_startup_receipt
+
+    startup = public_startup_receipt(execution) or {}
     counts = _tool_evidence_summary(db, execution)
     return {
+        "diff_unavailable_reason": startup.get("diff_unavailable_reason"),
         "execution_id": str(execution.id),
         "status": execution.status,
         "result": execution.result

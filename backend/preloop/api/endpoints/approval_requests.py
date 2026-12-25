@@ -565,6 +565,26 @@ def get_approval_request_stats(
     )
 
 
+def _refuse_lost_decision(row: Any, *, resolved_here: bool, approving: bool) -> None:
+    """Refuse a decision that somebody else, or the deadline, was faster than.
+
+    The status check at the start of a decision can pass while another
+    decision is being written. The service then keeps what stands, and an
+    answer of 200 would read as this decision having counted.
+
+    Args:
+        row: The request as the service left it.
+        resolved_here: Whether this call decided it.
+        approving: Whether the caller approved or declined.
+
+    Raises:
+        HTTPException: 409 when the request ended in a different way.
+    """
+    wanted = "approved" if approving else "declined"
+    if not resolved_here and row.status not in ("pending", wanted):
+        raise HTTPException(409, f"Request already {row.status}")
+
+
 def _for_caller(
     row: Any, current_user: User, *, has_vote_event: bool = False
 ) -> ApprovalRequestResponse:
@@ -1113,6 +1133,11 @@ async def approve_request(
         )
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to approve request")
+        _refuse_lost_decision(
+            updated,
+            resolved_here=approval_service.resolved_in_this_call,
+            approving=True,
+        )
 
         if approval_service.resolved_in_this_call:
             await _advance_security_maintenance(db, updated)
@@ -1207,6 +1232,11 @@ async def decline_request(
         )
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to decline request")
+        _refuse_lost_decision(
+            updated,
+            resolved_here=approval_service.resolved_in_this_call,
+            approving=False,
+        )
 
         if approval_service.resolved_in_this_call:
             await _advance_security_maintenance(db, updated)
@@ -1338,6 +1368,11 @@ async def decide_request(
 
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to process decision")
+        _refuse_lost_decision(
+            updated,
+            resolved_here=approval_service.resolved_in_this_call,
+            approving=decision.approved,
+        )
 
         if approval_service.resolved_in_this_call:
             await _advance_security_maintenance(db, updated)

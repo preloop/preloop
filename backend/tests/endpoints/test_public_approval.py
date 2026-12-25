@@ -45,7 +45,7 @@ from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
         ("read", {"value": "***REDACTED***"}, None, True, False),
         ("read", None, None, True, False),
         ("ask_user", {}, None, True, False),
-        ("read", {"is_question": True}, None, True, False),
+        ("read", {"is_question": True}, None, True, True),
         ("owner_consent", {}, None, True, False),
     ],
 )

@@ -10,7 +10,7 @@ import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
 import '../../components/approval-request-content';
-import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import { visibleApprovalArguments } from '../../utils/approval-identity';
 import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
@@ -2418,7 +2418,7 @@ export class ApprovalsView extends AuthedElement {
       !context?.reference_only &&
       !context?.target &&
       !context?.tool_args_redacted &&
-      withoutApprovalMetadata(request.tool_args ?? {});
+      visibleApprovalArguments(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
     // Only the case response knows whether this viewer can create or propose.
     const checkCase = isNewConsole() && request.tool_name !== 'owner_consent';
@@ -2491,7 +2491,7 @@ export class ApprovalsView extends AuthedElement {
                 ${
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
-                    ? 'Decline recorded'
+                    ? 'Denial recorded'
                     : isAbandoned(request)
                       ? NO_LONGER_WAITING
                       : approvalOutcomeLabel(request)

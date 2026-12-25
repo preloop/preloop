@@ -952,6 +952,34 @@ def _agent_session_ownership(
     return ownership
 
 
+def _outside_principals(
+    type_column: Any, id_column: Any, principals: list[tuple[str, str]]
+) -> Any:
+    """Rows without a principal, or with one that is not in the list.
+
+    The list is every agent of the account. Written out in the statement, its
+    hundreds of comparisons were checked against each partial index of the
+    table, and planning took longer than the read itself. An empty list, as when
+    the only agent has no identity of its own, leaves nothing out.
+    """
+    if not principals:
+        return true()
+    kinds, keys = zip(*principals, strict=True)
+    known = (
+        func.unnest(
+            bindparam(None, value=list(kinds), type_=ARRAY(String)),
+            bindparam(None, value=list(keys), type_=ARRAY(String)),
+        )
+        .table_valued("kind", "key", name="known_principals")
+        .render_derived()
+    )
+    return or_(
+        type_column.is_(None),
+        id_column.is_(None),
+        tuple_(type_column, id_column).not_in(select(known.c.kind, known.c.key)),
+    )
+
+
 def _session_usage_filter(
     *,
     account_id: str,
@@ -967,12 +995,10 @@ def _session_usage_filter(
     conditions = [ApiUsage.account_id == account_id, gateway_action_condition()]
     if known_principals:
         conditions.append(
-            or_(
-                ApiUsage.runtime_principal_type.is_(None),
-                ApiUsage.runtime_principal_id.is_(None),
-                tuple_(
-                    ApiUsage.runtime_principal_type, ApiUsage.runtime_principal_id
-                ).notin_(known_principals),
+            _outside_principals(
+                ApiUsage.runtime_principal_type,
+                ApiUsage.runtime_principal_id,
+                known_principals,
             )
         )
     if start_date:
@@ -1142,12 +1168,10 @@ def _read_stored_usage(
         session_filter = [total.account_id == account_id]
         if ownership.known_principals:
             session_filter.append(
-                or_(
-                    total.principal_type.is_(None),
-                    total.principal_id.is_(None),
-                    tuple_(total.principal_type, total.principal_id).notin_(
-                        ownership.known_principals
-                    ),
+                _outside_principals(
+                    total.principal_type,
+                    total.principal_id,
+                    ownership.known_principals,
                 )
             )
         joined = owned.join(total, total.session_id == owned.c.session_id)
@@ -1677,12 +1701,8 @@ def _last_owned_session_requests(
         matches = total.session_id == owned.c.owned_session_id
         conditions = [
             total.account_id == account_id,
-            or_(
-                total.principal_type.is_(None),
-                total.principal_id.is_(None),
-                tuple_(total.principal_type, total.principal_id).notin_(
-                    ownership.known_principals
-                ),
+            _outside_principals(
+                total.principal_type, total.principal_id, ownership.known_principals
             ),
         ]
     else:
@@ -2839,6 +2859,11 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             )
         else:
             base_query = base_query.filter(self.model.account_id == account_id)
+
+        if page_ids is None:
+            from .claude_org_seat import visible_agent_identity
+
+            base_query = base_query.filter(visible_agent_identity(account_id))
 
         name = (
             NameSearch(self.model.display_name, query) if query and name_only else None

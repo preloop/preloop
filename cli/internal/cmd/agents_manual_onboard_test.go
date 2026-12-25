@@ -40,6 +40,7 @@ type manualRigServer struct {
 	probeCalls      int
 	probeKeys       []string
 	identityKeys    []string
+	usagePending    bool
 	// reportStatus, when set, is the status the discovery report gets.
 	reportStatus int
 	inventoryOff bool
@@ -328,6 +329,10 @@ func (r *manualRigServer) handle(w http.ResponseWriter, req *http.Request) {
 		}
 		reply(200, map[string]interface{}{"content": []map[string]interface{}{{"type": "text", "text": "ACK"}}})
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/gateway-usage/search"):
+		if r.usagePending {
+			reply(200, map[string]interface{}{"items": []interface{}{}})
+			return
+		}
 		reply(200, map[string]interface{}{"items": []map[string]interface{}{{
 			"api_usage_id": "usage-1", "timestamp": "2026-11-26T12:00:05Z", "status_code": 200,
 		}}})

@@ -32,7 +32,9 @@ to Preloop. Members who want the Preloop MCP tools sign in once through `/mcp`.
 1. In Preloop, open **Settings > Claude organization**. Enter the organization
    UUID and allowed domains, then connect. If another account already has
    this organization, check which account should receive reports before
-   accepting the transfer warning.
+   accepting the transfer warning. After moving seats, confirm reports in
+   the new account before the previous admin disables the old connection
+   and requests removal from its devices.
 2. Choose what to deliver. For a first inventory, select **Discovery and
    enforcement** and **Plugin only**. Review the choices below before enabling
    a background install on personal machines.
@@ -54,7 +56,7 @@ to Preloop. Members who want the Preloop MCP tools sign in once through `/mcp`.
 | --- | --- |
 | Tools | A managed Preloop MCP server. The first time Claude asks for authentication, run `/mcp`, select **preloop** and sign in. |
 | Discovery and enforcement | Managed hooks and one plugin from [preloop/claude-plugins](https://github.com/preloop/claude-plugins). The plugin inventories Claude extensions and checks calls against cached decisions. |
-| Model routing | Requests go through Preloop on the seat's own subscription, with usage and budgets attributed to the seat. The delivered settings still apply, but Claude Code can stop fetching the organization's separate policy from claude.ai. Check `/status` before rolling out routing. |
+| Model routing | Requests go through Preloop on the seat's own subscription, with usage and budgets attributed to the seat. The delivered settings still apply, but Claude Code stops fetching the organization's separate policy from claude.ai. Check `/status` before rolling out routing. |
 | Apply approvals in managed settings too | A snapshot of plugin, marketplace, hook and MCP restrictions. Copy and paste again when these change. |
 | Claude Code telemetry | Evidence of what sessions loaded. **Include tool details** can send commands and tool inputs to the endpoint. Preloop drops them on arrival. With details off, names can be redacted. [Telemetry and retention](claude-telemetry-ingest.md#from-a-claude-organization) |
 
@@ -74,6 +76,8 @@ merging a tools-only block for your instance gives this single object.
 }
 ```
 
+A [provided MCP server](https://code.claude.com/docs/en/managed-mcp#how-provided-servers-load)
+skips the MCP allowlist check. Verify its URL before saving.
 For discovery, keep all the generated hooks, plugin options and environment
 variables together. Do not copy a masked preview or paste two JSON objects.
 
@@ -158,6 +162,29 @@ Preloop, removes the bootstrap service, its credentials and owned binary,
 and keeps the log and an `org-bootstrap/opt-out` marker. It needs a valid
 device token and a reachable server. The organization plugin still applies.
 
+### Optional local approvals and Agent Control
+
+Automatic installation alone leaves Claude settings untouched. To add
+built-in tool approvals and Agent Control, invite the member as a
+**Developer** or grant equivalent permissions, verify the device and choose
+**Set up approvals and Agent Control on verified devices** under automatic
+installation. Paste the updated block. A claim or inventory report alone
+cannot authorize this change.
+
+The member needs Node.js 20 or newer and must run `preloop login` for the
+same account. Start an interactive session to refresh policy. On the next
+interactive start, the notice includes the following text.
+
+> Your organization enables Preloop tool approvals and Agent Control on verified devices. Setup uses your signed-in Preloop account. If needed, run preloop login and restart Claude Code. Run preloop claude for remote control.
+
+The CLI uses that login to set up a local device credential, MCP, approval
+hooks and Agent Control. It keeps organization routing and leaves model
+credentials alone. Restart Claude Code to load the hooks. Existing local
+enrollments, opted-out devices and custom configuration directories need
+[manual review](claude-code.md#local-setup-through-claude-organization-settings).
+Clearing the checkbox stops future setup. [Offboard the local agent](claude-code.md#rollback-and-offboarding)
+separately. The CLI stays on disk when local hooks depend on it.
+
 ## Inventory, identity and access
 
 The claim includes the seat email when available, organization, hashed
@@ -194,7 +221,7 @@ cannot read data or verify a device. A member could forge those events too.
 The extension hooks check skills, slash commands (including typed commands),
 custom subagents and MCP server calls. An installed plugin can supply many
 definitions. An inventory entry alone does not mean Claude loaded it or a
-hook can stop it. **Loaded** counts distinct seats reporting recent use.
+hook can stop it. **Loaded** counts distinct seats with load evidence in the last 90 days.
 Zero means the account has evidence but none for that extension in the
 window. A blank cell means the account has no evidence. Telemetry never
 makes an enforcement decision.
@@ -215,7 +242,7 @@ hook failure. These are client-side checks. A disabled or missing hook
 cannot guarantee enforcement. The extension matcher leaves built-in Bash
 and Edit calls alone. Built-in tool approvals need separately provisioned
 [CLI approval hooks](claude-code.md#native-approval-waits). Claude Code hooks
-time out. A person may need to approve and the developer retry.
+time out. A person may need to approve and the developer may need to retry.
 
 For managed restrictions, review `enabledPlugins`, `deniedMcpServers`,
 `strictKnownMarketplaces`, `blockedMarketplaces` and `allowManagedHooksOnly`

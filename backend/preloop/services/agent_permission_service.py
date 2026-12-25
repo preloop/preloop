@@ -25,7 +25,8 @@ from typing import Any, Literal, Optional, Tuple, overload
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER, strip_hook_markers
+from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
+from preloop.utils.reserved_arguments import reserved_argument_error
 from preloop.models import models
 from preloop.models.crud.approval_workflow import (
     reusable_workflow_async,
@@ -799,6 +800,7 @@ async def apply_native_access_rules(
     extra_bindings: Optional[dict] = None,
     managed_agent_name: Optional[str] = None,
     call_id: Optional[str] = None,
+    server_args: Optional[dict] = None,
 ) -> Optional[Tuple[str, str, Optional[Any], Optional[dict]]]:
     """Evaluate blocked-tool and access rules for a native call.
 
@@ -825,6 +827,8 @@ async def apply_native_access_rules(
     its session and its key are stored with the decision, so the audit log
     can name who asked: an enrolled agent's key has no person behind it.
     ``call_id`` is the id the session timeline keeps for the same call.
+    ``server_args`` repeats the fields the server stamped into ``tool_input``,
+    so a request raised while the rules run can tell them from the agent's.
     """
     from preloop.services.policy_evaluator import evaluate_policy_async
 
@@ -875,6 +879,17 @@ async def apply_native_access_rules(
             }.items()
             if value
         },
+        **(
+            {
+                "server_args": {
+                    key: value
+                    for key, value in server_args.items()
+                    if key != "_preloop_origin"
+                }
+            }
+            if server_args
+            else {}
+        ),
     )
     if not _honour_native_policy_decision(decision, tool_source=tool_source):
         return None
@@ -934,6 +949,7 @@ async def request_agent_permission(
     accepts_prompt_answers: bool = False,
     runs_in_flow: bool = False,
     accepts_local_prompt: bool = False,
+    server_args: Optional[dict] = None,
 ) -> Tuple[str, str, Optional[str], bool]:
     """Decide whether an agent's native tool call may proceed.
 
@@ -971,7 +987,11 @@ async def request_agent_permission(
         call_id: Id shared with the call's row on the session timeline.
         source: Originating agent adapter (e.g. ``claude_code``).
         tool_name: Native tool name (e.g. ``Bash``).
-        tool_input: Tool arguments persisted as approval ``tool_args``.
+        tool_input: Tool arguments persisted as approval ``tool_args``,
+            together with the fields in ``server_args``.
+        server_args: The fields in ``tool_input`` that the server stamped.
+            Every other field came from the agent, and one with a reserved
+            name is refused.
         agent_reasoning: Optional explanation shown to the approver.
         client_decision: Client policy outcome: ``allow``, ``deny``, or absent/
             ``ask`` to escalate to human approval.
@@ -1028,6 +1048,10 @@ async def request_agent_permission(
     Raises:
         PermissionConfigTimeoutError: The initial tool configuration read timed out.
     """
+    stamps = dict(server_args or {})
+    agent_args = {k: v for k, v in (tool_input or {}).items() if k not in stamps}
+    if reserved := reserved_argument_error(agent_args):
+        return ("deny", reserved, None, False)
     decision = (client_decision or "").strip().lower()
     claude_code_prompt = is_claude_code_prompt(source, hook_event_name)
     # Claude already marks its ordinary reads allow. An ask for a read means
@@ -1102,6 +1126,7 @@ async def request_agent_permission(
             api_key_id=api_key_id,
             managed_agent_name=managed_agent_name,
             call_id=call_id,
+            server_args=stamps or None,
             record_unapplied_approval_as_allow=(
                 evaluation_phase == "pre_tool_use"
                 or decision == "allow"
@@ -1285,16 +1310,11 @@ async def request_agent_permission(
                 workflow = rule_workflow
             timeout_seconds = workflow.timeout_seconds or 300
             park_window_seconds: Optional[int] = None
-            approval_tool_args = dict(tool_input or {})
-            approval_tool_args.pop(native_flow_park.NATIVE_PARK_MARKER, None)
-            approval_tool_args.pop(NATIVE_DELIVERY_WARNING, None)
             # Server-set, never caller-set: get_approval_status reports the
             # decision of a hook-recorded request without running it and
             # names its origin (#2595). Claude Code reports MCP tools as
             # ``mcp__server__tool`` without a tool_origin.
-            approval_tool_args[TOOL_ORIGIN_MARKER] = hook_tool_origin(
-                tool_name, tool_origin
-            )
+            stamps[TOOL_ORIGIN_MARKER] = hook_tool_origin(tool_name, tool_origin)
             delivery_warning = None
             if flow_execution_id is None and (
                 matched_require is not None
@@ -1308,7 +1328,7 @@ async def request_agent_permission(
                     )
                 )
                 if delivery_warning:
-                    approval_tool_args[NATIVE_DELIVERY_WARNING] = delivery_warning
+                    stamps[NATIVE_DELIVERY_WARNING] = delivery_warning
             if flow_execution_id is not None:
                 workflow_for_window = workflow
                 await db.run_sync(end_read_transaction)
@@ -1318,7 +1338,7 @@ async def request_agent_permission(
                     )
                 )
                 park_window_seconds = int(window.seconds)
-                approval_tool_args[native_flow_park.NATIVE_PARK_MARKER] = (
+                stamps[native_flow_park.NATIVE_PARK_MARKER] = (
                     native_flow_park.park_marker(
                         flow_execution_id, tool_name, tool_input
                     )
@@ -1402,7 +1422,8 @@ async def request_agent_permission(
                     tool_configuration_id=config.id,
                     approval_workflow=workflow,
                     tool_name=tool_name,
-                    tool_args=approval_tool_args,
+                    tool_args=agent_args,
+                    server_args=stamps,
                     agent_reasoning=agent_reasoning,
                     execution_id=(
                         str(flow_execution_id)
@@ -1604,10 +1625,8 @@ class ExternalDecision:
 def external_call_fingerprint(tool_name: str, tool_input: Optional[dict]) -> str:
     """Stable fingerprint of one external tool call.
 
-    Every argument counts; only Preloop's server-set markers
-    (:data:`HOOK_ONLY_MARKERS`) are left out, so a retry with any changed
-    value, including a caller argument whose name starts with ``_preloop``,
-    is a different call.
+    Every argument counts, so a retry with any changed or added value is a
+    different call.
 
     Args:
         tool_name: Tool name as the runtime reported it.
@@ -1619,7 +1638,7 @@ def external_call_fingerprint(tool_name: str, tool_input: Optional[dict]) -> str
     import hashlib
     import json
 
-    clean = strip_hook_markers({str(k): v for k, v in (tool_input or {}).items()})
+    clean = {str(k): v for k, v in (tool_input or {}).items()}
     body = json.dumps(
         {"tool": tool_name, "input": clean}, sort_keys=True, default=str
     ).encode()
@@ -1680,7 +1699,9 @@ async def decide_external_tool_call(
     from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
     from preloop.services.approval_service import ApprovalService
 
-    clean_input = strip_hook_markers(dict(tool_input or {}))
+    if reserved := reserved_argument_error(tool_input):
+        return ExternalDecision("deny", reserved)
+    clean_input = dict(tool_input or {})
     async with get_async_db_session() as db:
         config = await get_tool_config_by_name_and_source_async(
             db, account_id=account_id, tool_name=tool_name, tool_source=tool_source
@@ -1802,15 +1823,14 @@ async def decide_external_tool_call(
                 "approval_pending", EXTERNAL_APPROVAL_PENDING, rule_ctx, existing.id
             )
 
-        approval_args = dict(clean_input)
-        # Recorded for another runtime: Preloop decides it but never runs it.
-        approval_args[TOOL_ORIGIN_MARKER] = "native"
         approval = await ApprovalService(db, base_url).create_and_notify(
             account_id=account_id,
             tool_configuration_id=config_id,
             approval_workflow=workflow,
             tool_name=tool_name,
-            tool_args=approval_args,
+            tool_args=dict(clean_input),
+            # Recorded for another runtime: Preloop decides it, never runs it.
+            server_args={TOOL_ORIGIN_MARKER: "native"},
             managed_agent_id=managed_agent_id,
             managed_agent_name=managed_agent_name,
             rule_context=rule_ctx,

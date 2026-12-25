@@ -15,10 +15,11 @@ from typing import Any, Iterable, Optional, Sequence
 
 from sqlalchemy import ColumnElement, case, exists, func, insert, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
-from sqlalchemy.sql import sqltypes
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql import Select, sqltypes
 
 from preloop.models import models
+from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.report_visibility import ordinary_flow_ids
 from preloop.models.models.issue_cost import (
     PULL_REQUEST_ORIGINS,
@@ -65,6 +66,36 @@ def _cost_unknown_count(fact: type[models.IssueCostExecution]) -> ColumnElement[
     null rather than zero.
     """
     return func.count(fact.id).filter(fact.estimated_cost.is_(None))
+
+
+def _unrecorded_neighbours(run: type[models.FlowExecution]) -> list[Select[Any]]:
+    """Statements for ``(run, neighbour)`` where the neighbour has no fact.
+
+    A neighbour is the run directly before or after in a park chain.
+    """
+    other = aliased(models.FlowExecution)
+    # Aliased: the caller joins the same table for the run's own fact.
+    recorded = aliased(models.IssueCostExecution)
+    unrecorded = ~select(recorded.id).where(recorded.execution_id == other.id).exists()
+    return [
+        select(run.id, other.id)
+        .select_from(run)
+        .join(other, link)
+        .where(other.flow_id == run.flow_id, unrecorded)
+        for link in (
+            other.resume_execution_id == run.id,
+            other.id == run.resume_execution_id,
+        )
+    ]
+
+
+def _lacks_final_fact(execution_id: Any) -> ColumnElement[bool]:
+    """Whether an ended execution has no fact, or one from while it was parked."""
+    fact = models.IssueCostExecution
+    return ~exists().where(
+        fact.execution_id == execution_id,
+        fact.status.not_in(sorted(CRUDFlowExecution.PARKED_EXECUTION_STATUSES)),
+    )
 
 
 class CRUDIssueCost:
@@ -882,6 +913,78 @@ class CRUDIssueCost:
             if row[0] is not None
         ]
 
+    def chain_runs_without_fact(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        rollup_ids: Optional[Sequence[uuid.UUID]] = None,
+        flow_id: Optional[uuid.UUID] = None,
+        start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+        project_id: Optional[uuid.UUID] = None,
+    ) -> list[tuple[Optional[uuid.UUID], Optional[uuid.UUID]]]:
+        """Runs of a counted park chain whose own cost was never recorded.
+
+        A run that parks for an approval is continued by a new execution. When
+        one of them has a fact and another does not, the total is missing
+        part of the work and must not be reported as complete.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            rollup_ids: Chains counted for these issues; None reads the
+                chains attributed to no issue.
+            flow_id: Only facts of this flow.
+            start: Inclusive lower bound on the counted run's start
+                (unassigned only).
+            end: Exclusive upper bound on the counted run's start
+                (unassigned only).
+            project_id: Only facts of this project (unassigned only).
+
+        Returns:
+            One ``(rollup_id, flow_id)`` per missing run. The flow is None
+            when the report must not name it.
+        """
+        if rollup_ids is not None and not rollup_ids:
+            return []
+        fact, run = models.IssueCostExecution, models.FlowExecution
+        named_flow = case(
+            (fact.flow_id.in_(ordinary_flow_ids(account_id)), fact.flow_id)
+        )
+        filters = [fact.account_id == account_id]
+        if flow_id is not None:
+            filters.append(fact.flow_id == flow_id)
+        if rollup_ids is not None:
+            filters.append(fact.rollup_id.in_(list(rollup_ids)))
+        else:
+            filters.append(fact.rollup_id.is_(None))
+            if start is not None:
+                filters.append(fact.start_time >= start)
+            if end is not None:
+                filters.append(fact.start_time < end)
+            if project_id is not None:
+                filters.append(fact.project_id == project_id)
+        missing: dict[uuid.UUID, tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+        frontier: dict[uuid.UUID, tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+        for statement in _unrecorded_neighbours(run):
+            for row in db.execute(
+                statement.add_columns(fact.rollup_id, named_flow)
+                .join(fact, fact.execution_id == run.id)
+                .where(*filters)
+            ):
+                frontier.setdefault(row[1], (row[2], row[3]))
+        # Two missing runs can follow each other, so walk on from each one.
+        while frontier:
+            missing.update(frontier)
+            found: dict[uuid.UUID, tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+            for statement in _unrecorded_neighbours(run):
+                for row in db.execute(statement.where(run.id.in_(list(frontier)))):
+                    if row[1] not in missing:
+                        found.setdefault(row[1], frontier[row[0]])
+            frontier = found
+        return list(missing.values())
+
     def unassigned_totals(
         self,
         db: Session,
@@ -1097,8 +1200,9 @@ class CRUDIssueCost:
         terminal_statuses: Iterable[str],
         limit: int,
     ) -> list[models.FlowExecution]:
-        """Finished executions of the period that have no fact yet.
+        """Finished executions of the period that have no final fact yet.
 
+        A fact written while the run was parked is not final.
         Used by the rebuild endpoint to pick up history and runs that ended
         on a path that does not reach the orchestrator's terminal hook.
         """
@@ -1112,9 +1216,7 @@ class CRUDIssueCost:
                     execution.status.in_(tuple(terminal_statuses)),
                     execution.start_time >= start.replace(tzinfo=None),
                     execution.start_time < end.replace(tzinfo=None),
-                    ~exists().where(
-                        models.IssueCostExecution.execution_id == execution.id
-                    ),
+                    _lacks_final_fact(execution.id),
                 )
                 .order_by(execution.start_time.asc())
                 .limit(limit)
@@ -1130,7 +1232,7 @@ class CRUDIssueCost:
         terminal_statuses: Iterable[str],
         limit: int,
     ) -> list[uuid.UUID]:
-        """Accounts that have a finished execution in the window with no fact.
+        """Accounts with a finished execution in the window and no final fact.
 
         Drives the scheduled rebuild, so a pass only visits accounts with
         work instead of every account on the instance.
@@ -1154,7 +1256,7 @@ class CRUDIssueCost:
                 execution.status.in_(tuple(terminal_statuses)),
                 execution.start_time >= _naive_utc(start),
                 execution.start_time < _naive_utc(end),
-                ~exists().where(models.IssueCostExecution.execution_id == execution.id),
+                _lacks_final_fact(execution.id),
             )
             .group_by(models.Flow.account_id)
             .order_by(models.Flow.account_id)

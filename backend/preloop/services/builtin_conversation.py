@@ -108,7 +108,11 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
     )
     from preloop.services.hosted_spend_guard import hosted_model_selectable
 
-    if not user_holds_permission(db, user, "view_ai_models"):
+    ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    if (
+        not user_holds_permission(db, user, "view_ai_models")
+        or not authorize(ctx, "view_ai_models").allowed
+    ):
         return None, "inaccessible"
     built_in = built_in_models_enabled()
     rows = [

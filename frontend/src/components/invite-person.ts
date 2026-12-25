@@ -58,6 +58,7 @@ export const ROLE_MEANING = Object.fromEntries(
 
 export const ROLE_TITLE: Record<RoleChoice, string> = {
   admin: roleLabel('admin').name,
+  developer: roleLabel('developer').name,
   member: roleLabel('member').name,
   viewer: roleLabel('viewer').name,
   approver: roleLabel('approver').name,
@@ -66,6 +67,7 @@ export const ROLE_TITLE: Record<RoleChoice, string> = {
 /** The role each label stands for. Labels are never stored as roles. */
 export const ROLE_NAME: Record<RoleChoice, string> = {
   admin: 'admin',
+  developer: 'developer',
   member: 'executor',
   viewer: 'viewer',
   approver: 'executor',

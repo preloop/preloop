@@ -286,7 +286,10 @@ def test_oversized_malformed_body_is_413_not_422(
 async def test_report_over_size_limit_stops_reading_chunked_body(
     client: TestClient, device: dict
 ) -> None:
-    """Stop receiving once the actual body exceeds the cap."""
+    """protects=oversized streamed inventory is rejected at the byte limit;
+    fails_when=the endpoint keeps reading or omits the 413 report_too_large;
+    no_claim=ASGI transport supplies chunks without a network proxy.
+    """
 
     async def chunks() -> AsyncIterator[bytes]:
         yield b"[" + b" " * (128 * 1024 - 1)
@@ -1039,7 +1042,10 @@ def test_plugin_claim_supplies_default_agent_name(
     org: dict,  # noqa: F811 (imported fixture)
     db_session: Session,
 ) -> None:
-    """The first report names each claimed OS user's agent on a shared host."""
+    """protects=each OS user on a shared host gets a distinct agent name;
+    fails_when=the first report conflates users or loses the host label;
+    no_claim=hostname and OS user come from synthetic claims.
+    """
     for user in ("jane", "alex"):
         claim = _claim(
             client,
@@ -1146,3 +1152,51 @@ def test_undecided_local_follows_block_and_changes_revision(
     on = client.get(DECISIONS, headers=device["auth"])
     assert on.json()["undecided_local"] == "deny"
     assert on.headers["ETag"] != off.headers["ETag"]
+
+
+def test_local_setup_requires_verified_member_and_explicit_auto_policy(
+    client: TestClient, db_session: Session, test_user: models.User, device: dict
+) -> None:
+    """protects=local setup needs explicit automatic policy and a verified member;
+    fails_when=inventory, an unverified claim or offer mode enables setup;
+    no_claim=the response targets a fixture runner, no local hooks are installed.
+    """
+    runner = crud_flow_runner.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "name": "Test runner",
+            "token_hash": "0" * 64,
+        },
+    )
+    row = crud_claude_org_device.get(db_session, id=device["device_id"])
+    row.runner_id = runner.id
+    row.bootstrap_state = "enrolled"
+    row.member_user_id = test_user.id
+    db_session.commit()
+    url = f"{API}/{device['org']['id']}"
+
+    def policy() -> dict[str, Any]:
+        response = _post(client, device, _report([]))
+        assert response.status_code == 200, response.text
+        return response.json()["policy"]
+
+    assert "local_setup" not in policy()
+    assert (
+        client.patch(
+            url, json={"block_sections": ["discovery", "local_setup"]}
+        ).status_code
+        == 200
+    )
+    assert "local_setup" not in policy()
+    row.identity_state = "verified"
+    row.verified_via = "admin"
+    db_session.commit()
+    assert policy()["local_setup"] == {
+        "member_id": str(test_user.id),
+        "account_id": str(test_user.account_id),
+        "runner_id": str(runner.id),
+        "connection_id": device["org"]["id"],
+    }
+    assert client.patch(url, json={"bootstrap_mode": "offer"}).status_code == 200
+    assert "local_setup" not in policy()

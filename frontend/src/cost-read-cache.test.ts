@@ -1,10 +1,12 @@
 import { expect } from '@open-wc/testing';
+import sinon from 'sinon';
 import {
   cachedCostRead,
   clearCostReadCache,
   COST_CLOSED_WINDOW_GRACE_MS,
   COST_CLOSED_WINDOW_TTL_MS,
   costReadFetchedAt,
+  fetchWithAuth,
   COST_OPEN_WINDOW_TTL_MS,
 } from './api';
 
@@ -81,6 +83,30 @@ describe('cachedCostRead', () => {
     expect(await cachedCostRead('/flaky', end, flaky, now)).to.deep.equal({
       n: 1,
     });
+  });
+
+  it('survives a question sent as a POST, and no real write', async () => {
+    const end = '2026-11-01T00:00:00Z';
+    localStorage.setItem('accessToken', 'synthetic');
+    const stub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response('{}'));
+    try {
+      await cachedCostRead('/asked', end, read, now);
+      await fetchWithAuth('/api/v1/sessions/query', {
+        method: 'POST',
+        readOnly: true,
+      });
+      await cachedCostRead('/asked', end, read, now);
+      expect(reads).to.equal(1);
+      expect(stub.firstCall.args[1]).not.to.have.property('readOnly');
+      await fetchWithAuth('/api/v1/budget/policies', { method: 'POST' });
+      await cachedCostRead('/asked', end, read, now);
+      expect(reads).to.equal(2);
+    } finally {
+      stub.restore();
+      localStorage.removeItem('accessToken');
+    }
   });
 
   it('is cleared by clearCostReadCache', async () => {

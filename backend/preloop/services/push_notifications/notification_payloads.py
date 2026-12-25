@@ -4,9 +4,14 @@ import json
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from preloop.models.schemas.approval_request import classify_approval_risk
+from preloop.models.schemas.approval_request import (
+    classify_approval_risk,
+    is_question_tool,
+)
 
 from preloop.services.approval_review import Excerpt, Review
+from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
+from preloop.utils.visible_text import visible_text
 
 # APNs rejects alert payloads over 4096 bytes with 413 PayloadTooLarge. Keep a
 # margin for the proxy envelope and JSON encoder differences.
@@ -303,7 +308,7 @@ class NotificationPayloadBuilder:
             APNs payload dictionary.
         """
         args = tool_args or {}
-        is_question = tool_name == "ask_user" or bool(args.get("is_question"))
+        is_question = is_question_tool(tool_name)
         options = args.get("options", args.get("question_options"))
         question_options = (
             [option for option in options if isinstance(option, str) and option.strip()]
@@ -400,8 +405,8 @@ class NotificationPayloadBuilder:
                 arg_strs = []
                 total_len = 0
                 for key, value in tool_args.items():
-                    # Skip internal/long args
-                    if key.startswith("_"):
+                    # Preloop's own fields are not part of the call.
+                    if key in RESERVED_ARGUMENTS:
                         continue
                     if key in ["content", "body", "message"]:
                         clipped = True
@@ -459,6 +464,9 @@ class NotificationPayloadBuilder:
         origin_text = approval_origin_text(args, runtime_session_id)
         if origin_text:
             subtitle = f"{subtitle} · {origin_text}"
+        # The system draws this text as it is while the app is in the
+        # background. Written out before the size is fitted.
+        title, subtitle, body = map(visible_text, (title, subtitle, body))
 
         if not is_question and (requires_open or clipped):
             requires_open = True

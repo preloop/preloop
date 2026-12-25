@@ -57,6 +57,10 @@ def _refusal(db: Session, exc: Exception) -> HTTPException:
     db.rollback()
     if isinstance(exc, LookupError):
         return HTTPException(404, str(exc.args[0]))
+    if isinstance(exc, changes.RouteMissingError):
+        return HTTPException(
+            422, {"code": "approval_route_missing", "message": str(exc)}
+        )
     conflict = isinstance(exc, changes.ChangeConflictError)
     return HTTPException(409 if conflict else 422, str(exc))
 
@@ -165,6 +169,7 @@ def propose_tool_outcomes(
         found = changes.review(
             db, current_user, server, change, **_access(db, current_user)
         )
+        found.require_route()
     except (LookupError, ValueError) as exc:
         raise _refusal(db, exc) from exc
     if found.revision != change.revision:

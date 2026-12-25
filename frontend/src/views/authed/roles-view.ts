@@ -33,10 +33,11 @@ export type LabelRow = RoleLabel & { id: 'admin' | 'member' | 'approver' };
 
 /**
  * The three labels People filters by, in the words the invite uses too.
- * Viewer is a stored role and lists with its own permissions below.
+ * Viewer and Developer appear with their stored permissions below.
  */
 export const LABEL_ROWS: readonly LabelRow[] = ROLE_LABELS.filter(
-  (label): label is LabelRow => label.id !== 'viewer'
+  (label): label is LabelRow =>
+    label.id !== 'viewer' && label.id !== 'developer'
 );
 
 /** A label's name. */

@@ -1,5 +1,6 @@
 """Routed Inbox reads shared by the console Inbox, Home and the badge."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Literal
@@ -11,9 +12,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.auth.approval_credentials import key_has_decision_scope
+from preloop.api.auth.approval_credentials import (
+    is_pairing_key,
+    key_has_decision_scope,
+)
 from preloop.api.auth.permissions import get_user_permissions
-from preloop.api.endpoints.console_navigation import operator_id
+from preloop.api.endpoints.console_navigation import operator_id, reader_id
 from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
@@ -60,6 +64,7 @@ Kind = Literal[
     "approvals",
     "questions",
     "access",
+    "steps",
     "discoveries",
     "failures",
     "limits",
@@ -73,6 +78,14 @@ class InboxPage(BaseModel):
     scope: str
     items: list[dict[str, Any]]
     next_cursor: str | None
+
+
+class InboxWebOnly(BaseModel):
+    """How many decisions wait in the web console and not on a phone."""
+
+    access: int
+    server_requests: int
+    rule_reviews: int
 
 
 class InboxCount(BaseModel):
@@ -94,6 +107,29 @@ class InboxCount(BaseModel):
     mine_by_kind: dict[str, int]
     #: How the decided approvals and questions ended, on ``state=decided``.
     outcomes: dict[str, int | None] = {}
+    web_only: InboxWebOnly | None = Field(
+        None,
+        description=(
+            "Only for a paired phone: decisions its owner can make in the web "
+            "console and not here. In no other number, and never filtered. "
+            "`decisions` plus these is the number on the console's Inbox."
+        ),
+    )
+
+
+class HomeInbox(BaseModel):
+    """The waiting queue as Home shows it, from one evaluation.
+
+    A part that could not be read is null and named in ``failed``. The caller
+    can then ask for that part alone.
+    """
+
+    scope: str
+    page: InboxPage | None
+    #: The first budget notices and failures, whatever ``page`` reaches.
+    behind: dict[str, list[dict[str, Any]]] | None
+    counts: InboxCount | None
+    failed: list[Literal["notices", "workers", "items", "counts"]] = []
 
 
 class InboxDismissed(BaseModel):
@@ -101,6 +137,21 @@ class InboxDismissed(BaseModel):
 
     scope: str
     items: list[dict[str, Any]]
+
+
+def _rights(db: Session, user: models.User) -> Callable[[str], bool]:
+    """Read the person's permissions once and return the check for one action."""
+    permissions = (
+        None if members_have_full_access() else set(get_user_permissions(user, db))
+    )
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+
+    def can(action: str) -> bool:
+        return (permissions is None or action in permissions) and authorize(
+            context, action
+        ).allowed
+
+    return can
 
 
 def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
@@ -113,16 +164,8 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
     Returns:
         The caller's rights for every Inbox source.
     """
-    permissions = (
-        None if members_have_full_access() else set(get_user_permissions(user, db))
-    )
+    can = _rights(db, user)
     context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
-
-    def can(action: str) -> bool:
-        return (permissions is None or action in permissions) and authorize(
-            context, action
-        ).allowed
-
     key = vars(user).get("_auth_api_key")
     human = not is_managed_execution_credential(user)
     decision_scope = human and (key is None or key_has_decision_scope(key))
@@ -151,6 +194,24 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
             is True
             and can("view_mcp_findings")
         ),
+    )
+
+
+def _web_only(
+    db: Session, user: models.User, access: console_inbox.InboxAccess
+) -> InboxWebOnly | None:
+    """Count for a paired phone what only its owner's console session shows."""
+    if not is_pairing_key(vars(user).get("_auth_api_key")):
+        return None
+    can = _rights(db, user)
+    return InboxWebOnly(
+        **console_inbox.web_only_counts(
+            db,
+            user,
+            access,
+            connect_servers=can("create_mcp_servers"),
+            review_rules=can("manage_policies"),
+        )
     )
 
 
@@ -197,7 +258,7 @@ def read_inbox(
     routed: Literal["me", "others"] | None = None,
     group: Literal["requests", "problems"] | None = None,
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxPage:
     """Return one page of the caller's routed queue.
@@ -246,15 +307,16 @@ def read_inbox_count(
     q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
     range_: InboxRange = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxCount:
     """Count waiting and decided items with the same routing as the list."""
     _check_search(q)
+    access = inbox_access(db, user)
     counts = console_inbox.read_counts(
         db,
         user,
-        inbox_access(db, user),
+        access,
         search=q,
         since=_since(range_),
         kind=kind,
@@ -263,13 +325,58 @@ def read_inbox_count(
         history=state == "decided",
     )
     response.headers["Cache-Control"] = "private, no-store"
-    return InboxCount(scope=console_preference.scope_key(user, _operator), **counts)
+    return InboxCount(
+        scope=console_preference.scope_key(user, _operator),
+        web_only=_web_only(db, user, access),
+        **counts,
+    )
+
+
+#: Home shows a few rows and names the failing flows behind them.
+HOME_ROWS = 10
+HOME_BEHIND_ROWS = 50
+
+
+@router.get("/inbox/home")
+def read_home_inbox(
+    response: Response,
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> HomeInbox:
+    """Return the first waiting rows, the notices behind them and the counts.
+
+    The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+    cursor continues on ``/inbox``. Nothing is kept between requests.
+    """
+    period: InboxRange = "30d"
+    scope = console_preference.scope_key(user, _operator)
+    home = console_inbox.read_home(
+        db,
+        user,
+        inbox_access(db, user),
+        since=_since(period),
+        cursor_scope=scope,
+        period=period,
+        limit=HOME_ROWS,
+        behind_limit=HOME_BEHIND_ROWS,
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return HomeInbox(
+        scope=scope,
+        page=None
+        if home.items is None
+        else InboxPage(scope=scope, items=home.items, next_cursor=home.next_cursor),
+        behind=home.behind,
+        counts=None if home.counts is None else InboxCount(scope=scope, **home.counts),
+        failed=home.failed,
+    )
 
 
 @router.get("/inbox/dismissed")
 def read_inbox_dismissed(
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxDismissed:
     """List dismissed advisory rows with reason, actor and time for Restore."""

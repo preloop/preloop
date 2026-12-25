@@ -31,6 +31,8 @@ import {
   setConsoleFramesAvailable,
   setNewConsole,
   CONSOLE_FRAME_HINT_KEY,
+  CONSOLE_BADGE_HINT_KEY,
+  CONSOLE_NAVIGATION_HINT_KEY,
 } from '../../utils/console-preferences';
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
@@ -45,6 +47,7 @@ import {
   consoleSessionReady,
   currentConsoleSession,
   matchesConsoleReader,
+  setConsoleSession,
 } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -158,6 +161,9 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
   }
   return null;
 }
+
+/** Pages that load on demand can need longer than the default second. */
+const SLOW = 5000;
 
 describe('console navigation tree', () => {
   it('keeps the fixed order and its section headings', () => {
@@ -288,6 +294,7 @@ describe('console frame in the shell', () => {
     quiet.ms = 0;
     // Each test is the first visit of this browser.
     localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
+    localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
     resetPricingContentForTests();
     await setConsoleFramesAvailable(false);
     resetConsoleServer();
@@ -345,6 +352,7 @@ describe('console frame in the shell', () => {
     await setConsoleFramesAvailable(false);
     quiet.ms = 2_500;
     localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
+    localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
     fetchStub.restore();
     localStorage.removeItem('accessToken');
     window.history.replaceState({}, '', '/');
@@ -391,7 +399,7 @@ describe('console frame in the shell', () => {
     await setNewConsole(false);
   }
 
-  it('keeps the selected preset and unsaved flow name when switching back', async () => {
+  it('keeps the console and an unsaved flow when the person stays with it', async () => {
     const { PreloopFlowForm } =
       await import('../../components/preloop-flow-form');
     fetchStub
@@ -438,8 +446,11 @@ describe('console frame in the shell', () => {
     >('sl-input[data-field="name"]')!;
     field.value = 'Draft';
     field.dispatchEvent(new CustomEvent('sl-input'));
-    for (const enabled of [true, false]) {
-      await setNewConsole(enabled);
+    // The page asked whether to give up the edits, and the answer was no.
+    const asked = sinon.stub(router, 'mayRebuild').resolves(false);
+    for (const enabled of [true, true]) {
+      expect(await setNewConsole(enabled)).to.equal(false);
+      expect(isNewConsole()).to.equal(false);
       await el.updateComplete;
       await form.updateComplete;
       expect(form.isConnected).to.equal(true);
@@ -449,6 +460,8 @@ describe('console frame in the shell', () => {
         '?preset_id=preset#draft'
       );
     }
+    expect(asked.callCount).to.equal(2);
+    asked.restore();
   });
 
   for (const route of ['runs', 'sessions']) {
@@ -1259,6 +1272,55 @@ describe('console frame in the shell', () => {
     await el.updateComplete;
     await nav(el).updateComplete;
     expect(badge()).not.to.exist;
+  });
+
+  /** What a reload keeps is only what the browser stored. */
+  const reloadPage = async (el: Element): Promise<void> => {
+    const kept = localStorage.getItem(CONSOLE_BADGE_HINT_KEY)!;
+    expect(kept).to.contain('"waiting":5');
+    el.remove();
+    setConsoleSession(null);
+    invalidateApiCaches();
+    localStorage.setItem(CONSOLE_BADGE_HINT_KEY, kept);
+  };
+
+  it('shows the last known badge until the count arrives, never 0', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows');
+    const held = Promise.withResolvers<Response>();
+    const count = fetchStub.withArgs('/api/v1/console/inbox/count');
+    count.callsFake(async () =>
+      json({ waiting: 5, mine: 0, decided: 0, by_kind: {} })
+    );
+    let el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector('.badge')?.textContent?.trim();
+    await waitUntil(() => badge() === '5');
+    await reloadPage(el);
+    count.callsFake(() => held.promise);
+    el = await mount();
+    await waitUntil(() => badge() === '5', 'last known number');
+    held.resolve(json({ waiting: 3, mine: 0, decided: 0, by_kind: {} }));
+    await waitUntil(() => badge() === '3', 'live number');
+  });
+
+  it('drops the last known badge when the count fails', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows');
+    const count = fetchStub.withArgs('/api/v1/console/inbox/count');
+    count.callsFake(async () =>
+      json({ waiting: 5, mine: 0, decided: 0, by_kind: {} })
+    );
+    let el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector('.badge')?.textContent?.trim();
+    await waitUntil(() => badge() === '5');
+    await reloadPage(el);
+    count.callsFake(async () => json({}, 500));
+    el = await mount();
+    await waitUntil(() => badge() === undefined, 'old number gone', {
+      timeout: 4_000,
+    });
   });
 
   it('never draws Classic or an account label from a superseded identity', async () => {
@@ -2489,7 +2551,11 @@ describe('console frame in the shell', () => {
     const reads = [nav.callCount, catalogue.callCount, outcomes.callCount];
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     const overlay = () => root.querySelector('fleet-map-launcher');
-    await waitUntil(() => overlay()?.shadowRoot?.querySelector('fleet-map'));
+    await waitUntil(
+      () => overlay()?.shadowRoot?.querySelector('fleet-map'),
+      'page loaded',
+      { timeout: SLOW }
+    );
     expect(location.href).to.equal(address);
     expect(overlay()?.shadowRoot?.querySelector('dialog')?.open).to.be.true;
     expect(graph.calledOnce).to.be.true;
@@ -2600,6 +2666,11 @@ describe('console frame in the shell', () => {
     await setNewConsole(true);
     const add = () => el.shadowRoot!.querySelector('console-add-menu')!;
     const find = () => el.shadowRoot!.querySelector('console-find-dialog')!;
+    // Find also lists the Help links, which need no permission.
+    const forms = () =>
+      find()
+        .actions.map((row) => row.id)
+        .filter((id) => !id.startsWith('help.'));
     await waitUntil(() => add()?.actions.length === 1);
     expect(add().actions[0]).to.include({
       id: 'model.add',
@@ -2611,11 +2682,11 @@ describe('console frame in the shell', () => {
     );
     await el.updateComplete;
     expect(add().actions.map((row) => row.id)).to.eql(['model.add']);
-    expect(find().actions.map((row) => row.id)).to.eql(['model.add']);
+    expect(forms()).to.eql(['model.add']);
     catalogue.callsFake(async () => new Response(null, { status: 403 }));
     await find().open();
     await waitUntil(() => add().actions.length === 0);
-    expect(find().actions).to.be.empty;
+    expect(forms()).to.be.empty;
     await openClassic(el);
     expect(find()).to.equal(null);
   });
@@ -4696,7 +4767,8 @@ describe('console frame in the shell', () => {
           .some((call) =>
             String(call.args[0]).includes('/api/v1/flows/summary?skip=0')
           ),
-      'first page warmed'
+      'first page warmed',
+      { timeout: SLOW }
     );
   });
 

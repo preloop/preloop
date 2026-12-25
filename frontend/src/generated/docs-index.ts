@@ -8,6 +8,10 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Home',
     url: 'https://docs.preloop.ai/',
     headings: [
+      'Get started',
+      'Your team uses Claude Team or Enterprise',
+      'Anything else',
+      'Which path covers what',
       'Watch it work',
       'What Preloop Does',
       'How it works',
@@ -175,6 +179,26 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       "Open Agents, select an agent, and use its Credentials card to manage keys. The card lists each key's name, prefix, creation time, last use, expiry, and status. Settings > API keys links to the agent list.",
   },
   {
+    title: 'Claude organization',
+    section: 'Onboarding agents',
+    url: 'https://docs.preloop.ai/guide/clients/claude-organization/',
+    headings: [
+      'Before you start',
+      'Compose and paste the block',
+      'What happens on a seat',
+      'Choose whether to install the Preloop agent',
+      'Files, processes and network access',
+      'Optional local approvals and Agent Control',
+      'Inventory, identity and access',
+      'What is enforced',
+      'Read-only and ephemeral environments',
+      'Rotate, revoke and offboard',
+      'Troubleshooting',
+    ],
+    excerpt:
+      'If your team signs in to Claude Code with Claude Team or Enterprise, start in Settings > Claude organization. A Claude owner pastes one block of managed settings. Members get the plugin when they start Claude Code. They…',
+  },
+  {
     title: 'Claude Code',
     section: 'Onboarding agents',
     url: 'https://docs.preloop.ai/guide/clients/claude-code/',
@@ -182,6 +206,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Overview',
       'Before confirming gateway enrollment',
       'Choosing a subscription seat',
+      'Local setup through Claude organization settings',
       'Organization-managed routing',
       'Native approval waits',
       'Gateway evidence and offboarding',
@@ -202,10 +227,9 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Rollback and offboarding',
       'Deliver through Claude organization managed settings',
       'Invite one Claude seat',
-      'Install the organization plugin',
     ],
     excerpt:
-      "How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safety Layer with the preloop CLI.",
+      'For Claude Team or Enterprise, start with organization delivery. This page covers local Claude Code onboarding and the settings it changes.',
   },
   {
     title: 'Sandboxed and containerised agents',
@@ -812,7 +836,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Destructive shell preset',
     ],
     excerpt:
-      'Open Inbox → Approval routes (Classic: Audit → Approvals → Approval routes), choose Edit on a route, and set If nobody answers in time. Decline is the default. An unanswered request expires and the tool call stops.…',
+      'Open Inbox → Approval routes (Classic: Audit → Approvals → Approval routes), choose Edit on a route, and set If nobody answers in time. Deny is the default. An unanswered request expires and the tool call stops. Approve…',
   },
   {
     title: 'Per-tool justification',
@@ -1499,6 +1523,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Reporting during onboarding',
       'Turn off collection for the account',
       'Turning it on for discovery',
+      'Reports from the organization plugin',
       'Automatic runner reports',
       'Project roots and changes between scheduled reports',
       'Device-scoped token for scheduled runs',
@@ -1519,7 +1544,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Content hashes',
       'Pinned approvals',
       'Extension content',
-      'What is uploaded',
     ],
     excerpt:
       'preloop agents discover scans the local machine for known agent tools (Claude Code, Cursor, Codex CLI and the rest). By default the scan stays on the machine: it only reads GET /api/v1/agents to mark which agents are…',
@@ -2208,6 +2232,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Running tests',
       'Review delivery check',
       'Enable an existing flow',
+      'Hold the verdict for a person',
       'Read-only review posted by Preloop',
       'Estimating and checking review cost',
       'Current limits',
@@ -2909,6 +2934,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/runners/your-machine/',
     headings: [
       'The login prompt and what it installs',
+      'Organization inventory runners',
       'Daily discovery',
       'Inventory: what is reported and what is not',
       'Flows on your machine',
@@ -3068,6 +3094,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Runners',
     url: 'https://docs.preloop.ai/operations/mdm-recipes/',
     headings: [
+      'Choose a delivery channel',
       'Scope and prerequisites',
       'Ownership and credentials',
       'Prepare one reviewed file',
@@ -3952,6 +3979,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Verify a downloaded asset',
       'Install scripts stop on a failed check',
       'The CLI manifest an instance pins',
+      'Check a downloaded binary against the instance',
       'Images built outside the release workflow',
       'OpenSSF Scorecard',
       'Historical release exception',
@@ -4053,6 +4081,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Bind a permission hook to one profile',
       'If approvals cannot reach Preloop',
       'Manual setup for read-only configuration',
+      'Organization bootstrap',
       'Unattended enrollment',
       'The onboarding summary table',
       'Exit codes',
@@ -4064,7 +4093,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Sessions',
       'Artifacts',
       'Usage import',
-      'Accounts',
     ],
     excerpt:
       'After this page you can install the preloop CLI, authenticate it against Preloop Cloud or your own instance, onboard and offboard local agents, manage policies and approvals from the terminal, and read the onboarding…',

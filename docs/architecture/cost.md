@@ -320,6 +320,13 @@ page is unchanged.
     aggregates as the sums, so they follow the report's filters (a flow
     filter prices only that flow's runs) without a per-execution usage
     query.
+*   **Runs that waited for an approval:** a run that parks and resumes is a
+    chain of executions. Every execution of the chain counts once: a parked
+    one when its runtime stops, and all of them again when the last one ends,
+    with the pull request any of them published. One without a cost record
+    counts in `unknown_cost_run_count`, so its bucket reads `partial`. The
+    same gap makes the cost of a pull request `Partial`, in the console and
+    in the Delivery Report.
 *   **What coverage is not:** it describes execution-cost availability, never
     invoice accuracy. A `complete` row is still an estimate priced from
     published model rates. The three other cost signals stay deliberately

@@ -91,6 +91,7 @@ export function accessChanged(): void {
       'access-directory',
       'person-access',
       'person-activity',
+      'access-samples',
       'approval-case',
       'console.inbox',
       'home',

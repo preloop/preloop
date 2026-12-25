@@ -113,7 +113,19 @@ describe('agent page addresses and words', () => {
       label: 'Held',
       tone: 'warn',
     });
-    expect(caseDecision(row({ status: 'declined' })).tone).to.equal('bad');
+    expect(caseDecision(row({ status: 'declined' }))).to.deep.equal({
+      label: 'Denied',
+      tone: 'bad',
+    });
+    expect(caseDecision(row({ status: 'expired' })).label).to.equal(
+      'Not answered'
+    );
+    expect(
+      caseDecision(row({ status: 'expired', local_prompt: 'unknown' }))
+    ).to.deep.equal({ label: 'Not answered in Preloop', tone: '' });
+    expect(
+      caseDecision(row({ status: 'expired', local_prompt: 'ran' })).label
+    ).to.equal('Allowed in the terminal');
     expect(caseSentence(row(), 'Example Agent')).to.equal(
       'Example Agent called read_customer on billing.'
     );

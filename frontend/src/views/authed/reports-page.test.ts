@@ -261,6 +261,36 @@ describe('Reports in the new frame', () => {
       review: 'version',
     });
   });
+  it('brings the refusal of a schedule into view with the way on', async () => {
+    await setViewport({ width: 1440, height: 600 });
+    setup([
+      ...weeks,
+      {
+        path: path + '/schedules',
+        method: 'POST',
+        status: 422,
+        body: {
+          detail: 'Connect a project with a delivery report flow first.',
+        },
+      },
+    ]);
+    const root = (
+      await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+    ).shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('500 results'));
+    button(root, 'Schedule report').click();
+    await waitUntil(() => root.querySelector('dialog[open]'));
+    button(root, 'Review schedule').click();
+    await waitUntil(
+      () => (root as ShadowRoot).activeElement?.getAttribute('role') === 'alert'
+    );
+    const alert = root.querySelector<HTMLElement>('dialog [role=alert]')!;
+    expect(alert.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/flows/new'
+    );
+    const body = root.querySelector('.dialog-body')!.getBoundingClientRect();
+    expect(alert.getBoundingClientRect().bottom).to.be.at.most(body.bottom + 1);
+  });
   it('keeps selection on regional failure and permits retry', async () => {
     const read: MockRoute = { ...weeks[0], status: 500 };
     setup([read, ...weeks.slice(1)]);

@@ -37,6 +37,7 @@ from preloop.models.crud import session_supervision as supervision
 from preloop.models.db.session import get_db_session, get_session_factory
 from preloop.plugins import get_plugin_manager
 from preloop.services import operator_notes
+from preloop.services.last_step import LastStep, read_last_step
 from preloop.services.member_scope import ensure_session_visible, own_work_user_id
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
@@ -626,6 +627,19 @@ def _link_inbox(db: Session, user: models.User, nodes: list[TreeNode]) -> None:
             node.inbox_item_id = item_id(node.spawn_id)
 
 
+class WorkerNode(TreeNode):
+    """One worker, with what it did last."""
+
+    last_step: LastStep | None = Field(
+        None,
+        description=(
+            "The newest recorded tool call of a worker that asked, failed or "
+            "ended without a report. Null for other results, when nothing is "
+            "recorded, or when the caller may not open the worker's session."
+        ),
+    )
+
+
 class WorkerResults(BaseModel):
     """One bounded page of supervised invocations."""
 
@@ -639,6 +653,16 @@ class WorkerResultCounts(BaseModel):
     counts: dict[str, int]
 
 
+def _naive_utc(value: datetime | None) -> datetime | None:
+    """Turn a request time into the UTC convention of supervision columns."""
+    if value is None or value.tzinfo is None:
+        return value
+    try:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    except OverflowError as error:
+        raise HTTPException(422, "Time out of range") from error
+
+
 @router.get("/runtime-sessions/workers/results/counts")
 @require_permission("view_runtime_sessions")
 def count_worker_results(
@@ -646,6 +670,15 @@ def count_worker_results(
     db: Annotated[Session, Depends(get_db_session)],
     parent: UUID | None = None,
     q: Annotated[str | None, Query(max_length=200)] = None,
+    since: Annotated[
+        datetime | None,
+        Query(
+            description=(
+                "Count only workers whose process ended at this time or later. "
+                "A time without an offset is UTC."
+            )
+        ),
+    ] = None,
 ) -> WorkerResultCounts:
     """Count worker results per outcome within the caller's visibility."""
     ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
@@ -656,6 +689,7 @@ def count_worker_results(
             owner_id=own_work_user_id(db, current_user),
             parent_id=parent,
             search=(q or "").strip() or None,
+            since=_naive_utc(since),
         )
     )
 
@@ -666,7 +700,7 @@ def read_worker_spawn(
     spawn_id: UUID,
     current_user: Annotated[models.User, Depends(get_current_active_user)],
     db: Annotated[Session, Depends(get_db_session)],
-) -> TreeNode:
+) -> WorkerNode:
     """Read one worker by spawn id, so a parent can show the exact child.
 
     An unclaimed worker has no session of its own and is visible through its
@@ -681,8 +715,10 @@ def read_worker_spawn(
     )
     if row is None:
         raise HTTPException(404, "Worker not found")
-    node = _worker_node(*row)
+    node = WorkerNode(**dict(_worker_node(*row)))
     _link_inbox(db, current_user, [node])
+    if node.supervision_state in supervision.EXCEPTION_RESULTS:
+        node.last_step = read_last_step(db, current_user, row[0].runtime_session_id)
     return node
 
 

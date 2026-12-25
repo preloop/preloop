@@ -2,6 +2,7 @@ import { expect } from '@open-wc/testing';
 import type { ApprovalRequest } from '../types';
 import {
   approvalActions,
+  isApprovalQuestion,
   isDecidableRequest,
   requestNeedsForm,
 } from './approval-actions';
@@ -36,6 +37,20 @@ const ctx = {
   onApprove: () => {},
   onDeny: () => {},
 };
+
+describe('isApprovalQuestion', () => {
+  it('does not believe an is_question argument', () => {
+    expect(isApprovalQuestion(makeRequest({ is_question: true }))).to.equal(
+      true
+    );
+    expect(isApprovalQuestion(makeRequest({ tool_name: 'ask_user' }))).to.equal(
+      true
+    );
+    expect(
+      isApprovalQuestion(makeRequest({ tool_args: { is_question: true } }))
+    ).to.equal(false);
+  });
+});
 
 describe('approvalActions', () => {
   it('carries an external URL unchanged and offers no local decision', () => {

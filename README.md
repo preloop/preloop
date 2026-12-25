@@ -90,7 +90,7 @@ More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and un
 | Scans with editor closed | No | Daily by default | With runner | Scheduled by IT |
 | Runtime denial | Claude extensions | Also checks local pins at use | With supported hooks | With deployed controls |
 | Model routing | Optional for Claude | Same organization option | Per agent | As configured |
-| Human approval | Preloop MCP tools | Same MCP controls | Also supported built-in tools | With provisioned hooks |
+| Human approval | Preloop MCP tools | Also built-in tools with opt-in local setup | Also supported built-in tools | With provisioned hooks |
 | API key or cloud-provider seats | No | No | Yes | Yes |
 
 Claude Code hooks have time limits. If a decision arrives too late, the developer may need to retry.

@@ -57,6 +57,9 @@ rules:
   # author or label gate. Neither listener consumes PR artifacts or caches.
   dangerous-triggers:
     ignore:
+      # Milestone stamping checks out the default branch and uses the event
+      # number only for an API lookup. It never uses PR code or artifacts.
+      - milestone.yml
       - preloop-flow-trigger.yml
       # The opt-in route rejects forks and bots before reading its CI key.
       # Selection runs default-branch code; completion and publication pin

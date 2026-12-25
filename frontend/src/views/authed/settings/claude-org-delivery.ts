@@ -55,7 +55,11 @@ export function deliveryOptions(
           save({
             block_sections: checked
               ? [...sections, section]
-              : sections.filter((s) => s !== section),
+              : sections.filter(
+                  (s) =>
+                    s !== section &&
+                    !(section === 'discovery' && s === 'local_setup')
+                ),
             ...(section === 'discovery' ? { discovery_enabled: checked } : {}),
           });
         }}
@@ -107,6 +111,17 @@ export function deliveryOptions(
                         account. Its background service scans daily, including
                         while Claude Code is closed. Installation requires no
                         administrator rights and preserves Claude settings.
+                      </p>
+                      ${checkbox('local_setup', 'Set up approvals and Agent Control on verified devices')}
+                      <p class="meta">
+                        Paste the updated block into Claude. After a session
+                        starts, the CLI uses the verified member’s existing
+                        Preloop login to configure local MCP, approval hooks and
+                        Agent Control. Requires Developer access or equivalent
+                        and Node.js 20+. Keeps organization routing. Existing
+                        local enrollments are left alone. Turning this off stops
+                        future setup. Use agent offboarding to remove an
+                        existing setup.
                       </p>
                       <p class="meta">
                         Developers see “Your organization (${connection.name})

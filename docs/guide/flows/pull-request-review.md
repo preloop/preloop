@@ -59,6 +59,12 @@ prevent review. The model starts by reading the PR. Its PR update tool accepts
 review fields and a changed description. A progress notice cannot satisfy the
 review gate.
 
+Bitbucket and Azure DevOps pull requests have no reactions through Preloop.
+There the reviewer is started without the two reaction steps, so it never
+calls `update_pull_request` for a reaction that would only be ignored. If you
+rewrote those steps in a customized prompt, they stay in place and the run is
+told not to send reactions.
+
 ### Title and description edits
 
 If you edit only the PR title or description, Preloop skips another review
@@ -461,6 +467,47 @@ a `receipt_id` confirms that the API recorded a receipt for that execution.
 `unverified` / `receipt_unavailable` permits the run to pass but does not
 confirm receipt writing; `already_reviewed` relies on an earlier receipt.
 Enable the remaining flows individually after the canary is `published`.
+
+## Hold the verdict for a person
+
+To let the reviewer work on its own but have a person confirm each approval,
+hold the verdict call, not the whole tool. The reviewer also uses
+`update_pull_request` to update the pull request description and, on GitLab,
+to add and remove its 👀 reaction. A rule on the tool name alone asks a person
+about each of those calls.
+
+Recommended rule on `update_pull_request`:
+
+```yaml
+tools:
+  - name: update_pull_request
+    source: builtin
+    approval_route: "pr-review-gate"
+    conditions:
+      - expression: 'args.review_action == "approve"'
+        action: require_approval
+        condition_type: simple
+        description: "A person confirms each approval"
+```
+
+Of the calls the preset makes, this rule holds only the approving verdict. The
+preset sends the verdict in a call of its own, with the action in lower case.
+Review comments, requested changes and description edits go through. Remove any
+rule that holds the whole tool, or it still applies.
+
+- To hold requested changes too, add a second condition with
+  `args.review_action == "request_changes"`.
+- As a CEL condition (`condition_type: cel`), write
+  `has(args.review_action) && args.review_action == "approve"`. Without `has()`
+  a call that has no `review_action` cannot be evaluated, and Preloop asks a
+  person to be safe.
+- The comparison is case sensitive, but the tool also accepts `Approve`. If
+  the prompt is your own, or other agents use the tool, write
+  `args.review_action.matches("(?i)^approve$")` instead.
+
+After a person approves, the approved verdict is posted once with the arguments
+that person saw. How the run continues is described in
+[Approvals](../../architecture/approvals.md).
 
 ## Read-only review posted by Preloop
 

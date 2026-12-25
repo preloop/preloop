@@ -588,6 +588,8 @@ def _seen(filters: list[Any], column: Any, seen: str) -> None:
 
 def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
     """Fold only authenticated links. Every unlinked candidate keeps its own id."""
+    from .claude_org_seat import visible_agent_identity
+
     a, c, d, u = (
         models.ManagedAgent,
         models.DiscoveredAgentCandidate,
@@ -667,7 +669,7 @@ def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
         )
         .outerjoin(reports, and_(r.managed_agent_id == a.id, r.rank == 1, local))
         .outerjoin(u, and_(u.id == a.owner_user_id, u.account_id == account, local))
-        .where(agent_scope)
+        .where(agent_scope, visible_agent_identity(account, agent_scope))
     )
     discovered = select(
         func.concat("candidate:", r.id),

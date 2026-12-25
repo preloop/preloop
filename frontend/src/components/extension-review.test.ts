@@ -25,6 +25,7 @@ import {
 } from '../utils/console-preferences';
 import '../views/authed/agents-view';
 import './extension-directory';
+import type { ExtensionDirectory } from './extension-directory';
 import './extension-definition';
 import './extension-context';
 
@@ -234,6 +235,39 @@ describe('Grouped extension decisions', () => {
     expect(choices[1])
       .to.contain('Version 1.5.0 · Device dddddddd')
       .and.contain(old);
+  });
+  it('says why Review is grey and brings the required box into view', async () => {
+    api = mockApi({
+      routes: [
+        page({
+          hashes: [hash, old],
+          files: [{ ...reported.files[0], verification: 'unverified' }],
+        }),
+      ],
+    });
+    const root = await dialog();
+    const missing = (): HTMLElement | null => root.querySelector('.missing');
+    expect(missing()).to.equal(null);
+    await click(root, 'Pin');
+    expect(missing()!.textContent!.trim()).to.equal('Choose one hash first');
+    expect(button(root, 'Review').hasAttribute('disabled')).to.equal(true);
+    const radio = root.querySelector<HTMLInputElement>('.hash-choice input')!;
+    await waitUntil(() => root.activeElement === radio);
+    radio.click();
+    await waitUntil(
+      () =>
+        missing()!.textContent!.trim() === 'Accept the listed hashes first' &&
+        root.activeElement?.matches('.accept')
+    );
+    const box = root.querySelector('sl-checkbox.accept')!;
+    (root.querySelector('sl-button') as HTMLElement).focus();
+    missing()!.click();
+    await waitUntil(() => root.activeElement === box);
+    box.checked = true;
+    box.dispatchEvent(new CustomEvent('sl-change'));
+    await nextFrame();
+    expect(missing()).to.equal(null);
+    expect(button(root, 'Review').hasAttribute('disabled')).to.equal(false);
   });
   it('stops on an Inbox hash that left the inventory', async () => {
     api = mockApi({ routes: [page()] });
@@ -723,6 +757,85 @@ describe('Grouped extension decisions', () => {
     };
     expect(await count(1, 1, 1)).to.equal('1 of 1 definition 1 installation');
     expect(await count(3, 4, 3)).to.equal('3 of 3 definitions 4 installations');
+  });
+  it('places the list once no notice can still arrive above it', async () => {
+    setConsoleSession(session);
+    const settings = Promise.withResolvers<Response>();
+    const rows = Promise.withResolvers<void>();
+    api = mockApi({ routes: [page()] });
+    const serve = window.fetch;
+    const asked: string[] = [];
+    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input), location.origin);
+      asked.push(pathname);
+      if (/extension-(content|inventory)\/settings$/.test(pathname))
+        return settings.promise.then((r) => r.clone());
+      if (pathname === directory) await rows.promise;
+      return serve(input, init);
+    }) as typeof fetch;
+    try {
+      const el = await fixture(
+        html`<extension-directory
+          .session=${session}
+          address=${inventory}
+        ></extension-directory>`
+      );
+      const root = el.shadowRoot!;
+      const list = () => root.querySelector('tool-directory-list');
+      await waitUntil(() => asked.some((path) => path.endsWith('/settings')));
+      await nextFrame();
+      expect(!!list()).to.equal(false);
+      // A failed setting has no notice to show, so it holds nothing back.
+      settings.resolve(new Response('{}', { status: 500 }));
+      await waitUntil(() => !!list());
+      expect(root.textContent).not.to.contain('50 of 212');
+      rows.resolve();
+      await waitUntil(() => !!root.textContent?.includes('50 of 212'));
+    } finally {
+      window.fetch = serve;
+    }
+  });
+  it('holds rows back that arrive before the notices are known', async () => {
+    setConsoleSession(session);
+    const settings = Promise.withResolvers<void>();
+    api = mockApi({ routes: [page()] });
+    const serve = window.fetch;
+    let answered = false;
+    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input), location.origin);
+      if (pathname.endsWith('/extension-content/settings')) {
+        await settings.promise;
+        return new Response('{}', { status: 500 });
+      }
+      if (pathname.endsWith('/extension-inventory/settings')) {
+        await settings.promise;
+        return new Response(JSON.stringify({ collect_enabled: false }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const response = await serve(input, init);
+      if (pathname === directory) answered = true;
+      return response;
+    }) as typeof fetch;
+    try {
+      const el = await fixture<ExtensionDirectory>(
+        html`<extension-directory
+          .session=${session}
+          address=${inventory}
+        ></extension-directory>`
+      );
+      const root = el.shadowRoot!;
+      const list = () => root.querySelector('tool-directory-list');
+      await waitUntil(() => answered && el['directory']?.pager.ready);
+      await el.updateComplete;
+      expect(!!list()).to.equal(false);
+      settings.resolve();
+      await waitUntil(() => !!list());
+      // The notice came with the list, not after it.
+      expect(root.textContent).to.contain('Collection is off');
+    } finally {
+      window.fetch = serve;
+    }
   });
   it('renders only the visible page window, counts independently and drops hidden selections on a filter change', async () => {
     api = mockApi({ routes: [page()] });

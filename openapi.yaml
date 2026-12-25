@@ -9666,7 +9666,8 @@ paths:
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
         \    request: Verified console operator context.\n    credential_id: Filter\
         \ cases by this agent credential.\n    count_only: Include totals without\
-        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ loading a case page.\n    parts: The parts to read, so that a slow one does\
+        \ not hold the others.\n\nReturns:\n    The facts and a page of cases. Cases\
         \ name an approver only when the\n    caller may read other people's work.\n\
         \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
@@ -9744,6 +9745,18 @@ paths:
             type: string
           - type: 'null'
           title: Case Status
+      - name: parts
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Comma list of facts, cost and cases. All three when omitted.
+            The answer names the parts it holds.
+          title: Parts
+        description: Comma list of facts, cost and cases. All three when omitted.
+          The answer names the parts it holds.
       responses:
         '200':
           description: Successful Response
@@ -26702,6 +26715,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26844,6 +26858,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26916,6 +26931,35 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/home:
+    get:
+      tags:
+      - Console
+      summary: Read Home Inbox
+      description: 'Return the first waiting rows, the notices behind them and the
+        counts.
+
+
+        The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+
+        cursor continues on ``/inbox``. Nothing is kept between requests.'
+      operationId: read_home_inbox_api_v1_console_inbox_home_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomeInbox'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/inbox/dismissed:
     get:
@@ -48036,6 +48080,48 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/proposals/{pid}/resubmit:
+    post:
+      tags:
+      - Policies
+      summary: Resubmit
+      description: Revalidate the proposer's original change and queue a new independent
+        review.
+      operationId: resubmit_api_v1_policies_proposals__pid__resubmit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Pid
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Resubmit Api V1 Policies Proposals  Pid  Resubmit
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/policies/proposals/{pid}/withdraw:
     post:
       tags:
@@ -50788,6 +50874,19 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Q
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Count only workers whose process ended at this time or later.
+            A time without an offset is UTC.
+          title: Since
+        description: Count only workers whose process ended at this time or later.
+          A time without an offset is UTC.
       responses:
         '200':
           description: Successful Response
@@ -50836,7 +50935,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TreeNode'
+                $ref: '#/components/schemas/WorkerNode'
         '422':
           description: Validation Error
           content:
@@ -59944,6 +60043,15 @@ components:
           - type: string
           - type: 'null'
           title: Next Cursor
+        parts:
+          items:
+            type: string
+            enum:
+            - facts
+            - cost
+            - cases
+          type: array
+          title: Parts
       type: object
       required:
       - totals
@@ -61559,6 +61667,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         approver:
           anyOf:
           - type: string
@@ -71716,8 +71832,9 @@ components:
               - discovery
               - overlay
               - telemetry
+              - local_setup
             type: array
-            maxItems: 5
+            maxItems: 6
           - type: 'null'
           title: Block Sections
         telemetry_tool_details:
@@ -88382,6 +88499,53 @@ components:
       - zero_model_requests
       title: HollowSuccesses
       description: Successful executions without tool calls or without model requests.
+    HomeInbox:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        page:
+          anyOf:
+          - $ref: '#/components/schemas/InboxPage'
+          - type: 'null'
+        behind:
+          anyOf:
+          - additionalProperties:
+              items:
+                additionalProperties: true
+                type: object
+              type: array
+            type: object
+          - type: 'null'
+          title: Behind
+        counts:
+          anyOf:
+          - $ref: '#/components/schemas/InboxCount'
+          - type: 'null'
+        failed:
+          items:
+            type: string
+            enum:
+            - notices
+            - workers
+            - items
+            - counts
+          type: array
+          title: Failed
+          default: []
+      type: object
+      required:
+      - scope
+      - page
+      - behind
+      - counts
+      title: HomeInbox
+      description: 'The waiting queue as Home shows it, from one evaluation.
+
+
+        A part that could not be read is null and named in ``failed``. The caller
+
+        can then ask for that part alone.'
     HostExecProfileAdvertisement:
       properties:
         name:
@@ -89247,6 +89411,13 @@ components:
           type: object
           title: Outcomes
           default: {}
+        web_only:
+          anyOf:
+          - $ref: '#/components/schemas/InboxWebOnly'
+          - type: 'null'
+          description: 'Only for a paired phone: decisions its owner can make in the
+            web console and not here. In no other number, and never filtered. `decisions`
+            plus these is the number on the console''s Inbox.'
       type: object
       required:
       - scope
@@ -89300,6 +89471,24 @@ components:
       - next_cursor
       title: InboxPage
       description: One page of routed items in tab order.
+    InboxWebOnly:
+      properties:
+        access:
+          type: integer
+          title: Access
+        server_requests:
+          type: integer
+          title: Server Requests
+        rule_reviews:
+          type: integer
+          title: Rule Reviews
+      type: object
+      required:
+      - access
+      - server_requests
+      - rule_reviews
+      title: InboxWebOnly
+      description: How many decisions wait in the web console and not on a phone.
     InheritedSet:
       properties:
         source:
@@ -91298,6 +91487,31 @@ components:
       - kinds
       title: LaneOut
       description: A fixed lane and the kinds the caller may read in it.
+    LastStep:
+      properties:
+        tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool
+          description: Tool name.
+        input:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Input
+          description: What the tool was asked to do, redacted and cut to 500 characters.
+            Null when it was not recorded or may not be read.
+        output:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Output
+          description: What came back, redacted and cut to 500 characters. Null when
+            nothing was recorded.
+      type: object
+      title: LastStep
+      description: The newest recorded tool call of a session.
     LedgerBackfillBucket:
       properties:
         day:
@@ -91570,6 +91784,32 @@ components:
       - decision
       title: LimitedTool
       description: One tool an agent's sets leave it, by the name it is called with.
+    LocalSetupTarget:
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          title: Account Id
+        member_id:
+          type: string
+          format: uuid
+          title: Member Id
+        connection_id:
+          type: string
+          format: uuid
+          title: Connection Id
+        runner_id:
+          type: string
+          format: uuid
+          title: Runner Id
+      type: object
+      required:
+      - account_id
+      - member_id
+      - connection_id
+      - runner_id
+      title: LocalSetupTarget
+      description: Match the signed-in member and installed runner. Grants no authority.
     LoginRequest:
       properties:
         username:
@@ -97483,6 +97723,10 @@ components:
           title: Allow Opt Out
         notice:
           $ref: '#/components/schemas/PluginNotice'
+        local_setup:
+          anyOf:
+          - $ref: '#/components/schemas/LocalSetupTarget'
+          - type: 'null'
       type: object
       required:
       - discovery
@@ -111047,6 +111291,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         agent_gone:
           type: boolean
           title: Agent Gone
@@ -119291,6 +119543,7 @@ components:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -120527,6 +120780,92 @@ components:
       - session_id
       title: WorkerAnswerTarget
       description: The session an answer was sent to.
+    WorkerNode:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        root_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Root Session Id
+        spawn_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Spawn Id
+        spawned_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Spawned At
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Signal
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        exited:
+          type: boolean
+          title: Exited
+          default: false
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/Outcome'
+          - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
+        last_step:
+          anyOf:
+          - $ref: '#/components/schemas/LastStep'
+          - type: 'null'
+          description: The newest recorded tool call of a worker that asked, failed
+            or ended without a report. Null for other results, when nothing is recorded,
+            or when the caller may not open the worker's session.
+      type: object
+      required:
+      - id
+      title: WorkerNode
+      description: One worker, with what it did last.
     WorkerResultCounts:
       properties:
         counts:

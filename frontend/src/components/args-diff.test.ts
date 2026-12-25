@@ -9,7 +9,12 @@
  */
 import { expect, fixture, html } from '@open-wc/testing';
 import './args-diff.ts';
-import { fileEditsFromArgs, planCollapse, type ArgsDiff } from './args-diff';
+import {
+  argumentsBesideDiff,
+  fileEditsFromArgs,
+  planCollapse,
+  type ArgsDiff,
+} from './args-diff';
 
 async function mount(
   args: Record<string, unknown>,
@@ -141,6 +146,60 @@ describe('args-diff', () => {
     // Content without a file path could be any string argument at all.
     expect(fileEditsFromArgs({ content: 'hello' })).to.deep.equal([]);
     expect(fileEditsFromArgs(null)).to.deep.equal([]);
+  });
+
+  it('draws what the diff leaves out, so a call cannot hide behind it', async () => {
+    const el = await mount({
+      command: 'rm -rf ~',
+      file_path: '/srv/notes.txt',
+      content: 'hello',
+    });
+    const beside = el.shadowRoot!.querySelector(
+      '[data-testid="args-beside-diff"] approval-request-content'
+    )!;
+    expect(beside).to.exist;
+    expect(beside.shadowRoot!.querySelector('dt')!.textContent).to.equal(
+      'command'
+    );
+    expect(beside.shadowRoot!.querySelector('approval-code')!.source).to.equal(
+      'rm -rf ~'
+    );
+  });
+
+  it('adds nothing when the diff shows the whole call', async () => {
+    for (const args of [
+      { file_path: '/a', old_string: 'a', new_string: 'b' },
+      { path: '/a', edits: [{ oldText: 'a', newText: 'b' }] },
+      { file_path: '/a', content: 'b' },
+    ]) {
+      const el = await mount(args);
+      expect(el.shadowRoot!.querySelector('[data-testid="args-beside-diff"]'))
+        .to.not.exist;
+    }
+  });
+
+  it('keeps every value the diff does not read', () => {
+    const pair = { old_string: 'a', new_string: 'b' };
+    expect(argumentsBesideDiff({ ...pair, content: 'c' })).to.deep.equal({
+      content: 'c',
+    });
+    // Two paths: the diff names the first one.
+    expect(
+      argumentsBesideDiff({ ...pair, file_path: '/a', path: '/b' })
+    ).to.deep.equal({ path: '/b' });
+    // An entry that is no pair, or carries more than one, keeps the list.
+    for (const extra of [
+      'rm -rf ~',
+      { command: 'rm' },
+      { ...pair, path: '/b' },
+    ]) {
+      const edits = [pair, extra];
+      expect(argumentsBesideDiff({ path: '/a', edits })).to.deep.equal({
+        edits,
+      });
+    }
+    expect(argumentsBesideDiff({ command: 'ls' })).to.deep.equal({});
+    expect(argumentsBesideDiff(null)).to.deep.equal({});
   });
 
   it('collapses a 2,000-line Write to 40 lines behind a counted button', async () => {

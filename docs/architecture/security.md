@@ -207,6 +207,19 @@ credentials, and single-purpose keys (`report_discovery`,
 (`backend/preloop/api/auth/key_scopes.py`). Personal API keys without scopes
 keep their previous behaviour.
 
+Console routes ask for a sign-in and refuse API keys. One kind of key is
+admitted to some reads: the key a phone gets when a person pairs it, which has a
+`device_token` entry, no scope but `decide_approvals` and no agent, flow or
+session binding. It reads as that person, with their permissions and own-work
+scope, and never on behalf of an operator. The reads are `GET /console/inbox`,
+`/console/inbox/count`, `/console/inbox/dismissed`, `/console/plan` and the
+briefing sections `usage`, `activity`, `delivery`, `compliance`, `gateway`,
+`inventory` and `inventory/page`, which do not ask a phone for the new console.
+Access requests, server requests and rule reviews stay out of all of them; the
+count alone says how many of each wait in the console (`web_only`), so a phone
+and the console show the same number. The routes depend on `reader_id` in
+`console_navigation.py`; a route that writes must use `operator_id`.
+
 Human administrators provision a restricted CI identity through eleven
 authenticated `/api/v1/ci-identities` routes: capabilities, preview, list,
 create, show, update, retire, key issue, key rotate, key revoke, and

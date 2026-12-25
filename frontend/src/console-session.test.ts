@@ -1,13 +1,19 @@
 import { expect } from '@open-wc/testing';
-import { ConsoleReadCache, type ConsoleScope } from './console-read-cache';
+import {
+  ConsoleReadCache,
+  SectionRefused,
+  type ConsoleScope,
+} from './console-read-cache';
 import { consoleRouteLoadingRenderer } from './console-loading';
 import {
   beginConsoleSession,
   consoleSessionReady,
   settleConsoleSession,
   currentConsoleSession,
+  forgetKept,
   isHistoryTraversal,
   markHistoryTraversal,
+  readKept,
   setConsoleSession,
 } from './console-session';
 import { flowListSession } from './views/authed/flows-route';
@@ -71,6 +77,75 @@ describe('console session', () => {
       permissions: ['view_flows'],
       back: true,
     });
+  });
+});
+
+describe('a kept section of a page', () => {
+  const query = { resource: 'section', filters: { id: 'one' } };
+  const start = (of: ConsoleScope = scope, enabled = true) => {
+    const cache = new ConsoleReadCache(of);
+    setConsoleSession({ enabled, permissions: null, cache });
+    return cache;
+  };
+  afterEach(() => setConsoleSession(null));
+
+  it('answers at once on a return and still reads the live one', async () => {
+    start();
+    const first = readKept(query, async () => 'old');
+    expect(first.hit).to.equal(undefined);
+    await first.refresh;
+    const second = readKept(query, async () => 'new');
+    expect(second.hit?.value).to.equal('old');
+    expect(await second.refresh).to.equal('new');
+    expect(readKept(query, async () => 'x').hit?.value).to.equal('new');
+  });
+
+  for (const [who, other] of [
+    ['another person', { person: 'person-2', effectivePerson: 'member-2' }],
+    ['another account', { account: 'account-2' }],
+    ['a changed set of permissions', { accessRevision: '2' }],
+  ] as const) {
+    it('is never shown to ' + who, async () => {
+      start();
+      await readKept(query, async () => 'private').refresh;
+      start({ ...scope, ...other });
+      expect(readKept(query, async () => 'theirs').hit).to.equal(undefined);
+    });
+  }
+
+  it('is dropped at sign-out', async () => {
+    const cache = start();
+    await readKept(query, async () => 'private').refresh;
+    window.dispatchEvent(new Event('auth-change'));
+    expect(cache.disposed).to.equal(true);
+    expect(readKept(query, async () => 'live').hit).to.equal(undefined);
+  });
+
+  it('keeps nothing in Classic', async () => {
+    start(scope, false);
+    await readKept(query, async () => 'one').refresh;
+    expect(readKept(query, async () => 'two').hit).to.equal(undefined);
+  });
+
+  it('forgets a refused section and leaves the rest alone', async () => {
+    const cache = start();
+    const other = { resource: 'other' };
+    await readKept(query, async () => 'private').refresh;
+    await readKept(other, async () => 'fine').refresh;
+    const refused = await readKept(query, async () => {
+      throw Object.assign(new Error('No'), { status: 403 });
+    }).refresh.catch((error: unknown) => error);
+    expect(refused).to.be.instanceOf(SectionRefused);
+    expect(cache.disposed).to.equal(false);
+    expect(cache.peek(query)).to.equal(undefined);
+    expect(cache.peek<string>(other)?.value).to.equal('fine');
+  });
+
+  it('is forgotten after a change made on the page', async () => {
+    const cache = start();
+    await readKept(query, async () => 'old').refresh;
+    forgetKept('section');
+    expect(cache.peek(query)).to.equal(undefined);
   });
 });
 
