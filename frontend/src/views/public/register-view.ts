@@ -10,6 +10,7 @@ import {
   resendVerificationEmail,
 } from '../../api';
 import { formStyles } from '../../styles/form-styles';
+import { STARTING_MESSAGE, untilStarted } from '../../utils/startup-retry';
 import { getBrandConfig } from '../../brand-config';
 import { trackGoal } from '../../services/web-analytics';
 import { cloudPlans, loadPricingContent } from '../../utils/pricing-content';
@@ -19,6 +20,7 @@ import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.j
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../components/logo-component';
 
 const OAUTH_PROVIDER_CONFIG: Record<string, { label: string; icon: string }> = {
@@ -155,6 +157,10 @@ export class RegisterView extends LitElement {
 
   @state()
   private _loading = false;
+
+  /** True while requests are repeated because the API is not up yet. */
+  @state()
+  private starting = false;
 
   @state()
   private altchaRequired = false;
@@ -362,9 +368,31 @@ export class RegisterView extends LitElement {
     }
   }
 
+  /** Send a request, waiting with a notice while the API still starts. */
+  private async _untilStarted<T>(request: () => Promise<T>): Promise<T> {
+    try {
+      return await untilStarted(
+        request,
+        () => {
+          this.starting = true;
+        },
+        () => this.isConnected
+      );
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private _renderStarting() {
+    if (!this.starting) return nothing;
+    return html`<div class="starting-message" role="status">
+      <sl-spinner></sl-spinner> ${STARTING_MESSAGE}
+    </div>`;
+  }
+
   private async _checkFeatures() {
     try {
-      const features = await getFeatures();
+      const features = await this._untilStarted(() => getFeatures());
       const providers = features.features['oauth_providers'];
       this.oauthProviders = Array.isArray(providers) ? providers : [];
       this.firstAccountPending =
@@ -429,9 +457,8 @@ export class RegisterView extends LitElement {
         // even after they follow a verification link in another browser.
         payload.plan_choice = this.planChoice;
       }
-      const registerResult = await post(
-        REST_API_PREFIX + '/auth/register',
-        payload
+      const registerResult = await this._untilStarted(() =>
+        post(REST_API_PREFIX + '/auth/register', payload)
       );
 
       // If the backend returns an error in the payload instead of throwing an HTTP error
@@ -709,7 +736,7 @@ export class RegisterView extends LitElement {
                 </p>`
               : ''
           }
-          ${this._renderBootstrapNotice()}
+          ${this._renderBootstrapNotice()} ${this._renderStarting()}
           ${
             this.error
               ? html`<div class="error-message" role="alert">

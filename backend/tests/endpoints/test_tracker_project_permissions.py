@@ -57,6 +57,14 @@ ROUTES = [
     (projects, "POST", "/projects", "create_projects", 201, "project_create"),
     (projects, "PUT", "/projects/{id}", "edit_projects", 200, "project_update"),
     (projects, "POST", "/projects/{id}/refresh", "edit_projects", 400, "project_get"),
+    (
+        projects,
+        "PUT",
+        "/projects/{id}/repository-binding",
+        "edit_projects",
+        422,
+        "project_get",
+    ),
     (projects, "DELETE", "/projects/{id}", "delete_projects", 204, "project_delete"),
     (
         projects,
@@ -354,6 +362,8 @@ def test_wrapped_route_admits_every_member_in_core(
                 "changes_requests_block": True,
                 "unresolved_tasks_block": True,
             }
+        elif "repository-binding" in path:
+            payload = {"repository_bindings": []}
     elif module is trackers:
         resource_id = ops.tracker.id
         payload = {

@@ -15,7 +15,6 @@ from preloop.api.endpoints import ai_models
 from preloop.models import crud, models
 from preloop.models.crud.base import CRUDBase
 from preloop.plugins import account_hooks
-from preloop.services.gateway_usage_search import GatewayUsageSearchService
 from preloop.utils import permissions
 
 ROOT = "/ai-models"
@@ -128,19 +127,13 @@ def _receipt(
         obj_in=dict(
             api_usage_id=usage.id,
             content_hash="a" * 64,
-            searchable_text=GatewayUsageSearchService().build_searchable_text(
-                usage=usage,
-                request_payload={
-                    "input": "Synthetic invoice",
-                    "cost": "invoice amount",
-                },
-                response_payload={
-                    "usage": {
-                        "cost": 123.456,
-                        "cost_details": {"upstream_inference_cost": 456.789},
-                    },
-                    "output_text": "The invoice cost was 765.43",
-                },
+            # A row written before the index was limited to content.
+            searchable_text=(
+                "request.cost: invoice amount\n"
+                "request.input: Synthetic invoice\n"
+                "response.output_text: The invoice cost was 765.43\n"
+                "response.usage.cost: 123.456\n"
+                "response.usage.cost_details.upstream_inference_cost: 456.789"
             ),
         ),
     )

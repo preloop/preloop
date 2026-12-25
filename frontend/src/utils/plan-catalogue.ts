@@ -234,7 +234,7 @@ export const TEAM_STEPS: Record<string, StepWords> = {
     title: 'Reports',
     need: 'Cost per pull request and the weekly delivery report.',
     action: 'Schedule',
-    href: '/console/reports',
+    href: '/console/reports/delivery',
     doneAction: 'Open report',
   },
 };

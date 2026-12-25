@@ -25,6 +25,7 @@ from preloop.services.delivery_report import (
     DeliveryReportPolicy,
     _summary_lines,
     change_detail_lines,
+    jira_verdict_lines,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,16 @@ def render_email(
         text.extend(f"  {line}" for line in change_detail_lines(change))
     if not shipped:
         text.append("- Nothing merged in the window.")
+    jira = jira_verdict_lines(report)
+    setup_url = (
+        report["jira_verdicts"]["docs_url"]
+        if jira and report["jira_verdicts"]["not_enabled"]
+        else None
+    )
+    if jira:
+        text += ["", *jira]
+        if setup_url:
+            text.append(f"Set up Jira verdicts: {setup_url}")
     hidden = max(len(needs) - EMAIL_ITEMS, 0) + max(len(shipped) - EMAIL_ITEMS, 0)
     if hidden:
         text.append(f"{hidden} more on the report page.")
@@ -182,6 +193,12 @@ def render_email(
         f"<h2>{esc(subject)}</h2>{summary_html}"
         f"<h3>Needs you</h3>{items(needs_html, 'Nothing needs you this period.')}"
         f"<h3>Shipped</h3>{items(shipped_html, 'Nothing merged in the window.')}"
+        + "".join(f"<p>{esc(line)}</p>" for line in jira)
+        + (
+            f'<p><a href="{esc(setup_url)}">Set up Jira verdicts</a></p>'
+            if setup_url
+            else ""
+        )
         + (f"<p>{hidden} more on the report page.</p>" if hidden else "")
         + f'<p><a href="{esc(link)}">Open the full report</a></p>'
         '<p style="color:#777;font-size:12px">You receive this because you are '

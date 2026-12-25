@@ -245,16 +245,19 @@ test('overlaps route waits, reuses static chunks and catches late violations on 
 
 test('captures violations after the new frame renders past network idle', async ({
   page,
-  context,
+  browser,
 }) => {
   const site = await startConsoleServer({
     dist: DIST,
     policy: enforcedPolicy(),
     api: sweepApi(true),
   });
+  // Another browser: a console page keeps its menu for the next page in the
+  // same one, which would draw Home here before the server answers.
+  const elsewhere = await browser.newContext();
   try {
     const url = '/console/trackers/csp-sweep/issues/csp-sweep';
-    const peer = await context.newPage();
+    const peer = await elsewhere.newPage();
     // Let the response finish on the wire, but hold its result until another
     // document has completed the entire idle and late-violation window.
     await page.addInitScript(() => {
@@ -298,7 +301,22 @@ test('captures violations after the new frame renders past network idle', async 
     expect(violations.filter((v) => v.detail.startsWith('script-src'))).toEqual(
       [{ url, detail: expect.stringContaining('blocked inline') }]
     );
+
+    // This browser has a menu now. The next page draws it while the answer
+    // is held again.
+    const next = await page.context().newPage();
+    let held = false;
+    await next.route('**/api/v1/console/navigation', () => {
+      held = true;
+    });
+    await next.goto(site.origin + url);
+    await expect(
+      next.locator('console-shell console-navigation [data-entry="home"]')
+    ).toBeVisible();
+    expect(held).toBe(true);
+    await next.close();
   } finally {
+    await elsewhere.close();
     await site.close();
   }
 });

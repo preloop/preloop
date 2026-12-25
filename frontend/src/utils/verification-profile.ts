@@ -1,3 +1,5 @@
+import type { GitCloneConfig } from '../types';
+
 export interface VerificationCommand {
   id: string;
   command: string;
@@ -21,6 +23,66 @@ export interface VerificationProfile {
   always: VerificationCommand[];
   rules: VerificationRule[];
   unknown_default: VerificationCommand[];
+}
+
+/** The presets' placeholder: it refuses every code change until replaced. */
+export const PROFILE_REQUIRED_CHECK = 'repository-profile-required';
+
+export type VerificationPolicy = NonNullable<GitCloneConfig['verification']>;
+
+/** What someone decided about checking the repository's code. */
+export type CheckChoice = { command: string } | { docsOnly: true };
+
+/** Whether a flow still has the placeholder instead of the repository's checks. */
+export function needsRepositoryChecks(config?: GitCloneConfig | null): boolean {
+  const policy = config?.enabled ? config.verification : undefined;
+  return (
+    policy?.mode === 'gate' &&
+    policy.profile.unknown_default.some(
+      (check) => check.id === PROFILE_REQUIRED_CHECK
+    )
+  );
+}
+
+/** Apply a decision to the preset's own policy, never to an earlier decision. */
+export function withCheckChoice(
+  policy: VerificationPolicy,
+  choice: CheckChoice
+): VerificationPolicy {
+  if ('docsOnly' in choice) return { ...policy, docs_only: true };
+  return {
+    ...policy,
+    docs_only: false,
+    profile: {
+      ...policy.profile,
+      unknown_default: policy.profile.unknown_default.map((check) =>
+        check.id === PROFILE_REQUIRED_CHECK
+          ? {
+              id: 'repository-checks',
+              command: choice.command.trim(),
+              reason: 'Test or lint command chosen when the flow was created.',
+              scope: 'unknown',
+              timeout_seconds: 900,
+            }
+          : check
+      ),
+    },
+  };
+}
+
+/** Whether a run stopped because its flow still has the placeholder check. */
+export function blockedByMissingProfile(run: {
+  failure_category?: string | null;
+  error_message?: string | null;
+}): boolean {
+  return (
+    ['verification_failed', 'verification_blocked'].includes(
+      run.failure_category ?? ''
+    ) &&
+    /repository-profile-required|repository verification profile is required/i.test(
+      run.error_message ?? ''
+    )
+  );
 }
 
 /** Keep the command editor aligned with the verifier's union-by-ID selection. */

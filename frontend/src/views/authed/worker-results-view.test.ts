@@ -430,6 +430,87 @@ describe('Worker results', () => {
     await waitUntil(() => button.getAttribute('aria-expanded') === 'false');
   });
 
+  it('opens the session of a registered worker from an alert link', async () => {
+    const registered = {
+      ...child,
+      id: 'worker-session',
+      supervision_state: 'needs_owner',
+      inbox_item_id: 'worker:run',
+    };
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json(registered));
+    const view = await fixture<WorkerResultsView>(
+      html`<worker-results-view
+        sessionId="worker-session"
+        spawnId="run"
+      ></worker-results-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('article'));
+    expect(root.textContent).to.include('Which branch?');
+    expect(
+      root.querySelector('a[data-parent]')!.getAttribute('href')
+    ).to.include('/parent');
+    // Classic has no unified Inbox to open.
+    expect(root.querySelector('a[data-inbox]')).to.equal(null);
+  });
+
+  it('links a waiting result to its Inbox item in the new console', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        person: 'operator',
+        effectivePerson: 'operator',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    });
+    const row = (id: string, extra: object) => ({
+      ...child,
+      id,
+      spawn_id: id,
+      ...extra,
+    });
+    sinon.stub(window, 'fetch').callsFake(async (input) =>
+      String(input).includes('/counts')
+        ? Response.json({ counts: { all: 3 } })
+        : Response.json({
+            items: [
+              row('a', {
+                supervision_state: 'needs_owner',
+                inbox_item_id: 'worker:a',
+              }),
+              row('b', {
+                supervision_state: 'failed',
+                inbox_item_id: 'worker:b',
+              }),
+              row('c', { supervision_state: 'failed' }),
+            ],
+            has_more: false,
+          })
+    );
+    try {
+      const view = await fixture<WorkerResultsView>(
+        html`<worker-results-view></worker-results-view>`
+      );
+      const root = view.shadowRoot!;
+      await waitUntil(() => root.querySelectorAll('article').length === 3);
+      const links = [...root.querySelectorAll('a[data-inbox]')];
+      expect(links.map((a) => a.textContent)).to.deep.equal([
+        'Answer in Inbox',
+        'Open in Inbox',
+      ]);
+      expect(links[0].getAttribute('href')).to.equal(
+        '/console/inbox?kind=questions&q=worker%3Aa&item=worker%3Aa'
+      );
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('does not treat a zero exit as clean for a registered worker', async () => {
     sinon.stub(window, 'fetch').resolves(
       Response.json([

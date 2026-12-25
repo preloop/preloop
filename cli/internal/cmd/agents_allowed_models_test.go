@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,11 +173,73 @@ func TestAddAllowedModelKeepsAModelSomebodyRemovedOut(t *testing.T) {
 		Revision: "one",
 	}
 	client := api.NewClientWithToken(server.URL, "token")
-	if err := addAllowedModel(client, "agent-1", "vendor/new", older); err != nil {
+	if _, err := addAllowedModel(client, "agent-1", "vendor/new", nil, older); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got := strings.Join(stringSlice(t, interface{}(stored)), "|"); got != "alpha|vendor/new" {
 		t.Fatalf("expected the removed model to stay out, got %s", got)
+	}
+}
+
+// Somebody edits the new model rules between this run's read and its save.
+func TestEnsureSelectedModelAllowedRespectsRulesChangedMeanwhile(t *testing.T) {
+	const alias = "openai/gpt-6.2-sol"
+	for _, test := range []struct {
+		name, change, want string
+		allowed            string
+	}{
+		{"blocked", `"denied_models":["openai/gpt-6.2-sol"]`, "was blocked for this agent in the meantime", ""},
+		{"no longer follows", `"follow_new_releases":false`, "Added " + alias, "openai/gpt-6.1-sol|" + alias},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			follow := true
+			if test.name == "no longer follows" {
+				follow = false
+			}
+			changed := fmt.Sprintf(`{"config":{"allowed_models":["openai/gpt-6.1-sol"],%s},"revision":"two","follow_new_releases_effective":%t}`, test.change, follow)
+			reads := 0
+			var saved map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					reads++
+					if reads == 1 {
+						_, _ = w.Write([]byte(`{"config":{"allowed_models":["anthropic/claude-opus-5-5"]},"revision":"one","follow_new_releases_effective":true}`))
+						return
+					}
+				} else {
+					if r.URL.Query().Get("expected_revision") != "two" {
+						http.Error(w, `{"detail":"changed"}`, http.StatusConflict)
+						return
+					}
+					if err := json.NewDecoder(r.Body).Decode(&saved); err != nil {
+						t.Error(err)
+					}
+				}
+				_, _ = w.Write([]byte(changed))
+			}))
+			t.Cleanup(server.Close)
+			var out strings.Builder
+			if err := ensureSelectedModelAllowedMode(
+				api.NewClientWithToken(server.URL, "token"), "agent-1", alias, nil, strings.NewReader(""), &out, allowedModelAdd,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), test.want) {
+				t.Errorf("output = %q", out.String())
+			}
+			if test.allowed == "" {
+				if saved != nil {
+					t.Errorf("the blocked model was saved: %v", saved)
+				}
+				return
+			}
+			if got := strings.Join(stringSlice(t, saved["allowed_models"]), "|"); got != test.allowed {
+				t.Errorf("allowed models = %s", got)
+			}
+			if saved["follow_new_releases"] != false {
+				t.Errorf("the other person's switch was written back: %v", saved)
+			}
+		})
 	}
 }
 

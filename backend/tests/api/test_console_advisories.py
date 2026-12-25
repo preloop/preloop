@@ -160,6 +160,42 @@ def test_failures_leave_once_a_later_run_settles_them(
     assert shown(nightly) == 2
 
 
+@pytest.mark.parametrize(
+    ("source", "events", "leaves"),
+    [
+        ("manual", [], True),
+        ("manual", None, True),
+        (None, None, True),
+        ("", [], True),
+        ("schedule", ["schedule"], True),
+        # Without a source, event types match events of every tracker.
+        (None, ["pull_request_opened"], False),
+        ("webhook", ["webhook"], False),
+        ("chat", ["chat_question"], False),
+        ("flow_execution", ["flow_execution_finished"], False),
+    ],
+)
+def test_a_later_success_settles_only_flows_without_events(
+    db_session: Session,
+    test_user: models.User,
+    source: str | None,
+    events: list[str] | None,
+    leaves: bool,
+) -> None:
+    """A manual flow's failure leaves; one event does not settle another."""
+    target = flow(db_session, test_user)
+    target.trigger_event_source = source
+    target.trigger_event_types = events
+    # Another flow's success never counts, whatever starts it.
+    other = flow(db_session, test_user)
+    other.trigger_event_source = "manual"
+    fail(db_session, target, "tool_error")
+    fail(db_session, other, None, status="SUCCEEDED", ago=timedelta())
+    assert len(items(db_session, test_user, kind="failures")) == 1
+    fail(db_session, target, None, status="SUCCEEDED", ago=timedelta())
+    assert bool(items(db_session, test_user, kind="failures")) is not leaves
+
+
 def test_failures_need_flow_access(db_session: Session, test_user: models.User) -> None:
     """A person without flow access gets no failure rows and no count."""
     fail(db_session, flow(db_session, test_user), "tool_error")

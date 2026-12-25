@@ -20,6 +20,8 @@ function isBudget(row: InboxRow): boolean {
 export function dismissChoices(
   row: InboxRow
 ): ReadonlyArray<readonly [DismissReason, string]> {
+  // One finished run: it cannot be expected, snoozed or happen again.
+  if (row.evidence.source === 'worker') return [['fixed', 'Mark as handled']];
   return [
     [
       'expected',
@@ -58,6 +60,8 @@ export function dismissBody(
 
 /** What was recorded, for the line that replaces the row. */
 export function dismissedText(row: InboxRow, reason: DismissReason): string {
+  if (row.evidence.source === 'worker')
+    return `${row.title}: marked as handled for everyone.`;
   switch (reason) {
     case 'expected':
       return isBudget(row)

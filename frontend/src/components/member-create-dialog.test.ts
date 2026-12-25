@@ -113,7 +113,7 @@ describe('member-create-dialog', () => {
   });
 
   const text = (el: MemberCreateDialog) =>
-    el.shadowRoot!.querySelector('[role=alert]')?.textContent ?? '';
+    el.shadowRoot!.querySelector('[role=alert]')?.textContent?.trim() ?? '';
   const press = (el: MemberCreateDialog) =>
     el
       .shadowRoot!.querySelector<HTMLElement>('sl-button[variant=primary]')!

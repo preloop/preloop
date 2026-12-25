@@ -1,3 +1,4 @@
+import { requestsHoldingAgentUp } from '../../utils/approvals';
 import { pageTitle } from '../../utils/page-title';
 import { serverTranscriptionAllowed } from '../../utils/speech-capture';
 import { consoleSessionReady } from '../../console-session';
@@ -1479,14 +1480,7 @@ export class AgentTalkView extends LitElement {
         limit: 100,
       });
       if (this.sessionId !== sessionId) return;
-      this.pendingApprovals = (rows as Array<Record<string, unknown>>).map(
-        (row) => ({
-          id: String(row.id),
-          status: String(row.status ?? 'pending'),
-          requested_at:
-            typeof row.requested_at === 'string' ? row.requested_at : undefined,
-        })
-      );
+      this.pendingApprovals = requestsHoldingAgentUp(rows);
     } catch (error) {
       // Deliberately not surfaced: the conversation underneath is still
       // readable. The previously known set is kept, so the line can be briefly

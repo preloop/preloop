@@ -1112,6 +1112,12 @@ def normalize_risk_flags(flags: Any) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 _AUDIT_MET = {"complete": True, "gap": False, "unknown": None}
+#: ``provider`` of a Jira ticket audited against its Bitbucket pull request.
+JIRA_AUDIT_PROVIDER = "jira_bitbucket"
+JIRA_VERDICTS_DOCS_URL = (
+    "https://docs.preloop.ai/guide/flows/jira-bitbucket-completion/"
+)
+_JIRA_REF_RE = re.compile(r"([A-Z][A-Z0-9_]*)-[1-9]\d*")
 _ISSUE_URL_RE = re.compile(r"/([^/]+/[^/]+?)(?:/-)?/issues/(\d+)")
 
 
@@ -1126,7 +1132,8 @@ def merge_audit_record(execution: Any) -> Optional[Dict[str, Any]]:
     Reads the execution's lifecycle envelope (the issue, the acceptance
     contract and the closing merge SHA the controller pinned) and its
     stored result. Jira audits require a live terminal authority recheck, so
-    raw execution results cannot report them. Returns None unless the run checked
+    raw execution results cannot report them; :func:`jira_audit_record` reads
+    their published outcome instead. Returns None unless the run checked
     out exactly that merge SHA, so a record is always pinned to the issue's closing
     revision. Deployment audits are not merge audits and are skipped.
     """
@@ -1138,7 +1145,7 @@ def merge_audit_record(execution: Any) -> Optional[Dict[str, Any]]:
         return None
     if envelope.get("audit_kind", "merge_audit") != "merge_audit":
         return None
-    if envelope.get("provider") == "jira_bitbucket":
+    if envelope.get("provider") == JIRA_AUDIT_PROVIDER:
         return None
     merge_sha = str(envelope.get("merge_sha") or "")
     if not merge_sha or result.get("checked_out_sha") != merge_sha:
@@ -1215,22 +1222,88 @@ def merge_audit_record(execution: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def jira_audit_record(row: Any) -> Optional[Dict[str, Any]]:
+    """One published Jira completion audit as a report-ready record.
+
+    Args:
+        row: The published ``issue_lifecycle`` row. Its evidence was checked
+            against the closed ticket, the merged pull request and CI.
+
+    Returns:
+        A record like :func:`merge_audit_record`'s, or None when the row does
+        not name its ticket and merge.
+    """
+    data = row.data if isinstance(row.data, Mapping) else {}
+    key, merge_sha = data.get("issue_key"), data.get("merge_sha")
+    if not key or not merge_sha:
+        return None
+    contract = data.get("contract")
+    stated = contract.get("criteria") if isinstance(contract, Mapping) else None
+    outcomes = {
+        item.get("id"): item.get("outcome")
+        for item in (stated if isinstance(stated, list) else [])
+        if isinstance(item, Mapping)
+    }
+    evidence = data.get("evidence")
+    checked = evidence.get("criteria") if isinstance(evidence, Mapping) else None
+    criteria = [
+        {
+            "text": outcomes.get(item.get("criterion_id")) or item.get("criterion_id"),
+            "met": _AUDIT_MET.get(str(item.get("verdict")), None),
+            "evidence": [
+                line
+                for field in ("code", "tests", "observations", "runtime")
+                for line in _strs(item.get(field))
+            ],
+        }
+        for item in (checked if isinstance(checked, list) else [])
+        if isinstance(item, Mapping)
+    ]
+    published = row.updated_at
+    if isinstance(published, datetime) and published.tzinfo is None:
+        published = published.replace(tzinfo=timezone.utc)
+    return {
+        "provider": JIRA_AUDIT_PROVIDER,
+        "issue_ref": str(key),
+        "issue_url": data.get("issue_url"),
+        "issue_title": data.get("issue_title"),
+        "merge_sha": str(merge_sha),
+        "merges": [
+            {"url": link.get("url"), "sha": link.get("sha")}
+            for link in data.get("merges") or []
+            if isinstance(link, Mapping)
+        ],
+        "execution_id": str(row.execution_id) if row.execution_id else None,
+        "assessed_at": published.isoformat()
+        if isinstance(published, datetime)
+        else None,
+        "purpose": {"criteria": criteria},
+    }
+
+
 def merge_audits_document(
-    executions: Iterable[Any], *, max_bytes: Optional[int] = None
+    executions: Iterable[Any],
+    *,
+    max_bytes: Optional[int] = None,
+    jira_audits: Iterable[Any] = (),
 ) -> Dict[str, Any]:
     """The ``previous/merge_audits.json`` document the run receives.
 
     Newest audit per issue wins (``executions`` arrive newest first). When
     ``max_bytes`` is set and the document does not fit, the oldest records
     are dropped and ``truncated`` says so; the platform still applies every
-    audit when it finalizes the report.
+    audit when it finalizes the report. ``jira_audits`` are published
+    lifecycle rows, also newest first.
     """
     import json
 
     records: List[Dict[str, Any]] = []
     seen: set[str] = set()
-    for execution in executions:
-        record = merge_audit_record(execution)
+    found = [
+        *(jira_audit_record(row) for row in jira_audits),
+        *(merge_audit_record(execution) for execution in executions),
+    ]
+    for record in found:
         if record is None:
             continue
         key = str(record.get("issue_ref") or record.get("issue_url"))
@@ -1238,6 +1311,7 @@ def merge_audits_document(
             continue
         seen.add(key)
         records.append(record)
+    records.sort(key=lambda r: str(r.get("assessed_at") or ""), reverse=True)
     document: Dict[str, Any] = {
         "schema": MERGE_AUDITS_SCHEMA,
         "audits": records,
@@ -1268,6 +1342,34 @@ def _audit_for(
             continue
         return audit
     return None
+
+
+def _jira_audit_is_current(
+    audit: Mapping[str, Any], issue_ref: str, shipped: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether a Jira audit covers the ticket's latest known merge.
+
+    Args:
+        audit: The audit record of the ticket.
+        issue_ref: The Jira key.
+        shipped: The report's merged changes.
+
+    Returns:
+        False when a later merged change names the ticket and was not audited.
+        A ticket without a known change keeps its verdict: the audit checked
+        its merge before it was published.
+    """
+    linked = [c for c in shipped if issue_ref in _strs(c.get("issues"))]
+    if not linked:
+        return True
+    # A change without a merge time could be the closing one.
+    latest = max(
+        linked,
+        key=lambda c: (
+            _parse_time(c.get("merged_at")) or datetime.max.replace(tzinfo=timezone.utc)
+        ),
+    )
+    return latest.get("url") in [merge.get("url") for merge in audit["merges"]]
 
 
 def _audited_purpose(audit: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1481,7 +1583,8 @@ def _audit_reopen_proposal(
     if not issue.get("closing_sha") or not issue.get("closing_head_sha"):
         return None
     audit = _audit_for(issue, audits)
-    if audit is None:
+    # The Jira adapter is read only: its verdict informs, a person reopens.
+    if audit is None or audit.get("provider") == JIRA_AUDIT_PROVIDER:
         return None
     assessed = _parse_time(audit.get("assessed_at"))
     updated = _parse_time(issue.get("updated_at"))
@@ -1520,6 +1623,7 @@ def assemble_report(
     now: Optional[datetime] = None,
     project_policies: Optional[Mapping[str, DeliveryReportPolicy]] = None,
     assessment: Optional[str] = None,
+    jira_projects: Optional[Mapping[str, bool]] = None,
 ) -> Dict[str, Any]:
     """Build the report from ``get_pull_request`` and ``get_issue`` responses.
 
@@ -1539,6 +1643,7 @@ def assemble_report(
             ``owner/repo`` (the project part of a ref). A repository whose
             policy is turned off is left out of the report.
         assessment: The run's :func:`assessment_decision`.
+        jira_projects: Jira project keys and whether their audit is on.
 
     Returns:
         The report document with every section of :data:`SECTIONS`.
@@ -1763,7 +1868,11 @@ def assemble_report(
         "open_questions": [],
     }
     return finalize_delivery_report(
-        report, previous=previous, merge_audits=merge_audits, assessment=assessment
+        report,
+        previous=previous,
+        merge_audits=merge_audits,
+        assessment=assessment,
+        jira_projects=jira_projects,
     )
 
 
@@ -2158,12 +2267,14 @@ def finalize_delivery_report(
     total_tokens: Optional[int] = None,
     limit_usd: Optional[float] = None,
     assessment: Optional[str] = None,
+    jira_projects: Optional[Mapping[str, bool]] = None,
 ) -> Dict[str, Any]:
     """The platform pass over a report: honesty rules, summary, delta, spend.
 
     ``assessment`` is the policy's :func:`assessment_decision` for the run.
     The platform owns it: a decision that skipped assessments puts the
-    one "assessments were skipped" line in the summary.
+    one "assessments were skipped" line in the summary. ``jira_projects``
+    says which Jira projects have the completion audit switched on.
 
     A closed issue with a completed merge audit at its closing revision
     takes the audit's result (source ``audit``), whatever the run wrote; an
@@ -2202,6 +2313,13 @@ def finalize_delivery_report(
             if len(linked) == 1
             else None
         )
+        if (
+            audit is not None
+            and audit.get("provider") == JIRA_AUDIT_PROVIDER
+            and change.get("url") not in [m.get("url") for m in audit["merges"]]
+        ):
+            # Another pull request of the same ticket was not the one audited.
+            audit = None
         metadata_only = change.get("metadata_only") or shipped_metadata_only(change)
         change["metadata_only"] = metadata_only or None
         if audit is not None:
@@ -2230,6 +2348,12 @@ def finalize_delivery_report(
             issue.get("updated_at"), issue.get("closing_head_sha")
         )
         audit = _audit_for(issue, audits)
+        if (
+            audit is not None
+            and audit.get("provider") == JIRA_AUDIT_PROVIDER
+            and not _jira_audit_is_current(audit, str(issue.get("ref")), shipped)
+        ):
+            audit = None
         cached = None if audit is not None else _cached_purpose(issue, previous)
         if audit is not None:
             issue["purpose"] = normalize_purpose(_audited_purpose(audit))
@@ -2268,6 +2392,9 @@ def finalize_delivery_report(
     if assessment is not None:
         out["assessment"] = {"decision": assessment}
     out["summary"] = compute_summary(out)
+    out.pop("jira_verdicts", None)
+    if verdicts := jira_verdicts(out, jira_projects or {}):
+        out["jira_verdicts"] = verdicts
     out["report_markdown"] = render_markdown(out)
     return out
 
@@ -2289,6 +2416,61 @@ _SOURCE_LABELS = {
     SOURCE_METADATA: "reported from metadata",
     SOURCE_NONE: "not assessed",
 }
+
+
+def jira_verdicts(
+    report: Mapping[str, Any], projects: Mapping[str, bool]
+) -> Optional[Dict[str, Any]]:
+    """Where this report's Jira tickets stand on audit verdicts.
+
+    Args:
+        report: The finalized sections.
+        projects: Jira project keys and whether their audit is switched on.
+
+    Returns:
+        ``enabled`` and ``not_enabled`` project keys that this report names,
+        ``closed`` and ``audited`` ticket counts of the enabled ones, and the
+        setup page; None when the report names no known Jira project.
+    """
+
+    def project(ref: Any) -> Optional[str]:
+        match = _JIRA_REF_RE.fullmatch(str(ref or ""))
+        return match[1] if match and match[1] in projects else None
+
+    closed = [i for i in report.get("closed_issues") or [] if project(i.get("ref"))]
+    named = {project(i.get("ref")) for i in closed}
+    for change in report.get("shipped") or []:
+        named.update(project(ref) for ref in _strs(change.get("issues")))
+    keys = sorted(key for key in named if key)
+    if not keys:
+        return None
+    audited = [i for i in closed if projects[str(project(i["ref"]))]]
+    return {
+        "enabled": [key for key in keys if projects[key]],
+        "not_enabled": [key for key in keys if not projects[key]],
+        "closed": len(audited),
+        "audited": sum(
+            1 for i in audited if (i.get("purpose") or {}).get("source") == SOURCE_AUDIT
+        ),
+        "docs_url": JIRA_VERDICTS_DOCS_URL,
+    }
+
+
+def jira_verdict_lines(report: Mapping[str, Any]) -> List[str]:
+    """Plain sentences for :func:`jira_verdicts`, one per state."""
+    verdicts = report.get("jira_verdicts") or {}
+    lines = []
+    if verdicts.get("enabled"):
+        lines.append(
+            f"Jira verdicts ({', '.join(verdicts['enabled'])}): "
+            f"{_ratio(verdicts.get('audited'), verdicts.get('closed'))} "
+            "closed tickets have an audit verdict."
+        )
+    if verdicts.get("not_enabled"):
+        lines.append(
+            f"Jira verdicts not enabled for {', '.join(verdicts['not_enabled'])}."
+        )
+    return lines
 
 
 def _ratio(part: Any, whole: Any) -> str:
@@ -2442,6 +2624,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         lines.append(f"- {_link(issue)}: {verdict}" + (f", {source}" if source else ""))
     if not report.get("closed_issues"):
         lines.append("No issues closed in the window.")
+    if jira_lines := jira_verdict_lines(report):
+        if report["jira_verdicts"]["not_enabled"]:
+            jira_lines[-1] += (
+                f" [Set up Jira verdicts]({report['jira_verdicts']['docs_url']})"
+            )
+        lines += ["", *jira_lines]
 
     lines += ["", "## Open past the window", ""]
     for item in report.get("open_past_window") or []:
@@ -2512,14 +2700,20 @@ def load_merge_audits(
 
     Read through the CRUD layer; see :func:`merge_audits_document`.
     """
-    from preloop.models.crud import crud_flow_execution
+    from preloop.models.crud import crud_flow_execution, crud_issue_lifecycle
 
     if not account_id:
         return merge_audits_document([])
-    executions = crud_flow_execution.completed_merge_audits(
-        db, account_id=str(account_id), since=audit_window_start(window)
+    since = audit_window_start(window)
+    return merge_audits_document(
+        crud_flow_execution.completed_merge_audits(
+            db, account_id=str(account_id), since=since
+        ),
+        max_bytes=max_bytes,
+        jira_audits=crud_issue_lifecycle.published_jira_audits(
+            db, account_id=str(account_id), since=since
+        ),
     )
-    return merge_audits_document(executions, max_bytes=max_bytes)
 
 
 def with_merge_audits_seed(
@@ -2652,7 +2846,7 @@ def finalize_for_execution(
     """
     import logging
 
-    from preloop.models.crud import crud_flow_execution
+    from preloop.models.crud import crud_delivery_report_policy, crud_flow_execution
     from preloop.services.flow_execution_limits import (
         get_execution_usage,
         parse_execution_limits,
@@ -2685,6 +2879,14 @@ def finalize_for_execution(
             ]
         except Exception:  # noqa: BLE001 - without audits the run's own pass stands
             log.warning("Could not read merge audits for the report")
+    jira_projects: Dict[str, bool] = {}
+    if account_id:
+        try:
+            jira_projects = crud_delivery_report_policy.jira_verdict_projects(
+                db, account_id=account_id
+            )
+        except Exception:  # noqa: BLE001 - the line is left out, not guessed
+            log.warning("Could not read which Jira projects have audits")
     cost: Optional[float] = None
     tokens: Optional[int] = None
     try:
@@ -2711,6 +2913,7 @@ def finalize_for_execution(
         total_tokens=tokens,
         limit_usd=limits.max_usd,
         assessment=assessment,
+        jira_projects=jira_projects,
     )
     return freeze_cost(db, account_id, report)
 
@@ -2968,6 +3171,9 @@ def deterministic_report(
         policy=run.policy,
         project_policies=run.project_policies,
         assessment=run.decision,
+        jira_projects=crud_delivery_report_policy.jira_verdict_projects(
+            db, account_id=account_id
+        ),
         now=end,
     )
     return freeze_cost(db, account_id, report)

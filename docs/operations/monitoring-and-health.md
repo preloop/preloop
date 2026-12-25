@@ -54,6 +54,26 @@ Response fields:
 The endpoint returns HTTP 200 even when `status` is `unhealthy`. Alert on the
 `status` or `database` field in the body, not only on the status code.
 
+### Database size and growth
+
+The scheduler reads table sizes from the PostgreSQL catalog once an hour. It
+logs a `Database size:` line with the total, the growth per day and the five
+largest tables. With [OTLP export](../guide/observability-otlp.md) on, it also
+exports these gauges for the 30 largest tables:
+
+| Gauge | Attributes | Meaning |
+|-------|------------|---------|
+| `preloop.database.size` | none | Bytes in the database |
+| `preloop.database.table.size` | `table`, `part` (`heap`, `toast`, `index`) | Bytes per table |
+| `preloop.database.table.rows` | `table` | Planner row estimate |
+| `preloop.database.growth` | none | Bytes per day |
+| `preloop.database.table.growth` | `table` | Bytes per day |
+
+Growth compares with the oldest sample of the last 24 hours, so it is missing
+after a scheduler restart until the second sample. Samples are kept in memory
+only; use the metrics backend for history. Preloop does not alert on them.
+`DB_MONITORING_ENABLED=false` turns the sampler off.
+
 ### Plugin health
 
 `/api/v1/health/plugins` needs `Authorization: Bearer <token>`, where the

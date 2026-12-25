@@ -139,7 +139,9 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         if oauth_config:
             from .upstream_mcp_oauth import crud_upstream_mcp_oauth
 
-            crud_upstream_mcp_oauth.protect_config(db, server, dict(oauth_config))
+            crud_upstream_mcp_oauth.protect_config(
+                db, server, dict(oauth_config), manual_client=True
+            )
         if commit:
             db.commit()
             db.refresh(server)
@@ -304,7 +306,14 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 }
             server.auth_config = public_auth_config(next_config)
             if changed or inline_secrets:
-                crud_upstream_mcp_oauth.protect_config(db, server, next_config)
+                crud_upstream_mcp_oauth.protect_config(
+                    db,
+                    server,
+                    next_config,
+                    # An unchanged ID keeps its recorded origin.
+                    manual_client=next_config.get("client_id")
+                    != (config or {}).get("client_id"),
+                )
         elif old_type == "oauth":
             # The OAuth grant and client secret live only in the encrypted store:
             # resolve echoed markers against the public fields, never the secrets.

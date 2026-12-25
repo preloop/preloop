@@ -95,6 +95,26 @@ class ProjectUpdate(BaseModel):
         return normalize_project_settings(value)
 
 
+class ProjectRepositoryBinding(BaseModel):
+    """The code repositories an issue project's flows work on."""
+
+    repository_bindings: List[RepositoryBinding] = Field(
+        max_length=50,
+        description=(
+            "Repositories on connected code trackers. An empty list removes "
+            "the binding. With several entries, mark one as the default."
+        ),
+    )
+
+    @field_validator("repository_bindings")
+    @classmethod
+    def validate_bindings(
+        cls, value: List[RepositoryBinding]
+    ) -> List[RepositoryBinding]:
+        """Reject duplicate repositories and several defaults."""
+        return validate_repository_bindings(value)
+
+
 class ProjectRepositoryMetadata(BaseModel):
     """Repository identity and default branch verified by the provider."""
 

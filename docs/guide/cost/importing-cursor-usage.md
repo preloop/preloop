@@ -86,9 +86,9 @@ Dedupe is enforced by a unique index in the database, not only by a pre-insert c
 
 Two genuinely distinct calls that happen to share a timestamp and model still both import, as long as any measured quantity differs.
 
-## Imported spend never touches your budgets
+## Imported spend never touches your metered budgets
 
-This is the guarantee that makes the feature safe to use on a live account. Imported records are stored with a different action type from gateway-metered records, and every gateway aggregation (cost summaries, budgets, spend caps) filters on the gateway type. Budget accumulation is deliberately not performed for imported records.
+This is the guarantee that makes the feature safe to use on a live account. Imported records are stored with a different action type from gateway-metered records, and every gateway aggregation (cost summaries, budgets, spend caps) filters on the gateway type. Metered budget accumulation is deliberately not performed for imported records.
 
 The practical consequences:
 
@@ -96,6 +96,8 @@ The practical consequences:
 - Imported spend is **not** added into `estimated_cost` in the cost summary. It is reported as its own `imported_usage` block, with its own event count, token total, cost, and per-model breakdown.
 
 So the two numbers stay separately auditable: what Preloop metered itself, and what you told it about.
+
+One kind of budget does count Cursor usage, and it can only alert: a [budget on estimated usage](../concepts/cost-analytics.md#alert-on-estimated-usage) for a person or a team. It never refuses a request.
 
 ## Doing it from the API
 

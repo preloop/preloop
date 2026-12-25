@@ -419,6 +419,63 @@ def latest(
     )
 
 
+def checkpoint_stamp(
+    db: Session, *, account_id: UUID, execution_id: UUID
+) -> tuple[UUID, datetime] | None:
+    """Identify an execution's newest workspace checkpoint without its payload.
+
+    Re-uploading an unchanged workspace keeps the row and advances
+    ``updated_at``, so a changed stamp means a capture committed since.
+
+    Args:
+        db: Database session.
+        account_id: Owning account.
+        execution_id: Execution whose checkpoint is read.
+
+    Returns:
+        The artifact id and its last write, or None without a checkpoint.
+    """
+    row = (
+        db.query(models.FlowArtifact.id, models.FlowArtifact.updated_at)
+        .filter(
+            models.FlowArtifact.account_id == account_id,
+            models.FlowArtifact.execution_id == execution_id,
+            models.FlowArtifact.kind == "workspace",
+        )
+        .order_by(
+            models.FlowArtifact.created_at.desc(),
+            models.FlowArtifact.updated_at.desc(),
+        )
+        .first()
+    )
+    return (row[0], row[1]) if row is not None else None
+
+
+def restorable(artifact: models.FlowArtifact | None, *, now: datetime) -> bool:
+    """Whether a checkpoint can still be downloaded for a resume.
+
+    Args:
+        artifact: Newest checkpoint, if any.
+        now: Current time, timezone aware.
+
+    Returns:
+        False when it is absent, expired or its payload was released.
+    """
+    if artifact is None:
+        return False
+    manifest = artifact.manifest if isinstance(artifact.manifest, dict) else {}
+    metadata = manifest.get("metadata")
+    if artifact.ciphertext is None:
+        if not (
+            isinstance(metadata, dict)
+            and metadata.get("metadata_only") is True
+            and artifact.availability == "available"
+        ):
+            return False
+        return bool(artifact.expires_at > now)
+    return bool(artifact.expires_at > now or artifact.legal_hold)
+
+
 def lease(
     db: Session, *, artifact: models.FlowArtifact, until: datetime
 ) -> models.FlowArtifact:

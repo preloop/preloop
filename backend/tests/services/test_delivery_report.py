@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -551,6 +551,17 @@ def _pr(files: List[Dict[str, Any]], **extra: Any) -> Dict[str, Any]:
     return {"description": "", "changes": {"changed_files": files}, **extra}
 
 
+@pytest.fixture
+def no_jira_audits() -> Iterator[None]:
+    """These tests have no database; the account has no Jira audits."""
+    with patch(
+        "preloop.models.crud.crud_issue_lifecycle.published_jira_audits",
+        return_value=[],
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("no_jira_audits")
 class TestMergeAuditReuse:
     def test_only_audits_at_the_closing_revision_are_kept(self) -> None:
         audits = _audits()

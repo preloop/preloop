@@ -25,6 +25,7 @@ import {
 } from '../utils/console-preferences';
 import '../views/authed/agents-view';
 import './extension-directory';
+import type { ExtensionDirectory } from './extension-directory';
 import './extension-definition';
 import './extension-context';
 
@@ -757,6 +758,48 @@ describe('Grouped extension decisions', () => {
       expect(root.textContent).not.to.contain('50 of 212');
       rows.resolve();
       await waitUntil(() => !!root.textContent?.includes('50 of 212'));
+    } finally {
+      window.fetch = serve;
+    }
+  });
+  it('holds rows back that arrive before the notices are known', async () => {
+    setConsoleSession(session);
+    const settings = Promise.withResolvers<void>();
+    api = mockApi({ routes: [page()] });
+    const serve = window.fetch;
+    let answered = false;
+    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input), location.origin);
+      if (pathname.endsWith('/extension-content/settings')) {
+        await settings.promise;
+        return new Response('{}', { status: 500 });
+      }
+      if (pathname.endsWith('/extension-inventory/settings')) {
+        await settings.promise;
+        return new Response(JSON.stringify({ collect_enabled: false }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const response = await serve(input, init);
+      if (pathname === directory) answered = true;
+      return response;
+    }) as typeof fetch;
+    try {
+      const el = await fixture<ExtensionDirectory>(
+        html`<extension-directory
+          .session=${session}
+          address=${inventory}
+        ></extension-directory>`
+      );
+      const root = el.shadowRoot!;
+      const list = () => root.querySelector('tool-directory-list');
+      await waitUntil(() => answered && el['directory']?.pager.ready);
+      await el.updateComplete;
+      expect(!!list()).to.equal(false);
+      settings.resolve();
+      await waitUntil(() => !!list());
+      // The notice came with the list, not after it.
+      expect(root.textContent).to.contain('Collection is off');
     } finally {
       window.fetch = serve;
     }

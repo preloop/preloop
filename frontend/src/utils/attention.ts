@@ -35,6 +35,7 @@ import {
   failureCategoryLabel,
   plainFailure,
 } from './failure-category';
+import { isAbandoned, NO_LONGER_WAITING } from './approvals';
 import { sessionBelongsToAgent } from './agent-display';
 import { isCliOnboardableAgentKind } from './agent-kinds';
 import { shellQuote } from './shell';
@@ -545,15 +546,21 @@ function approvalItems(
         : elapsed === 'just now'
           ? 'just requested'
           : `pending ${elapsed}`;
-      const detail = joinReasons([requester, waiting]);
       const humanItem = humanItemRef(approval);
+      const stopped = isAbandoned(approval);
+      const detail = joinReasons([
+        requester,
+        stopped ? NO_LONGER_WAITING : '',
+        waiting,
+      ]);
       return {
         id: `approval:${approval.id}`,
         kind: 'approval' as const,
         title: humanItem ? humanItem.question : title,
         // Approvals keep their red dot; a human item is amber: it needs a
         // person, it is not a failure.
-        severity: humanItem ? ('warning' as const) : ('critical' as const),
+        severity:
+          humanItem || stopped ? ('warning' as const) : ('critical' as const),
         detail,
         href: `/console/approval/${approval.id}`,
         at: approval.requested_at || null,
@@ -565,7 +572,8 @@ function approvalItems(
           id: approval.id,
           toolName: callLabel(approval) || subject,
           requester,
-          expiresAt: approval.expires_at || null,
+          // The window bounds nothing once the agent has gone.
+          expiresAt: stopped ? null : approval.expires_at || null,
           isQuestion: approval.is_question === true,
           attribution: {
             agent: approval.agent,

@@ -5,6 +5,7 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import { ApiError, createUser, fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
+import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
 import { accessChanged } from '../services/people-access';
 import {
@@ -46,6 +47,7 @@ export class MemberCreateDialog extends LitElement {
   @state() private fullName = '';
   @state() private password = '';
   @state() private error = '';
+  @state() private planLimit = false;
   @state() private busy = false;
   /** What the invite dialog already asked. */
   @property({ attribute: false }) draft: DirectDraft | null = null;
@@ -183,6 +185,7 @@ export class MemberCreateDialog extends LitElement {
     }
     this.busy = true;
     this.error = '';
+    this.planLimit = false;
     try {
       const user = await createUser({
         username: this.username.trim(),
@@ -202,6 +205,7 @@ export class MemberCreateDialog extends LitElement {
         new CustomEvent('member-created', { detail: user.id })
       );
     } catch (error) {
+      this.planLimit = error instanceof ApiError && error.status === 402;
       if (
         error instanceof ApiError &&
         ['invitation_pending', 'invitation_not_pending'].includes(
@@ -301,7 +305,20 @@ export class MemberCreateDialog extends LitElement {
         For people who will sign in with a password you give them. To let
         someone choose their own, invite them instead.
       </p>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${
+        this.error
+          ? html`<p role="alert">
+              ${this.error}
+              ${
+                this.planLimit
+                  ? html`<a href=${consoleHref('/console/settings/plan')}
+                      >Compare plans</a
+                    >`
+                  : nothing
+              }
+            </p>`
+          : nothing
+      }
       ${this.field('Username', 'username')}
       ${this.field('Email', 'email', 'email')}
       ${this.field('Full name', 'fullName', 'text', false)}
