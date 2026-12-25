@@ -286,6 +286,7 @@ def recent_cases(
                 request.server_name,
                 request.summary,
                 request.status,
+                request.rule_context,
                 request.requested_at,
                 request.resolved_at,
                 request.responses,

@@ -272,6 +272,8 @@ export interface SessionCase {
       status: string;
       did_not_run?: boolean;
       awaiting_poll?: boolean;
+      /** Set when the agent asked again at its own prompt. */
+      local_prompt?: 'ran' | 'unknown' | null;
       agent_gone?: boolean;
       requested_at: string | null;
       href: string;

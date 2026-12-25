@@ -408,6 +408,19 @@ describe('inbox-notice: fixes in place', () => {
     );
     expect(text(down)).to.contain('Callers can retry later');
     expect(!!down.shadowRoot!.querySelector('[data-fix]')).to.equal(false);
+    // A subscription has no key to replace, and the provider was not down.
+    const signIn = await mount(
+      failing([{ at: LAST, count: 1, status_code: 401, cause: 'sign_in' }])
+    );
+    expect(text(signIn)).to.contain('Sign in again where the agent runs');
+    expect(!!button(signIn, 'Replace key')).to.equal(false);
+    const renewing = await mount(
+      failing([
+        { at: LAST, count: 1, status_code: 503, cause: 'sign_in_renewing' },
+      ])
+    );
+    expect(text(renewing)).to.contain('503, the sign-in was being renewed');
+    expect(text(renewing)).to.not.contain('not available');
     const evidence = {
       flow_id: 'f1',
       flow: 'Review flow',

@@ -36,7 +36,7 @@ GROUP_SAMPLE = 50
 CALLERS_PER_GROUP = 3
 #: An outage with nothing newer is over, and nobody can act on it.
 OUTAGE_WINDOW = timedelta(hours=24)
-PASSING_CAUSES = ("provider_down", "rate_limited")
+PASSING_CAUSES = ("provider_down", "rate_limited", "sign_in_renewing")
 
 _CAUSES = {
     "budget_exceeded": "budget",
@@ -48,6 +48,9 @@ _CAUSES = {
     "upstream_rate_limited": "rate_limited",
     "upstream_quota_exhausted": "quota",
     "upstream_auth": "credential",
+    "claude_subscription_reconnect_required": "sign_in",
+    "subscription_reconnect_required": "sign_in",
+    "subscription_login_renewing": "sign_in_renewing",
     "upstream_policy_refusal": "content",
 }
 

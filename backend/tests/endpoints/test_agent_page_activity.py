@@ -238,6 +238,27 @@ def test_only_a_denial_shows_its_reason(
     ]
 
 
+def test_a_case_its_agent_asked_about_again_is_told_apart(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """Nobody answered in Preloop, so the agent asked at its own prompt."""
+    agent, _ = _agent(db_session, test_user)
+    handed = _case(db_session, test_user, agent, status="expired", ago_minutes=2)
+    handed.rule_context = {
+        "asked_locally_on_expiry": True,
+        "asked_locally_by": "cursor",
+    }
+    plain = _case(db_session, test_user, agent, status="expired", ago_minutes=1)
+    db_session.commit()
+
+    cases = client.get(URL.format(agent_id=agent.id)).json()["cases"]
+
+    assert {case["id"]: case["local_prompt"] for case in cases} == {
+        str(handed.id): "unknown",
+        str(plain.id): None,
+    }
+
+
 def test_other_accounts_agent_is_not_found(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

@@ -9,7 +9,7 @@
  */
 import type { SessionState } from '../session-reader-api';
 import type { AgentRangeWindow, AgentRecentCase } from '../agent-page-api';
-import { approvedCallLabel } from './approvals';
+import { approvedCallLabel, LOCAL_PROMPT_LABELS } from './approvals';
 
 export type AgentPageTab =
   'activity' | 'access' | 'rules' | 'cost' | 'extensions';
@@ -210,13 +210,19 @@ export type CaseTone = 'ok' | 'warn' | 'bad' | '';
 
 /** The decision word of a case and its chip tone. */
 export function caseDecision(
-  row: Pick<AgentRecentCase, 'status' | 'did_not_run' | 'awaiting_poll'>
+  row: Pick<
+    AgentRecentCase,
+    'status' | 'did_not_run' | 'awaiting_poll' | 'local_prompt'
+  >
 ): {
   label: string;
   tone: CaseTone;
 } {
   const notRun = approvedCallLabel(row);
   if (notRun) return { label: notRun, tone: 'warn' };
+  // The agent asked at its own prompt, so nothing was refused.
+  if (row.local_prompt)
+    return { label: LOCAL_PROMPT_LABELS[row.local_prompt], tone: '' };
   switch (row.status) {
     case 'approved':
       return { label: 'Approved', tone: 'ok' };

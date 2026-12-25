@@ -17,7 +17,11 @@ import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
-import { approvedCallLabel, NO_LONGER_WAITING } from '../utils/approvals';
+import {
+  approvedCallLabel,
+  LOCAL_PROMPT_LABELS,
+  NO_LONGER_WAITING,
+} from '../utils/approvals';
 import { agentMarkdownCss } from '../utils/markdown';
 import { readRunOutput } from '../utils/run-output';
 import './session-model-spend';
@@ -47,7 +51,9 @@ function heldChip(row: SessionCase['rules']['rows'][number]) {
     return html`<sl-badge pill variant="neutral"
       >${NO_LONGER_WAITING}</sl-badge
     >`;
-  const label = HELD_WORDS[status] ?? status;
+  const label = row.local_prompt
+    ? LOCAL_PROMPT_LABELS[row.local_prompt]
+    : (HELD_WORDS[status] ?? status);
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
   if (status === 'pending')

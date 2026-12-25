@@ -34,6 +34,8 @@ export interface AgentRecentCase {
   status: string;
   did_not_run?: boolean;
   awaiting_poll?: boolean;
+  /** Set when the agent asked again at its own prompt. */
+  local_prompt?: 'ran' | 'unknown' | null;
   approver: string | null;
   approver_hidden: boolean;
   decided_by_rule: boolean;
