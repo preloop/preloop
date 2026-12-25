@@ -7045,8 +7045,8 @@ export class AgentDetailView extends LitElement {
                       <div>
                         <div class="hero-title">Tools & governance</div>
                         <div class="meta-line">
-                          Agent-specific configurations overrides applying only
-                          to this agent.
+                          What you set here applies to this agent only and
+                          replaces the account's defaults.
                         </div>
                       </div>
                     </div>

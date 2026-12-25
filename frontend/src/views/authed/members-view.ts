@@ -15,6 +15,7 @@ import { ApiError, fetchWithAuth, getFeatures } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import { peopleShape } from './people-routes';
 import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
+import { artifactLimits } from '../../components/artifact-limits';
 import '../../components/console-route-skeleton';
 import { type ConsoleRow } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
@@ -1138,17 +1139,7 @@ export class MembersView extends LitElement {
         ${
           this.artifactGuide && hasPermission(permissions, 'manage_users')
             ? html` <details class="artifact-policy">
-                <summary>Account artifact grants</summary>
-                Scoped readers can only read artifacts matching the allowed
-                kinds and labels within their existing access. Use the
-                access-control plugin to enable scoped reading and assign both
-                artifact kinds and exact label values.
-                <a
-                  href="https://docs.preloop.ai/guide/artifacts#optional-scoped-readers"
-                  target="_blank"
-                  rel="noopener"
-                  >Scoped reader requirements</a
-                >
+                ${artifactLimits()}
               </details>`
             : nothing
         }

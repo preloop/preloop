@@ -1435,6 +1435,15 @@ describe('AgentDetailView', () => {
     expect(calls()).to.have.length(0);
     (el as any).activeTab = 'tools';
     await waitUntil(() => (el as any).editorContextReady);
+    await el.updateComplete;
+    expect(
+      el
+        .shadowRoot!.querySelector('.tools-card .hero .meta-line')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim()
+    ).to.equal(
+      "What you set here applies to this agent only and replaces the account's defaults."
+    );
     expect(calls()).to.have.length(5);
     expect(
       el.shadowRoot!.querySelector('upstream-connections')

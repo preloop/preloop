@@ -10,6 +10,7 @@ import {
 } from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import { normalizePath } from '../../../router';
+import { artifactLimits } from '../../../components/artifact-limits';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
 import type { InvitationManagementView } from './invitation-management-view';
@@ -1044,23 +1045,7 @@ export class UserManagementView extends LitElement {
       ${
         this.advancedRolesEnabled && this.editPermissions.allows('manage_users')
           ? html`<section class="artifact-policy">
-              <strong>Account artifact grants</strong>
-              <div>
-                Scoped readers can only read artifacts matching the allowed
-                kinds and labels within their existing access.
-              </div>
-              <details>
-                <summary>How to configure artifact grants</summary>
-                Use the access-control plugin to assign a reader both artifact
-                kinds and exact label values. The plugin manages account
-                enablement and individual grants.
-                <a
-                  href="https://docs.preloop.ai/guide/artifacts#optional-scoped-readers"
-                  target="_blank"
-                  rel="noopener"
-                  >Scoped reader requirements</a
-                >
-              </details>
+              <details>${artifactLimits()}</details>
             </section>`
           : nothing
       }
