@@ -14,7 +14,12 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
-from preloop.models.crud import audit_events, console_read, crud_audit_log
+from preloop.models.crud import (
+    audit_events,
+    console_read,
+    crud_approval_request,
+    crud_audit_log,
+)
 from preloop.services.evidence_selection import EventSelection, event_page
 from preloop.services.record_expiry import require_console
 from preloop.models.db.session import get_db_session as get_db
@@ -1093,7 +1098,13 @@ def count_events(
     try:
         with console_read.bounded(db, 2000):
             matched, matched_more = audit_events.count_groups(
-                db, current_user.account_id, selection.model_dump(), cap=cap
+                db,
+                current_user.account_id,
+                selection.model_dump(),
+                cap=cap,
+                halt_cutoff=crud_approval_request.stale_pending_cutoff(
+                    db, account_id=current_user.account_id
+                ),
             )
             total, total_more = (
                 (matched, matched_more)
