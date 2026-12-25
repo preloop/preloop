@@ -580,6 +580,7 @@ async def _send_android_push_transport(
     priority: str,
     fcm_available: bool,
     use_proxy: bool,
+    subtitle: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send one Android push via FCM or the push proxy; return the result dict.
 
@@ -590,8 +591,8 @@ async def _send_android_push_transport(
     escalation send raised TypeError. Keeping transport dispatch here makes
     that class of divergence unrepeatable.
 
-    Callers classify the result themselves — the main path prunes dead tokens,
-    escalation only counts — so policy stays local while transport is shared.
+    Callers classify the result themselves, so policy stays local while
+    transport is shared.
 
     Returns:
         The transport's result dict; ``{"success": False, ...}`` when no
@@ -607,6 +608,7 @@ async def _send_android_push_transport(
         # Android notifications support three actions. APNs can offer four
         # choices, so keep its copy of the payload intact.
         data = {**data, "requires_open": True}
+    extra = {"subtitle": subtitle} if subtitle else {}
 
     if fcm_available:
         return await send_fcm_notification(
@@ -615,6 +617,7 @@ async def _send_android_push_transport(
             body=body,
             data=data,
             priority=priority,
+            **extra,
         )
     if use_proxy:
         return await send_push_via_proxy(
@@ -627,6 +630,7 @@ async def _send_android_push_transport(
             # The app has to build a request's notification to offer its
             # actions. Android draws the other alerts itself.
             **({"data_only": True} if app_renders else {}),
+            **extra,
         )
     return {"success": False, "error": "no_push_transport_configured"}
 
@@ -4669,6 +4673,7 @@ class ApprovalService:
             is_fcm_configured,
             select_apns_service,
         )
+        from preloop.services.push_notifications.dead_tokens import is_dead_apns_token
         from preloop.services.push_proxy import (
             is_push_proxy_configured,
             send_push_via_proxy,
@@ -4918,23 +4923,6 @@ class ApprovalService:
                 }
             )
 
-        def _is_prunable_apns_failure(
-            *, token: str, status_code: int, error_reason: Optional[str]
-        ) -> bool:
-            cleaned = (token or "").strip()
-            reason = (error_reason or "").strip()
-            return (
-                not cleaned
-                or status_code == 410
-                or reason
-                in {
-                    "BadDeviceToken",
-                    "DeviceTokenNotForTopic",
-                    "MissingDeviceToken",
-                    "Unregistered",
-                }
-            )
-
         # Send to iOS devices
         for user_id, token, apns_env in ios_tokens:
             token = (token or "").strip()
@@ -4998,11 +4986,7 @@ class ApprovalService:
                             reason=error_reason or "unknown_apns_error",
                         )
                         failed_count += 1
-                    elif _is_prunable_apns_failure(
-                        token=token,
-                        status_code=status_code,
-                        error_reason=error_reason,
-                    ):
+                    elif is_dead_apns_token(status_code, error_reason, apns_env):
                         # Token is no longer valid or was stored blank/invalid.
                         invalid_tokens.append((user_id, token, "ios"))
                         _record_failure(
@@ -5038,6 +5022,15 @@ class ApprovalService:
 
                     if result.get("success"):
                         sent_count += 1
+                    elif is_dead_apns_token(None, result.get("error"), apns_env):
+                        # The proxy passes the APNs reason on as its error.
+                        invalid_tokens.append((user_id, token, "ios"))
+                        _record_failure(
+                            platform="ios",
+                            token=token,
+                            reason=result["error"],
+                            pruned=True,
+                        )
                     else:
                         logger.warning("iOS push proxy failed")
                         _record_failure(
@@ -5449,6 +5442,10 @@ class ApprovalService:
             is_fcm_configured,
             select_apns_service,
         )
+        from preloop.services.push_notifications.dead_tokens import (
+            is_dead_apns_token,
+            remove_dead_tokens,
+        )
         from preloop.services.push_proxy import (
             is_push_proxy_configured,
             send_push_via_proxy,
@@ -5624,6 +5621,7 @@ class ApprovalService:
 
         sent_count = 0
         failed_count = 0
+        dead_tokens: list[tuple[uuid.UUID, str]] = []
 
         @cache
         def escalation_payload(caller: str | None, native: bool) -> dict[str, Any]:
@@ -5655,6 +5653,8 @@ class ApprovalService:
                     else:
                         logger.warning("Escalation APNs failed: status=%s", status_code)
                         failed_count += 1
+                        if is_dead_apns_token(status_code, error_reason, apns_env):
+                            dead_tokens.append((user_id, token))
                 elif use_proxy:
                     result = await send_push_via_proxy(
                         device_token=token,
@@ -5669,6 +5669,8 @@ class ApprovalService:
                         sent_count += 1
                     else:
                         failed_count += 1
+                        if is_dead_apns_token(None, result.get("error"), apns_env):
+                            dead_tokens.append((user_id, token))
             except Exception as e:
                 logger.error(f"Escalation iOS push error: {type(e).__name__}")
                 failed_count += 1
@@ -5677,8 +5679,6 @@ class ApprovalService:
         # push path via _send_android_push_transport — this branch previously
         # hand-copied the calls and drifted (`device_token=` against a `token`
         # parameter), which is how escalation pushes came to fail silently.
-        # Dead tokens are not pruned here; the main path prunes them on the
-        # next regular send.
         for user_id, token in android_tokens:
             try:
                 payload = escalation_payload(
@@ -5699,9 +5699,16 @@ class ApprovalService:
                     sent_count += 1
                 else:
                     failed_count += 1
+                    if result.get("should_prune") is True:
+                        dead_tokens.append((user_id, token))
             except Exception as e:
                 logger.error(f"Escalation Android push error: {type(e).__name__}")
                 failed_count += 1
+
+        if dead_tokens:
+            await loop.run_in_executor(
+                _sync_db_executor, remove_dead_tokens, dead_tokens
+            )
 
         logger.info(
             f"Escalation push notifications: sent={sent_count}, failed={failed_count}"

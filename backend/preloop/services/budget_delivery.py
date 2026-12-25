@@ -4,19 +4,42 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import budget_notice, notification_preferences
-from preloop.models.crud.budget import crud_budget_policy
+from preloop.models.crud.budget import crud_budget_policy, get_period_end
 from preloop.models.crud.budget_configuration import validate_budget_subject
 from preloop.models.db.session import get_session_factory
 from preloop.services.policy_notice_delivery import send_push_to_owners
+from preloop.services.push_notifications.notification_payloads import budget_push_data
 from preloop.utils import email
 
 logger = logging.getLogger(__name__)
+
+
+def _push_data(
+    db: Session, policy: models.BudgetPolicy, row: models.BudgetNotice
+) -> dict[str, Any]:
+    """Facts about the budget, so that a push can name it and open it."""
+    limit = row.threshold if policy.hard_limit_usd is None else policy.hard_limit_usd
+    resets_at = row.period_start and get_period_end(
+        row.period_start.astimezone(UTC), models.BudgetPeriod(policy.period)
+    )
+    return {
+        "type": "budget",
+        "current_spend_usd": row.spent,
+        **({"limit_usd": limit} if limit is not None else {}),
+        **budget_push_data(
+            budget_name=budget_notice.policy_name(db, policy),
+            resets_at=resets_at,
+            policy_id=str(row.policy_id),
+            account_id=str(row.account_id),
+        ),
+    }
 
 
 def _deliver(db: Session, row: models.BudgetNotice) -> tuple[str, str]:
@@ -50,7 +73,7 @@ def _deliver(db: Session, row: models.BudgetNotice) -> tuple[str, str]:
             not (
                 prefs
                 and prefs.enable_mobile_push
-                and prefs.notify_when_needed
+                and prefs.notify_budgets
                 and prefs.mobile_device_tokens
             )
             and mobile != "sent"
@@ -97,7 +120,8 @@ def _deliver(db: Session, row: models.BudgetNotice) -> tuple[str, str]:
                     [user],
                     title=title,
                     body=message,
-                    data={"type": "budget", "url": path},
+                    data=_push_data(db, policy, row),
+                    preference="notify_budgets",
                 )
                 else "failed"
             )

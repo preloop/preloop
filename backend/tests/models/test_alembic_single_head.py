@@ -1010,6 +1010,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270219_signed_delivery",
         # Nullable columns and one constant-default counter; no rewrite.
         "20270306_mcp_sign_in_recovery",
+        # Constant defaults; updates only people who had switched pushes off.
+        "20270307_notification_switches",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

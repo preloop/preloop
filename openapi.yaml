@@ -25002,9 +25002,12 @@ paths:
       tags:
       - Notification Preferences
       summary: Register Mobile Device
-      description: "Register a mobile device for push notifications.\n\nArgs:\n  \
-        \  device_in: Device registration data.\n\nReturns:\n    Updated notification\
-        \ preferences."
+      description: "Register a mobile device for push notifications.\n\nA person can\
+        \ register several devices. A device that signed in by pairing\nis known by\
+        \ its key, so a new token replaces the one it had. After a\npassword sign-in\
+        \ only the token identifies the device; its previous token\nis removed when\
+        \ the push service reports it dead.\n\nArgs:\n    device_in: Device registration\
+        \ data.\n\nReturns:\n    Updated notification preferences."
       operationId: register_mobile_device_api_v1_notification_preferences_me_register_device_post
       requestBody:
         content:
@@ -93944,6 +93947,36 @@ components:
           title: Notify Talk Turn Finished
           description: Push when a turn sent from a remote Talk client finishes
           default: true
+        notify_worker_questions:
+          type: boolean
+          title: Notify Worker Questions
+          description: Push when a supervised worker has a question
+          default: true
+        notify_worker_failures:
+          type: boolean
+          title: Notify Worker Failures
+          description: Push when a supervised worker fails or ends without a report
+          default: true
+        notify_flow_failures:
+          type: boolean
+          title: Notify Flow Failures
+          description: Push when a flow keeps failing
+          default: true
+        notify_budgets:
+          type: boolean
+          title: Notify Budgets
+          description: Push when a budget reaches a warning or its limit
+          default: true
+        notify_reports:
+          type: boolean
+          title: Notify Reports
+          description: Push when a delivery report is ready
+          default: true
+        show_worker_text:
+          type: boolean
+          title: Show Worker Text
+          description: Show worker names and questions in the push text
+          default: true
         id:
           type: string
           format: uuid
@@ -94015,6 +94048,42 @@ components:
           - type: 'null'
           title: Notify Talk Turn Finished
           description: Push when a turn sent from a remote Talk client finishes
+        notify_worker_questions:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Worker Questions
+          description: Push when a supervised worker has a question
+        notify_worker_failures:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Worker Failures
+          description: Push when a supervised worker fails or ends without a report
+        notify_flow_failures:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Flow Failures
+          description: Push when a flow keeps failing
+        notify_budgets:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Budgets
+          description: Push when a budget reaches a warning or its limit
+        notify_reports:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Reports
+          description: Push when a delivery report is ready
+        show_worker_text:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Show Worker Text
+          description: Show worker names and questions in the push text
       type: object
       title: NotificationPreferencesUpdate
       description: Schema for updating notification preferences.
