@@ -1750,9 +1750,13 @@ paths:
       tags:
       - Auth
       summary: Get Api Usage
-      description: "Get API usage statistics for the current user.\n\nAggregates in\
-        \ SQL (not in Python). When neither date is provided, the\nwindow defaults\
-        \ to the last 30 days. Endpoint breakdown is capped to\nthe top 50 endpoints\
+      description: "Get API usage statistics for the current user.\n\nCounts stored\
+        \ usage records attributed to this user, including gateway\ncalls and tracked\
+        \ API mutations. New session GETs for approval lists,\naccount gateway summaries,\
+        \ runner notices, approval bypass status and\nkill switch status count only\
+        \ in aggregate traffic. Earlier records\nremain in these totals. Other recorded\
+        \ reads still count.\n\nWhen neither date is provided, the window defaults\
+        \ to the last 30 days.\nEndpoint breakdown is capped to the top 50 endpoints\
         \ by request count.\n\nArgs:\n    start_date: Optional start date for filtering.\n\
         \    end_date: Optional end date for filtering.\n    current_user: The current\
         \ authenticated user.\n\nReturns:\n    API usage statistics."
