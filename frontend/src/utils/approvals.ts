@@ -102,7 +102,7 @@ export function isResolvedStatus(status: string | undefined): boolean {
 
 /**
  * Returns the request as it should be rendered: a pending request whose
- * expiry has passed reads as timed out, resolved at its expiry.
+ * expiry has passed reads as not answered, resolved at its expiry.
  */
 export function normalizeApprovalRequest(
   request: ApprovalRequest,
@@ -281,7 +281,7 @@ export function approvalStatusLabel(status: string): string {
     case 'declined':
       return 'Denied';
     case 'expired':
-      return 'Timed out';
+      return 'Not answered';
     case 'cancelled':
       return 'Cancelled';
     default:
@@ -311,7 +311,7 @@ export interface LocalPromptFacts {
   > | null;
 }
 
-/** The status label, except where "Timed out" would claim too much. */
+/** The status label, except for a prompt Claude Code also asked in its terminal. */
 export function approvalOutcomeLabel(request: LocalPromptFacts): string {
   const local = localPromptOutcome(request);
   if (local)

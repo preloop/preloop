@@ -177,11 +177,11 @@ describe('decisionOutcome', () => {
 });
 
 describe('approvalStatusLabel', () => {
-  it('reads declined as denied and expired as timed out, in sentence case', () => {
+  it('reads declined as denied and expired as not answered, in sentence case', () => {
     expect(approvalStatusLabel('pending')).to.equal('Pending');
     expect(approvalStatusLabel('approved')).to.equal('Approved');
     expect(approvalStatusLabel('declined')).to.equal('Denied');
-    expect(approvalStatusLabel('expired')).to.equal('Timed out');
+    expect(approvalStatusLabel('expired')).to.equal('Not answered');
     expect(approvalStatusLabel('cancelled')).to.equal('Cancelled');
   });
 });
@@ -193,8 +193,8 @@ describe('approvalOutcomeLabel', () => {
     for (const [status, rule_context, label] of [
       ['expired', asked, 'Not answered in Preloop'],
       ['expired', { ...asked, local_run: run }, 'Allowed in the terminal'],
-      ['expired', null, 'Timed out'],
-      ['expired', {}, 'Timed out'],
+      ['expired', null, 'Not answered'],
+      ['expired', {}, 'Not answered'],
       ['approved', asked, 'Approved'],
       ['declined', asked, 'Denied'],
     ] as const)
