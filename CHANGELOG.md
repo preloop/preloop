@@ -101,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription seats and Cursor. It only alerts and never refuses a request.
   The console, the email and the API name the amount as an estimate. Metered
   budgets are unchanged. Counting starts with the upgrade.
+- Spend by pull request includes interactive sessions that pushed the pull
+  request's branch, also when the pull request was opened in the web page of
+  GitHub, GitLab or Bitbucket Cloud. Calls to Bitbucket and Atlassian MCP tools
+  count too. Needs an updated CLI on the agent's machine and a small database
+  migration.
 
 ### Changed
 

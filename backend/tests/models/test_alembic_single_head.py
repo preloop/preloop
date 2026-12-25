@@ -1014,6 +1014,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270306_sso_directory",
         # Constant defaults; updates only people who had switched pushes off.
         "20270307_notification_switches",
+        # One new, empty queue table; no existing row changes.
+        "20270306_pushed_branch",
         # Two new tables, one partitioned; no existing row changes.
         "20270307_gateway_call_body",
     ):

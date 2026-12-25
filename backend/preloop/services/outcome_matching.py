@@ -323,6 +323,9 @@ def refused_tool(server_name: Optional[str], tool_name: str) -> bool:
     for forge, table in (
         ("github", fleet_work_refs._GITHUB),
         ("gitlab", fleet_work_refs._GITLAB),
+        ("bitbucket", fleet_work_refs._BITBUCKET),
+        ("atlassian", fleet_work_refs._BITBUCKET | fleet_work_refs._JIRA),
+        ("jira", fleet_work_refs._JIRA),
     ):
         if forge in server:
             # The classifier's own lookup, so a prefixed name such as
@@ -335,10 +338,11 @@ def refused_tool(server_name: Optional[str], tool_name: str) -> bool:
 
 
 def classified_server(server_name: Optional[str]) -> bool:
-    """Servers ``classify_tool_call`` reads: built-ins, GitHub and GitLab."""
+    """Servers ``classify_tool_call`` reads: built-ins and forges."""
     server = (server_name or "").lower()
     return server in {"", BUILTIN_SERVER_NAME, "preloop"} or any(
-        forge in server for forge in ("github", "gitlab")
+        forge in server
+        for forge in ("github", "gitlab", "bitbucket", "atlassian", "jira")
     )
 
 
