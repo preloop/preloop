@@ -31,9 +31,10 @@ import (
 // prompt is open next to it and the first answer wins. For a background
 // subagent Claude Code runs the hook first and shows its prompt only when the
 // hook ends without a decision, so until then only Preloop can answer. The
-// hook only ever passes on a person's answer or an explicit deny. Anything
-// else (no answer, an outage, an allow rule, a remembered approval, an AI
-// review) is no decision, which leaves the question to the local prompt.
+// hook passes on a person's answer, an explicit deny, and an answer the server
+// marks as given by the account's setting for these prompts. Anything else (no
+// answer, an outage, an allow rule, a remembered approval, an AI review) is no
+// decision, which leaves the question to the local prompt.
 
 const (
 	claudePromptHookEvent = "PermissionRequest"
@@ -82,7 +83,7 @@ func noClaudePromptDecision(message string) hookDecision {
 	return hookDecision{Behavior: hookBehaviorPass, SystemMessage: message}
 }
 
-// resolveClaudePrompt asks a person in Preloop to answer Claude Code's prompt.
+// resolveClaudePrompt asks Preloop to answer Claude Code's prompt.
 func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	var event map[string]interface{}
 	if json.Unmarshal(raw, &event) != nil || firstStringField(event, "hook_event_name") != claudePromptHookEvent {
@@ -120,6 +121,7 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	}
 	// Local rules already had their say. Claude Code is asking regardless.
 	req.ClientDecision = "ask"
+	req.AcceptsPromptAnswers = true
 	req.AgentReasoning = claudePromptReason(event)
 	attachClaudeDefinitionHash(&req)
 	req.ApprovalRequestID = newApprovalRequestID()
@@ -184,12 +186,15 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	return noClaudePromptDecision("Preloop could not be reached for this prompt. Answer it here.")
 }
 
-// claudePromptDecision maps the server's answer. Only a person can allow; a
-// person or an explicit deny rule can deny.
+// claudePromptDecision maps the server's answer. A person can allow, or what
+// the account's setting names; a person or an explicit deny rule can deny.
 func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 	pass := noClaudePromptDecision("")
 	if resp.OperatorNote != nil {
 		pass.OperatorNote = strings.TrimSpace(*resp.OperatorNote)
+	}
+	if resp.ReasonCode == "claude_code_prompts_old_cli" {
+		pass.SystemMessage = strings.TrimSpace(resp.Reason)
 	}
 	if resp.NativeHookReleased || resp.Parked {
 		return pass
@@ -203,7 +208,11 @@ func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 		status = resp.ApprovalOutcome.Status
 	}
 	behavior := ""
+	settled := promptAnsweredBySetting[resp.PromptAnsweredBy]
 	switch {
+	case resp.Decision == "allow" && settled != "":
+		return hookDecision{Behavior: "allow", OperatorNote: pass.OperatorNote,
+			SystemMessage: settled, ApprovalOutcome: resp.ApprovalOutcome}
 	case resp.Decision == "allow" && status == "approved" && decidedByPerson(resp.ApprovalOutcome):
 		behavior = "allow"
 	case resp.Decision == "deny" && status == "declined" && decidedByPerson(resp.ApprovalOutcome):
@@ -222,6 +231,14 @@ func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 		Behavior: behavior, Reason: reason, OperatorNote: pass.OperatorNote,
 		SystemMessage: approvalDecidedMessage(behavior, resp), ApprovalOutcome: resp.ApprovalOutcome,
 	}
+}
+
+// promptAnsweredBySetting maps the server's exact prompt_answered_by values to
+// what the terminal shows. A value this CLI does not know answers nothing.
+var promptAnsweredBySetting = map[string]string{
+	"rule":         "Approved by a Preloop rule. Nobody was asked.",
+	"ai_review":    "Approved in Preloop by AI review. Nobody was asked.",
+	"auto_approve": "Approved automatically by a setting in Preloop. Nobody was asked.",
 }
 
 // decidedByPerson rejects every decision nobody looked at, and those whose
@@ -506,8 +523,8 @@ func claudePromptHookMissing(agent AgentConfig) bool {
 // and how long Preloop asks.
 type claudePromptRoute struct {
 	Enforced *bool `json:"enforced"`
-	// Prompts is "ask" or "terminal", and empty on a server that follows
-	// Enforced for these prompts.
+	// Prompts is "ask", "rules", "auto" or "terminal", and empty on a server
+	// that follows Enforced for these prompts.
 	Prompts        string `json:"claude_code_prompts"`
 	PromptsSource  string `json:"claude_code_prompts_source"`
 	RouteName      string `json:"route_name"`
@@ -561,8 +578,19 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 		say("Not asked in Preloop: this server follows the native approvals setting, which is off. The prompt stays in the terminal unless one of your rules requires approval. Update the server, or turn native approvals on at %s", settings)
 		return
 	}
+	if route.Prompts == "auto" {
+		say("Approved automatically: %s. Nobody is asked, and each one is recorded in Preloop. A deny rule still refuses, and a rule that requires approval still asks a person. To be asked, change %s", decides, change)
+		return
+	}
+	if !slices.Contains([]string{"", "ask", "rules"}, route.Prompts) {
+		say("The setting in Preloop is %q, which this CLI does not know, so the prompt may stay in the terminal. Run `preloop update`. %s", route.Prompts, "Change "+change)
+		return
+	}
 	name := firstNonEmptyString(route.RouteName, route.WorkflowName)
 	id := firstNonEmptyString(route.RouteID, route.WorkflowID)
+	if route.Prompts == "rules" {
+		say("Your rules answer first: an allow rule you wrote, or an AI review on the approval route that approves, answers the prompt. Everything else asks a person.")
+	}
 	if !route.usable() {
 		say("Not asked in Preloop: no approval route is set up, so the prompt stays in the terminal. Add one at %s/console/inbox/approval-routes?edit_workflow=new", base)
 		return
@@ -575,7 +603,11 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 	if timeout >= 7200 && timeout%3600 == 0 {
 		window = fmt.Sprintf("%d h", timeout/3600)
 	}
-	say("Asked in Preloop. Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
+	asked := "Asked in Preloop."
+	if route.Prompts == "rules" {
+		asked = "The rest is asked in Preloop."
+	}
+	say(asked+" Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
 	if route.Prompts != "" {
 		say("Why: %s. Change %s", decides, change)
 	}

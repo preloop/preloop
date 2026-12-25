@@ -247,6 +247,8 @@ class PolicyDecision(tuple):
             not have to read ``rule_context``.
         stored_source: For a scoped rule, the rule dict's own ``source``
             field (``agent``, ``mcp``, ...), or None when absent.
+        matched_expression: Condition of the rule that decided, None when it
+            covers every call or no rule decided.
     """
 
     # No __slots__: CPython rejects a nonempty __slots__ on a tuple subclass,
@@ -295,6 +297,7 @@ class PolicyDecision(tuple):
             and references_code(matched_expression, name=inspection_root(inspected[0]))
         )
         decision.matched = matched
+        decision.matched_expression = matched_expression
         decision.stored_source = stored_source
         decision.scoped_rule_id = None
         decision.scoped_expression = None

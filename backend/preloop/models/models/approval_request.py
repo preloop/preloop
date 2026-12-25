@@ -70,6 +70,11 @@ class AutoApprovedReason(str):
     #: the approver of record and ``auto_approval_bypass_id`` is NULL.
     FLOW_APPROVAL_POLICY = "flow_approval_policy"
 
+    #: ``claude_code_prompts: "auto"``: a prompt Claude Code raised itself was
+    #: approved at once by the agent's or account's standing setting. No
+    #: ApprovalBypass row authorizes it.
+    CLAUDE_CODE_PROMPTS_AUTO = "claude_code_prompts_auto"
+
 
 class ApprovalRequest(Base):
     """Approval request for tool execution.

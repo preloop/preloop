@@ -4,11 +4,12 @@ import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
+import type { ClaudeCodePrompts } from '../types';
 import { formatLocalDateTime } from '../utils/date';
 
 interface Readiness {
   enforced?: boolean;
-  claude_code_prompts?: 'ask' | 'terminal' | null;
+  claude_code_prompts?: ClaudeCodePrompts | null;
   workflow_id: string | null;
   workflow_name: string | null;
   recipients: string[];
@@ -134,7 +135,10 @@ export class ApprovalReadiness extends LitElement {
       </p>`;
     const data = this.data;
     if (!data) return html`<p role="status">Checking approval readiness…</p>`;
-    const prompts = this.claudePrompts && data.claude_code_prompts === 'ask';
+    // A rule can still send a prompt to a person, so the route matters.
+    const prompts =
+      this.claudePrompts &&
+      ['ask', 'rules', 'auto'].includes(data.claude_code_prompts ?? '');
     if (data.enforced === false && !this.workflowPreview && !prompts)
       return nothing;
     if (

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Claude Code's own prompts can be answered without a person. The setting
+  **Claude Code's own prompts**, on the agent and as account default, gets
+  **Follow my rules** (an allow rule you wrote, or an AI review that approves)
+  and **Approve automatically** (approved at once, recorded, no notification).
+  Asking a person stays the default. Deny rules, rules that require approval and
+  the emergency stop still apply. Needs an updated CLI on the agent's machine;
+  with an older one these prompts stay in the terminal. The approval of such a
+  prompt links to the setting.
 - Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
   buttons that decide in place, with the request laid out in fields. The
   Mattermost server needs outbound HTTPS to your Preloop address.
@@ -172,6 +180,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pages no longer slow down every few seconds on busy accounts. Summing up agent
   activity failed when there was a lot of it, and the same heavy work was repeated
   each time. The same limit could stop a large import of provider costs.
+- Claude Code and Codex: the result of an approval now reaches only the agent
+  or subagent that asked, and names the tool and the call. Before, the next
+  agent of the same session to make a call could get it.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.
