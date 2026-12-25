@@ -13,7 +13,7 @@ nanoseconds, then the count of lines with that very stamp.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from uuid import UUID, uuid5
 
@@ -70,6 +70,41 @@ class StampedLines:
             f"{stamp}/{self._same}",
             nanoseconds << _SAME_BITS | min(self._same, (1 << _SAME_BITS) - 1),
         )
+
+
+async def read_tail(
+    fetch: Callable[[int], Awaitable[Sequence[str]]], tail: int
+) -> list[LogLine]:
+    """Read the last lines, each with the identity a full read gives it.
+
+    Lines of one stamp are told apart by their count. A read that starts among
+    them would count from the wrong line, so it goes back to where they begin.
+
+    Args:
+        fetch: Reads that many of the newest raw lines, oldest first.
+        tail: How many lines to return at most.
+
+    Returns:
+        The newest lines, oldest first.
+    """
+    if tail <= 0:
+        return []
+    wanted = tail + 1
+    while True:
+        raw = await fetch(wanted)
+        stamps = [
+            match and match[1]
+            for match in (_STAMP.match(line.rstrip("\r\n")) for line in raw)
+        ]
+        first = next(filter(None, stamps[-tail:]), None)
+        if (
+            len(raw) < wanted
+            or first is None
+            or any(stamp and stamp != first for stamp in stamps[:-tail])
+        ):
+            stamped = StampedLines()
+            return [stamped.read(line) for line in raw][-tail:]
+        wanted *= 2
 
 
 def map_line(line: str, change: Callable[[str], str]) -> str:

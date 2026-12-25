@@ -55,7 +55,7 @@ from .publication_failure import (
     PUSH_REASON_REJECTED,
     PUSH_REASON_TOKEN_WORKFLOW,
 )
-from .log_lines import LogLine, StampedLines, map_line
+from .log_lines import LogLine, StampedLines, map_line, read_tail
 from .kubernetes_placement import (
     client_tolerations as agent_client_tolerations,
     node_selector as agent_node_selector,
@@ -4289,22 +4289,23 @@ class ContainerAgentExecutor(AgentExecutor):
             docker = await self._get_docker_client()
             container = await docker.containers.get(session_reference)
 
-            log_kwargs: dict = {"stdout": True, "stderr": True, "timestamps": True}
-            if tail is not None:
-                log_kwargs["tail"] = tail
-            logs = await container.log(**log_kwargs)
-            # Handle both bytes and str (aiodocker API can return either)
-            stamped = StampedLines()
-            return self._clean_lines(
-                [
-                    stamped.read(
-                        line.decode("utf-8", errors="replace")
-                        if isinstance(line, bytes)
-                        else line
-                    )
+            async def fetch(count: int | None = None) -> list[str]:
+                limit = {} if count is None else {"tail": count}
+                logs = await container.log(
+                    stdout=True, stderr=True, timestamps=True, **limit
+                )
+                # Handle both bytes and str (aiodocker API can return either)
+                return [
+                    line.decode("utf-8", errors="replace")
+                    if isinstance(line, bytes)
+                    else line
                     for line in logs
                 ]
-            )
+
+            if tail is not None:
+                return self._clean_lines(await read_tail(fetch, tail))
+            stamped = StampedLines()
+            return self._clean_lines([stamped.read(line) for line in await fetch()])
 
         except DockerError as e:
             self.logger.error(
@@ -4446,27 +4447,30 @@ class ContainerAgentExecutor(AgentExecutor):
                 "namespace": self.agent_namespace,
                 "_preload_content": False,  # Get raw response
             }
-            if tail is not None:
-                log_kwargs["tail_lines"] = tail
             if not include_artifact_streams:
                 log_kwargs["timestamps"] = True
 
-            logs = await self._k8s_core_api.read_namespaced_pod_log(**log_kwargs)
+            async def fetch(count: int | None) -> list[str]:
+                limit = {} if count is None else {"tail_lines": count}
+                logs = await self._k8s_core_api.read_namespaced_pod_log(
+                    **log_kwargs, **limit
+                )
+                log_data = await logs.read()
+                log_text = log_data.decode("utf-8", errors="replace").strip()
+                return log_text.split("\n") if log_text else []
 
-            # Read and decode the logs
-            log_data = await logs.read()
-            log_text = log_data.decode("utf-8", errors="replace")
-
-            # Split into lines
-            lines = log_text.strip().split("\n") if log_text.strip() else []
-            if not include_artifact_streams:
+            if include_artifact_streams:
+                return await fetch(tail)
+            if tail is not None:
+                lines = await read_tail(fetch, tail)
+            else:
                 stamped = StampedLines()
-                lines = [
-                    line
-                    for line in map(stamped.read, lines)
-                    if not line.strip().startswith(ARTIFACT_STREAM_LINE_PREFIX)
-                ]
-            return lines
+                lines = [stamped.read(line) for line in await fetch(None)]
+            return [
+                line
+                for line in lines
+                if not line.strip().startswith(ARTIFACT_STREAM_LINE_PREFIX)
+            ]
 
         except ApiException as e:
             if e.status == 404:
