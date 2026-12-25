@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"context"
 	"errors"
 	"io"
@@ -158,6 +159,22 @@ func TestLiveValidationFixNamesTheRightSignIn(t *testing.T) {
 	}
 	if got := liveValidationFix("Claude Code", err); !strings.Contains(got, "claude auth login") {
 		t.Fatal(got)
+	}
+}
+
+// A refresh that got no answer or waits for Claude Code is a 503: the sign-in
+// itself is fine, so the advice must not be to replace it.
+func TestLiveValidationFixKeepsAWorkingSignIn(t *testing.T) {
+	for _, tc := range []struct{ detail, want string }{
+		{"Model credentials could not be refreshed. The provider refresh failed; retry later. Your enrollment is preserved.", "wait a few minutes"},
+		{"The Claude Code subscription login is being renewed. Retrying shortly may succeed.", "wait a few minutes"},
+		{"Preloop is still waiting for the renewed Claude Code login. Open Claude Code on the enrolled machine to renew the local login.", "open Claude Code"},
+	} {
+		body, _ := json.Marshal(map[string]string{"detail": tc.detail})
+		got := liveValidationFix("Claude Code", &api.APIError{StatusCode: 503, Body: string(body)})
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "auth login") {
+			t.Errorf("%s\nfix = %s", tc.detail, got)
+		}
 	}
 }
 

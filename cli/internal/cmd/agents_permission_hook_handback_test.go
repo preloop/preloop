@@ -190,5 +190,7 @@ func TestWaitNoticeNamesTheAgentsOwnPrompt(t *testing.T) {
 	req := permissionCheckRequest{Source: permissionSourceCursor, ToolName: "Shell", ApprovalRequestID: "a", AcceptsLocalPrompt: true}
 	if got := approvalWaitNotice("https://preloop.example.com", req, 330_000_000_000); !strings.Contains(got, "Cursor asks you here") {
 		t.Errorf("notice = %q", got)
+	} else if !strings.Contains(got, "unless your account chose what happens then") {
+		t.Errorf("a saved approve also suppresses the prompt: %q", got)
 	}
 }

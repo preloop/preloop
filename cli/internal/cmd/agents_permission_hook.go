@@ -665,7 +665,7 @@ func approvalWaitNotice(baseURL string, req permissionCheckRequest, deadline tim
 		ending = "if nobody answers in time, Claude Code asks in its terminal"
 	} else if req.AcceptsLocalPrompt {
 		// The account's timeout decision is not known yet, so name both.
-		ending = fmt.Sprintf("if nobody answers within %s, %s asks you here, unless your account chose to deny it",
+		ending = fmt.Sprintf("if nobody answers within %s, %s asks you here, unless your account chose what happens then",
 			approvalWaitDuration(seconds), permissionSourceDisplayName(req.Source))
 	}
 	return fmt.Sprintf(

@@ -145,7 +145,11 @@ func liveValidationFix(agentName string, err error) string {
 		return "the provider retired this model, so choose a current model (or sign in with `claude auth login` to route your claude.ai subscription)"
 	case isPreloopBudgetDenialValidationError(err):
 		return "raise the budget in the Preloop console"
-	case strings.Contains(message, "subscription login") || strings.Contains(message, "could not be refreshed"):
+	case strings.Contains(message, "waiting for the renewed claude code login"):
+		return "open Claude Code on the enrolled machine so that it renews its login"
+	// A refresh that failed for now is a 5xx: the sign-in itself still works.
+	case !isUpstreamTransientValidationError(err) &&
+		(strings.Contains(message, "subscription login") || strings.Contains(message, "could not be refreshed")):
 		if isCodexCLIAgent(agent) {
 			return "sign in again with `codex login`"
 		}
