@@ -1,4 +1,3 @@
-import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 import { INBOX_CHANGED_EVENT } from '../../console-inbox-item';
 import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 import {

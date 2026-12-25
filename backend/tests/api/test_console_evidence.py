@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
+    crud_account_halt,
     crud_audit_log,
     crud_runtime_session,
     audit_events,
@@ -636,12 +637,14 @@ def test_decider_and_caller(
     )
 
 
+@pytest.mark.parametrize("halted", [False, True])
 def test_a_request_past_its_deadline_reads_expired(
-    console: TestClient, db_session: Session, test_user: models.User
+    console: TestClient, db_session: Session, test_user: models.User, halted: bool
 ) -> None:
-    """Nobody decided it and nobody can, although its row still says pending."""
+    """The list, its filters, its count and the export follow the expiry sweep."""
+    account_id = test_user.account_id
     workflow = models.ApprovalWorkflow(
-        account_id=test_user.account_id,
+        account_id=account_id,
         name="Review",
         approval_type="manual",
         channel="email",
@@ -649,34 +652,79 @@ def test_a_request_past_its_deadline_reads_expired(
     db_session.add(workflow)
     db_session.flush()
     now = datetime.now(UTC).replace(tzinfo=None)
-    for key, left in (("late", -1), ("open", 60), ("endless", None)):
-        event(
-            db_session,
-            test_user,
-            START,
-            correlation_id=key,
-            outcome="pending_approval",
-        )
+    # Minutes left, what happens at the deadline and the tool.
+    cases: dict[str, tuple[int | None, str, str]] = {
+        "early": (-60, "decline", "lookup"),
+        "late": (-1, "decline", "lookup"),
+        "approves": (-60, "approve", "lookup"),
+        "desktop": (-60, "decline", "desktop_control"),
+        "open": (60, "decline", "lookup"),
+        "endless": (None, "decline", "lookup"),
+    }
+    for key, (left, timeout, tool) in cases.items():
+        # The call itself records no state, so only the request answers a filter.
+        event(db_session, test_user, START, correlation_id=key)
         db_session.add(
             models.ApprovalRequest(
                 execution_id=str(uuid4()),
-                account_id=test_user.account_id,
+                account_id=account_id,
                 approval_workflow_id=workflow.id,
                 correlation_id=key,
-                tool_name="lookup",
+                tool_name=tool,
                 tool_args={},
                 status="pending",
+                timeout_decision=timeout,
                 requested_at=START.replace(tzinfo=None),
                 expires_at=None if left is None else now + timedelta(minutes=left),
             )
         )
     db_session.flush()
-    rows = console.post(EVENTS + "/page", json=WINDOW).json()["items"]
-    found = {
-        row["details"]["correlation_id"]: row["approval"]["status"] for row in rows
-    }
-    assert found == {"late": "expired", "open": "pending", "endless": "pending"}
-    assert {row["decision"] for row in rows} == {"expired", "pending"}
+    if halted:
+        # It stops the clock of a request whose deadline comes after it.
+        crud_account_halt.set_scopes(
+            db_session,
+            account_id=account_id,
+            scopes=["tools"],
+            active=True,
+            user_id=test_user.id,
+            now=datetime.now(UTC) - timedelta(minutes=30),
+        )
+    expired = {"early"} if halted else {"early", "late"}
+
+    def page(**filters: Any) -> dict[str, str]:
+        answer = console.post(EVENTS + "/page", json={**WINDOW, **filters})
+        assert answer.is_success, answer.text
+        rows = answer.json()["items"]
+        assert all(row["decision"] == row["approval"]["status"] for row in rows)
+        count = console.post(EVENTS + "/count", json={**WINDOW, **filters}).json()
+        assert count["matched"] == len(rows)
+        return {
+            row["details"]["correlation_id"]: row["approval"]["status"] for row in rows
+        }
+
+    shown = {key: "expired" if key in expired else "pending" for key in cases}
+    assert page() == shown
+    for state in ("expired", "pending"):
+        wanted = {key: value for key, value in shown.items() if value == state}
+        assert page(decision=state) == wanted
+        assert page(outcome=[state]) == wanted
+    # A link to one event reads it alone.
+    log = db_session.query(models.AuditLog).filter_by(account_id=account_id).first()
+    linked = console.get(EVENTS + "/group", params={"reference": str(log.id)}).json()
+    (row,) = linked["items"]
+    assert row["decision"] == shown[row["details"]["correlation_id"]]
+
+    account = db_session.get(models.Account, account_id)
+    pack = snapshot(
+        db_session,
+        account,
+        test_user,
+        EvidenceSelection.model_validate({"events": WINDOW}),
+    )
+    exported = [json.loads(line) for line in pack.bodies["events.jsonl"].splitlines()]
+    assert {
+        row["details"]["correlation_id"]: row["decision"] for row in exported
+    } == shown
 
 
 @pytest.mark.parametrize(
