@@ -2,6 +2,7 @@
 
 import logging
 from contextlib import nullcontext
+from itertools import permutations
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid4
@@ -1387,6 +1388,182 @@ def test_personal_ask_proposal(
     assert flow and flow.approver_user_ids == [member.id]
 
 
+def test_resubmit_scoped_conflict(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    policy_reviewer: models.User,
+    db_session: Session,
+    app: FastAPI,
+) -> None:
+    """A changed schema conflicts and only the proposer can replace the request."""
+    from preloop.models.crud import crud_mcp_tool
+    from tests.api.test_console_rules import _grant
+    from tests.api.test_effective_access import _server
+
+    _grant(db_session, policy_reviewer, "view_policies")
+    vars(test_user)["_auth_session_digest"] = "console"
+    server = _server(db_session, test_user.account_id)
+    draft = dict(
+        ids=[f"{server.id}/lookup"],
+        member_only=True,
+        member_id=str(test_user.id),
+        action="deny",
+    )
+    pid = client.post(ROOT, json={"scoped_rule": draft}).json()["id"]
+    resubmit = f"{ROOT}/{pid}/resubmit"
+    assert client.post(resubmit).status_code == 409
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(name="lookup", input_schema={"type": "object", "required": ["id"]})
+        ],
+    )
+    db_session.commit()
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 409
+    [review] = client.get(ROOT).json()
+    assert review["status"] == "conflict" and not review["can_resubmit"]
+    assert client.post(resubmit).status_code == 404
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    [own] = client.get(ROOT).json()
+    assert own["can_resubmit"]
+    replacement = client.post(resubmit)
+    assert replacement.status_code == 201, replacement.text
+    assert client.post(resubmit).status_code == 409
+    [old] = client.get(ROOT, params={"proposal": pid}).json()
+    assert old["status"] == "withdrawn" and not old["can_resubmit"]
+    [new] = client.get(ROOT).json()
+    assert new["id"] == replacement.json()["id"] != pid
+    assert new["status"] == "pending"
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    assert client.post(f"{ROOT}/{new['id']}/apply").status_code == 200
+
+
+def test_scoped_previous_release(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An owner can approve a member's proposal saved before grouped edits."""
+    from preloop.models.crud import policy_proposal as queue
+    from preloop.services.console_rules import RuleChange
+    from tests.api.test_console_rules import _grant
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    member = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="member",
+            email="member@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(db_session, member, "view_tools", "view_policies", "propose_rule_changes")
+    vars(member)["_auth_session_digest"] = "console"
+    vars(test_user)["_auth_session_digest"] = "console"
+    app.dependency_overrides[get_current_active_user] = lambda: member
+    draft = dict(
+        ids=["builtin/search"],
+        member_only=True,
+        member_id=str(member.id),
+        action="deny",
+    )
+    dump = RuleChange.model_dump
+
+    def previous_dump(self: RuleChange, **kwargs: Any) -> dict[str, Any]:
+        """Simulate the complete request schema in #3474."""
+        values = dump(self, **kwargs)
+        del values["copies"], values["keep_enabled"]
+        return values
+
+    with monkeypatch.context() as previous:
+        previous.setattr(RuleChange, "model_dump", previous_dump)
+        previous.setattr(
+            "preloop.api.endpoints.policy_proposals.SCOPED_REVIEW_VERSION", 1
+        )
+        submitted = client.post(ROOT, json={"scoped_rule": draft})
+    assert submitted.status_code == 201, submitted.text
+    pid = submitted.json()["id"]
+    row = queue.fetch(db_session, member.account_id, UUID(pid))
+    assert row and "copies" not in row.patch["scoped_rule"]
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    approved = client.post(f"{ROOT}/{pid}/apply")
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "applied"
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_scoped_inventory_refresh(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    policy_reviewer: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    order: tuple[int, ...],
+) -> None:
+    """Discovery and wording can change while three independent reviews wait."""
+    from datetime import datetime
+
+    from preloop.api.endpoints import console_rules as editor
+    from preloop.models.crud import crud_account, crud_mcp_tool
+    from preloop.services import proposal_effect
+    from preloop.services.subject_governance import set_account_governance_defaults
+    from tests.api.test_effective_access import _server
+
+    vars(test_user)["_auth_session_digest"] = "console"
+    server = _server(db_session, test_user.account_id)
+    proposals = []
+    revisions = {
+        t["id"]: editor.rules.target_revision(t)
+        for t in editor.inventory(db_session, test_user)
+    }
+    for tool in (f"{server.id}/lookup", f"{server.id}/refund", "builtin/search"):
+        draft = dict(
+            ids=[tool],
+            member_only=True,
+            member_id=str(test_user.id),
+            action="deny",
+            original_revision=revisions[tool],
+        )
+        submitted = client.post(ROOT, json={"scoped_rule": draft})
+        assert submitted.status_code == 201, submitted.text
+        proposals.append(submitted.json()["id"])
+
+    # A successful scan updates discovery times even for identical schemas.
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(
+                name=name, discovered_at="2026-12-11", updated_at=datetime(2026, 12, 11)
+            )
+            for name in ("lookup", "refund")
+        ],
+    )
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account
+    account.meta_data = set_account_governance_defaults(
+        account.meta_data, defaults={"follow_new_releases": False}
+    )
+    db_session.commit()
+    monkeypatch.setattr(proposal_effect, "outcome", lambda *_: "Reworded decision")
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    for index in order:
+        applied = client.post(f"{ROOT}/{proposals[index]}/apply")
+        assert applied.status_code == 200, applied.text
+        assert applied.json()["status"] == "applied"
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_independent_reviews(
     caller: UserContext,
@@ -1563,6 +1740,19 @@ def test_review_effect_and_feedback(
     app.dependency_overrides[get_current_active_user] = lambda: test_user
     [feedback] = client.get(ROOT + "/mine", params={"proposal": pid}).json()
     assert feedback["reason"] == reason and "diff" not in feedback
+    assert feedback["can_resubmit"] and client.get(ROOT + "/mine").json() == [feedback]
+    resubmit = f"{ROOT}/{pid}/resubmit"
+    replacement = client.post(resubmit)
+    assert replacement.status_code == 201, replacement.text
+    assert client.post(resubmit).status_code == 409
+    [fresh] = client.get(ROOT + "/mine").json()
+    assert fresh["id"] == replacement.json()["id"] != pid
+    assert fresh["status"] == "pending" and not fresh["can_resubmit"]
+    assert client.post(f"{ROOT}/{fresh['id']}/apply").status_code == 403
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    [updated] = client.get(ROOT).json()
+    assert updated["effect"] == stale["current_effect"]
+    assert client.post(f"{ROOT}/{fresh['id']}/apply").status_code == 200
     sent.assert_called_once()
     assert sent.call_args.args[0] == test_user.email
     assert reason in sent.call_args.args[2]

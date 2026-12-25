@@ -21,7 +21,7 @@ export function scope(effect: RuleEffect): string {
 
 type ReviewSummary = Pick<
   PolicyProposal,
-  'summary' | 'id' | 'effect' | 'status' | 'reason'
+  'summary' | 'id' | 'effect' | 'status' | 'reason' | 'resubmitted_as'
 >;
 
 export function ruleCount(row: ReviewSummary): string {
@@ -138,6 +138,13 @@ export function receipt(
   next?: string
 ): unknown {
   const rules = modern ? '/console/rules' : '/console/policies';
+  if (row.resubmitted_as)
+    return html`<div role="status" tabindex="-1" class="receipt">
+      Resubmitted for review.
+      <a href=${rules + '?proposal=' + encodeURIComponent(row.resubmitted_as)}
+        >View new proposal</a
+      >
+    </div>`;
   return html`<div role="status" tabindex="-1" class="receipt">
     <strong>Rule proposal #${row.id.slice(0, 8)} ${row.status}</strong>
     <p>${sentence(row)}</p>
