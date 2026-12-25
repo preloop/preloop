@@ -93,9 +93,18 @@ correct the selection before submitting again. A failed review or write
 leaves every rule in the batch unchanged.
 
 A policy manager opens the proposal in the **Inbox** and reviews the diff.
-Approval applies the reviewed change if the policy is still current. If it
-has changed, submit a fresh proposal. Declining leaves the policy unchanged.
-The audit log records who submitted the proposal and who decided it.
+Approval applies the reviewed change if the policy is still current.
+Declining leaves the policy unchanged. The audit log records who submitted
+the proposal and who decided it.
+
+If a caller rule proposal shows **Conflict**, choose **Compare** to check
+the current rules. Choose **Request an update** to tell the proposer what
+to check and ask them to resubmit.
+
+As the proposer, open the proposal in **Rules** and check any feedback.
+If the same change still fits, choose **Resubmit for review** and confirm.
+If the rule needs changes, reopen the editor and propose the revised rule.
+A different reviewer must approve the new proposal.
 
 ## System Roles
 
