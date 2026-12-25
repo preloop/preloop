@@ -89,7 +89,7 @@ describe('AuditView', () => {
         },
         'Allowed in the terminal',
       ],
-      [{}, 'Expired'],
+      [{}, 'Not answered'],
     ] as const) {
       render(
         view.eventBadge({
@@ -113,7 +113,7 @@ describe('AuditView', () => {
     });
     for (const [asked_locally, words] of [
       [true, 'Not answered in Preloop'],
-      [undefined, 'Timed out'],
+      [undefined, 'Not answered'],
     ] as const) {
       render(
         view._renderGroup({

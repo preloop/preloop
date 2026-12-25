@@ -31,7 +31,7 @@ const HELD_WORDS: Record<string, string> = {
   approved: 'Approved',
   declined: 'Declined',
   denied: 'Declined',
-  expired: 'Expired',
+  expired: 'Not answered',
   cancelled: 'Cancelled',
 };
 
