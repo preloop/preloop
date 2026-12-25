@@ -209,6 +209,27 @@ async def test_a_short_read_keeps_the_identity_of_its_lines(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tail", [1, 7, 12, 13, 14])
+async def test_a_short_read_that_starts_inside_a_burst(
+    client: TestClient,
+    running: models.FlowExecution,
+    live: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tail: int,
+) -> None:
+    """Twelve lines share one stamp. Where a read starts does not renumber them."""
+    stamps = ["2026-09-01T12:00:05.000000001Z"]
+    stamps += ["2026-09-01T12:00:06.123456789Z"] * 12
+    text = [f"line {n}" for n in range(len(stamps))]
+    raw = [f"{stamp} {line}" for stamp, line in zip(stamps, text, strict=False)]
+    monkeypatch.setattr(f"{__name__}.RAW", raw)
+    ids = [frame["log_id"] for frame in await live()]
+    logs = read(client, running, tail=tail)["logs"]
+    assert [log["payload"]["line"] for log in logs] == text[-tail:]
+    assert [log["log_id"] for log in logs] == ids[-tail:]
+
+
+@pytest.mark.asyncio
 async def test_a_finished_run_shows_the_same_lines(
     client: TestClient,
     db_session: Session,
