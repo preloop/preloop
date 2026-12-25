@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- New console: a run's page shows why it failed or stopped under the title and
-  lists its sessions beside the calls. The run's last message is shown as text
-  instead of event lines; the **Output** tab keeps the full record. Steps with
-  no rule or approval on record are left out.
-- Agent replies in sessions and reports are shown with their tables, lists and
-  emphasis. The text is sanitised: HTML in it is not run, and images are links.
+- New console: supervised workers that need you are in the Inbox and on Home. A
+  worker's question can be answered in the row. The answer goes to the worker
+  while it runs, and to the session that started it after that; the row says
+  which. A failed worker, or one that ended without a report, is listed with its
+  evidence and **Mark as handled**. Rows leave on their own when the worker is
+  restarted, stopped on purpose or reports something newer. The Inbox and Worker
+  results link to each other.
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)
@@ -23,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- New console: a run's page shows why it failed or stopped under the title and
+  lists its sessions beside the calls. The run's last message is shown as text
+  instead of event lines; the **Output** tab keeps the full record. Steps with
+  no rule or approval on record are left out.
+- Agent replies in sessions and reports are shown with their tables, lists and
+  emphasis. The text is sanitised: HTML in it is not run, and images are links.
 - Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
   buttons that decide in place, with the request laid out in fields. The
   Mattermost server needs outbound HTTPS to your Preloop address.
@@ -304,6 +311,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, adding an agent: **Treat as read** lists the tools a server does
   not mark, so you can let the ones you know run without approval. If a
   server marks a chosen tool differently meanwhile, the choice is dropped by name.
+- Notification preferences: **notify when needed** and **notify when a Talk turn
+  finishes** are now saved. The update API accepted both and dropped them, so
+  the switches in the mobile apps had no effect.
+- The link in a worker alert shows the worker's result in both consoles. It said
+  "Worker result not found in this session" for every worker that had registered
+  a session, and the New console did not show the result at all.
 - Landing page: the Inter typeface it was designed in now reaches every
   visitor. The page named Inter but no font file was served, so most people
   saw their system font (Arial on Windows, with no light weight for the

@@ -142,6 +142,8 @@ export interface InboxOutcomes {
   by_person: number;
   auto: number;
   avg_response_minutes: number | null;
+  /** Answered questions of supervised workers, which are no approval. */
+  worker_answers?: number;
 }
 
 export interface InboxCounts {

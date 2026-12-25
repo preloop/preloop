@@ -1,14 +1,16 @@
 """Transactional access to supervised process runs."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import String, and_, case, func, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 
@@ -268,6 +270,98 @@ def _visible_spawns(db: Session, account_id: str) -> list[Any]:
     ]
 
 
+def _private_among(
+    db: Session, account_id: str, session_ids: Collection[UUID]
+) -> set[UUID]:
+    """Which of these sessions the private filter of Worker results hides.
+
+    Gives the answer of :func:`private_aliases` for a few sessions. That filter
+    first resolves every private session of the account with all descendants;
+    here only the given sessions and their ancestors are read.
+
+    Args:
+        db: Database session.
+        account_id: Account the sessions belong to.
+        session_ids: Sessions to check.
+
+    Returns:
+        The ids to hide.
+    """
+    from .agent_settings import history_owner, private_aliases
+    from .flow_visibility import ordinary_flow, ordinary_session_id
+
+    session = models.RuntimeSession
+    if not session_ids:
+        return set()
+    if history_owner(db, account_id):
+        # The owner of private history sees some of it: keep that rule whole.
+        return {
+            found
+            for hidden in private_aliases(db, account_id)
+            for found in db.scalars(
+                select(session.id).where(
+                    session.id.in_(session_ids), session.id.in_(hidden)
+                )
+            )
+        }
+    flow = models.Flow
+    if not db.scalar(
+        select(
+            select(flow.id)
+            .where(flow.account_id == account_id, ~ordinary_flow())
+            .exists()
+        )
+    ):
+        return set()
+    # UNION removes common paths and ends cycles of malformed parents.
+    tree = (
+        select(session.id.label("origin"), session.id.label("id"))
+        .where(session.account_id == account_id, session.id.in_(session_ids))
+        .cte(recursive=True)
+    )
+    tree = tree.union(
+        select(
+            tree.c.origin,
+            func.unnest(array([session.parent_session_id, session.root_session_id])),
+        )
+        .join(session, session.id == tree.c.id)
+        .where(session.account_id == account_id)
+    )
+    nodes = select(tree.c.id).where(tree.c.id.is_not(None)).distinct().cte()
+    private = select(session.id).where(
+        session.account_id == account_id,
+        session.id.in_(select(nodes.c.id)),
+        ~ordinary_session_id(session.id, account_id, ancestor_ids=select(nodes.c.id)),
+    )
+    return set(
+        db.scalars(select(tree.c.origin).where(tree.c.id.in_(private)).distinct())
+    )
+
+
+def without_private(
+    db: Session,
+    account_id: str,
+    rows: list[tuple[models.SessionSpawn, Any]],
+) -> list[tuple[models.SessionSpawn, Any]]:
+    """Drop invocations with a private parent or worker, as Worker results does."""
+    hidden = _private_among(
+        db,
+        account_id,
+        {
+            found
+            for spawn, _ in rows
+            for found in (spawn.parent_session_id, spawn.runtime_session_id)
+            if found is not None
+        },
+    )
+    return [
+        row
+        for row in rows
+        if row[0].parent_session_id not in hidden
+        and row[0].runtime_session_id not in hidden
+    ]
+
+
 def _worker_query(
     db: Session,
     account_id: str,
@@ -275,6 +369,7 @@ def _worker_query(
     owner_id: UUID | None,
     parent_id: UUID | None = None,
     search: str | None = None,
+    hide_private: bool = True,
 ) -> tuple[Any, Any]:
     """Visible invocations with a result, and the derived result column.
 
@@ -283,6 +378,8 @@ def _worker_query(
         owner_id: Restrict to sessions this person owns (own-work rule).
         parent_id: Only children of this parent session.
         search: Case-insensitive match on task or alias.
+        hide_private: Leave out private sessions. When False the caller must
+            pass the rows through :func:`without_private`.
 
     Returns:
         The select over (spawn, latest outcome) and its result expression.
@@ -310,7 +407,7 @@ def _worker_query(
         .where(
             spawn.account_id == account_id,
             or_(finalized, outcome.id.is_not(None)),
-            *_visible_spawns(db, account_id),
+            *(_visible_spawns(db, account_id) if hide_private else ()),
         )
     )
     if owner_id is not None:
@@ -512,21 +609,297 @@ def latest_outcomes(
     return {row.spawn_id: row for row in rows}
 
 
+def _restarted(account_id: Any, parent_id: Any, task: Any, created_at: Any) -> Any:
+    """Whether the supervisor started the same task again, as one SQL predicate.
+
+    Takes the values of one invocation or its columns, so the owner alert and
+    the Inbox apply the same rule.
+    """
+    child = aliased(models.SessionSpawn)
+    return (
+        select(child.id)
+        .where(
+            child.account_id == account_id,
+            child.parent_session_id == parent_id,
+            child.task == task,
+            child.created_at > created_at,
+        )
+        .exists()
+    )
+
+
 def newer_task_spawn(db: Session, spawn: models.SessionSpawn) -> bool:
     """Check whether a supervisor has already restarted the same task."""
-    child = models.SessionSpawn
     if not spawn.task:
         return False
-    return (
+    return bool(
         db.scalar(
-            select(child.id)
-            .where(
-                child.account_id == spawn.account_id,
-                child.parent_session_id == spawn.parent_session_id,
-                child.task == spawn.task,
-                child.created_at > spawn.created_at,
+            select(
+                _restarted(
+                    spawn.account_id,
+                    spawn.parent_session_id,
+                    spawn.task,
+                    spawn.created_at,
+                )
             )
-            .limit(1)
         )
-        is not None
     )
+
+
+def attention_results(
+    db: Session,
+    account_id: str,
+    *,
+    questions_since: datetime,
+    failures_since: datetime,
+    spawn_ids: Sequence[UUID] | None = None,
+    before: tuple[datetime, UUID] | None = None,
+    limit: int,
+) -> list[tuple[models.SessionSpawn, models.SessionOutcome | None]]:
+    """Results that still need a person, newest first, before visibility.
+
+    The rules are those of the owner alert: a deliberate stop, a newer
+    declaration and a restart of the same task each end the need. A failure
+    also ends once the parent agent has taken the news into a turn, unless the
+    owner was alerted: whoever was called must find what they were called for.
+
+    Who may see a row is not decided here. Pass the rows through
+    :func:`without_private` and :func:`owned_sessions`; resolving both for every
+    session in the account first would cost far more than for these few. The
+    limit therefore counts rows the caller may drop: read on with ``before``.
+
+    Args:
+        db: Database session.
+        account_id: Account whose invocations are read.
+        questions_since: Oldest question to return, naive UTC.
+        failures_since: Oldest exit to return, naive UTC.
+        spawn_ids: Only these invocations.
+        before: Creation time and id of the last row of the previous batch.
+        limit: Largest number of rows.
+
+    Returns:
+        Invocations with their latest declaration.
+    """
+    spawn, outcome = models.SessionSpawn, models.SessionOutcome
+    note = models.AgentControlCommand
+    query, status = _worker_query(db, account_id, owner_id=None, hide_private=False)
+    handled_by_parent = (
+        select(note.id)
+        .where(
+            note.account_id == spawn.account_id,
+            note.command_id == spawn.parent_note_id,
+            note.kind == "note",
+            note.acknowledged_turn_id.is_not(None),
+        )
+        .exists()
+    )
+    restarted = and_(
+        func.coalesce(spawn.task, "") != "",
+        or_(
+            _restarted(
+                spawn.account_id, spawn.parent_session_id, spawn.task, spawn.created_at
+            ),
+            and_(
+                spawn.parent_session_id.is_(None),
+                _restarted(spawn.account_id, None, spawn.task, spawn.created_at),
+            ),
+        ),
+    )
+    query = query.where(
+        spawn.stop_requested_at.is_(None),
+        or_(
+            spawn.finalized_at.is_(None),
+            spawn.finalized_at >= min(questions_since, failures_since),
+        ),
+        or_(
+            and_(status == "needs_owner", outcome.created_at >= questions_since),
+            # A worker that is still running can yet correct a failure.
+            and_(
+                status.in_(("failed", "ended_without_outcome")),
+                spawn.finalized_at >= failures_since,
+                or_(
+                    status != "failed",
+                    spawn.owner_alert_state == "failed",
+                    ~handled_by_parent,
+                ),
+            ),
+        ),
+    )
+    if spawn_ids is not None:
+        query = query.where(spawn.id.in_(spawn_ids))
+    if before is not None:
+        query = query.where(tuple_(spawn.created_at, spawn.id) < before)
+    # Few invocations need a person, so look for a restart only among those.
+    # Without the fence it is looked up for every invocation of the window.
+    found = (
+        query.with_only_columns(spawn.id.label("spawn_id"), outcome.id.label("result"))
+        .cte("found")
+        .prefix_with("MATERIALIZED")
+    )
+    rows = db.execute(
+        select(spawn, outcome)
+        .join(found, found.c.spawn_id == spawn.id)
+        .outerjoin(outcome, outcome.id == found.c.result)
+        .where(~restarted)
+        .order_by(spawn.created_at.desc(), spawn.id.desc())
+        .limit(limit)
+    )
+    return [(run, declaration) for run, declaration in rows]
+
+
+def owned_sessions(
+    db: Session, account_id: str, owner_id: UUID, session_ids: Sequence[UUID]
+) -> set[UUID]:
+    """The given sessions this person owns, by the rule of Worker results."""
+    if not session_ids:
+        return set()
+    return set(
+        db.scalars(
+            _owned_sessions(account_id, owner_id).where(
+                models.RuntimeSession.id.in_(session_ids)
+            )
+        )
+    )
+
+
+def declared_results(
+    db: Session, account_id: str, outcome_ids: Sequence[UUID]
+) -> list[tuple[models.SessionSpawn, models.SessionOutcome]]:
+    """Exact declarations and their invocations, without private aliases."""
+    if not outcome_ids:
+        return []
+    spawn, outcome = models.SessionSpawn, models.SessionOutcome
+    rows = db.execute(
+        select(spawn, outcome)
+        .join(outcome, outcome.spawn_id == spawn.id)
+        .where(
+            spawn.account_id == account_id,
+            outcome.id.in_(outcome_ids),
+        )
+    )
+    return without_private(db, account_id, [(run, result) for run, result in rows])
+
+
+class SessionLabel(NamedTuple):
+    """What a list says about a session: its name, and whether it ended."""
+
+    id: UUID
+    alias: str | None
+    title: str | None
+    ended_at: datetime | None
+
+
+def session_labels(
+    db: Session, account_id: str, session_ids: Sequence[UUID]
+) -> dict[UUID | None, SessionLabel]:
+    """Name the workers and parents of a batch of invocations at once."""
+    if not session_ids:
+        return {}
+    session = models.RuntimeSession
+    rows = db.execute(
+        select(session.id, session.alias, session.title, session.ended_at).where(
+            session.account_id == account_id, session.id.in_(session_ids)
+        )
+    )
+    return {row.id: SessionLabel(*row) for row in rows}
+
+
+def sessions_by_id(
+    db: Session, account_id: str, session_ids: Sequence[UUID]
+) -> list[models.RuntimeSession]:
+    """Read a few complete sessions of this account."""
+    if not session_ids:
+        return []
+    session = models.RuntimeSession
+    return list(
+        db.scalars(
+            select(session).where(
+                session.account_id == account_id, session.id.in_(session_ids)
+            )
+        )
+    )
+
+
+#: Marks the dismissal row of a question that was answered from the Inbox:
+#: ``answer:<outcome id>:<note or command id>``. The delivery state of the
+#: answer stays on the note, so an answer that never arrived hides nothing.
+ANSWER_PREFIX = "answer:"
+#: Stands for the command id while an answer is on its way to the session.
+ANSWER_SENDING = "sending"
+
+
+@dataclass(frozen=True)
+class WorkerAnswer:
+    """One answer given from the Inbox and what became of its delivery."""
+
+    outcome_id: UUID
+    answered_at: datetime
+    answered_by_id: UUID | None
+    note: models.AgentControlCommand | None
+    sending: bool = False
+
+
+def worker_answers(
+    db: Session,
+    account_id: str,
+    *,
+    item_ids: Collection[str] | None = None,
+    since: datetime | None = None,
+    limit: int | None = None,
+) -> dict[str, WorkerAnswer]:
+    """Read answers given to workers, newest first, by Inbox item id.
+
+    Answers are kept for the life of an account, so bound the read: by the
+    items it is for, or by time and number.
+
+    Args:
+        db: Database session.
+        account_id: Account whose answers are read.
+        item_ids: Only answers to these items.
+        since: Oldest answer, naive UTC.
+        limit: Largest number of answers.
+
+    Returns:
+        The answers by item id.
+    """
+    if item_ids is not None and not item_ids:
+        return {}
+    receipt, note = models.AttentionDismissal, models.AgentControlCommand
+    query = (
+        select(receipt, note)
+        .outerjoin(
+            note,
+            and_(
+                # A shared agent keeps its commands in its own account.
+                or_(
+                    note.account_id == receipt.account_id,
+                    note.consuming_account_id == receipt.account_id,
+                ),
+                note.command_id == func.split_part(receipt.fingerprint, ":", 3),
+            ),
+        )
+        .where(
+            receipt.account_id == account_id,
+            receipt.fingerprint.startswith(ANSWER_PREFIX),
+        )
+    )
+    if item_ids is not None:
+        query = query.where(receipt.item_id.in_(item_ids))
+    if since is not None:
+        query = query.where(receipt.created_at >= since)
+    query = query.order_by(receipt.created_at.desc(), receipt.id.desc())
+    rows = db.execute(query.limit(limit) if limit is not None else query)
+    answers = {}
+    for row, record in rows:
+        try:
+            outcome_id = UUID(row.fingerprint.split(":")[1])
+        except (IndexError, ValueError):
+            continue
+        answers[row.item_id] = WorkerAnswer(
+            outcome_id,
+            row.created_at,
+            row.dismissed_by_user_id,
+            record,
+            sending=row.fingerprint.endswith(f":{ANSWER_SENDING}"),
+        )
+    return answers
