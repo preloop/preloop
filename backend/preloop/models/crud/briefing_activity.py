@@ -175,6 +175,46 @@ def _denials(read: Read, rows: list[Any]) -> dict[str, str]:
     }
 
 
+def _unreachable_servers(read: Read, rows: list[Any]) -> dict[str, str]:
+    """Name the server behind each call that failed because it did not answer.
+
+    Only the server name crosses the boundary: the caller got it in the answer.
+    The recorded reason may hold an address and stays in the audit event. The
+    name is empty when the call used a personal sign-in or the server is gone.
+    """
+    log = models.AuditLog
+    audits = "audit" in read.rights and not read.owner
+    ids = [
+        UUID(row.id)
+        for row in rows
+        if row.kind == "tool"
+        and row.status in ERROR_STATES
+        and (audits or row.caller == str(read.user.id))
+    ]
+    if not ids:
+        return {}
+    server = models.MCPServer
+    return {
+        str(uid): label or ""
+        for uid, label in read.db.execute(
+            select(log.id, server.name)
+            .outerjoin(
+                server,
+                and_(
+                    server.account_id == log.account_id,
+                    server.id.cast(String)
+                    == log.details["upstream_identity"]["owner_id"].astext,
+                ),
+            )
+            .where(
+                log.account_id == read.account,
+                log.id.in_(ids),
+                log.details["error_code"].astext == "unavailable",
+            )
+        )
+    }
+
+
 def _audit_object(read: Read) -> Any:
     """Select only resource fields whose stored meaning is known."""
     log = models.AuditLog
@@ -873,6 +913,7 @@ def activity(
         }
     refused_by = _refusing_sets(read, rows[:MAX_EVENTS])
     denials = _denials(read, rows[:MAX_EVENTS])
+    away = _unreachable_servers(read, rows[:MAX_EVENTS])
 
     def context(row: Any) -> tuple[Any, str | None, str | None]:
         approval = approvals.get(
@@ -905,6 +946,7 @@ def activity(
             "object_name": target,
             **({"tool_set": refused} if refused else {}),
             **({"denied_by": denials[row.id]} if row.id in denials else {}),
+            **({"unreachable": away[row.id]} if row.id in away else {}),
             **(
                 {"estimated_cost": costs.get(row.id)}
                 if row.kind == "run" and "cost" in read.rights
@@ -928,7 +970,16 @@ def activity(
         approval, run, refused = context(row)
         aid = approval[0] if approval else None
         state = _state(row, approval)
-        fold = (row.subject, row.actor, row.caller, state, aid, run, refused)
+        fold = (
+            row.subject,
+            row.actor,
+            row.caller,
+            state,
+            aid,
+            run,
+            refused,
+            away.get(row.id),
+        )
         if row.kind == "tool" and previous == fold:
             entry = result.items[-1]
             entry["count"] += 1

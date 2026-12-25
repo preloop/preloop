@@ -483,7 +483,7 @@ def _run_group_key(by: str) -> ColumnElement[Any]:
     raise ValueError(f"Unknown run grouping {by!r}")
 
 
-def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]:
+def run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]:
     """WHERE clauses for a grouped runs read; the caller joins ``Flow``."""
     clauses: List[ColumnElement[bool]] = [
         Flow.account_id == run_filter.account_id,
@@ -7282,7 +7282,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
             .select_from(FlowExecution)
             .join(Flow, Flow.id == FlowExecution.flow_id)
-            .where(*_run_filter_clauses(run_filter))
+            .where(*run_filter_clauses(run_filter))
             .cte("runs")
         )
         aggregate = (
@@ -7364,7 +7364,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
             .select_from(FlowExecution)
             .join(Flow, Flow.id == FlowExecution.flow_id)
-            .where(*_run_filter_clauses(run_filter))
+            .where(*run_filter_clauses(run_filter))
         ).one()
         return {
             "matched": int(row.matched),
@@ -7380,7 +7380,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return (
             db.query(FlowExecution)
             .join(Flow, Flow.id == FlowExecution.flow_id)
-            .filter(*_run_filter_clauses(run_filter))
+            .filter(*run_filter_clauses(run_filter))
             .filter(_run_group_key(by) == key)
         )
 
@@ -7520,7 +7520,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         query = (
             db.query(FlowExecution.id)
             .join(Flow, Flow.id == FlowExecution.flow_id)
-            .filter(*_run_filter_clauses(run_filter))
+            .filter(*run_filter_clauses(run_filter))
         )
         if by is not None and key is not None:
             query = query.filter(_run_group_key(by) == key)

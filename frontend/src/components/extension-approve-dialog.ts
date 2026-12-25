@@ -7,7 +7,13 @@ import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
-import type { ExtensionContentScope } from '../extension-inventory-api';
+import {
+  getCurrentContents,
+  type CurrentContent,
+  type ExtensionContentScope,
+  type ExtensionKey,
+} from '../extension-inventory-api';
+import { contentFacts } from '../utils/extension-content-facts';
 import {
   EXTENSION_MODE_HREF,
   changedContentConsequence,
@@ -27,6 +33,11 @@ export interface ApproveDialogOptions {
   title?: string;
   /** The extension's kind: Block compares changed content only for some. */
   kind?: string;
+  /** Names the extension, so the list can say version and devices. */
+  extension?: Pick<
+    ExtensionKey,
+    'agent_kind' | 'extension_kind' | 'extension_id'
+  >;
 }
 
 export interface ApproveDialogResult {
@@ -52,6 +63,9 @@ export class ExtensionApproveDialog extends LitElement {
   /** The account's mode; undefined while it loads. */
   @state() mode: ChangedContentMode | undefined = undefined;
   @property({ attribute: false }) modeLoader = loadExtensionMode;
+  @property({ attribute: false }) contentLoader = getCurrentContents;
+  /** Known facts by hash. The hashes alone stay usable without them. */
+  @state() private contents: ReadonlyMap<string, CurrentContent> = new Map();
   private resolver: ((result: ApproveDialogResult | null) => void) | null =
     null;
 
@@ -96,6 +110,14 @@ export class ExtensionApproveDialog extends LitElement {
     void loading.then((mode) => {
       if (this.options === options) this.mode = mode;
     });
+    this.contents = new Map();
+    if (options.extension && options.hashes.length)
+      void this.contentLoader(options.extension)
+        .then((rows) => {
+          if (this.options === options)
+            this.contents = new Map(rows.map((row) => [row.content_hash, row]));
+        })
+        .catch(() => undefined);
     return new Promise((resolve) => {
       this.resolver = resolve;
     });
@@ -135,10 +157,18 @@ export class ExtensionApproveDialog extends LitElement {
         devices report now:
       </p>
       <ul class="hashes">
-        ${hashes.map(
-          (hash) => html`<li><code title=${hash}>${short(hash)}</code></li>`
-        )}
+        ${hashes.map((hash) => {
+          const facts = contentFacts(this.contents.get(hash));
+          return html`<li>
+            ${facts ? html`${facts}<br />` : nothing}<code
+              class="meta"
+              title=${hash}
+              >${short(hash)}</code
+            >
+          </li>`;
+        })}
       </ul>
+      ${hashes.length > 1 ? html`<p class="meta">All of them are pinned. To pin only one, open the extension and approve that content there.</p>` : nothing}
       ${this.consequence()}`;
   }
 

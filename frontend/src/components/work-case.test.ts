@@ -41,7 +41,7 @@ describe('work-case', () => {
     await setViewport({ width: 1440, height: 900 });
   });
 
-  it('puts the cause of a failure under the title on a phone', async () => {
+  it('puts the cause of a failure under the title on every screen', async () => {
     await setViewport({ width: 390, height: 844 });
     const el = await fixture<WorkCase>(
       html`<work-case
@@ -55,8 +55,8 @@ describe('work-case', () => {
     expect(cause.getBoundingClientRect().height).to.be.greaterThan(0);
     expect(cause.getBoundingClientRect().bottom).to.be.lessThan(400);
     await setViewport({ width: 1440, height: 900 });
-    // The chain on the same screen already says it.
-    expect(cause.getBoundingClientRect().height).to.equal(0);
+    expect(cause.getBoundingClientRect().height).to.be.greaterThan(0);
+    expect(cause.getBoundingClientRect().bottom).to.be.lessThan(400);
   });
 
   it('paints the chain labels, title and chip slots before any data', async () => {
@@ -398,5 +398,39 @@ describe('work-case long titles', () => {
     expect(el.shadowRoot!.querySelector('h1')!.hasAttribute('title')).to.equal(
       false
     );
+  });
+
+  it('folds a phone header to one line and asks for the rest on Details', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<WorkCase>(
+      html`<work-case
+        kind="session"
+        crumb="Sessions"
+        crumbHref="/console/sessions"
+        heading="Fix the invoice rounding and get it reviewed by the billing team"
+        chip="Live"
+        .facts=${['Billing coder', 'Started 2m ago', '14 turns']}
+        .tabs=${[{ id: 'live', label: 'Live' }]}
+        tab="live"
+      ></work-case>`
+    );
+    const head = el.shadowRoot!.querySelector<HTMLElement>('.page-head')!;
+    const whole = head.getBoundingClientRect().height;
+    el.condensed = true;
+    await el.updateComplete;
+    expect(head.getBoundingClientRect().height).to.be.at.most(48);
+    expect(whole).to.be.above(80);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid=case-chip]')!.checkVisibility()
+    ).to.equal(true);
+    const details = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid=case-expand]'
+    )!;
+    expect(details.getBoundingClientRect().height).to.be.at.least(44);
+    el.addEventListener('case-expand', () => (el.condensed = false));
+    details.click();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(head.getBoundingClientRect().height).to.equal(whole);
+    expect(el.shadowRoot!.activeElement!.id).to.equal('case-title');
   });
 });

@@ -83,6 +83,25 @@ def test_plan_without_price_overrides_reports_no_custom_prices():
         register_configuration_authorizer(None)
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_own_server_offers_prices_when_the_build_has_them(monkeypatch, installed):
+    """protects=an owner on an own Enterprise server is told they can set a
+    price and sees the saved ones; fails_when=a missing plan check reads as a
+    plan without prices; no_claim=what hosted plans include."""
+    from unittest.mock import MagicMock
+
+    from preloop.plugins import base
+
+    features = {"model_price_overrides": True} if installed else {}
+    manager = MagicMock()
+    manager.get_enabled_features.return_value = {"features": features}
+    monkeypatch.setattr(base, "get_plugin_manager", lambda: manager)
+    answer = configuration_capabilities(None, "account")
+    assert answer["custom_model_prices"] is installed
+    # What concerns plans and roles keeps its answer.
+    assert answer["advanced_approvals"] is False
+
+
 @pytest.mark.parametrize(
     "workflow",
     [

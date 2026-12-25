@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Optional
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.identity import login_membership
@@ -28,6 +28,7 @@ from preloop.models.crud import (
 from preloop.models.crud.user_invitation import split_ids
 from preloop.models.crud import console_plan as crud_console_plan
 from preloop.models.db.session import get_db_session
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
 from preloop.schemas.invitation import (
     InvitationAccept,
@@ -35,6 +36,7 @@ from preloop.schemas.invitation import (
     InvitationCreated,
     InvitationEmailDelivery,
     InvitationJoin,
+    InvitationLink,
     InvitationListResponse,
     InvitationPublicInfo,
     InvitationResendResult,
@@ -55,6 +57,8 @@ from preloop.services.multiuser import (
 from preloop.utils.email import (
     EMAIL_NOT_CONFIGURED,
     EmailError,
+    email_is_configured,
+    invitation_link,
     send_invitation_email,
 )
 from preloop.utils.permissions import require_permission
@@ -67,6 +71,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 public_router = APIRouter()  # Public endpoints (no auth required)
 
+LINK_SHOWN = "invitation_link_shown"
 STALE_SCOPE = "The access in this invitation changed; ask for a new invitation"
 
 
@@ -828,6 +833,138 @@ def resend_invitation(
     return InvitationResendResult(id=invitation.id, **delivery.model_dump())
 
 
+@router.post("/invitations/{invitation_id}/link", response_model=InvitationLink)
+@require_permission("invite_users")
+def show_invitation_link(
+    invitation_id: UUID,
+    request: Request,
+    response: Response,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db_session),
+) -> InvitationLink:
+    """Show the join link of a pending invitation on a server without email.
+
+    Where email works the link proves the inbox, so it only travels by email.
+    Without email there is no other way to deliver it. The person asking must
+    be allowed to give the whole access the invitation carries, because they
+    could open the link themselves.
+
+    Args:
+        invitation_id: Invitation to share.
+        request: Current request; only a person in a browser may ask.
+        response: Marked as not cacheable.
+        current_user: Current authenticated user.
+        db: Database session.
+
+    Returns:
+        The link and when it stops working.
+
+    Raises:
+        HTTPException: 404 outside the account, 409 when email works or the
+            invitation is finished, 403 without authority over its access.
+    """
+    key_reveal.require_person(request, current_user)
+    invitation = crud_user_invitation.lock(
+        db, invitation_id=invitation_id, account_id=current_user.account_id
+    )
+    if invitation is None:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    if email_is_configured():
+        raise HTTPException(
+            status_code=409,
+            detail="This server sends invitations by email. Resend it instead.",
+        )
+    if invitation.status != UserInvitationStatus.PENDING:
+        raise _not_pending(invitation, "share", structured=True)
+    if invitation.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=409, detail="This invitation has expired. Invite them again."
+        )
+    _require_scope_authority(db, current_user, invitation)
+    # Before the link leaves, so redemption knows the inbox was not proven.
+    crud_audit_log.log_action(
+        db,
+        account_id=current_user.account_id,
+        user_id=current_user.id,
+        action=LINK_SHOWN,
+        resource_type="user_invitation",
+        resource_id=str(invitation.id),
+        status="success",
+        details={"email": invitation.email},
+        commit=False,
+    )
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return InvitationLink(
+        url=invitation_link(invitation.token), expires_at=invitation.expires_at
+    )
+
+
+def may_assign_tools(db: Session, user: User) -> bool:
+    """Whether the user may choose the tools of another person now."""
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    return (
+        tool_sets.can_manage(db, user) and authorize(context, "manage_account").allowed
+    )
+
+
+def _require_scope_authority(
+    db: Session, user: User, invitation: models.UserInvitation
+) -> None:
+    """Refuse to hand out an invitation the user could not issue themselves."""
+    if invitation.scope_digest is not None and not may_assign_tools(db, user):
+        raise HTTPException(
+            status_code=403,
+            detail="Account administrator required to give this access",
+        )
+    validate_invitation_roles(db, user, split_ids(invitation.role_ids))
+
+
+def _link_was_shown(db: Session, invitation: models.UserInvitation) -> bool:
+    """Whether the token left the server other than to the invited inbox."""
+    return bool(
+        crud_audit_log.get_by_account(
+            db,
+            account_id=invitation.account_id,
+            action=LINK_SHOWN,
+            resource_type="user_invitation",
+            resource_id=str(invitation.id),
+            limit=1,
+        )
+    )
+
+
+def settle_pending(
+    db: Session,
+    current_user: User,
+    invitation: models.UserInvitation,
+    user_dict: dict[str, Any],
+) -> User:
+    """Create the invited person directly, with the access they were invited to.
+
+    Args:
+        db: Database session.
+        current_user: Administrator creating the account.
+        invitation: Pending invitation for the same address.
+        user_dict: Column values for the new user.
+
+    Returns:
+        The committed user.
+
+    Raises:
+        HTTPException: 403 without authority over the invited access, 409 when
+            the invitation finished or its access changed.
+    """
+    try:
+        _require_scope_authority(db, current_user, invitation)
+        user, receipt = _redeem(db, invitation, user_dict, created_by=current_user)
+    except BaseException:
+        db.rollback()
+        raise
+    logger.info("Invitation %s settled by direct creation: %s", invitation.id, receipt)
+    return user
+
+
 def _sso_available(db: Session, invitation: models.UserInvitation) -> bool:
     """Check that the invitation's own account can route this email to SSO."""
     features = get_plugin_manager().get_enabled_features()["features"]
@@ -993,7 +1130,11 @@ def accept_sso_invitation(
 
 
 def _redeem(
-    db: Session, invitation: models.UserInvitation, user_dict: dict[str, Any]
+    db: Session,
+    invitation: models.UserInvitation,
+    user_dict: dict[str, Any],
+    *,
+    created_by: User | None = None,
 ) -> tuple[models.User, dict[str, Any]]:
     """Apply the invitation's whole scope and commit exactly once.
 
@@ -1009,6 +1150,8 @@ def _redeem(
         db: Database session; the caller rolls back on any exception.
         invitation: Invitation found by token.
         user_dict: Column values for the new user.
+        created_by: Administrator who created the account instead of the
+            invited person joining; named in the audit receipt.
 
     Returns:
         The committed user and the receipt details.
@@ -1097,10 +1240,12 @@ def _redeem(
     # same commit, once; the step's rights come only from the roles above.
     crud_console_plan.route_accepted_invitation(db, locked, user)
 
+    if created_by is not None:
+        receipt["created_user_id"] = str(user.id)
     crud_audit_log.log_action(
         db,
         account_id=locked.account_id,
-        user_id=user.id,
+        user_id=created_by.id if created_by is not None else user.id,
         action="invitation_accepted",
         resource_type="user_invitation",
         resource_id=str(locked.id),
@@ -1202,6 +1347,14 @@ def _accept_invitation(
         else None
     )
 
+    # A link an administrator copied does not prove the inbox.
+    inbox_proven = not _link_was_shown(db, invitation)
+    if person is not None and current_user is None and not inbox_proven:
+        raise HTTPException(
+            status_code=409,
+            detail="Sign in with the invited email address, then open the link again.",
+        )
+
     if current_user is not None and (
         person is None
         or person.id != current_user.person_id
@@ -1228,7 +1381,7 @@ def _accept_invitation(
         "account_id": invitation.account_id,
         "username": username,
         "email": invitation.email,
-        "email_verified": True,  # Email is verified through invitation
+        "email_verified": inbox_proven,  # The emailed token proves the inbox
         "full_name": credentials.full_name if credentials else None,
         "hashed_password": (
             get_password_hash(credentials.password)

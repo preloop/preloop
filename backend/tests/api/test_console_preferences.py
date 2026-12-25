@@ -1,6 +1,7 @@
 """The console follows the person while presentation follows the account."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from typing import Any
 from uuid import UUID, uuid4
@@ -19,7 +20,7 @@ from preloop.models import models
 from preloop.models.alembic.versions import console_hidden, console_views
 from preloop.models.alembic.versions import console_preference as migration
 from preloop.models.crud import console_preference as crud
-from preloop.models.crud import crud_user
+from preloop.models.crud import agent_settings, crud_user
 from tests.permission_helpers import grant_permission
 
 ME = "/api/v1/console/me"
@@ -45,6 +46,106 @@ def _save(client: TestClient, **intent: Any) -> dict[str, Any]:
     response = client.patch(ME, json={"revision": revision, **intent})
     assert response.status_code == 200, response.text
     return dict(response.json())
+
+
+def _agent_work(
+    db: Session, user: models.User, *, state: str = "waiting", minutes: int = 5
+) -> tuple[models.FlowConversation, models.AgentHold]:
+    """Give one member a built-in agent conversation with an unapplied change."""
+    policy = agent_settings.get(db, user.account_id)
+    if policy is None:
+        flow = models.Flow(
+            name=f"Agent {uuid4().hex}",
+            account_id=user.account_id,
+            prompt_template="Example",
+            agent_type="opencode",
+            agent_config={},
+        )
+        db.add(flow)
+        db.flush()
+        policy = models.AgentSettings(
+            account_id=user.account_id, flow_id=flow.id, enabled=True, tools=[], held=[]
+        )
+        db.add(policy)
+    thread = models.FlowConversation(
+        account_id=user.account_id,
+        flow_id=policy.flow_id,
+        owner_user_id=user.id,
+        state=state,
+        max_turns=30,
+        idle_timeout_seconds=600,
+    )
+    db.add(thread)
+    db.flush()
+    hold = models.AgentHold(
+        account_id=user.account_id,
+        user_id=user.id,
+        request_id=uuid4(),
+        digest="d",
+        revision="1",
+        expires_at=datetime.now(UTC) + timedelta(minutes=minutes),
+        status="ready",
+        payload={"agent_id": "preloop_agent", "conversation_id": str(thread.id)},
+        receipts=[],
+    )
+    db.add(hold)
+    db.commit()
+    return thread, hold
+
+
+def test_agent_work_names_exactly_what_a_switch_ends(
+    client: TestClient,
+    app: FastAPI,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Own open work in every account counts, and nobody else's."""
+    _save(client, new_console=True)
+    work = f"{ME}/agent-work"
+    assert client.get(work).json() == {"conversations": 0, "changes": 0}
+    people = [
+        crud_user.create(
+            db_session,
+            obj_in={
+                "account_id": account,
+                "username": name,
+                "email": f"{name}@example.com",
+                **extra,
+            },
+        )
+        for name, account, extra in (
+            (
+                "same-person",
+                test_viewer_user.account_id,
+                {"person_id": test_user.person_id},
+            ),
+            ("colleague", test_user.account_id, {}),
+        )
+    ]
+    own = _agent_work(db_session, test_user, state="working")
+    elsewhere = _agent_work(db_session, people[0])
+    colleague = _agent_work(db_session, people[1])
+    # Finished conversations and expired changes lose nothing.
+    _agent_work(db_session, test_user, state="ended", minutes=-5)
+    assert client.get(work).json() == {"conversations": 2, "changes": 2}
+
+    # An operator acting as this person learns nothing and ends nothing.
+    override = app.dependency_overrides.pop(get_current_active_user)
+    token = create_access_token(
+        data={"sub": str(test_user.id), "impersonated_by": str(test_viewer_user.id)}
+    )
+    delegated = client.get(work, headers={"Authorization": f"Bearer {token}"})
+    assert delegated.json() == {"conversations": 0, "changes": 0}
+    assert client.get(work).status_code == 401
+    app.dependency_overrides[get_current_active_user] = override
+
+    _save(client, new_console=False)
+    db_session.expire_all()
+    for thread, hold in (own, elsewhere):
+        assert (thread.state, hold.status) == ("ended", "cancelled")
+    assert (colleague[0].state, colleague[1].status) == ("waiting", "ready")
+    assert client.get(work).json() == {"conversations": 0, "changes": 0}
 
 
 def test_defaults_and_sparse_writes(

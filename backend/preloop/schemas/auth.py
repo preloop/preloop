@@ -396,6 +396,8 @@ class ApiKeySummary(BaseModel):
 
     id: UUID
     name: str
+    #: The first characters of the key itself, to compare with one in hand.
+    key_prefix: Optional[str] = None
     created_at: datetime
     expires_at: Optional[datetime] = None
     scopes: List[Any] = []  # Can be strings or dicts (e.g., {"device_token": "..."})

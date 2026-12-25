@@ -41,14 +41,17 @@ class SetRule(Member):
 
     tool_name: str = Field(min_length=1, max_length=255)
     decision: Literal["allow", "deny", "require_approval"]
-    preset: Literal["code_writes", "code_no_delete"] | None = Field(
+    preset: Literal["code_writes", "code_no_delete", "treat_as_read"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
     @model_validator(mode="after")
     def check_preset(self) -> "SetRule":
         """Conditional presets always fall back to requiring approval."""
-        if self.preset and self.decision != "require_approval":
+        if self.preset == "treat_as_read":
+            if self.decision != "allow" or self.mcp_server_id is None:
+                raise ValueError("Only an allowed server tool can be treated as a read")
+        elif self.preset and self.decision != "require_approval":
             raise ValueError("A code preset requires an approval fallback")
         return self
 

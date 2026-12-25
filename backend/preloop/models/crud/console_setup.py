@@ -128,9 +128,10 @@ def _server(
             *scope,
             server.last_scan_at.is_not(None),
             server.status == "active",
-            server.last_error.is_(None),
         ),
     )
+    # A server that is away for a moment was still connected. Tools shows
+    # that it cannot be reached; this step is not to do again.
     if tools:
         return Step(
             "server",

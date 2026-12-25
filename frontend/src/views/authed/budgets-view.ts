@@ -354,7 +354,12 @@ export class BudgetsView extends LitElement {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: Map<string, unknown>): void {
+    // The message sits under a long form: on a phone the footer can hide it.
+    if (changed.has('error') && this.error)
+      this.renderRoot
+        .querySelector('sl-dialog p[role="alert"].failure')
+        ?.scrollIntoView({ block: 'nearest' });
     if (
       this.launch &&
       this.capabilitiesReady &&
@@ -849,9 +854,48 @@ export class BudgetsView extends LitElement {
       this.error =
         e instanceof Error ? e.message : 'Could not verify yet. Check again.';
       if (!this.verifyId) this.review = undefined;
+      if (this.dialog === 'edit' && (e as { status: number }).status === 409)
+        await this.takeCurrent(signal);
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Somebody saved or removed this budget while it was open here. Base the
+   * change on what is stored now, keep what the person typed, and say so.
+   */
+  private async takeCurrent(signal: AbortSignal): Promise<void> {
+    const opened = this.selected;
+    if (!opened) return;
+    let latest: Row | undefined;
+    try {
+      const page = await request<CursorPage<Row>>(
+        'page?policy=' + encodeURIComponent(opened.id),
+        signal
+      );
+      latest = page.items.find((row) => row.id === opened.id);
+    } catch {
+      return;
+    }
+    if (signal.aborted || (latest && latest.version === opened.version)) return;
+    this.selected = latest;
+    if (latest) {
+      const limit =
+        latest.hard_limit_usd == null
+          ? 'no limit, only a warning'
+          : `a limit of ${usd(latest.hard_limit_usd)}`;
+      this.error = `Somebody else changed this budget. It now has ${limit}${
+        latest.soft_limit_usd != null
+          ? ` and warns at ${usd(latest.soft_limit_usd)}`
+          : ''
+      }. Your values are still here. Review them to replace theirs.`;
+    } else {
+      this.dialog = 'create';
+      this.error =
+        'Somebody else removed this budget. Your values are still here. Review them to add it again.';
+    }
+    void this.invalidate();
   }
 
   /** Retry a readback without repeating any already acknowledged write. */
@@ -1423,7 +1467,7 @@ export class BudgetsView extends LitElement {
                   </p>`
                 : nothing
       }
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${this.error ? html`<p class="failure" role="alert">${this.error}</p>` : nothing}
       ${form && this.review && !this.verifyId ? html`<sl-button slot="footer" ?disabled=${this.busy} @click=${() => (this.review = undefined)}>Back</sl-button>` : nothing}
       <sl-button slot="footer" ?disabled=${this.busy} @click=${this.close}
         >${this.dialog === 'detail' ? 'Close' : 'Cancel'}</sl-button

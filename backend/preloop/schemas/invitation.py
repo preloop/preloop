@@ -136,6 +136,13 @@ class InvitationResendResult(InvitationEmailDelivery):
     id: UUID | None = None
 
 
+class InvitationLink(BaseModel):
+    """The join address of a pending invitation, for a server without email."""
+
+    url: str
+    expires_at: datetime
+
+
 class InvitationListResponse(BaseModel):
     """Response schema for paginated invitation list."""
 

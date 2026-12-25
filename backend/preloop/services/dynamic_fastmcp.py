@@ -87,6 +87,7 @@ from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.services.grant_introspection import GrantResult, grant_introspector
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_mcp_server, crud_tool_configuration
+from preloop.models.crud.mcp_server import is_call_error
 from preloop.services.mcp_tool_collisions import (
     is_valid_mcp_tool_name,
     upstream_tool_name as _upstream_tool_name,
@@ -742,6 +743,8 @@ class GrantDispatchSnapshot:
     )
     connection_version: int | None = None
     read_only_arguments: dict[str, Any] | None = None
+    #: An earlier call failed at the server. The next answer clears that.
+    failing: bool = False
 
 
 _grant_dispatch_var: ContextVar[Optional[GrantDispatchSnapshot]] = ContextVar(
@@ -914,6 +917,7 @@ async def _prepare_grant_dispatch(
                 account_id=account_id,
                 tool_name=tool_name,
                 server_name=server.name,
+                failing=is_call_error(getattr(server, "last_error", None)),
                 registry_revision=(
                     server.updated_at.isoformat()
                     if isinstance(getattr(server, "updated_at", None), datetime)
@@ -1198,9 +1202,31 @@ def _proxied_exception_outcome(
         outcome = TOOL_CALL_STATUS_FAILED
         code = "unavailable" if unavailable else type(cause).__name__
     _tool_error_detail_var.set((code, reason))
-    if server_id and (unavailable or status_code in (401, 403)):
+    if server_id and unavailable:
+        _record_mcp_server_contact(server_id, unreachable=reason)
+    elif server_id and status_code in (401, 403):
         _record_mcp_server_error(server_id, f"{code}: {reason}")
     return outcome
+
+
+def _record_mcp_server_contact(server_id: str, *, unreachable: str | None) -> None:
+    """Best effort: remember that a real call reached the server or did not.
+
+    This is what the console shows. Nothing polls customers' servers for it.
+    """
+    try:
+        db = next(get_db())
+        try:
+            if unreachable is None:
+                crud_mcp_server.record_answer(db, server_id=server_id)
+            else:
+                crud_mcp_server.record_unreachable(
+                    db, server_id=server_id, reason=unreachable
+                )
+        finally:
+            db.close()
+    except Exception:
+        logger.debug("Failed to record contact with an MCP server", exc_info=True)
 
 
 def _record_mcp_server_error(server_id: str, message: str) -> None:
@@ -5153,6 +5179,12 @@ async def proxied_tool_wrapper({params_str}):
         """Publish a safe identity-only extension event off the event loop."""
         from preloop.services.mcp_observation import publish_dispatch_observation
 
+        if snapshot.failing:
+            await asyncio.to_thread(
+                _record_mcp_server_contact,
+                snapshot.client_config["server_id"],
+                unreachable=None,
+            )
         await asyncio.to_thread(
             publish_dispatch_observation,
             account_id=snapshot.account_id,

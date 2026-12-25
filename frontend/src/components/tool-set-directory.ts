@@ -930,6 +930,8 @@ export class ToolSetDirectory extends LitElement {
                     decision: 'require_approval',
                     preset: decision,
                   });
+                else if (decision === 'treat_as_read')
+                  rules.push({ ...key, decision: 'allow', preset: decision });
                 else if (decision) rules.push({ ...key, decision });
                 this.change({ rules });
               }}
@@ -939,7 +941,11 @@ export class ToolSetDirectory extends LitElement {
                 ['allow', 'Allow within set'],
                 ['deny', 'Deny'],
                 ['require_approval', 'Require approval'],
-                ...(codeExecutor || rule?.preset
+                ...(rule?.preset === 'treat_as_read'
+                  ? [['treat_as_read', 'Treat as read']]
+                  : []),
+                ...(codeExecutor ||
+                (rule?.preset && rule.preset !== 'treat_as_read')
                   ? [
                       ['code_writes', 'Reads run, writes need approval'],
                       ['code_no_delete', 'Deny deletes, approve other writes'],
@@ -1081,7 +1087,7 @@ export class ToolSetDirectory extends LitElement {
                         >${rule.tool_name}<small
                           >${rule.mcp_server_id ? this.labels[rule.mcp_server_id] || 'Unavailable server' : 'Built-in'}
                           ·
-                          ${rule.preset === 'code_no_delete' ? 'Deny deletes, approve other writes' : rule.preset === 'code_writes' ? 'Reads run, writes need approval' : rule.decision.replace(/_/g, ' ')}</small
+                          ${rule.preset === 'treat_as_read' ? 'Treated as a read' : rule.preset === 'code_no_delete' ? 'Deny deletes, approve other writes' : rule.preset === 'code_writes' ? 'Reads run, writes need approval' : rule.decision.replace(/_/g, ' ')}</small
                         ></span
                       ><sl-button
                         size="small"

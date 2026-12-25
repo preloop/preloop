@@ -450,7 +450,21 @@ verified domain, they can accept and continue to the identity provider without
 adding a password. Acceptance applies the selected roles and teams. People with
 an existing linked identity keep their sign-in credentials.
 
-Without email delivery, an administrator can expand **Set up a user without
+#### Invite someone when the server cannot send email
+
+In the new console, **Invite a person** still works. Its last step shows
+**Copy invitation link** instead of sending an email. Whoever opens the link joins with the
+role, tools and teams of the invitation, so send it only to that person. The
+link works once and stops when the invitation expires or is cancelled.
+You need permission to invite people and to give that access. Showing a
+link is recorded in the audit log. On a server that sends email, only the
+invited address receives the link.
+
+Or choose **create the account for them** and share a password. The person
+gets the access of their invitation. If the invitation was cancelled, accepted
+or expired in the meantime, no account is created and you choose their tools.
+
+In Classic, an administrator can expand **Set up a user without
 email delivery** on the Users page and choose **Create user directly**. The
 administrator must set and securely share the initial credentials.
 

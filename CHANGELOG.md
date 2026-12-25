@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- New console: a run's page shows why it failed or stopped under the title and
+  lists its sessions beside the calls. The run's last message is shown as text
+  instead of event lines; the **Output** tab keeps the full record. Steps with
+  no rule or approval on record are left out.
+- Agent replies in sessions and reports are shown with their tables, lists and
+  emphasis. The text is sanitised: HTML in it is not run, and images are links.
 - Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
   buttons that decide in place, with the request laid out in fields. The
   Mattermost server needs outbound HTTPS to your Preloop address.
@@ -128,6 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool, a rule, another route or an agent uses stays an ordinary route.
   `GET /approval-routes` still returns all of them, marks these with `generated`,
   and leaves them out with `include_generated=false`.
+- **Find** also finds runs and pull requests: by number, title, link or run id.
+  It shows only runs you can open in **Runs**.
 - **Models**: use that a subscription covered no longer reads "$0.00".
 - Home says what its flow and model counts leave out. The cost per output is
   known again when one call failed before it used a token, and Classic no longer
@@ -340,6 +348,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   named `target` no longer changes what a held call looks like.
 - Push notifications write out characters that hide or reverse text, for example
   `\u{202E}`.
+- Inviting a person without email keeps the tools, agents and models chosen in
+  the invitation, and the last step says how the person signs in.
+- Creating an account for an invited person is refused when the invitation was
+  cancelled, accepted or expired in the meantime, or when one has appeared. Before,
+  the person could get the account's default access. `POST /api/v1/users` takes an
+  optional `invitation_id` for this.
+- A model call refused by a spending limit is recorded, so the refusal shows in
+  the session and the audit log.
+- A short database fault no longer signs people out. The server answers that it
+  is temporarily unavailable and the console tries the renewal again.
+- When two people edit the same agent or budget, the second save no longer
+  removes the first one's change. The console says that it changed and keeps
+  what you typed.
+- New console: a server that cannot be reached says **Unreachable** with the
+  reason and **Check again**, and a failed tool call says why it failed.
+- Audit log: opening a page no longer adds permission entries. A key shows its
+  real prefix.
+- New console, adding an agent: **Treat as read** lists the tools a server does
+  not mark, so you can let the ones you know run without approval. If a
+  server marks a chosen tool differently meanwhile, the choice is dropped by name.
+- New console: going back to **Classic** asks only when you have work that would
+  stop, and says what ends. Classic pages load their list after the switch.
+- New console: **Map** opens from **Agents**, and the name of a discovered agent
+  opens its details.
+- Approving an extension names the version and the devices behind each content.
+- New console: review flows are named by repository, and a review that could not
+  be posted says why.
+- The built-in agent tells members that it is for owners and admins.
+- Inbox: a flow's failures leave once a later run of the same schedule, manual
+  flow or retry succeeds.
+- New console on a phone: a session's header shrinks while you read or write,
+  with **Details** to open it. A running run has one **Stop**.
 - Self-hosted servers that push through the hosted push proxy: iPhone and iPad
   notifications now carry their action buttons and are grouped by subject, and
   an Android phone that Google reports as gone is removed. The last part needs a

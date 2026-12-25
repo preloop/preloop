@@ -46,6 +46,14 @@ def configuration_capabilities(db: Session, account_id: str) -> dict[str, bool]:
             if error.status_code != 402:
                 raise
             result[name] = False
+    if _authorizer is None:
+        # Nobody registered a plan check: this is an own server, not a plan
+        # without the feature. The installation itself says whether it has
+        # account prices, and the price routes there do not ask for a plan.
+        from preloop.plugins.base import get_plugin_manager
+
+        features = get_plugin_manager().get_enabled_features()["features"]
+        result["custom_model_prices"] = features.get("model_price_overrides") is True
     return result
 
 

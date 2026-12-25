@@ -20,6 +20,7 @@ from preloop.api.endpoints import agent_settings as api
 from preloop.api.endpoints import flow_conversations as conversations
 from preloop.api.endpoints import (
     action_plans,
+    console_preferences,
     console_work,
     flows,
     invitations,
@@ -207,6 +208,7 @@ def build_rig(
         invitations.router,
     ):
         app.include_router(router, prefix="/api/v1")
+    app.include_router(console_preferences.router, prefix="/api/v1/console")
     if not own_sessions:
         app.dependency_overrides[get_db_session] = lambda: db_session
     token = create_access_token({"sub": str(test_user.id)})
@@ -319,6 +321,8 @@ def test_private_owner_and_fallback(
         changes={"new_console": True},
     )
     assert not agent.rollout(rig.db, other)
+    # The owner uses the agent here, so the account is not what is missing.
+    assert agent.eligibility(rig.db, other)["reason"] == "admins_only"
     other_token = create_access_token({"sub": str(other.id)})
     for section in ("spend", "decisions"):
         result = rig.client.get(
@@ -1006,6 +1010,33 @@ def test_hosted_native_tools_and_explicit_end(rig: Fixture) -> None:
     assert not rig.client.get(path).json()["can_write"]
     assert row.end_requested and not row.broker_session
     assert broker.admission(rig.db, caller) is None
+
+
+def test_open_agent_work_follows_the_switch_back(rig: Fixture) -> None:
+    """The console asks before a switch only while something would stop."""
+    path = "/api/v1/console/me/agent-work"
+    assert rig.client.get(path).json() == {"conversations": 0, "changes": 0}
+    row = rig.start()
+    assert rig.client.get(path).json() == {"conversations": 1, "changes": 0}
+    # Another person in the same account has nothing to stop.
+    other = crud_user.create(
+        rig.db,
+        obj_in={
+            "account_id": row.account_id,
+            "username": "bystander",
+            "email": "bystander@example.com",
+            "hashed_password": "unused",
+            "is_active": True,
+        },
+    )
+    assert agent_settings.count_open_work(rig.db, other.person_id) == (0, 0)
+    console_preference.update(
+        rig.db,
+        rig.user,
+        revision=console_preference.get(rig.db, rig.user).revision,
+        changes={"new_console": False},
+    )
+    assert rig.client.get(path).json() == {"conversations": 0, "changes": 0}
 
 
 def test_private_attempt_outside_grouped_work(rig: Fixture) -> None:
