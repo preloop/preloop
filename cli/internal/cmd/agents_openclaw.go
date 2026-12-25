@@ -6169,11 +6169,7 @@ func syncManagedGatewayAIModel(
 		if dedicated {
 			return nil, nil, fmt.Errorf("could not save the dedicated Claude subscription in Preloop")
 		}
-		return nil, nil, fmt.Errorf(
-			"failed to create AI model for %s: %w",
-			upstream.ManagedModelAlias,
-			err,
-		)
+		return nil, nil, &modelRegistrationError{alias: upstream.ManagedModelAlias, err: err}
 	}
 	if len(create.CredentialsJSON) > 0 {
 		upstream.credentialUploaded = true

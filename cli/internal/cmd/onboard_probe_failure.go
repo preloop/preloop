@@ -209,3 +209,16 @@ func claudeDesktopRouteWithoutModel(preloopURL string) claudeDesktopRouteInstall
 		},
 	}
 }
+
+// modelRegistrationError says why Preloop did not accept the agent's model,
+// for example because its address is this machine's localhost.
+type modelRegistrationError struct {
+	alias string
+	err   error
+}
+
+func (e *modelRegistrationError) Error() string {
+	return fmt.Sprintf("Preloop did not accept the model %s: %s", e.alias, gatewayErrorMessage(e.err))
+}
+
+func (e *modelRegistrationError) Unwrap() error { return e.err }

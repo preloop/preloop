@@ -1314,6 +1314,65 @@ def _session_id_from_openai_payload(
 _GatewayCallPurpose = Literal["gateway", "runtime_session_summary"]
 
 
+def _unusable_credentials_message(resolved: Any) -> str:
+    """Say why a model's stored credential cannot serve this request.
+
+    Args:
+        resolved: The resolved credential, or ``None`` when there is none.
+
+    Returns:
+        One sentence naming the cause and the next step.
+    """
+    credential_type = getattr(resolved, "credential_type", None)
+    if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE and getattr(
+        resolved, "value", None
+    ):
+        return (
+            "This model uses a Claude subscription, which only Claude Code can "
+            "use. Choose a model with an API key, or add an Anthropic API key "
+            "model in the Preloop console."
+        )
+    return (
+        "Model credentials are not configured. Add an API key to this model in "
+        "the Preloop console."
+    )
+
+
+def _refresh_failure_error(
+    provider: GatewayProvider, exc: CredentialRefreshError
+) -> ModelGatewayAPIError:
+    """Turn a failed subscription refresh into the answer an agent can act on.
+
+    A rejected grant needs a new sign-in, so it stays a 401. A refresh that got
+    no answer, was throttled, or waits for Claude Code to renew its own login
+    says nothing about the sign-in: a 401 there makes an agent ask its user to
+    log in again minutes after they enrolled, so it is a 503 worth retrying.
+
+    Args:
+        provider: The protocol the client speaks.
+        exc: The refresh failure.
+
+    Returns:
+        The gateway error to raise.
+    """
+    retry_after = None
+    if exc.claude_login_renewing or (exc.status_code is None and exc.code is None):
+        status_code, retry_after = 503, 1 if exc.claude_login_renewing else 5
+    elif exc.status_code == 429:
+        status_code, retry_after = 503, 30
+    elif exc.status_code is not None and exc.status_code >= 500:
+        status_code = 502
+    else:
+        status_code = 401
+    return ModelGatewayAPIError(
+        provider=provider,
+        status_code=status_code,
+        message=exc.recovery_message(),
+        code=exc.code,
+        retry_after_seconds=retry_after,
+    )
+
+
 def checked_model_api_base(ai_model: Any, *, provider: str) -> Optional[str]:
     """Return the upstream base URL, or reject one the process would dial itself.
 
@@ -6129,18 +6188,7 @@ class OpenAIGatewayService:
                 rejected_access=rejected_access,
             )
         except CredentialRefreshError as exc:
-            # A failed subscription-OAuth refresh (e.g. refresh_token_reused
-            # after the ChatGPT session rotated elsewhere) means the stored
-            # credential needs re-authorization — an auth error, not a 500.
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         if (
             not resolved
             or resolved.credential_type != OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
@@ -8688,15 +8736,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         if (
             resolved is None
             or resolved.credential_type != "api_key"
@@ -8705,7 +8745,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved),
             )
         self._last_upstream_credential_type = "api_key"
         return str(resolved.value)
@@ -9445,15 +9485,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider=provider,
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error(provider, exc) from exc
         supports_ambient = _supports_ambient_provider_credentials(ai_model)
         supports_entra = uses_azure_entra(ai_model)
         supports_oauth = (
@@ -9480,7 +9512,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved_credentials),
             )
         # Record the upstream credential type for savings denomination. oauth
         # (e.g. Claude Code subscription) has no marginal dollar cost, so its
@@ -10211,15 +10243,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         supports_ambient = _supports_ambient_provider_credentials(ai_model)
         supports_api_key = (
             resolved_credentials is not None
@@ -10231,7 +10255,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved_credentials),
             )
         self._last_upstream_credential_type = (
             "api_key" if supports_api_key and not supports_entra else "ambient"

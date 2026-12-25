@@ -532,6 +532,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runners use; grant `secrets` create to keep it out of the Job. If delivery
   still fails, the error names the repositories, the file and the cluster's
   answer.
+- Models an agent names in its own way reach their provider instead of failing
+  with "LLM Provider NOT provided": Kimi for Coding uses its public address when
+  none is stored, `litellm/openrouter/vendor/model` routes to OpenRouter, and a
+  LiteLLM proxy gets the whole name. Hermes models on OpenRouter keep their
+  vendor prefix.
+- A model address on localhost or a private network is refused with the commands
+  that work, `preloop runner setup` and `preloop runner models --register`, and
+  `preloop agents onboard` shows that sentence instead of a raw API error.
+- A subscription refresh that got no answer, was throttled or waits for Claude
+  Code to renew its own login answers 503 with `Retry-After`. It answered 401 on
+  some routes, so an agent asked its user to sign in again.
+- Codex on a model that uses a Claude subscription is told that only Claude Code
+  can use it and what to choose instead.
 
 ### Added
 
