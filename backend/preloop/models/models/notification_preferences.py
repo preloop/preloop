@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime, UTC
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Tuple
 
 from sqlalchemy import ForeignKey, String
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -14,6 +14,23 @@ from .base import Base
 
 if TYPE_CHECKING:
     from .user import User
+
+#: Columns that switch one kind of push on or off. A sender names the one it
+#: respects; ``enable_mobile_push`` applies to all of them.
+NotificationSwitch = Literal[
+    "notify_when_needed",
+    "notify_talk_turn_finished",
+    "notify_worker_questions",
+    "notify_worker_failures",
+    "notify_flow_failures",
+    "notify_budgets",
+    "notify_reports",
+]
+
+#: Most push tokens kept per person. Every push goes to every token, so a client
+#: that registers a new token each time must not grow the list without end. Far
+#: above what a person owns; the longest unregistered token goes first.
+MAX_DEVICE_TOKENS = 20
 
 
 class NotificationPreferences(Base):
@@ -111,6 +128,54 @@ class NotificationPreferences(Base):
         comment="Push when a turn sent from a remote Talk client finishes",
     )
 
+    notify_worker_questions: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Push when a supervised worker has a question",
+    )
+
+    notify_worker_failures: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Push when a supervised worker fails or ends without a report",
+    )
+
+    notify_flow_failures: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Push when a flow keeps failing",
+    )
+
+    notify_budgets: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Push when a budget reaches a warning or its limit",
+    )
+
+    notify_reports: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Push when a delivery report is ready",
+    )
+
+    show_worker_text: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Show worker names and questions in the push text",
+    )
+
     # Timestamps
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True),
@@ -154,8 +219,11 @@ class NotificationPreferences(Base):
         platform: str,
         token: str,
         apns_environment: Optional[str] = None,
+        replaces: Optional[str] = None,
     ) -> None:
-        """Add a mobile device token.
+        """Add a mobile device token, keeping the person's other devices.
+
+        A token that is already stored moves to the end with its new details.
 
         Args:
             platform: Device platform ('ios' or 'android').
@@ -164,6 +232,8 @@ class NotificationPreferences(Base):
                 token ('sandbox' or 'production'). Xcode development builds
                 get sandbox tokens, which production APNs rejects. None
                 means the app did not report it.
+            replaces: The token this same device used before, if known. It
+                is removed. Without it only the token identifies the device.
 
         Raises:
             ValueError: If the token is blank. Storing an empty token makes
@@ -174,12 +244,10 @@ class NotificationPreferences(Base):
         if not token:
             raise ValueError("Device push token must not be empty")
 
-        if self.mobile_device_tokens is None:
-            self.mobile_device_tokens = []
-
-        # Remove existing token for this platform
-        self.mobile_device_tokens = [
-            d for d in self.mobile_device_tokens if d.get("platform") != platform
+        others = [
+            d
+            for d in self.mobile_device_tokens or []
+            if d.get("token") not in (token, replaces)
         ]
 
         entry: Dict[str, str] = {
@@ -189,7 +257,7 @@ class NotificationPreferences(Base):
         }
         if platform == "ios" and apns_environment:
             entry["apns_environment"] = apns_environment
-        self.mobile_device_tokens.append(entry)
+        self.mobile_device_tokens = [*others, entry][-MAX_DEVICE_TOKENS:]
 
     def remove_device_token(self, token: str) -> None:
         """Remove a mobile device token.

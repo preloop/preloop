@@ -95,7 +95,9 @@ def mask_token(token: str) -> str:
     return f"{cleaned[:8]}...{cleaned[-4:]}"
 
 
-def build_test_payload(kind: TestPushKind, request_id: str) -> Dict[str, Any]:
+def build_test_payload(
+    kind: TestPushKind, request_id: str, account_id: Optional[str] = None
+) -> Dict[str, Any]:
     """Build a clearly-labelled synthetic payload for a test send.
 
     Reuses the production :class:`NotificationPayloadBuilder` so the test
@@ -106,6 +108,7 @@ def build_test_payload(kind: TestPushKind, request_id: str) -> Dict[str, Any]:
         kind: 'approval' for a test approval request, 'question' for a test
             ``ask_user`` question.
         request_id: Synthetic (non-existent) approval request id.
+        account_id: Account of the person who asked for the test.
 
     Returns:
         The APNs/FCM payload dictionary.
@@ -141,6 +144,7 @@ def build_test_payload(kind: TestPushKind, request_id: str) -> Dict[str, Any]:
         agent_reasoning="Diagnostic test send triggered from notification settings.",
         tool_args=tool_args,
         summary=summary,
+        account_id=account_id,
     )
 
     # Mark the payload as a test at both levels clients read from, and make the
@@ -159,6 +163,7 @@ def build_test_payload(kind: TestPushKind, request_id: str) -> Dict[str, Any]:
 async def send_test_push(
     devices: List[Dict[str, str]],
     kind: TestPushKind = "approval",
+    account_id: Optional[str] = None,
 ) -> TestPushReport:
     """Send a test notification to each device over the real delivery path.
 
@@ -168,6 +173,7 @@ async def send_test_push(
     Args:
         devices: Device dicts with 'platform' and 'token' keys.
         kind: 'approval' or 'question'.
+        account_id: Account of the person who asked for the test.
 
     Returns:
         A :class:`TestPushReport` with one entry per device.
@@ -181,7 +187,7 @@ async def send_test_push(
     from .fcm_service import is_fcm_configured, send_fcm_notification
 
     request_id = str(uuid.uuid4())
-    payload = build_test_payload(kind, request_id)
+    payload = build_test_payload(kind, request_id, account_id)
     report = TestPushReport(kind=kind, request_id=request_id)
 
     alert = payload.get("aps", {}).get("alert", {})
