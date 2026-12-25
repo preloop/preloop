@@ -21,6 +21,9 @@ from .base import CRUDBase
 #: gateway never metered.
 IMPORTED_USAGE_SOURCE = "imported"
 
+# Snapshot rows sent to the database at a time.
+_UPSERT_BATCH = 1000
+
 
 def snapshot_dedup_key(
     *,
@@ -133,7 +136,7 @@ class CRUDProviderBillingSnapshot(CRUDBase[ProviderBillingSnapshot]):
         rows: List[Dict[str, Any]],
         commit: bool = True,
     ) -> int:
-        """Idempotently insert/update snapshot rows in one batched statement.
+        """Idempotently insert/update snapshot rows in batches, in one transaction.
 
         Each row dict must contain the snapshot columns except ``account_id``
         and ``dedup_key`` (computed here). Duplicate ``dedup_key`` values
@@ -197,7 +200,7 @@ class CRUDProviderBillingSnapshot(CRUDBase[ProviderBillingSnapshot]):
             }
 
         values_list = list(values_by_dedup.values())
-        statement = pg_insert(ProviderBillingSnapshot).values(values_list)
+        statement = pg_insert(ProviderBillingSnapshot)
         statement = statement.on_conflict_do_update(
             constraint="uq_provider_billing_snapshot_dedup",
             set_={
@@ -215,7 +218,10 @@ class CRUDProviderBillingSnapshot(CRUDBase[ProviderBillingSnapshot]):
                 "updated_at": func.now(),
             },
         )
-        db.execute(statement)
+        # One row per execution: a single statement for all rows hits PostgreSQL's
+        # limit of 65,535 parameters at about 2,700 rows.
+        for start in range(0, len(values_list), _UPSERT_BATCH):
+            db.execute(statement, values_list[start : start + _UPSERT_BATCH])
         if commit:
             db.commit()
         return len(values_list)
