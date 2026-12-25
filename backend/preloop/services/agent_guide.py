@@ -215,6 +215,7 @@ def _find(
             account_id=row.account_id,
             user_id=row.user_id,
             after=row.offered_at,
+            until=row.offered_at + TTL,
         )
         if found is None:
             return None
@@ -278,6 +279,10 @@ def advance(
             continue
         assert row.offered_at is not None
         if row.offered_at + TTL <= now:
+            if page:
+                # A form shown with this page may have its record already.
+                row.state = "expired"
+                continue
             # The steps after it could only follow from this one.
             for later in rows[rows.index(row) :]:
                 if later.state in agent_guide.UNFINISHED:

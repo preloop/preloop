@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from preloop.config import PRODUCT_VERSION
 from preloop.models.crud import agent_guide, crud_audit_log, flow_conversation
 from preloop.services import capabilities as catalogue
-from preloop.services import configuration_gating, instance_service
+from preloop.services import configuration_gating, instance_service, public_issues
 from preloop.services.agent_setup import FACTS, Reason, Setup
 from preloop.services.console_destinations import Destination, registry
 from preloop.services.contribution_publisher import REPOSITORY
@@ -229,8 +229,11 @@ def _matches(
     """Search the local copy of the public issue titles. Nothing is sent out.
 
     Returns:
-        Whether there was a copy to search, and the best matches.
+        Whether there was a copy to search, and the best matches. A copy
+        kept from before the switch was turned off is not searched.
     """
+    if not public_issues.enabled():
+        return False, []
     stored = agent_guide.public_issues(db, REPOSITORY)
     if stored is None:
         return False, []
@@ -302,8 +305,14 @@ def assess(
             )
         _searched(lookups)
         found = {key for entry in lookups for key in entry["blocked"]}
+        limits = {key for entry in lookups for key in entry["limits"]}
         if scope != "out":
-            found |= {key for entry in lookups for key in entry["limits"]}
+            found |= limits
+        elif boundary not in limits:
+            raise ToolError(
+                "None of your lookups ran into this deliberate limit. Use one "
+                "that preloop_lookup returned for this goal."
+            )
         open_hits = sorted(found - ruled_out)
         if open_hits:
             raise ToolError(

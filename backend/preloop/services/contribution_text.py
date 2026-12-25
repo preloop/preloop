@@ -64,6 +64,12 @@ def _plain(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
+def _allowed_link(link: str) -> bool:
+    """Whether a link stays in the Preloop repository or its documentation."""
+    # A browser resolves "/.." and leaves the repository the link starts with.
+    return "/.." not in link and bool(_ALLOWED_LINK.fullmatch(link.rstrip(".,;:")))
+
+
 def _hosts(text: str) -> Iterable[str]:
     """Find host names that are not files, modules or Preloop's own."""
     for match in _HOST.finditer(_LINK.sub(" ", text)):
@@ -98,11 +104,11 @@ def blocked(text: str) -> list[Finding]:
         # The passage itself is not repeated anywhere.
         note("A key, token or password", "")
     for match in _LINK.finditer(plain):
-        if not _ALLOWED_LINK.fullmatch(match[0].rstrip(".,;:")):
+        if not _allowed_link(match[0]):
             note("A link outside the Preloop repository and docs", match[0])
     for match in _MARKDOWN_TARGET.finditer(plain):
         target = match[1] or match[2] or ""
-        if not _ALLOWED_LINK.fullmatch(target):
+        if not _allowed_link(target):
             note("A link outside the Preloop repository and docs", target)
     for match in _OTHER_REPOSITORY.finditer(plain):
         note("A link outside the Preloop repository and docs", match[0])

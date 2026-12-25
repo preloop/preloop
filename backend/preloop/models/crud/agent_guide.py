@@ -131,9 +131,14 @@ def first_record(
 
 
 def attached_installation(
-    db: Session, *, account_id: UUID, user_id: UUID, after: datetime
+    db: Session,
+    *,
+    account_id: UUID,
+    user_id: UUID,
+    after: datetime,
+    until: datetime,
 ) -> models.OAuthAppInstallation | None:
-    """Find a GitHub installation this person attached after the offer.
+    """Find a GitHub installation this person attached while a step was open.
 
     The sign-in callback records who proved access to the installation and
     when. An account has a handful of installations.
@@ -154,7 +159,7 @@ def attached_installation(
             continue
         if at.tzinfo is None:
             at = at.replace(tzinfo=UTC)
-        if str(proof.get("access_verified_by")) == str(user_id) and at > after:
+        if str(proof.get("access_verified_by")) == str(user_id) and after < at <= until:
             return row
     return None
 

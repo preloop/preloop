@@ -57,6 +57,12 @@ def _audit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_audit_service(), "enabled", True)
 
 
+@pytest.fixture(autouse=True)
+def _public(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the stored titles, also where a test run has telemetry off."""
+    monkeypatch.setenv(public_issues.SWITCH, "true")
+
+
 def _open(desk: Desk, message: str) -> models.FlowConversation:  # noqa: F811
     """Start a conversation whose runtime holds exactly the host's tools."""
     row = desk.open(message)
@@ -464,6 +470,70 @@ async def test_steps_expire_and_pages_never_finish(
 
 
 @pytest.mark.asyncio
+async def test_a_form_finished_in_time_counts_when_the_panel_is_read_late(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """The page before a form does not expire the form with it."""
+    _open(desk, "Where are my trackers, and how do I add one?")
+    await desk.tool(
+        GUIDE,
+        steps=[
+            _step("page.trackers", "Your trackers are here."),
+            _step("draft.tracker.connect"),
+        ],
+    )
+    _record(desk, "tracker", "Support")
+    # Both were offered 31 minutes ago, and the form was saved a minute later.
+    now = datetime.now(UTC)
+    for row in _rows(desk):
+        row.offered_at = now - timedelta(minutes=31)
+    record = desk.rig.db.scalars(
+        select(models.AuditLog).where(models.AuditLog.resource_id == "tracker")
+    ).one()
+    record.timestamp = (now - timedelta(minutes=30)).replace(tzinfo=None)
+    desk.rig.db.commit()
+    guide = _guide(desk)
+    assert guide and [s["line"] for s in guide["steps"]] == ["Tracker added: Support"]
+    assert guide["can_continue"] and not guide["expired"]
+    assert [row.state for row in _rows(desk)] == ["expired", "done"]
+
+
+@pytest.mark.asyncio
+async def test_an_installation_attached_too_late_does_not_finish_the_step(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait for GitHub ends after the same half hour."""
+    real = agent_setup.features
+    monkeypatch.setattr(
+        agent_setup, "features", lambda db, user: {**real(db, user), "github_app": True}
+    )
+    _open(desk, "I want my GitHub issues in Preloop.")
+    await desk.tool(GUIDE, steps=[_step("draft.github.connect")])
+    now = datetime.now(UTC)
+    for row in _rows(desk):
+        row.offered_at = now - timedelta(minutes=31)
+    desk.rig.db.add(
+        models.OAuthAppInstallation(
+            account_id=desk.rig.user.account_id,
+            provider="github",
+            external_id=4242,
+            target_type="Organization",
+            target_id=7,
+            target_name="example-org",
+            provider_metadata={
+                "access_verified_by": str(desk.rig.user.id),
+                "access_verified_at": now.isoformat(),
+            },
+        )
+    )
+    desk.rig.db.commit()
+    guide = _guide(desk)
+    assert guide and guide["expired"] and guide["steps"] == []
+    assert [row.state for row in _rows(desk)] == ["expired"]
+
+
+@pytest.mark.asyncio
 async def test_github_example_from_installation_to_tracker(
     desk: Desk,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -649,6 +719,20 @@ async def test_no_issue_is_offered_before_the_public_issues_were_searched(
 
 
 @pytest.mark.asyncio
+async def test_switching_public_issues_off_also_ignores_a_stored_copy(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Titles read before the switch was turned off offer nothing."""
+    _open(desk, "Can Preloop record my phone calls?")
+    _issues(desk, "Archive telephone audio of calls")
+    monkeypatch.setenv(public_issues.SWITCH, "false")
+    assert not (await _not_found(desk))["may_propose_issue"]
+    (shown,) = desk.events().json()["verdicts"]
+    assert shown["card"]["can_propose"] is False and shown["card"]["issues"] == []
+
+
+@pytest.mark.asyncio
 async def test_setup_reasons_are_named_from_the_live_setup(
     desk: Desk,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -741,6 +825,10 @@ async def test_out_of_scope_offers_no_issue(desk: Desk) -> None:  # noqa: F811
     await desk.tool(LOOKUP, query="landlord letter")
     with pytest.raises(ToolError, match="deliberate limit"):
         await desk.tool(ASSESS, served="not_found", scope="out", limit="made-up")
+    # A real limit that no lookup ran into is not evidence.
+    other = next(k for k in capabilities.boundaries() if k != limit["id"])
+    with pytest.raises(ToolError, match="None of your lookups"):
+        await desk.tool(ASSESS, served="not_found", scope="out", limit=other)
     # It cannot be passed off as merely missing either.
     with pytest.raises(ToolError, match=limit["id"]):
         await desk.tool(ASSESS, served="not_found", scope="in")

@@ -368,7 +368,10 @@ def _guide(
                 move=asked and row is visible[0],
             )
         )
-    expired = any(row.state == "expired" for row in batch)
+    # An unread page before a finished form is not a step that ran out.
+    expired = any(
+        row.state == "expired" and row.position > max(done, default=-1) for row in batch
+    )
     if not steps and not expired:
         return None
     return PanelGuide(
