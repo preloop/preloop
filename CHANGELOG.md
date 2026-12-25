@@ -208,6 +208,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Notification preferences: **notify when needed** and **notify when a Talk turn
+  finishes** are now saved. The update API accepted both and dropped them, so
+  the switches in the mobile apps had no effect.
 - The link in a worker alert shows the worker's result in both consoles. It said
   "Worker result not found in this session" for every worker that had registered
   a session, and the New console did not show the result at all.

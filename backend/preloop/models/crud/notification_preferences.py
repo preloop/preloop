@@ -69,8 +69,10 @@ def update(
     enable_mobile_push: Optional[bool] = None,
     stagger_email: Optional[bool] = None,
     mobile_device_tokens: Optional[List[Dict]] = None,
+    notify_when_needed: Optional[bool] = None,
+    notify_talk_turn_finished: Optional[bool] = None,
 ) -> NotificationPreferences:
-    """Update notification preferences.
+    """Update notification preferences. None leaves a value unchanged.
 
     Args:
         db: Database session.
@@ -80,6 +82,8 @@ def update(
         enable_mobile_push: Whether mobile push notifications are enabled.
         stagger_email: Whether to delay email when push is also enabled.
         mobile_device_tokens: List of mobile device tokens.
+        notify_when_needed: Whether to push when an agent needs the operator.
+        notify_talk_turn_finished: Whether to push when a Talk turn finishes.
 
     Returns:
         Updated NotificationPreferences.
@@ -94,6 +98,10 @@ def update(
         prefs.stagger_email = stagger_email
     if mobile_device_tokens is not None:
         prefs.mobile_device_tokens = mobile_device_tokens
+    if notify_when_needed is not None:
+        prefs.notify_when_needed = notify_when_needed
+    if notify_talk_turn_finished is not None:
+        prefs.notify_talk_turn_finished = notify_talk_turn_finished
 
     db.flush()
     return prefs
