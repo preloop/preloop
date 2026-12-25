@@ -97,9 +97,9 @@ credential columns. Both commands need the original deployment key.
 | Column | Fields sealed | Since |
 | --- | --- | --- |
 | `mcp_server.auth_config` | Every string under a secret key (`token`, `api_key`, `client_secret`, header values such as `Authorization`); endpoints, `client_id` and scopes stay readable | `20261119_credentials_at_rest` |
-| `flow.webhook_config` | `webhook_secret`, `employee_secret`, `api_key` | `20261119_credentials_at_rest` |
-| `approval_workflow.approval_config` | `webhook_secret`, `employee_secret`, `api_key` (AI approval provider key) | `20261119_credentials_at_rest` |
-| `policy_snapshot.snapshot_data` | `mcp_servers[].auth_config` secrets, and `webhook_secret`, `employee_secret`, `api_key` anywhere else, kept for rollback | `20261119_credentials_at_rest` |
+| `flow.webhook_config` | `webhook_secret`, `employee_secret`, `signing_secret`, `api_key` | `20261119_credentials_at_rest` |
+| `approval_workflow.approval_config` | `webhook_secret`, `employee_secret`, `signing_secret`, `api_key` (AI approval provider key) | `20261119_credentials_at_rest` |
+| `policy_snapshot.snapshot_data` | `mcp_servers[].auth_config` secrets, and `webhook_secret`, `employee_secret`, `signing_secret`, `api_key` anywhere else, kept for rollback | `20261119_credentials_at_rest` |
 | `managed_agent_enrollment.discovered_config` | Every string under a key the redaction layer treats as sensitive (`apiKey`, `api_key`, `*_TOKEN`, `*_SECRET`, `authorization`, ...) | `20261119_credentials_at_rest` |
 | `managed_agent_enrollment.managed_config` | Same as `discovered_config` | `20261119_credentials_at_rest` |
 | `managed_agent_enrollment.backup_metadata` | Same as `discovered_config` | `20261119_credentials_at_rest` |
@@ -280,6 +280,7 @@ tracked as follow-up work.
 | `provider_subscription.plan_key` | Plaintext catalog identifier for the subscription plan | `20270208_provider_subscriptions` |
 | `provider_subscription_login.secret_reference_id` | Account-scoped reference to the encrypted login in `secret_reference.encrypted_value` | `20270208_provider_subscriptions` |
 | `provider_subscription_login.secret_version` | Plaintext integer used to tie identity resolution to the current credential version | `20270208_provider_subscriptions` |
+| `signed_webhook_delivery.delivery_key` | Not a secret: identifier, dedupe or lookup key | `20270219_signed_delivery` |
 | `subscription_quota.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20270106_subscription_quota` |
 | `support_outbox.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `tag_key_policy.key` | Not a secret: identifier, dedupe or lookup key | `20260928_share_tag_rule` |

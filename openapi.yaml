@@ -11509,6 +11509,17 @@ paths:
             page.
           title: Operator Note Id
         description: Include this delivered note even beyond the recent activity page.
+      - name: arguments
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Show what each tool call was asked to do, from the audit log.
+            Readers who may not view the audit log are told so instead.
+          default: false
+          title: Arguments
+        description: Show what each tool call was asked to do, from the audit log.
+          Readers who may not view the audit log are told so instead.
       responses:
         '200':
           description: Successful Response
@@ -26508,7 +26519,10 @@ paths:
 
         ``routed=me`` keeps only requests whose rule names the caller or one of
 
-        their teams.'
+        their teams. ``routed=others`` lists the requests that other people decide,
+
+        for a caller who may see them. ``group`` keeps what a person must decide,
+        or the problems.'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -26608,10 +26622,23 @@ paths:
         required: false
         schema:
           anyOf:
-          - const: me
+          - enum:
+            - me
+            - others
             type: string
           - type: 'null'
           title: Routed
+      - name: group
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - requests
+            - problems
+            type: string
+          - type: 'null'
+          title: Group
       responses:
         '200':
           description: Successful Response
@@ -44785,13 +44812,14 @@ paths:
           description: Body is not valid JSON, including invalid UTF-8 or nesting
             too deep to parse. An empty body is accepted as {}. No execution is created.
             Also returned when the flow is disabled or is not a webhook trigger.
+        '401':
+          description: The flow requires signed deliveries and the signature is missing,
+            malformed, stale or wrong. No execution was created.
         '422':
           description: Payload does not match the flow's trigger_config; no execution
             was created. Also returned for invalid request input (e.g. malformed flow_id).
         '500':
           description: No execution could be created (failure at/before the insert).
-        '401':
-          description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
@@ -61685,6 +61713,18 @@ components:
           title: Can Continue
         control:
           $ref: '#/components/schemas/SessionControl'
+        is_subagent:
+          type: boolean
+          title: Is Subagent
+          default: false
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/SessionParent'
+          - type: 'null'
+        subagents:
+          anyOf:
+          - $ref: '#/components/schemas/SubagentCounts'
+          - type: 'null'
         match_id:
           anyOf:
           - type: string
@@ -63423,10 +63463,14 @@ components:
           type: string
           enum:
           - waiting
+          - awaiting_poll
+          - running
           - received
           - missing
           - not_run
           title: State
+          description: 'awaiting_poll: approved, and the call runs when its agent
+            asks again.'
         status:
           anyOf:
           - type: string
@@ -63509,6 +63553,10 @@ components:
           - type: string
           - type: 'null'
           title: Execution Notice
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         timeout_approval_notice:
           anyOf:
           - type: string
@@ -84344,6 +84392,18 @@ components:
           title: Webhook Secret Hint
           description: The last four characters, matching approval route secret hints.
           readOnly: true
+        signing_secret_set:
+          type: boolean
+          title: Signing Secret Set
+          description: Whether deliveries must be signed, without revealing the key.
+          readOnly: true
+        signing_secret_hint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Signing Secret Hint
+          description: The last four characters of the signing secret.
+          readOnly: true
         effective_publication_policy:
           $ref: '#/components/schemas/EffectivePublicationPolicy'
           description: Read-only description derived from this saved flow's configuration.
@@ -84355,6 +84415,8 @@ components:
       - updated_at
       - webhook_secret_set
       - webhook_secret_hint
+      - signing_secret_set
+      - signing_secret_hint
       - effective_publication_policy
       title: FlowResponse
     FlowResultMatcher:
@@ -88512,6 +88574,10 @@ components:
           type: integer
           title: Routed To Me
           default: 0
+        for_others:
+          type: integer
+          title: For Others
+          default: 0
         partial:
           type: boolean
           title: Partial
@@ -88537,6 +88603,14 @@ components:
             type: integer
           type: object
           title: Mine By Kind
+        outcomes:
+          additionalProperties:
+            anyOf:
+            - type: integer
+            - type: 'null'
+          type: object
+          title: Outcomes
+          default: {}
       type: object
       required:
       - scope
@@ -105920,6 +105994,33 @@ components:
           additionalProperties: true
           type: object
           title: Metadata
+        arguments:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Arguments
+          description: What a tool call was asked to do, as the audit log shows it.
+            Only with `arguments=true`, for readers who may view the audit log.
+        arguments_state:
+          anyOf:
+          - type: string
+            enum:
+            - recorded
+            - cut
+            - names_only
+            - withheld
+            - absent
+          - type: 'null'
+          title: Arguments State
+          description: 'Why `arguments` is or is not set: recorded in full, cut to
+            a preview, reduced to names by a rule, withheld because the reader may
+            not view the audit log, or absent from the audit log.'
+        audit_event_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Audit Event Id
       type: object
       required:
       - activity_type
@@ -109848,6 +109949,11 @@ components:
         total:
           type: integer
           title: Total
+        nested:
+          type: integer
+          title: Nested
+          description: Matching subagents left out of ``total`` by ``nest``.
+          default: 0
         next_cursor:
           anyOf:
           - type: string
@@ -109873,6 +109979,20 @@ components:
       - snapshot
       title: SessionPage
       description: A stable page and independent size of the visible filtered collection.
+    SessionParent:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+      type: object
+      required:
+      - id
+      - title
+      title: SessionParent
+      description: The session that started this one, when the reader may see it.
     SessionProgressReplayResponse:
       properties:
         runtime_session_id:
@@ -109928,6 +110048,19 @@ components:
           type: boolean
           title: Include Snippet Text
           default: true
+        nest:
+          type: boolean
+          title: Nest
+          description: Leave out a subagent whose parent also matches. The parent
+            counts it, and ``parent_id`` reads it.
+          default: false
+        parent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Id
+          description: Only the sessions this session started itself.
         find_scope:
           anyOf:
           - type: string
@@ -110093,6 +110226,18 @@ components:
           title: Can Continue
         control:
           $ref: '#/components/schemas/SessionControl'
+        is_subagent:
+          type: boolean
+          title: Is Subagent
+          default: false
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/SessionParent'
+          - type: 'null'
+        subagents:
+          anyOf:
+          - $ref: '#/components/schemas/SubagentCounts'
+          - type: 'null'
         match_id:
           anyOf:
           - type: string
@@ -110406,6 +110551,11 @@ components:
             maxLength: 2048
           - type: 'null'
           title: Cursor
+        nest:
+          type: boolean
+          title: Nest
+          description: Leave out subagents whose parent matches. Views only.
+          default: false
       additionalProperties: false
       type: object
       title: SessionSavedSearchRunRequest
@@ -113432,6 +113582,25 @@ components:
       - done
       title: StoredRowRedactionStore
       description: Counts for one store. Never content.
+    SubagentCounts:
+      properties:
+        total:
+          type: integer
+          title: Total
+        running:
+          type: integer
+          title: Running
+        finished:
+          type: integer
+          title: Finished
+      type: object
+      required:
+      - total
+      - running
+      - finished
+      title: SubagentCounts
+      description: Every session below this one, at any depth, that the reader may
+        see.
     Subject:
       properties:
         kind:
@@ -117079,6 +117248,10 @@ components:
           - type: string
           - type: 'null'
           title: Prompt
+        prompt_missing:
+          type: boolean
+          title: Prompt Missing
+          default: false
         answer:
           anyOf:
           - type: string
@@ -118427,6 +118600,67 @@ components:
           description: Dotted JSON path into the webhook body used to build a deduplication
             key (e.g. 'data.issue.id'). When unset, defaults to 'attachments.0.title_link'
             then 'data.issue.id'.
+        signing_secret:
+          anyOf:
+          - type: string
+            maxLength: 512
+            minLength: 32
+          - type: 'null'
+          title: Signing Secret
+          description: HMAC key for signed deliveries. Signature checking is on exactly
+            when this is set; null clears it, omitted keeps the stored value.
+          writeOnly: true
+        signature_header:
+          type: string
+          pattern: ^[A-Za-z0-9-]{1,64}$
+          title: Signature Header
+          description: Request header carrying the delivery signature.
+          default: X-Preloop-Signature
+        signature_algorithm:
+          type: string
+          enum:
+          - sha256
+          - sha512
+          title: Signature Algorithm
+          description: HMAC digest.
+          default: sha256
+        signature_scheme:
+          type: string
+          enum:
+          - timestamp
+          - body
+          title: Signature Scheme
+          description: '''timestamp'': header ''t=<unix>,v1=<hex>'' over ''<t>.<body>''.
+            ''body'': header ''<hex>'' (optional ''<algorithm>='' prefix) over the
+            raw body.'
+          default: timestamp
+        replay_window_seconds:
+          type: integer
+          maximum: 86400.0
+          minimum: 30.0
+          title: Replay Window Seconds
+          description: Timestamp tolerance ('timestamp' scheme) or how long a body
+            is remembered ('body' scheme).
+          default: 300
+        delivery_id_path:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Delivery Id Path
+          description: Dotted path in the signed body to a unique delivery id.
+        inputs:
+          additionalProperties:
+            $ref: '#/components/schemas/WebhookInputMapping'
+          type: object
+          title: Inputs
+          description: Named prompt inputs mapped from payload paths (max 32).
+        pass_payload:
+          type: boolean
+          title: Pass Payload
+          description: When inputs is not empty, carry the whole body as untrusted
+            data.
+          default: true
       type: object
       title: WebhookConfig
       description: Configuration for webhook triggers.
@@ -118472,6 +118706,57 @@ components:
           description: Dotted JSON path into the webhook body used to build a deduplication
             key (e.g. 'data.issue.id'). When unset, defaults to 'attachments.0.title_link'
             then 'data.issue.id'.
+        signature_header:
+          type: string
+          pattern: ^[A-Za-z0-9-]{1,64}$
+          title: Signature Header
+          description: Request header carrying the delivery signature.
+          default: X-Preloop-Signature
+        signature_algorithm:
+          type: string
+          enum:
+          - sha256
+          - sha512
+          title: Signature Algorithm
+          description: HMAC digest.
+          default: sha256
+        signature_scheme:
+          type: string
+          enum:
+          - timestamp
+          - body
+          title: Signature Scheme
+          description: '''timestamp'': header ''t=<unix>,v1=<hex>'' over ''<t>.<body>''.
+            ''body'': header ''<hex>'' (optional ''<algorithm>='' prefix) over the
+            raw body.'
+          default: timestamp
+        replay_window_seconds:
+          type: integer
+          maximum: 86400.0
+          minimum: 30.0
+          title: Replay Window Seconds
+          description: Timestamp tolerance ('timestamp' scheme) or how long a body
+            is remembered ('body' scheme).
+          default: 300
+        delivery_id_path:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Delivery Id Path
+          description: Dotted path in the signed body to a unique delivery id.
+        inputs:
+          additionalProperties:
+            $ref: '#/components/schemas/WebhookInputMapping'
+          type: object
+          title: Inputs
+          description: Named prompt inputs mapped from payload paths (max 32).
+        pass_payload:
+          type: boolean
+          title: Pass Payload
+          description: When inputs is not empty, carry the whole body as untrusted
+            data.
+          default: true
       type: object
       title: WebhookConfigResponse
       description: Webhook settings on a flow response, without ingress credentials.
@@ -118816,6 +119101,24 @@ components:
       - description
       title: WebhookEventTypeInfo
       description: One entry in the subscribable event catalogue.
+    WebhookInputMapping:
+      properties:
+        path:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Path
+        default:
+          anyOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Default
+      type: object
+      required:
+      - path
+      title: WebhookInputMapping
+      description: One named prompt input mapped from a webhook payload path.
     WebhookReplayResult:
       properties:
         event_id:

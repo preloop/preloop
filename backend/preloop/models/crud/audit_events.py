@@ -20,7 +20,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.orm import Session, aliased
 
@@ -35,8 +35,10 @@ Vote = models.ApprovalEvent
 #: Only a canonical lowercase UUID can equal ``approval_request.id::text``.
 _UUID_TEXT = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"
 
-#: Runtime identities that are an agent, not a person or a bare key.
-AGENT_PRINCIPALS = ("managed_agent", "flow_execution")
+#: Runtime identities that are a person, a bare key or an outside client. Every
+#: other kind is an agent: an enrolled agent's key carries the kind of its own
+#: runtime, such as ``claude_code``, so agent kinds cannot be listed here.
+OTHER_PRINCIPALS = ("user", "api_key", "mcp_oauth")
 
 #: Counts stop here and the page says "more than" instead. Reading this many
 #: unlinked rows takes well under the count budget on a large account.
@@ -73,7 +75,7 @@ def stored_agent(details: dict[str, Any] | None) -> str | None:
     details = details if isinstance(details, dict) else {}
     name = details.get("managed_agent_name") or details.get("agent_name")
     if not name and (
-        details.get("runtime_principal_type") in AGENT_PRINCIPALS
+        details.get("runtime_principal_type") not in OTHER_PRINCIPALS
         if details.get("runtime_principal_type")
         else details.get("managed_agent_id")
     ):
@@ -88,7 +90,7 @@ def _agent_principal() -> Any:
     """
     kind = func.nullif(_text("runtime_principal_type"), "")
     return or_(
-        kind.in_(AGENT_PRINCIPALS),
+        kind.not_in(OTHER_PRINCIPALS),
         and_(kind.is_(None), _text("managed_agent_id").is_not(None)),
     )
 
@@ -467,10 +469,10 @@ def _events(
         if value := filters.get(name):
             query, decisions = query.where(col == value), decisions.where(false())
     if who := filters.get("actor"):
-        # Without a person the page names the agent as the actor.
+        # Without a person to name, the page names the agent as the actor.
         acting = or_(
             _contains(person, who),
-            and_(Log.user_id.is_(None), _contains(_agent_name(), who)),
+            and_(actor.id.is_(None), _contains(_agent_name(), who)),
         )
         query, decisions = query.where(acting), decisions.where(false())
     if filters.get("via_agent"):
@@ -719,8 +721,58 @@ def read(
     return hydrate(db, account_id, list(page))
 
 
+def _recorded_agent(details: dict[str, Any]) -> tuple[Any, ...] | None:
+    """The key an event recorded for its agent: a row id, or a kind and source."""
+    kind = details.get("runtime_principal_type")
+    recorded = details.get("managed_agent_id") or (
+        details.get("runtime_principal_id") if kind == "managed_agent" else None
+    )
+    if recorded:
+        try:
+            return (UUID(str(recorded)),)
+        except ValueError:
+            return None
+    source = details.get("runtime_principal_id")
+    if kind and source and kind not in (*OTHER_PRINCIPALS, "flow_execution"):
+        return (str(kind), str(source))
+    return None
+
+
+def _owners(
+    db: Session, account_id: UUID, keys: set[tuple[Any, ...]]
+) -> dict[tuple[Any, ...], str]:
+    """Name the people who own the agents of one page, in one read."""
+    if not keys:
+        return {}
+    agent, person = models.ManagedAgent, models.User
+    owners = {}
+    for id_, kind, source, name in db.execute(
+        select(
+            agent.id,
+            agent.session_source_type,
+            agent.session_source_id,
+            func.coalesce(person.full_name, person.username),
+        )
+        .join(
+            person,
+            and_(person.id == agent.owner_user_id, person.account_id == account_id),
+        )
+        .where(
+            agent.account_id == account_id,
+            or_(
+                agent.id.in_([key[0] for key in keys if len(key) == 1]),
+                tuple_(agent.session_source_type, agent.session_source_id).in_(
+                    [key for key in keys if len(key) == 2]
+                ),
+            ),
+        )
+    ):
+        owners[(id_,)] = owners[(kind, source)] = name
+    return owners
+
+
 def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, ...]]:
-    """Batch actor and decider reads for the selected page only."""
+    """Batch actor, owner and decider reads for the selected page only."""
     if not page:
         return []
     ids = [r.id for r in page if not r.approval]
@@ -792,6 +844,12 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
             decisions[str(approval.id)] = (approval, decider, consent)
             if approval.correlation_id:
                 decisions[approval.correlation_id] = (approval, decider, consent)
+    agents = {
+        log.id: _recorded_agent(log.details or {})
+        for log, name in logs.values()
+        if not name
+    }
+    owners = _owners(db, account_id, {key for key in agents.values() if key})
     result = []
     for r in page:
         row, name = logs.get(r.id, (None, None))
@@ -803,7 +861,10 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
         )
         approval, decider, consent = decisions.get(str(lookup), (None, None, None))
         if row or approval:
-            result.append((r, row, name, approval, decider, consent, r.id in undone))
+            owner = owners.get(agents.get(r.id) or ())
+            result.append(
+                (r, row, name, approval, decider, consent, r.id in undone, owner)
+            )
     return result
 
 
@@ -858,3 +919,61 @@ def last_check(db: Session, account_id: UUID) -> models.AuditLog | None:
         .order_by(Log.timestamp.desc(), Log.id.desc())
         .limit(1)
     )
+
+
+#: Audit rows that keep what a call was asked to do, the fullest first.
+ARGUMENT_ACTIONS = (
+    "tool_call",
+    "policy_require_approval",
+    "policy_deny",
+    "policy_allow",
+)
+
+
+def call_arguments(
+    db: Session,
+    account_id: UUID,
+    session_id: str,
+    call_ids: set[str],
+    *,
+    start: datetime,
+    end: datetime,
+) -> dict[str, tuple[UUID, dict[str, Any]]]:
+    """Find what the audit log kept of a session's calls, in one read.
+
+    Args:
+        db: Database session.
+        account_id: Account whose audit rows are read.
+        session_id: Runtime session that made the calls.
+        call_ids: The ids the timeline and the audit log share for a call.
+        start: Earliest event to read.
+        end: Latest event to read.
+
+    Returns:
+        Per call id, the audit event and its stored arguments. A call whose
+        arguments were not audited is left out.
+    """
+    if not call_ids:
+        return {}
+    call = func.coalesce(_text("call_id"), _text("correlation_id"))
+    kept = func.coalesce(
+        Log.details.op("->", return_type=JSONB)(literal_column("'tool_args'")),
+        Log.details.op("->", return_type=JSONB)(literal_column("'arguments'")),
+    )
+    found: dict[str, tuple[int, UUID, dict[str, Any]]] = {}
+    for id_, action, key, arguments in db.execute(
+        select(Log.id, Log.action, call, kept).where(
+            Log.account_id == account_id,
+            _text("runtime_session_id") == session_id,
+            Log.timestamp >= start.astimezone(UTC).replace(tzinfo=None),
+            Log.timestamp <= end.astimezone(UTC).replace(tzinfo=None),
+            Log.action.in_(ARGUMENT_ACTIONS),
+            call.in_(call_ids),
+        )
+    ):
+        if not isinstance(arguments, dict) or not arguments:
+            continue
+        rank = ARGUMENT_ACTIONS.index(action)
+        if key not in found or rank < found[key][0]:
+            found[key] = (rank, id_, arguments)
+    return {key: (id_, arguments) for key, (_, id_, arguments) in found.items()}

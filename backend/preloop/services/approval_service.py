@@ -791,6 +791,7 @@ class ApprovalService:
             update_data = {
                 "type": f"approval_{event_type}",
                 "execution_notice": approval_request.execution_notice,
+                "awaiting_poll": approval_request.awaiting_poll,
                 "approval_request_id": str(approval_request.id),
                 "account_id": str(approval_request.account_id),
                 "tool_configuration_id": str(approval_request.tool_configuration_id)

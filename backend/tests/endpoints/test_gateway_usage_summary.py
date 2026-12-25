@@ -1684,8 +1684,10 @@ def test_session_activity_passes_the_turn_limit(
         before: str | None = None,
         after: str | None = None,
         around: str | None = None,
+        arguments_for: object | None = None,
     ) -> dict[str, list[object]]:
         assert can_view_cost is True
+        assert arguments_for is None
         seen["limit"] = interaction_limit
         seen["operator_note_id"] = operator_note_id
         seen["page_by_turn"] = page_by_turn

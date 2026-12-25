@@ -56,6 +56,7 @@ from .publication_failure import (
     PUSH_REASON_REJECTED,
     PUSH_REASON_TOKEN_WORKFLOW,
 )
+from .log_lines import LogLine, StampedLines, map_line, read_tail
 from .kubernetes_placement import (
     client_tolerations as agent_client_tolerations,
     node_selector as agent_node_selector,
@@ -107,7 +108,7 @@ from preloop.utils.bitbucket import (
     pr_source_branch as bitbucket_pr_source_branch,
     pr_target_branch as bitbucket_pr_target_branch,
 )
-from preloop.utils.secret_scrubbing import scrub_secret_lines, scrub_secrets
+from preloop.utils.secret_scrubbing import scrub_secrets
 from preloop.utils.workspace_baseline import (
     BaselineDelivery,
     baseline_env,
@@ -4306,34 +4307,47 @@ class ContainerAgentExecutor(AgentExecutor):
             List of log lines, with secrets redacted
         """
         if self.use_kubernetes:
-            return self._mask_execution_output(
-                scrub_secret_lines(
-                    await self._get_kubernetes_logs(session_reference, tail)
-                )
+            return self._clean_lines(
+                await self._get_kubernetes_logs(session_reference, tail)
             )
 
         try:
             docker = await self._get_docker_client()
             container = await docker.containers.get(session_reference)
 
-            log_kwargs: dict = {"stdout": True, "stderr": True}
+            async def fetch(count: int | None = None) -> list[str]:
+                limit = {} if count is None else {"tail": count}
+                logs = await container.log(
+                    stdout=True, stderr=True, timestamps=True, **limit
+                )
+                # Handle both bytes and str (aiodocker API can return either)
+                return [
+                    line.decode("utf-8", errors="replace")
+                    if isinstance(line, bytes)
+                    else line
+                    for line in logs
+                ]
+
             if tail is not None:
-                log_kwargs["tail"] = tail
-            logs = await container.log(**log_kwargs)
-            # Handle both bytes and str (aiodocker API can return either)
-            decoded_logs = []
-            for line in logs:
-                if isinstance(line, bytes):
-                    decoded_logs.append(line.decode("utf-8", errors="replace"))
-                else:
-                    decoded_logs.append(line)
-            return self._mask_execution_output(scrub_secret_lines(decoded_logs))
+                return self._clean_lines(await read_tail(fetch, tail))
+            stamped = StampedLines()
+            return self._clean_lines([stamped.read(line) for line in await fetch()])
 
         except DockerError as e:
             self.logger.error(
                 f"Failed to get logs for container {session_reference}: {type(e).__name__}"
             )
             return []
+
+    def _clean_lines(self, lines: list[str]) -> list[str]:
+        """Scrub and mask lines, keeping each one's time and identity."""
+        return [
+            map_line(
+                line,
+                lambda text: self._mask_execution_output(scrub_secrets(text) or ""),
+            )
+            for line in lines
+        ]
 
     def _mask_execution_output(self, value: Any) -> Any:
         """Mask this adapter's captured text before parsing or forwarding."""
@@ -4356,11 +4370,11 @@ class ContainerAgentExecutor(AgentExecutor):
             Log lines as they are produced, with secrets redacted
         """
         if self.use_kubernetes:
-            async for line in self._stream_kubernetes_logs(session_reference):
-                yield self._mask_execution_output(scrub_secrets(line))
+            source = self._stream_kubernetes_logs(session_reference)
         else:
-            async for line in self._stream_docker_logs(session_reference):
-                yield self._mask_execution_output(scrub_secrets(line))
+            source = self._stream_docker_logs(session_reference)
+        async for line in source:
+            yield self._clean_lines([line])[0]
 
     async def _stream_docker_logs(self, container_id: str):
         """
@@ -4386,21 +4400,17 @@ class ContainerAgentExecutor(AgentExecutor):
             )
 
             # Stream logs with follow=True
+            stamped = StampedLines()
             async for line in container.log(
-                stdout=True, stderr=True, follow=True, stream=True
+                stdout=True, stderr=True, follow=True, stream=True, timestamps=True
             ):
                 line_count += 1
                 # Handle both bytes and str (aiodocker API can return either)
                 if isinstance(line, bytes):
-                    decoded_line = line.decode("utf-8", errors="replace").rstrip()
-                else:
-                    decoded_line = line.rstrip()
+                    line = line.decode("utf-8", errors="replace")
+                decoded_line = map_line(stamped.read(line), str.rstrip)
 
                 if decoded_line:  # Skip empty lines
-                    if line_count <= 5:  # Log first 5 lines for debugging
-                        self.logger.debug(
-                            f"Docker log line #{line_count}: {decoded_line[:100]}"
-                        )
                     yield decoded_line
 
             self.logger.info(
@@ -4456,31 +4466,37 @@ class ContainerAgentExecutor(AgentExecutor):
             pod_name = pods.items[0].metadata.name
             pod = pods.items[0]
             if getattr(pod.status, "phase", None) == "Pending":
-                return [self._format_kubernetes_pod_wait_message(pod)]
+                return [self._pod_wait_line(pod)]
 
             log_kwargs: dict = {
                 "name": pod_name,
                 "namespace": self.agent_namespace,
                 "_preload_content": False,  # Get raw response
             }
-            if tail is not None:
-                log_kwargs["tail_lines"] = tail
-
-            logs = await self._k8s_core_api.read_namespaced_pod_log(**log_kwargs)
-
-            # Read and decode the logs
-            log_data = await logs.read()
-            log_text = log_data.decode("utf-8", errors="replace")
-
-            # Split into lines
-            lines = log_text.strip().split("\n") if log_text.strip() else []
             if not include_artifact_streams:
-                lines = [
-                    line
-                    for line in lines
-                    if not line.strip().startswith(ARTIFACT_STREAM_LINE_PREFIX)
-                ]
-            return lines
+                log_kwargs["timestamps"] = True
+
+            async def fetch(count: int | None) -> list[str]:
+                limit = {} if count is None else {"tail_lines": count}
+                logs = await self._k8s_core_api.read_namespaced_pod_log(
+                    **log_kwargs, **limit
+                )
+                log_data = await logs.read()
+                log_text = log_data.decode("utf-8", errors="replace").strip()
+                return log_text.split("\n") if log_text else []
+
+            if include_artifact_streams:
+                return await fetch(tail)
+            if tail is not None:
+                lines = await read_tail(fetch, tail)
+            else:
+                stamped = StampedLines()
+                lines = [stamped.read(line) for line in await fetch(None)]
+            return [
+                line
+                for line in lines
+                if not line.strip().startswith(ARTIFACT_STREAM_LINE_PREFIX)
+            ]
 
         except ApiException as e:
             if e.status == 404:
@@ -4490,6 +4506,11 @@ class ContainerAgentExecutor(AgentExecutor):
                 f"Failed to get logs for Job {job_name}: {type(e).__name__}"
             )
             return []
+
+    def _pod_wait_line(self, pod: Any) -> LogLine:
+        """The one line for a wait, however often it is read."""
+        message = self._format_kubernetes_pod_wait_message(pod)
+        return LogLine(message, key=f"wait/{message}")
 
     async def _stream_kubernetes_logs(self, job_name: str):
         """
@@ -4555,7 +4576,7 @@ class ContainerAgentExecutor(AgentExecutor):
 
             if not container_ready:
                 if pod is not None:
-                    yield self._format_kubernetes_pod_wait_message(pod)
+                    yield self._pod_wait_line(pod)
                 else:
                     yield f"[WARN] Kubernetes pod {pod_name} is not ready for log streaming"
                 return
@@ -4566,12 +4587,16 @@ class ContainerAgentExecutor(AgentExecutor):
                 namespace=self.agent_namespace,
                 container="agent",  # Specify the main container (not init container)
                 follow=True,
+                timestamps=True,
                 _preload_content=False,  # Required for streaming
             )
 
             # Read lines from the stream
+            stamped = StampedLines()
             async for line in response.content:
-                decoded_line = line.decode("utf-8", errors="replace").rstrip()
+                decoded_line = map_line(
+                    stamped.read(line.decode("utf-8", errors="replace")), str.rstrip
+                )
                 if decoded_line and not decoded_line.startswith(
                     ARTIFACT_STREAM_LINE_PREFIX
                 ):

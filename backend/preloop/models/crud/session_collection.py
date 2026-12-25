@@ -22,6 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.elements import Grouping
 
 from preloop.models import models
 from preloop.schemas.session_reader import SessionQuery
@@ -29,7 +30,11 @@ from preloop.schemas.session_reader import SessionQuery
 from .agent_settings import private_sources
 from .console_search import matches_word, normalize_query, normalized
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
-from .runtime_session_activity import prompt_boundary
+from .runtime_session_activity import (
+    crud_runtime_session_activity,
+    prompt_boundary,
+    sessions_with_withheld_prompt,
+)
 from .session_search_document import (
     SessionSearchFilters,
     _reader_content,
@@ -43,6 +48,10 @@ Thread = models.FlowConversation
 Event = models.RuntimeSessionActivity
 Document = models.SessionSearchDocument
 Usage = models.ApiUsage
+
+
+#: Lone subagents named one by one. More of them are looked up in the statement.
+LONE_CAP = 500
 
 
 @dataclass(frozen=True)
@@ -245,6 +254,10 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
                 (and_(native, Runtime.control_owned.is_not(True)), "ownership"),
                 else_="unreachable",
             ).label("routing_reason"),
+            case(
+                (Runtime.parent_session_id != Runtime.id, Runtime.parent_session_id)
+            ).label("parent"),
+            Runtime.subagent_role.label("role"),
         )
         .select_from(Runtime)
         .outerjoin(
@@ -389,6 +402,8 @@ def _hosted(
             literal(None, type_=Thread.owner_user_id.type),
             Thread.state,
             literal("conversation"),
+            literal(None, type_=Runtime.id.type),
+            literal(None, String),
         )
         .select_from(Thread)
         .join(flow, and_(Thread.flow_id == flow.id, flow.account_id == scope.account))
@@ -805,14 +820,43 @@ def collection(
     now: datetime,
     position: tuple[int, float, str] | None,
     subject: str | None,
-) -> tuple[list[Any], int]:
-    """Use one predicate for count and page, including rechecks on continuation."""
+) -> tuple[list[Any], int, int]:
+    """Use one predicate for count and page, including rechecks on continuation.
+
+    Returns the rows, their number, and how many matching subagents ``nest``
+    left out because their parent matches too.
+    """
     filters = request.filters
     query, sessions, target = _filtered_sessions(scope, request, snapshot, now, subject)
     s = sessions.c
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    if request.parent_id:
+        query = query.where(s.parent == request.parent_id)
+    nested = 0
+    if request.nest:
+        matched = query.cte("matched").c
+        listed = select(matched.runtime_id).where(matched.runtime_id.is_not(None))
+        lone = and_(matched.parent.is_not(None), matched.parent.notin_(listed))
+        ids = func.array_agg(matched.runtime_id, type_=ARRAY(Runtime.id.type))
+        total, everything, alone = db.execute(
+            select(
+                func.count().filter(or_(matched.parent.is_(None), lone)),
+                func.count(),
+                Grouping(ids.filter(lone))[1 : LONE_CAP + 1],
+            )
+        ).one()
+        nested = everything - total
+        if nested and len(alone or ()) <= LONE_CAP:
+            # Naming the few subagents whose parent is not listed spares the
+            # page a second look at every session.
+            query = query.where(
+                or_(s.parent.is_(None), _one_of(s.runtime_id, alone or []))
+            )
+        elif nested:
+            query = query.where(or_(s.parent.is_(None), s.parent.notin_(listed)))
+    else:
+        total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     if not total or request.count_only:
-        return [], total
+        return [], total, nested
     if filters.sort in {"cost", "requests"}:
         receipts = _metered(scope).c
         usage = (
@@ -873,13 +917,92 @@ def collection(
         .order_by(rank_column.desc(), sort_column.desc(), s.id.desc())
         .limit(request.limit + 1)
     )
-    return list(db.execute(page)), total
+    return list(db.execute(page)), total, nested
+
+
+def lineage(
+    db: Session, scope: ReaderScope, rows: list[Any], snapshot: datetime
+) -> tuple[dict[UUID, Any], dict[UUID, dict[str, int]]]:
+    """Read the parents of a page and count what runs below each of its rows.
+
+    Three statements for the whole page, whatever its size or the depth. Only
+    sessions this reader may see are named or counted.
+
+    Returns:
+        Visible parents by runtime id, and counts by runtime id.
+    """
+    own = [row.runtime_id for row in rows if row.runtime_id]
+    parents = {row.parent for row in rows if row.parent}
+    tree = (
+        select(Runtime.id, Runtime.parent_session_id)
+        .where(
+            Runtime.account_id == scope.account, _one_of(Runtime.parent_session_id, own)
+        )
+        .cte("below", recursive=True)
+    )
+    child = aliased(Runtime)
+    # UNION, not UNION ALL: a damaged lineage that loops still ends.
+    tree = tree.union(
+        select(child.id, child.parent_session_id).where(
+            child.account_id == scope.account, child.parent_session_id == tree.c.id
+        )
+    )
+    below: dict[UUID, UUID] = {
+        row.id: row.parent_session_id for row in db.execute(select(tree))
+    }
+    if not below and not parents:
+        return {}, {}
+    seen = union_all(
+        _runtime(scope, snapshot, None).where(
+            _one_of(Runtime.id, list(parents | below.keys()))
+        ),
+        _hosted(scope, snapshot, snapshot, None, include_opening=False).where(
+            Thread.id.in_(
+                select(Binding.conversation_id).where(
+                    Binding.account_id == scope.account,
+                    _one_of(Binding.runtime_session_id, list(parents)),
+                )
+            )
+        ),
+    ).subquery()
+    visible = {row.runtime_id: row for row in db.execute(select(seen))}
+    counts: dict[UUID, dict[str, int]] = {}
+    roots = set(own)
+    for session_id in below:
+        row = visible.get(session_id)
+        if row is None:
+            continue
+        done = row.state == "ended" or row.turn_state == "your_turn"
+        passed = {session_id}
+        parent = below.get(session_id)
+        while parent is not None and parent not in passed:
+            if parent in roots:
+                count = counts.setdefault(
+                    parent, {"total": 0, "running": 0, "finished": 0}
+                )
+                count["total"] += 1
+                count["finished"] += done
+                count["running"] += not done and row.state == "live"
+            passed.add(parent)
+            # A subagent below a hidden one cannot be reached from here.
+            parent = below.get(parent) if parent in visible else None
+    return visible, counts
 
 
 def page_facts(
-    db: Session, scope: ReaderScope, rows: list[Any], *, include_opening: bool = True
+    db: Session,
+    scope: ReaderScope,
+    rows: list[Any],
+    *,
+    captured_since: datetime | None,
+    snapshot: datetime,
+    include_opening: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Load facts only for visible page ids, in a fixed number of queries."""
+    """Load facts only for visible page ids, in a fixed number of queries.
+
+    ``captured_since`` is the account's history cutoff, the same one the turns
+    of a session are read with.
+    """
     runtime_ids = [row.runtime_id for row in rows if row.runtime_id]
     threads = [row.conversation_id for row in rows if row.conversation_id]
     agents = [row.agent_id for row in rows if row.agent_id]
@@ -943,6 +1066,9 @@ def page_facts(
                 Document.runtime_session_id.in_(untitled),
                 Document.role == "user",
                 Document.redaction_state.in_(("clear", "redacted")),
+                Document.runtime_session_id.notin_(
+                    sessions_with_withheld_prompt(untitled)
+                ),
             )
             .distinct(Document.runtime_session_id)
             .order_by(
@@ -955,6 +1081,25 @@ def page_facts(
         for runtime_id, prompt in db.execute(opening):
             if str(runtime_id) in facts:
                 facts[str(runtime_id)]["prompt"] = prompt.strip().split("\n", 1)[0]
+        # A subagent has no hook of its own. Its task is in its first request.
+        unnamed = [
+            id
+            for id in untitled
+            if str(id) in facts
+            and (facts[str(id)].get("prompt") or "<").startswith("<")
+        ]
+        if unnamed:
+            for runtime_id, prompt in crud_runtime_session_activity.opening_prompts(
+                db,
+                account_id=scope.account,
+                session_ids=unnamed,
+                captured_since=captured_since,
+            ).items():
+                facts[str(runtime_id)]["prompt"] = prompt.split("\n", 1)[0][:120]
+    visible, below = lineage(db, scope, rows, snapshot)
+    for row in rows:
+        facts[row.target]["parent"] = visible.get(row.parent)
+        facts[row.target]["below"] = below.get(row.runtime_id)
     command = models.AgentControlCommand
     queues = (
         select(command.runtime_session_id, func.count())

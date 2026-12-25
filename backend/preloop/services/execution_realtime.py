@@ -1,7 +1,7 @@
 """Sequenced execution updates and bounded lifecycle-only projections."""
 
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,13 @@ logger = logging.getLogger(__name__)
 
 def persistence_entry(execution_id: str, log_data: dict) -> tuple[str, dict]:
     """Give local and relayed writes the same replay identity."""
+    log_id = log_data.get("log_id")
+    if log_data.get("type") == "agent_log_line" and isinstance(log_id, str):
+        # The live feed already showed the line under this id.
+        try:
+            return execution_id, {**log_data, "_persistence_id": str(UUID(log_id))}
+        except ValueError:
+            logger.warning("Ignored a malformed log line id")
     persistence_id = str(uuid4())
     payload = log_data.get("payload") or {}
     container_id, ordinal = (

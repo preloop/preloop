@@ -60,61 +60,53 @@ describe('inbox-summary', () => {
   const text = (element: InboxSummary) =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
-  it('states account decision counts on Decided', async () => {
-    const element = await fixture<InboxSummary>(
-      html`<inbox-summary mode="decided"></inbox-summary>`
+  const decided = (counts: Record<string, unknown>) =>
+    fixture<InboxSummary>(
+      html`<inbox-summary
+        mode="decided"
+        .counts=${{ by_kind: {}, ...counts }}
+      ></inbox-summary>`
     );
-    await waitUntil(() =>
-      element.shadowRoot!.querySelector('[data-stat-strip]')
-    );
+
+  it('states how the listed decisions ended, in the scope of the list', async () => {
+    const element = await decided({
+      decided: 46,
+      outcomes: {
+        approved: 30,
+        declined: 8,
+        expired: 5,
+        pending: 1,
+        did_not_run: 2,
+        auto: 4,
+        by_person: 34,
+        avg_response_minutes: 4,
+      },
+    });
     const words = text(element);
-    expect(words).to.contain('requests across the account');
-    expect(words).to.contain('800 approved');
-    expect(words).to.contain('200 denied');
-    expect(words).to.contain('97 not answered');
-    expect(words).to.contain('100 auto-approved');
-    expect(words).to.contain('avg response 4m');
+    expect(words).to.contain('30 approved');
+    expect(words).to.contain('8 denied');
+    expect(words).to.contain('5 not answered');
+    expect(words).to.contain('1 waiting on others');
+    // 46 rows: the two that are no approval are named, so the parts add up.
+    expect(words).to.contain('2 access and extension decisions');
+    expect(words).to.contain('2 of the approved did not run');
+    expect(words).to.contain('4 approved without a person');
+    expect(words).to.contain('34 decided by a person');
+    expect(words).to.contain('answered in 4m on average');
+    // The account totals have another scope and stay out.
+    expect(words).not.to.contain('1,200');
+    expect(words).not.to.contain('across the account');
   });
 
-  it('clears the strip and cached statistics on a membership switch', async () => {
-    const select = (scope: string) =>
-      setConsoleSession({
-        enabled: true,
-        permissions: null,
-        cache: new ConsoleReadCache({
-          scope,
-          account: scope,
-          person: 'member',
-          effectivePerson: 'member',
-          accessRevision: '1',
-        }),
-      });
-    try {
-      select('a');
-      const first = await fixture<InboxSummary>(
-        html`<inbox-summary mode="decided"></inbox-summary>`
-      );
-      await waitUntil(() => text(first).includes('800 approved'));
-      stats = { ...STATS, approved: 130, human_approved: 30 };
-      select('b');
-      const next = await fixture<InboxSummary>(
-        html`<inbox-summary mode="decided"></inbox-summary>`
-      );
-      await waitUntil(() => text(next).includes('30 approved'));
-      expect(text(first)).not.to.include('800 approved');
-    } finally {
-      setConsoleSession(null);
+  it('shows no totals for an empty list or a server that sends none', async () => {
+    for (const counts of [
+      { decided: 0, outcomes: { approved: 3 } },
+      { decided: 3 },
+    ]) {
+      const element = await decided(counts);
+      expect(element.shadowRoot!.querySelector('[data-stat-strip]')).not.to
+        .exist;
     }
-  });
-
-  it('shows nothing without approval access', async () => {
-    stats = null;
-    const element = await fixture<InboxSummary>(
-      html`<inbox-summary mode="decided"></inbox-summary>`
-    );
-    await waitUntil(() => fetchStub.called);
-    await element.updateComplete;
-    expect(element.shadowRoot!.querySelector('[data-stat-strip]')).not.to.exist;
   });
 
   it('warns on Waiting about chat and native delivery', async () => {
@@ -149,6 +141,43 @@ describe('inbox-summary', () => {
     expect(grantCalls()).to.have.length(0);
     element.mode = 'decided';
     await waitUntil(() => grantCalls().length === 1);
+  });
+
+  it('forgets the delivery warning on a membership switch', async () => {
+    const select = (scope: string) =>
+      setConsoleSession({
+        enabled: true,
+        permissions: null,
+        cache: new ConsoleReadCache({
+          scope,
+          account: scope,
+          person: 'member',
+          effectivePerson: 'member',
+          accessRevision: '1',
+        }),
+      });
+    const mount = () =>
+      fixture<InboxSummary>(
+        html`<inbox-summary mode="waiting"></inbox-summary>`
+      );
+    try {
+      select('a');
+      stats = { ...STATS, has_native_delivery_warning: true };
+      const first = await mount();
+      await waitUntil(() =>
+        first.shadowRoot!.querySelector('[data-native-delivery]')
+      );
+      stats = STATS;
+      select('b');
+      const next = await mount();
+      await first.updateComplete;
+      await next.updateComplete;
+      for (const element of [first, next])
+        expect(element.shadowRoot!.querySelector('[data-native-delivery]')).not
+          .to.exist;
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('does not ask for runner grants the person may not read', async () => {

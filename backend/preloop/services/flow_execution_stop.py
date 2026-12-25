@@ -45,8 +45,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from preloop.models.crud import crud_flow, crud_flow_execution, crud_flow_runner
+from preloop.agents.log_lines import line_time, log_line_id
+from preloop.models.crud import (
+    crud_flow,
+    crud_flow_execution,
+    crud_flow_execution_log,
+    crud_flow_runner,
+)
 from preloop.services import flow_tree_stop
+from preloop.services.execution_realtime import persistence_entry
 from preloop.services.runner_service import (
     pool_from_session_reference,
     runner_id_from_session_reference,
@@ -228,17 +235,23 @@ async def _tear_down_runtime(
         try:
             container_logs = await agent.get_logs(session_reference, tail=5000)
             if container_logs:
-                for log_line in container_logs:
-                    crud_flow_execution.append_log(
-                        db,
-                        execution_id=str(execution_id),
-                        log_data={
-                            "type": "agent_log_line",
-                            "payload": {"line": log_line},
-                        },
-                        commit=False,
-                    )
-                db.commit()
+                # Lines the live feed stored keep their row: same id, no copy.
+                crud_flow_execution_log.append_logs(
+                    db,
+                    [
+                        persistence_entry(
+                            str(execution_id),
+                            {
+                                "type": "agent_log_line",
+                                "log_id": log_line_id(execution_id, log_line),
+                                **line_time(log_line),
+                                "payload": {"line": log_line.rstrip()},
+                            },
+                        )
+                        for log_line in container_logs
+                        if log_line.strip()
+                    ],
+                )
                 logger.info(
                     "Persisted %s log lines to database for execution %s",
                     len(container_logs),

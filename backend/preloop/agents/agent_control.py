@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from preloop.agents.base import AgentExecutionResult, AgentExecutor, AgentStatus
 from preloop.agents.errors import AgentStartError
+from preloop.agents.log_lines import LogLine, map_line
 from preloop.utils.encryption import decrypt_value, encrypt_value
 from preloop.utils.redaction import redact_dict
 from preloop.utils.secret_scrubbing import scrub_secrets
@@ -1084,13 +1085,35 @@ class AgentControlExecutor(AgentExecutor):
             return lines
         created = record.created_at
         if created is not None:
-            lines.append(f"[agent_control] queued at {created.isoformat()}")
+            lines.append(
+                LogLine(
+                    f"[agent_control] queued at {created.isoformat()}",
+                    created,
+                    "control/queued",
+                )
+            )
         if record.delivered_at is not None:
             lines.append(
-                f"[agent_control] delivered at {record.delivered_at.isoformat()}"
+                LogLine(
+                    f"[agent_control] delivered at {record.delivered_at.isoformat()}",
+                    record.delivered_at,
+                    "control/delivered",
+                )
             )
         if record.acked_at is not None:
-            lines.append(f"[agent_control] acked at {record.acked_at.isoformat()}")
+            lines.append(
+                LogLine(
+                    f"[agent_control] acked at {record.acked_at.isoformat()}",
+                    record.acked_at,
+                    "control/acked",
+                )
+            )
+
+        def result(text: str) -> LogLine:
+            return LogLine(
+                f"[agent_control] result: {text}", record.updated_at, "control/result"
+            )
+
         payload = crud_agent_control_command.command_result_payload(record)
         if payload:
             result_status = payload.get("status") or (
@@ -1098,12 +1121,12 @@ class AgentControlExecutor(AgentExecutor):
             )
             detail = payload.get("error") or payload.get("reply_text")
             suffix = f": {detail}" if isinstance(detail, str) and detail else ""
-            lines.append(f"[agent_control] result: {result_status}{suffix}")
+            lines.append(result(f"{result_status}{suffix}"))
         elif record.status == "failed":
             reason = record.last_error or "failed"
-            lines.append(f"[agent_control] result: failed ({reason})")
+            lines.append(result(f"failed ({reason})"))
         elif record.status == "expired":
-            lines.append("[agent_control] result: expired")
+            lines.append(result("expired"))
         session_id = record.runtime_session_id
         binding = self._binding(session_reference)
         history_id = binding.get("history_session_id")
@@ -1147,8 +1170,17 @@ class AgentControlExecutor(AgentExecutor):
                     if activity_at < created_at:
                         continue
                 summary = activity.summary or activity.activity_type
-                lines.append(f"[agent_control] {summary}")
-        lines = [(scrub_secrets(line) or "")[:2000] for line in lines]
+                lines.append(
+                    LogLine(
+                        f"[agent_control] {summary}",
+                        stamped,
+                        f"control/{activity.id}",
+                    )
+                )
+        lines = [
+            map_line(line, lambda text: (scrub_secrets(text) or "")[:2000])
+            for line in lines
+        ]
         if tail is not None and tail >= 0:
             return lines[-tail:] if tail else []
         return lines
@@ -1290,12 +1322,15 @@ class AgentControlExecutor(AgentExecutor):
         Yields:
             Log lines already formatted by :meth:`get_logs`.
         """
-        seen = 0
+        # A result is listed before the activity that led to it, so the number
+        # of lines already sent says nothing about which ones they were.
+        seen: set[str | None] = set()
         while True:
-            lines = await self.get_logs(session_reference)
-            for line in lines[seen:]:
-                yield line
-            seen = len(lines)
+            for line in await self.get_logs(session_reference):
+                key = getattr(line, "key", None) or line
+                if key not in seen:
+                    seen.add(key)
+                    yield line
             status = await self.get_status(session_reference)
             if status in {
                 AgentStatus.SUCCEEDED,
