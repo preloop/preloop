@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from .audit_log import crud_audit_log
+from .instance_admin import is_instance_admin
 
 
 def read_snapshot(db: Session) -> dict[str, bool | None]:
@@ -30,7 +31,7 @@ def set_enforcement(
     inheritance. Retaining the null row also gives concurrent editors a stable
     row to lock. The global audit belongs to the platform admin's account.
     """
-    if not actor.is_superuser or not actor.is_active:
+    if not is_instance_admin(db, actor):
         raise PermissionError("Only active platform admins may change enforcement")
     reason = reason.strip()
     if not reason or len(reason) > 1000:

@@ -9,6 +9,7 @@ from preloop.models.crud import entitlement_enforcement as controls
 
 def test_changes_and_inheritance_are_audited(db_session, test_user):
     test_user.is_superuser = True
+    db_session.flush()
     for account_id, enabled in [
         (None, False),
         (test_user.account_id, True),
@@ -51,6 +52,7 @@ def test_only_active_platform_admin_can_write(db_session, test_user, superuser, 
 
 def test_reason_required(db_session, test_user):
     test_user.is_superuser = True
+    db_session.flush()
     with pytest.raises(ValueError, match="reason"):
         controls.set_enforcement(
             db_session, enabled=False, actor=test_user, reason="   "
@@ -60,6 +62,7 @@ def test_reason_required(db_session, test_user):
 
 def test_failed_audit_rolls_back_setting(db_session, test_user, monkeypatch):
     test_user.is_superuser = True
+    db_session.flush()
 
     def fail(*args, **kwargs):
         raise RuntimeError("audit unavailable")

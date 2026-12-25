@@ -66771,6 +66771,10 @@ components:
           type: boolean
           title: Is Superuser
           default: false
+        is_instance_admin:
+          type: boolean
+          title: Is Instance Admin
+          default: false
         is_account_owner:
           type: boolean
           title: Is Account Owner
