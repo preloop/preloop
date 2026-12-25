@@ -1061,6 +1061,52 @@ def test_quoted_attempts_require_one_known_model_and_complete_usage(
     assert hidden == {str(model.id): None, str(other.id): None}
 
 
+def test_estimate_counts_the_cache_share_this_account_saw(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """Interactive requests on the model are history for the reviewer too."""
+    model.meta_data = {
+        "pricing": {
+            "input_price_per_1k": 0.005,
+            "output_price_per_1k": 0.025,
+            "cache_read_input_price_per_1k": 0.0005,
+        }
+    }
+    tracker = _tracker(db_session, test_user, "github")
+    path = "/api/v1/flows/review-setup/coverage"
+    params = {"tracker_id": str(tracker.id), "ai_model_id": str(model.id)}
+    before = client.get(path, params=params).json()["estimate"]
+    assert before["cached_share"] is None
+    assert "with no input cached" in before["basis"]
+    db_session.add_all(
+        models.ApiUsage(
+            account_id=test_user.account_id,
+            ai_model_id=model.id,
+            endpoint="/v1/messages",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            action_type="model_gateway",
+            prompt_tokens=1000,
+            completion_tokens=10,
+            cache_read_tokens=500,
+        )
+        for _ in range(20)
+    )
+    db_session.flush()
+    after = client.get(path, params=params).json()["estimate"]
+    assert after["cached_share"] == 0.5
+    assert "with 50% of input cached" in after["basis"]
+    assert after["per_review"] < before["per_review"]
+    choices = {"tracker_id": str(tracker.id), "candidate_id": str(model.id)}
+    listed = client.get(path, params=choices).json()["choices"]
+    assert listed[str(model.id)] == after
+
+
 def test_choices_require_current_complete_prices_without_inventing_a_review(
     client: TestClient,
     db_session: Session,

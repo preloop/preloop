@@ -255,6 +255,32 @@ describe('Hosted review setup', () => {
     }
   });
 
+  for (const [share, headline] of [
+    [null, 'Estimate: $7.70 to $38.00 per review without caching'],
+    [0.4, 'Estimate: $7.70 to $38.00 per review'],
+  ] as const) {
+    it(`says whether the range counts cached input (${share})`, async () => {
+      Object.assign(data['flows/review-setup/coverage']!, {
+        estimate: {
+          tier: 'reference',
+          cached_share: share,
+          low: 7.7,
+          high: 38,
+          per_review: 15,
+          sizes: { small: 7.7, typical: 15, large: 38 },
+          samples: 0,
+          basis: 'From a reference review.',
+        },
+      });
+      const root = await setup();
+      await pick(root, 'example/api');
+      await click(root, 'Continue');
+      await waitUntil(() => root.textContent!.includes('Small change'));
+      const shown = root.querySelector('.estimate .name')!.textContent!.trim();
+      expect(shown).to.equal(headline);
+    });
+  }
+
   it('explains reference sizes, the inherited limit and the selected trigger', async () => {
     Object.assign(data['flows/review-setup/coverage']!, {
       estimate: {

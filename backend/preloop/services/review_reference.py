@@ -4,7 +4,11 @@ from typing import NamedTuple
 
 
 class ReviewSize(NamedTuple):
-    """Metered units of one review, with cached reads included in prompt."""
+    """Metered units of one review, with cached reads included in prompt.
+
+    ``cached`` in ``REFERENCE`` records what the measured reviews read from
+    cache. It is not a forecast: another model or provider may cache nothing.
+    """
 
     prompt: int
     cached: int

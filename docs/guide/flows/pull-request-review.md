@@ -491,9 +491,15 @@ spending limit. The estimate uses the selected model's rates and recent
 complete attempts on that model when there are at least five. With enough
 history on other models, setup can reprice those attempts instead. The range
 covers the 10th to 90th percentiles. With little history, compare the small,
-typical and large reference changes. Without usable rates the estimate is
-unavailable. The change size affects actual usage, and reviewing updates
-can start a new review on each push.
+typical and large reference changes.
+
+Except for reviews that ran on the selected model, the cached part of the input
+is what your own requests on that model read from cache in the last 30 days.
+With too few requests to tell, nothing is counted as cached and the estimate
+says "without caching".
+
+Without usable rates the estimate is unavailable. The change size affects
+actual usage, and reviewing updates can start a new review on each push.
 
 On the flow, **Cost per review** counts each pull request with a confirmed
 review once in the selected range. Retries on those pull requests count

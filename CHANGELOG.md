@@ -725,6 +725,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The console of a self-hosted install says runs without a private runner stay
   on this installation. It said they ran on Preloop's hosted servers and used
   hosted minutes.
+- The cost estimate in review setup no longer assumes that 96% of the input is
+  cached. It uses the share your account's recent requests on that model read
+  from cache, and shows the cost without caching when there are too few to tell.
 
 ### Added
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -27,6 +28,9 @@ from preloop.services.review_publication import (
     trigger_pull_request,
 )
 from preloop.sync.exceptions import TrackerError
+
+# How far back the account's own cache use still says what to expect.
+CACHE_SHARE_WINDOW = timedelta(days=30)
 
 # Public reasons shared by the preview, apply refusal and saved retry receipt.
 REPAIR_RUNNER_UNAVAILABLE = (
@@ -550,6 +554,18 @@ def _attempts(db: Session, user: models.User, preset: models.Flow) -> list[Any]:
     return review_scope.comparable_usage(db, user.account_id, ids)
 
 
+def _cache_shares(db: Session, user: models.User, ids: list[UUID]) -> dict[str, float]:
+    """Return the share of input this account's requests read from cache."""
+    from preloop.models.crud import crud_api_usage
+
+    return crud_api_usage.observed_cache_shares(
+        db,
+        account_id=user.account_id,
+        ai_model_ids=ids,
+        since=datetime.now(timezone.utc) - CACHE_SHARE_WINDOW,
+    )
+
+
 def reviewer_choices(
     db: Session, user: models.User, preset: models.Flow, ids: list[UUID]
 ) -> dict[str, Any]:
@@ -562,9 +578,13 @@ def reviewer_choices(
             key: None for key, (_, quote) in eligible.items() if _complete_quote(quote)
         }
     attempts = _attempts(db, user, preset)
+    shares = _cache_shares(db, user, [model.id for model, _ in eligible.values()])
     return {
         key: _quoted_estimate(
-            attempts, quote, parse_execution_limits(preset.agent_config).max_usd
+            attempts,
+            quote,
+            parse_execution_limits(preset.agent_config).max_usd,
+            shares.get(key),
         )
         for key, (_, quote) in eligible.items()
     }
@@ -598,20 +618,34 @@ def estimate(
                 else "Estimate unavailable. No fully priced reviews to compare."
             ),
         }
+    model_id = str(quote.ai_model_id)
     return _quoted_estimate(
-        attempts, quote, parse_execution_limits(preset.agent_config).max_usd
+        attempts,
+        quote,
+        parse_execution_limits(preset.agent_config).max_usd,
+        _cache_shares(db, user, [UUID(model_id)]).get(model_id),
     )
 
 
 def _quoted_estimate(
-    attempts: list[Any], quote: AIModelPricingResponse, limit_usd: float | None = None
+    attempts: list[Any],
+    quote: AIModelPricingResponse,
+    limit_usd: float | None = None,
+    cached_share: float | None = None,
 ) -> dict[str, Any]:
     """Estimate one review from visible attempts or reference usage.
+
+    Reviews this model ran carry their own cached input. For any other source
+    the cached part comes from what the account has seen this model do, and
+    without that history nothing is taken as cached: how much a provider caches
+    differs too much between models to promise a saving.
 
     Args:
         attempts: Up to a hundred recent attempts in this account.
         quote: Selected registration's effective rates.
         limit_usd: Stop limit copied from the preset at creation.
+        cached_share: Cached part of this account's input on this model, or
+            None when it has too little use of it to tell.
 
     Returns:
         An estimate with its basis, range and sample size.
@@ -628,6 +662,7 @@ def _quoted_estimate(
         limit_usd=limit_usd,
         sizes=None,
         reference_version=None,
+        cached_share=None,
         basis="This model has no complete price set.",
     )
     if not _complete_quote(quote):
@@ -653,6 +688,10 @@ def _quoted_estimate(
             + size.completion * out_rate
         ) / 1e6
 
+    def recached(prompt: int) -> int:
+        """Return the cached part to expect of this much input."""
+        return round(prompt * (cached_share or 0))
+
     same, complete = [], []
     for row in attempts:
         if not row.requests or row.status == "FAILED" or row.incomplete:
@@ -660,34 +699,50 @@ def _quoted_estimate(
         tokens = row.inputs == row.outputs == row.requests
         if not tokens and (in_rate or out_rate or cache_rate):
             continue
+        own_row = row.models == 1 and row.model_id == quote.ai_model_id
+        prompt = row.prompt or 0
         value = price(
             ReviewSize(
-                row.prompt or 0, row.cached or 0, row.completion or 0, row.requests
+                prompt,
+                (row.cached or 0) if own_row else recached(prompt),
+                row.completion or 0,
+                row.requests,
             )
         )
         if not value and any(result["rate"].values()):
             continue
         if tokens:
             complete.append(value)
-        if row.models == 1 and row.model_id == quote.ai_model_id:
+        if own_row:
             same.append(value)
     own = len(same) >= 5
     prices = sorted(same if own else complete)
     n = len(prices)
     result["samples"] = n
+    caching = (
+        f"with {cached_share:.0%} of input cached, as in your recent requests on "
+        "this model"
+        if cached_share is not None
+        else "with no input cached, because this account has too little use of this "
+        "model to tell. Caching can make it cost less"
+    )
     if n >= 5:
         return dict(
             result,
+            cached_share=None if own else cached_share,
             tier="own_model" if own else "own_repriced",
             per_review=sum(prices) / n,
             low=prices[math.ceil(n / 10) - 1],
             high=prices[math.ceil(9 * n / 10) - 1],
             basis=f"Your last {n} reviews on this model."
             if own
-            else f"Your last {n} reviews, at this model's prices. They ran on another model, so this one may read more or less.",
+            else f"Your last {n} reviews, at this model's prices {caching}. They ran on another model, so this one may read more or less.",
         )
     version, reference = REFERENCE
-    sizes = {name: price(size) for name, size in reference.items()}
+    sizes = {
+        name: price(size._replace(cached=recached(size.prompt)))
+        for name, size in reference.items()
+    }
     history = (
         f"{n} comparable reviews are too few to estimate from."
         if n
@@ -700,12 +755,13 @@ def _quoted_estimate(
         result,
         tier="reference",
         reference_version=version,
+        cached_share=cached_share,
         sizes=sizes,
         per_review=sizes["typical"],
         low=sizes["small"],
         high=sizes["large"],
         basis=f"From a reference review at this model's prices: about {typical.prompt / 1e6:.2g}M input tokens, "
-        f"{typical.cached / typical.prompt:.0%} cached. {history}",
+        f"{caching}. {history}",
     )
 
 

@@ -651,6 +651,11 @@ def missing_price_condition() -> Any:
 #: Requests per model read to tell covered use from a price of zero.
 _COVERED_SAMPLE = 500
 
+#: Newest requests per model read for the share of input it takes from cache,
+#: and the fewest that say anything. One agent run makes about this many.
+_CACHE_SHARE_SAMPLE = 500
+_CACHE_SHARE_MINIMUM = 20
+
 
 def zero_cost(covered: Optional[bool]) -> Optional[Literal["covered", "unclear"]]:
     """Name what a zero stands for, from an answer of ``covered_models``."""
@@ -2421,6 +2426,67 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             str(model): True if covered else None if read > _COVERED_SAMPLE else False
             for model, covered, read in rows
         }
+
+    def observed_cache_shares(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID | str,
+        ai_model_ids: Sequence[uuid.UUID | str],
+        since: datetime,
+    ) -> dict[str, float]:
+        """Return how much of each model's input this account read from cache.
+
+        Reads at most ``_CACHE_SHARE_SAMPLE`` of the newest requests per model,
+        so the work is bounded whatever the traffic. A request whose provider
+        reported nothing about caching is not counted as a miss; see
+        :func:`cache_covered_condition`.
+
+        Args:
+            db: Database session.
+            account_id: Account whose usage is read.
+            ai_model_ids: Models to look up.
+            since: Inclusive lower bound on usage timestamp.
+
+        Returns:
+            Per model id, cached input over input, from 0 to 1. Models with
+            fewer than ``_CACHE_SHARE_MINIMUM`` such requests are absent.
+        """
+        if not ai_model_ids:
+            return {}
+        newest = (
+            select(
+                ApiUsage.prompt_tokens.label("prompt"),
+                func.coalesce(ApiUsage.cache_read_tokens, 0).label("cached"),
+            )
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.ai_model_id == models.AIModel.id,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                ApiUsage.timestamp >= since,
+                ApiUsage.prompt_tokens > 0,
+                cache_covered_condition(),
+                func.coalesce(ApiUsage.cache_read_tokens, 0).between(
+                    0, ApiUsage.prompt_tokens
+                ),
+            )
+            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            .limit(_CACHE_SHARE_SAMPLE)
+            .lateral()
+        )
+        rows = db.execute(
+            select(
+                models.AIModel.id,
+                func.sum(newest.c.cached),
+                func.sum(newest.c.prompt),
+            )
+            .join(newest, literal_column("true"))
+            .where(models.AIModel.id.in_(list(ai_model_ids)))
+            .group_by(models.AIModel.id)
+            .having(func.count() >= _CACHE_SHARE_MINIMUM)
+        )
+        return {str(model): float(cached / prompt) for model, cached, prompt in rows}
 
     def get_gateway_usage_by_model(
         self,

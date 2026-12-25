@@ -1703,7 +1703,12 @@ export class ReviewSetup extends LitElement {
     const value = e.sizes
       ? this.amount(e.sizes.small, e) + ' to ' + this.amount(e.sizes.large, e)
       : this.amount(e.per_review, e);
-    return 'est. ' + value + ' per review';
+    const uncached =
+      e.cached_share === null &&
+      (e.tier === 'reference' || e.tier === 'own_repriced');
+    return (
+      'est. ' + value + ' per review' + (uncached ? ' without caching' : '')
+    );
   }
 
   private renderEstimate(e: ReviewCoverage['estimate'], reviewer?: string) {
