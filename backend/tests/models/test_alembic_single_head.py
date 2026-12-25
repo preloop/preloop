@@ -1024,6 +1024,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270307_session_summary_setting",
         # Four price and date checks and a partial index on manual seats.
         "20270308_provider_prices",
+        # One daily observation, with no backfill.
+        "20270308_database_size",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

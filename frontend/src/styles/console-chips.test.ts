@@ -128,6 +128,53 @@ describe('soft state chips', () => {
     }
   }
 
+  // A pill that names no class is a state all the same. List pages that
+  // forgot `.chip` used to paint a column of solid pills.
+  for (const theme of ['light', 'dark'] as const) {
+    for (const variant of [
+      'neutral',
+      'primary',
+      'success',
+      'warning',
+      'danger',
+    ]) {
+      it(`tints a ${variant} pill that names no chip class (${theme})`, async () => {
+        const { surface, style } = await mountChip(theme, variant, '');
+
+        const [, , , alpha] = parse(style.backgroundColor);
+        expect(alpha).to.be.closeTo(0.16, 0.01);
+        expect(style.borderTopWidth).to.equal('0px');
+        const painted = over(style.backgroundColor, surface);
+        const ink = parse(style.color).slice(0, 3);
+        expect(
+          contrast(ink, painted),
+          `${variant} pill text on its own tint (${theme})`
+        ).to.be.greaterThan(4.5);
+      });
+    }
+  }
+
+  it('keeps a pill without the chip class solid when it asks by name', async () => {
+    const { style } = await mountChip('dark', 'primary', 'solid');
+
+    const [, , , alpha] = parse(style.backgroundColor);
+    expect(alpha).to.equal(1);
+  });
+
+  it('lets the rule a component writes for its own pill win', async () => {
+    // Before the console sheet in the document, so only specificity decides.
+    const own = document.createElement('style');
+    own.textContent =
+      'sl-badge.own::part(base) { background-color: rgb(1, 2, 3); }';
+    document.head.prepend(own);
+    try {
+      const { style } = await mountChip('dark', 'success', 'own');
+      expect(style.backgroundColor).to.equal('rgb(1, 2, 3)');
+    } finally {
+      own.remove();
+    }
+  });
+
   it('keeps a solid pill where one is still wanted', async () => {
     const { style } = await mountChip('dark', 'neutral', 'chip solid');
 

@@ -9,8 +9,7 @@ from sqlalchemy import Float, and_, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_api_usage, spend_visibility, provider_subscription
-from preloop.services.subscription_fees import ZERO, money
+from preloop.models.crud import crud_api_usage, provider_subscription, spend_visibility
 from preloop.models.crud.api_usage import (
     cache_split_columns,
     cache_split_from_row,
@@ -18,6 +17,7 @@ from preloop.models.crud.api_usage import (
     own_failure_condition,
 )
 from preloop.models.crud.weekly_signals import approval_signals
+from preloop.services.subscription_fees import ZERO, money
 
 
 def usage_snapshot(
@@ -55,6 +55,13 @@ def usage_snapshot(
         .filter(and_(usage.estimated_cost.is_(None), usage.total_tokens > 0))
         .label("unpriced_request_count"),
         *cache_split_columns(),
+        select(1)
+        .where(
+            provider_subscription.fee_subscription_scope(account_id, start, end),
+            models.ProviderSubscription.currency == "USD",
+        )
+        .exists()
+        .label("has_usd_subscriptions"),
     ]
     predicates = [
         usage.account_id == account_id,
@@ -72,20 +79,23 @@ def usage_snapshot(
         in {"total_gateway_cost_usd", "subscription_absorbed_usd", "p95_duration"}
         else int(value or 0)
         for key, value in row._mapping.items()
+        if key != "has_usd_subscriptions"
     }
-    result["subscription_fees_usd"] = money(
-        sum(
-            (
-                line.amount or ZERO
-                for line in provider_subscription.fees_for_range(
-                    db, account_id, start, end
-                )
-                if line.currency == "USD"
-                and (user_id is None or line.user_id == user_id)
-            ),
-            ZERO,
+    result["subscription_fees_usd"] = 0.0
+    if row.has_usd_subscriptions:
+        result["subscription_fees_usd"] = money(
+            sum(
+                (
+                    line.amount or ZERO
+                    for line in provider_subscription.fees_for_range(
+                        db, account_id, start, end
+                    )
+                    if line.currency == "USD"
+                    and (user_id is None or line.user_id == user_id)
+                ),
+                ZERO,
+            )
         )
-    )
     result.update(cache_split_from_row(row))
     result["error_rate"] = (
         result["error_count"] / result["request_count"]

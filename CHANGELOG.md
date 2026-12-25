@@ -146,6 +146,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
+  lists, account gateway summaries, runner notices, approval bypass status
+  and kill switch status. Traffic totals and historical counts are unchanged.
+
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
@@ -418,13 +422,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An operator note sent through the model gateway now stays in the agent's
-  conversation. The gateway added it to one request only, so the agent saw it for
-  a single model call, or never when a title, search, compaction or subagent
-  request took it. It is now repeated at the same place in every later request of
-  the main conversation. The receipt says `delivered` only after a model answered
-  a request that carried the note; a failed request makes it `pending` again. The
-  new receipt field `delivery_request_kind` names the conversation that got it.
+- Console: state pills on **Agents**, **Connections**, **Rules** and a session's
+  held calls are tints like the pills on every other page, not solid colour. A
+  pill needs no class for that. Only a pill that asks by name stays solid.
+- New console: the dropdowns of the **Usage** and **Activity** sections on Home,
+  of the **Spend** chart and of settings toolbars have the console's border and
+  arrow, not the browser's, beside the styled dropdowns of the same page.
 - The console writes out characters that hide text or turn it around, such as
   `\u{202E}`, in every text of a call: tool, arguments, summary, question,
   options, agent and its reasoning. Pushes did so already. The Inbox, the
@@ -965,6 +968,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that connects late after an upgrade no longer logs "Plugin status
   reporting unavailable" as an error. It retries after five seconds, and logs
   one error with the kind of failure when the outage lasts.
+- An operator note sent through the model gateway now stays in the agent's
+  conversation. The gateway added it to one request only, so the agent saw it for
+  a single model call, or never when a title, search, compaction or subagent
+  request took it. It is now repeated at the same place in every later request of
+  the main conversation. The receipt says `delivered` only after a model answered
+  a request that carried the note; a failed request makes it `pending` again. The
+  new receipt field `delivery_request_kind` names the conversation that got it.
 
 ### Added
 
