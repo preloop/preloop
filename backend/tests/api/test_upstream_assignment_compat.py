@@ -382,6 +382,7 @@ def test_reviewed_service_start_and_latest_confirmation(
             "_connection",
             side_effect=mcp_servers.OAuthContextError("Stop before registration"),
         ) as registration,
+        patch.object(mcp_servers.crud_upstream_mcp_oauth, "record_failure") as audited,
         patch.object(db_session, "commit") as commit,
         patch.object(mcp_servers, "discover") as discovery,
     ):
@@ -400,6 +401,8 @@ def test_reviewed_service_start_and_latest_confirmation(
         assert claims["grant_revision"] == guards["expected_grant_revision"]
         assert api.get(redirect).status_code == 400
         registration.assert_called_once()
+        # A refused start is audited and changes nothing else.
+        assert audited.call_count == 4
         commit.assert_not_called()
         discovery.assert_not_called()
     row.state = "confirmation_required"
