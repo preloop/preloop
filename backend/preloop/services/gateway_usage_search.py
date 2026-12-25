@@ -78,7 +78,9 @@ def _is_model_item(item: Any) -> bool:
 
 def _is_reasoning(item: Any) -> bool:
     """Return whether a response item or block is the model's reasoning."""
-    return isinstance(item, dict) and item.get("type") in ("reasoning", "thinking")
+    return isinstance(item, dict) and (
+        item.get("type") in ("reasoning", "thinking") or item.get("thought") is True
+    )
 
 
 def _has_message_text(output: Any) -> bool:
@@ -279,9 +281,6 @@ class GatewayUsageSearchService:
             # return the reply only here, next to reasoning in ``output``.
             cls._append_content(lines, lines, "assistant", payload.get("output_text"))
         for value in (output, payload.get("content")):
-            if isinstance(value, list):
-                # The reply goes before long reasoning when space is short.
-                value = sorted(value, key=_is_reasoning)
             cls._append_content(lines, lines, "assistant", value)
         for key in ("choices", "candidates"):
             choices = payload.get(key)
@@ -318,7 +317,8 @@ class GatewayUsageSearchService:
                 cls._append_scalar(lines, label, value)
             return
         if isinstance(value, list):
-            for item in value:
+            # Reasoning goes last: it must not use up the space of the reply.
+            for item in sorted(value, key=_is_reasoning):
                 if lines.full and results.full:
                     return
                 cls._append_content(lines, results, label, item)
