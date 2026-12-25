@@ -45,6 +45,7 @@ from .execution_result_grant import ExecutionResultGrant
 from .review_publication_receipt import ReviewPublicationReceipt
 from .platform_review_publication import PlatformReviewPublication
 from .api_usage import ApiUsage
+from .database_size import DatabaseSizeSample
 from .api_traffic import ApiTrafficEvent, ApiTrafficRollup
 from .audit_log import AuditLog
 from .evidence_job import EvidenceJob
@@ -410,6 +411,7 @@ __all__ = [
     "ExtensionLoadLink",
     "CiPrincipal",
     "ApiUsage",
+    "DatabaseSizeSample",
     "ApiTrafficEvent",
     "ApiTrafficRollup",
     "AuditLog",

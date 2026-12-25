@@ -236,6 +236,32 @@ def _record_traffic(
     )
 
 
+_CONSOLE_POLL_PATHS = frozenset(
+    {
+        "/api/v1/approval-requests",
+        "/api/v1/account/gateway-usage/summary",
+        "/api/v1/runner-notices",
+        "/api/v1/approval-bypasses/status",
+        "/api/v1/account/kill-switch/status",
+    }
+)
+
+
+def is_console_poll(request: Request) -> bool:
+    """Identify session reads counted only in the traffic rollup.
+
+    Authentication identifies the principal during dispatch. A bearer header
+    alone cannot distinguish a console session from a key or agent.
+    """
+    from preloop.api.traffic_attribution import traffic_principal
+
+    return (
+        request.method == "GET"
+        and request.url.path.rstrip("/") in _CONSOLE_POLL_PATHS
+        and traffic_principal(request).kind == "session"
+    )
+
+
 class ApiUsageMiddleware(BaseHTTPMiddleware):
     """Middleware to track API usage."""
 
@@ -280,6 +306,9 @@ class ApiUsageMiddleware(BaseHTTPMiddleware):
                 f"[SlowRequest] {request.method} {path} took {duration:.2f}s "
                 f"(status: {response.status_code})"
             )
+
+        if is_console_poll(request):
+            return response
 
         # Extract tracking information
         method = request.method
