@@ -899,6 +899,12 @@ describe('AttentionView', () => {
 
     const flows = el.shadowRoot!.querySelector('#flows')!;
     expect(flows.textContent).to.contain('Refund Assistant');
+    // The count of a section is a solid pill, and says so by name.
+    expect(
+      flows
+        .querySelector('.section-title sl-badge')!
+        .classList.contains('solid')
+    ).to.be.true;
 
     const budgets = el.shadowRoot!.querySelector('#budgets')!;
     expect(budgets.textContent).to.contain('Hard limit reached');
@@ -2282,6 +2288,12 @@ describe('AttentionView', () => {
       expect(
         card.querySelector('.section-title sl-badge')!.textContent!.trim()
       ).to.equal('4');
+      // A count on a heading stays solid; a pill without .solid is a tint.
+      expect(
+        card
+          .querySelector('.section-title sl-badge')!
+          .classList.contains('solid')
+      ).to.be.true;
       expect(lanes(el)).to.eql(['waiting', 'decisions', 'todo', 'answered']);
 
       // The legacy approval keeps its one-tap actions.

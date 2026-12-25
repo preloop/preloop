@@ -146,6 +146,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
+  lists, account gateway summaries, runner notices, approval bypass status
+  and kill switch status. Traffic totals and historical counts are unchanged.
+
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
@@ -418,6 +422,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Console: state pills on **Agents**, **Connections**, **Rules** and a session's
+  held calls are tints like the pills on every other page, not solid colour. A
+  pill needs no class for that. Only a pill that asks by name stays solid.
+- New console: the dropdowns of the **Usage** and **Activity** sections on Home,
+  of the **Spend** chart and of settings toolbars have the console's border and
+  arrow, not the browser's, beside the styled dropdowns of the same page.
 - The console writes out characters that hide text or turn it around, such as
   `\u{202E}`, in every text of a call: tool, arguments, summary, question,
   options, agent and its reasoning. Pushes did so already. The Inbox, the
