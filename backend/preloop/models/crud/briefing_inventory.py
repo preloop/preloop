@@ -241,7 +241,9 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     scope = model_scope(read, read.window)
     query = select().select_from(U).where(scope)
     if tab == "flows":
-        scope = and_(scope, U.flow_id.is_not(None))
+        # The list names every flow this person can see. Their own work scope
+        # decides whose figures stand beside the names, as on the Flows page.
+        scope = and_(scope, U.flow_id.in_(select(F.id).where(read.flows())))
         query = query.where(scope, ordinary_usage(read.account, scope))
     if tab == "agents" and selected is None:
         # Linked receipts have already passed the same direct checks as
@@ -422,6 +424,7 @@ def _rows(read: Read, tab: str, selected: Any = None) -> Any:
             .order_by(run.flow_id, run.start_time.desc(), run.id.desc())
             .subquery()
         )
+        counted = obj.c.id.in_(select(F.id.cast(String)).where(read.flows()))
         query = query.outerjoin(
             recent, recent.c.flow_id.cast(String) == obj.c.id
         ).add_columns(
@@ -429,8 +432,11 @@ def _rows(read: Read, tab: str, selected: Any = None) -> Any:
             recent.c.id.label("execution_id"),
             recent.c.status,
             recent.c.subject,
-            func.coalesce(recent.c.runs, 0).label("runs"),
-            func.coalesce(recent.c.failures, 0).label("failures"),
+            # Zero is only said of a flow whose runs this person can see.
+            *(
+                case((counted, func.coalesce(recent.c[key], 0))).label(key)
+                for key in ("runs", "failures")
+            ),
         )
     if tab == "people":
         role, link = models.Role, models.UserRole

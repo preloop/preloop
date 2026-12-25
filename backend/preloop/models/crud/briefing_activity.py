@@ -11,16 +11,19 @@ from sqlalchemy import (
     case,
     func,
     literal,
+    not_,
     null,
     or_,
     select,
     tuple_,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from preloop.models import models
 from preloop.models.crud import console_inbox
 from preloop.models.crud import overview_pulse as pulse
+from preloop.models.crud.api_usage import internal_purpose_condition
 from preloop.models.crud.briefing_traffic import (
     ERRORS,
     model_scope,
@@ -38,6 +41,8 @@ ERROR_STATES = (*ERRORS, "FAILED", "TIMEOUT", "TIMED_OUT", "budget_denied", "ref
 DENIED_ACTIONS = ("approval_denied", "policy_deny")
 NOT_PERMITTED = "not_permitted"
 AGENT = models.ManagedAgent
+#: A stored id that can be cast. An event can hold anything in its details.
+_UUID = "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
 
 
 # Only known action codes cross the boundary. An arbitrary action or
@@ -336,8 +341,29 @@ def _events(
             )
         )
         # A failed call of Preloop itself, such as a session summary, is not
-        # something an agent did wrong.
-        scope.append(log.details["endpoint"].astext.is_distinct_from("session-summary"))
+        # something an agent did wrong. Only its usage row says whose it was.
+        usage = models.ApiUsage
+        usage_id = log.details["api_usage_id"].astext
+        scope.append(
+            not_(
+                select(usage.id)
+                .where(
+                    usage.id
+                    == case(
+                        (
+                            and_(
+                                log.action == "model_gateway_request",
+                                usage_id.regexp_match(_UUID),
+                            ),
+                            usage_id.cast(PG_UUID),
+                        )
+                    ),
+                    usage.account_id == log.account_id,
+                    internal_purpose_condition(),
+                )
+                .exists()
+            )
+        )
     if personal:
         scope.append(
             or_(

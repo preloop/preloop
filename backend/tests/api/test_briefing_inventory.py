@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints import console_navigation
+from preloop.api.endpoints import console_briefing, console_navigation, flows
 from preloop.models import models
 from preloop.plugins import account_hooks
 from tests.api.test_briefing_traffic import ROOT
@@ -203,6 +203,54 @@ def test_home_counts_equal_the_pages_they_open(
     for tab in ("flows", "models", "tools"):
         page = client.get(URL + "/page", params={"tab": tab, "limit": 50}).json()
         assert len(page["items"]) == counts[tab]
+
+
+def test_a_member_sees_figures_of_their_own_flows_only(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another member's flow is listed by name, as on the Flows page, no more."""
+    _save(client, new_console=True)
+    colleague = _seed(db_session, test_user, "member")
+    names = {}
+    for label, owner in (("mine", test_user), ("theirs", colleague)):
+        run = _seed(db_session, test_user, "run")
+        run.trigger_event_details = {"_subject": {"text": f"sample/{label}#1"}}
+        run.status = "FAILED"
+        flow = db_session.get(models.Flow, run.flow_id)
+        flow.name, flow.created_by_user_id = label, owner.id
+        receipt = _seed(db_session, test_user, "paid")
+        receipt.flow_id, receipt.flow_execution_id = flow.id, run.id
+        receipt.estimated_cost, receipt.total_tokens = 0.25, 100
+        names[label] = str(flow.id)
+    db_session.flush()
+    figures = ("runs", "failures", "requests", "tokens", "spend", "last_run")
+
+    def rows(sort: str = "spend") -> dict[str, Any]:
+        page = client.get(URL + "/page", params={"tab": "flows", "sort": sort})
+        assert page.status_code == 200, page.text
+        return {row["name"]: row for row in page.json()["items"]}
+
+    both = rows()
+    assert both["mine"]["spend"] == both["theirs"]["spend"] == 0.25
+    assert both["theirs"]["runs"] == 1
+
+    for module in (console_briefing, flows):
+        monkeypatch.setattr(module, "own_work_user_id", lambda *_: test_user.id)
+    listed = client.get("/api/v1/flows/summary?limit=50&include_stats=true")
+    page = {row["name"]: row for row in listed.json()}
+    assert page["mine"]["execution_stats"] and not page["theirs"]["execution_stats"]
+    counts = client.get(URL).json()["details"]["counts"]
+    assert counts["flows"] == int(listed.headers["X-Total-Count"]) == 2
+    for sort in ("spend", "runs", "failures", "last-run", "name"):
+        mine = rows(sort)
+        assert list(mine) == ["mine", "theirs"]
+        assert mine["mine"] == both["mine"]
+        assert {key: mine["theirs"][key] for key in figures} == dict.fromkeys(figures)
+        for key in ("status", "subject", "execution_id", "unpriced", "covered"):
+            assert mine["theirs"][key] is None
 
 
 def test_large_cursor(
