@@ -213,6 +213,45 @@ def test_a_withheld_prompt_stays_withheld(
     assert prompts(client, record) == [None, None]
 
 
+@pytest.mark.parametrize(
+    "address, kind",
+    [
+        ("/runtime-sessions", "transcript_message"),
+        ("/runtime-sessions?query=Removed", "transcript_message"),
+        ("/runtime-sessions/{id}", "transcript_message"),
+        ("/agent-sessions", "user_prompt"),
+    ],
+)
+def test_withheld_text_is_not_used_as_a_title(
+    client: TestClient, record: Recorder, db_session: Session, address: str, kind: str
+) -> None:
+    """Nor does a later prompt stand in for the first one."""
+    first = record.row(kind, summary="Removed later", metadata_={"role": "user"})
+    record.row(kind, summary="Another question", metadata_={"role": "user"})
+    record.call(ask("Removed later"))
+    url = "/api/v1" + address.format(id=record.runtime.id)
+    assert "Removed later" in client.get(url).text
+    db_session.add(
+        models.SessionSearchDocument(
+            account_id=first.account_id,
+            runtime_session_id=first.runtime_session_id,
+            source_kind="transcript_message",
+            source_id=str(first.id),
+            chunk_index=0,
+            content="",
+            content_hash=uuid4().hex,
+            redaction_state="withheld",
+            occurred_at=first.timestamp,
+        )
+    )
+    db_session.commit()
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert "Removed later" not in response.text
+    assert "Another question" not in response.text
+    assert (str(record.runtime.id) in response.text) is ("query" not in address)
+
+
 def test_the_prompts_of_a_page_are_one_read(
     client: TestClient, record: Recorder, db_session: Session
 ) -> None:
