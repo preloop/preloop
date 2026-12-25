@@ -232,7 +232,14 @@ describe('Pending rule reviews in the new Inbox', () => {
     release(
       Response.json(Array.from({ length: 50 }, (_, i) => review('change-' + i)))
     );
-    await waitUntil(() => link(host) && link(view) && inboxBadge(cache));
+    // Home has usable rows by now, so it offers the reviews and moves nothing.
+    const latest = () =>
+      host.shadowRoot!.querySelector<HTMLButtonElement>('button.latest');
+    await waitUntil(() => latest() && link(view) && inboxBadge(cache));
+    expect(link(host)).not.to.exist;
+    expect(text(host)).to.match(/at least 50 rule reviews/i);
+    latest()!.click();
+    await waitUntil(() => link(host));
     expect(inboxBadge(cache)).to.include({ waiting: 51, partial: true });
     expect(text(host)).to.match(/at least 50 rule reviews/i);
     expect(text(view)).to.match(/at least 50 rule reviews/i);

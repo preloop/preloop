@@ -235,6 +235,62 @@ describe('Run investigation', () => {
     expect(root.textContent).not.to.include('Small model');
   });
 
+  it('says that a run used no model, without a Retry', async () => {
+    api = mockApi({
+      routes: [
+        { path, body: { items: [{ ...row, total_requests: 0 }] } },
+        { path: path + '/session-1', status: 500, body: {} },
+      ],
+    });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation executionId="run-1"></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => root.textContent!.includes('No model use recorded'));
+    expect(root.textContent).not.to.match(/unavailable|Retry|Unknown/);
+  });
+
+  it('says that spend is unavailable only after a failed read', async () => {
+    let fail = true;
+    api = mockApi({
+      routes: [
+        {
+          path,
+          body: {
+            items: [{ ...row, supervision_state: null, total_requests: 2 }],
+          },
+        },
+        {
+          path: path + '/session-1',
+          get status() {
+            return fail ? 500 : 200;
+          },
+          body: {
+            session: row,
+            usage_by_model: [
+              { model_alias: 'Small', request_count: 2, estimated_cost: 0.1 },
+            ],
+          },
+        },
+      ],
+    });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation executionId="run-1"></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('summary'));
+    expect(root.textContent).not.to.include('unavailable');
+    root.querySelector('summary')!.click();
+    await waitUntil(
+      () => root.textContent!.includes('unavailable'),
+      'no word about the failed read',
+      { timeout: 8000 }
+    );
+    fail = false;
+    root.querySelector<HTMLButtonElement>('details button')!.click();
+    await waitUntil(() => root.textContent!.includes('Small'));
+  });
+
   it('drops the model split on a same-session cost refusal', async () => {
     api = mockApi({
       routes: [

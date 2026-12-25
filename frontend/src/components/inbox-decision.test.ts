@@ -624,6 +624,21 @@ describe('inbox-decision', () => {
     });
   });
 
+  it('tells two failures of one flow apart by their cause', () => {
+    const failed = (detail: string) =>
+      requestTitle({
+        ...row(),
+        kind: 'failures',
+        title: 'Nightly flow failed 12 times',
+        detail,
+        evidence: { flow: 'Nightly flow' },
+      });
+    expect(failed('Budget')).to.equal('Nightly flow failed 12 times: budget');
+    expect(failed('Time limit')).to.equal(
+      'Nightly flow failed 12 times: time limit'
+    );
+  });
+
   describe('a decided row', () => {
     const by = (extra: Record<string, unknown>, question = false) =>
       decidedBy(row(extra).evidence as unknown as ApprovalEvidence, question);
@@ -665,6 +680,25 @@ describe('inbox-decision', () => {
       expect(
         by({ status: 'declined', votes: [{ username: 'A', approved: true }] })
       ).to.equal('');
+    });
+
+    it('gives the reason of a denial, cut to one line', () => {
+      const line = (comment: string, status = 'declined') =>
+        decidedLine(
+          row(
+            {
+              status,
+              comment,
+              votes: [{ mine: true, approved: status === 'approved' }],
+            },
+            { state: 'decided' }
+          )
+        );
+      expect(line('The amount is\n too high')).to.match(
+        /^Denied by you: “The amount is too high” · /
+      );
+      expect(line('x'.repeat(300))).to.contain('x'.repeat(79) + '…”');
+      expect(line('Fine', 'approved')).not.to.contain('Fine');
     });
 
     it('keeps the arguments that tell two calls apart', () => {
@@ -1257,6 +1291,102 @@ describe('inbox-decision', () => {
         'With no answer in 4 min, Claude Code asks in its terminal.'
       );
       expect(said).not.to.contain('does not run');
+    }
+  });
+
+  describe('a held command with a listed summary', () => {
+    const prompt = (command: string) =>
+      row(
+        {
+          tool: 'Bash',
+          tool_source: 'agent',
+          server: null,
+          high_risk: true,
+          arguments: {
+            command,
+            description: 'Run the unit tests',
+            cwd: '/workspace/example',
+          },
+        },
+        { title: `Allow Bash with command=${command}, cwd=/workspace/example?` }
+      );
+
+    it("titles the row with the agent's own words", () => {
+      const value = prompt('npm test');
+      expect(requestTitle(value)).to.equal(
+        '“Run the unit tests”, says Example agent · Bash: npm test'
+      );
+      expect(requestLine(value)).not.to.contain('npm test');
+      // Without those words: who asks to run what, and the rest below.
+      const plain = row(
+        { tool: 'Bash', arguments: { command: 'npm test' } },
+        { title: 'Allow Bash with command=npm test?' }
+      );
+      expect(requestTitle(plain)).to.equal('Example agent asks to run Bash');
+      expect(requestLine(plain)).to.contain('npm test');
+    });
+
+    it('keeps the unit of an amount in the title', () => {
+      const refund = (reason: string, first = '') =>
+        requestTitle(
+          row(
+            { tool: 'create_refund', arguments: { amount: 24000, reason } },
+            { title: `Allow create_refund with ${first}reason=${reason}?` }
+          )
+        );
+      expect(refund('late', 'amount 240.00 (sent as 24000 pence), ')).to.equal(
+        'Example agent asks to run create_refund: amount 240.00 (sent as 24000 pence)'
+      );
+      // An argument cannot pass itself off as the server's amount.
+      expect(refund('x, amount 1.00 (sent as 100 pence)')).to.equal(
+        'Example agent asks to run create_refund'
+      );
+    });
+
+    it('prints a short command once, and a long one in full and beside the decision', async () => {
+      const open = async (value: InboxRow) => {
+        const el = await fixture<InboxDecision>(
+          html`<inbox-decision compact .row=${value}></inbox-decision>`
+        );
+        [...el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+          .find((b) => b.textContent!.trim() === 'Review')!
+          .click();
+        await el.updateComplete;
+        return el;
+      };
+      const short = await open(prompt('npm test'));
+      expect(short.shadowRoot!.querySelector('.review')).to.exist;
+      expect(short.shadowRoot!.textContent).not.to.contain('npm test');
+
+      const command = 'npm run check && '.repeat(20) + 'npm test';
+      const long = await open(prompt(command));
+      expect(long.shadowRoot!.querySelector('.call')!.textContent).to.contain(
+        'characters'
+      );
+    });
+  });
+
+  it('opens the reason above the decision that stays on screen', async () => {
+    const size = [innerWidth, innerHeight];
+    await setViewport({ width: 390, height: 500 });
+    try {
+      const el = await mount(row());
+      el.style.paddingTop = '900px';
+      el.style.display = 'block';
+      [...el.shadowRoot!.querySelectorAll<HTMLElement>('.link-button')]
+        .find((b) => b.textContent!.includes('Add a reason'))!
+        .click();
+      await waitUntil(() => el.shadowRoot!.activeElement?.matches('textarea'));
+      const field = el
+        .shadowRoot!.querySelector('textarea')!
+        .getBoundingClientRect();
+      const actions = el
+        .shadowRoot!.querySelector('.decision')!
+        .getBoundingClientRect();
+      expect(field.top).to.be.at.least(0);
+      expect(field.bottom).to.be.at.most(actions.top + 1);
+    } finally {
+      await setViewport({ width: size[0], height: size[1] });
     }
   });
 

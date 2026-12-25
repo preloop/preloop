@@ -18,10 +18,14 @@ import {
   summariesOffClause,
 } from '../session-summary-api';
 import { formatEstimate, retentionText } from '../work-case-api';
-import { LOCAL_PROMPT_LABELS, NO_LONGER_WAITING } from '../utils/approvals';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
+import {
+  approvedCallLabel,
+  LOCAL_PROMPT_LABELS,
+  NO_LONGER_WAITING,
+} from '../utils/approvals';
 import { agentMarkdownCss } from '../utils/markdown';
 import { readRunOutput } from '../utils/run-output';
 import './session-model-spend';
@@ -44,6 +48,9 @@ const HELD_WORDS: Record<string, string> = {
 /** Held-call chip; literal variants keep the chip palette reviewable. */
 function heldChip(row: SessionCase['rules']['rows'][number]) {
   const { status } = row;
+  const notRun = approvedCallLabel(row);
+  if (notRun)
+    return html`<sl-badge pill variant="warning">${notRun}</sl-badge>`;
   if (row.agent_gone)
     return html`<sl-badge pill variant="neutral"
       >${NO_LONGER_WAITING}</sl-badge
@@ -69,7 +76,8 @@ export function askedByText(data: SessionCase['asked_by']): string {
   if (data.person) parts.push(data.person);
   else if (data.person_hidden) parts.push('A member outside your view');
   if (data.connection) parts.push(data.connection);
-  if (data.sign_in) parts.push(data.sign_in);
+  if (data.sign_in && data.sign_in !== data.connection)
+    parts.push(data.sign_in);
   return parts.join(' · ');
 }
 
@@ -334,6 +342,7 @@ export class SessionCaseBlocks extends LitElement {
         'cost',
         'Cost',
         html`<p>${costText(cost)}</p>
+          ${cost.internal_cost ? html`<p class="meta" data-testid="session-internal-cost">Preloop’s own requests, such as the summary, cost ${formatEstimate(cost.internal_cost, 'USD')} more.</p>` : nothing}
           ${
             cost.visible &&
             cost.unpriced_requests &&

@@ -14,13 +14,16 @@ import { sessionTitle } from '../utils/session-title';
 import { sessionCaseHref, sessionEntryMode } from '../utils/session-window';
 import { statusBadge } from '../utils/status-badge';
 
-/** "15 subagents · 7 running, 6 finished". Counts cover every depth. */
+/** "15 subagents · 7 running, 6 finished, 2 idle". Counts cover every depth. */
 export function subagentSummary(counts: SubagentCounts): string {
   const { total, running, finished } = counts;
+  // A list row that is neither says Idle.
+  const idle = Math.max(0, total - running - finished);
   return (
     total.toLocaleString() +
     (total === 1 ? ' subagent' : ' subagents') +
-    ` · ${running.toLocaleString()} running, ${finished.toLocaleString()} finished`
+    ` · ${running.toLocaleString()} running, ${finished.toLocaleString()} finished` +
+    (idle ? `, ${idle.toLocaleString()} idle` : '')
   );
 }
 

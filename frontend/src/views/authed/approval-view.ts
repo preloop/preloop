@@ -64,10 +64,16 @@ import {
   getApprovalSource,
   visibleApprovalArguments,
 } from '../../utils/approval-identity';
-import { agentCallTitle, commandLine } from '../../utils/call-title';
+import {
+  agentCallTitle,
+  agentWords,
+  commandLine,
+  isGeneratedSummary,
+} from '../../utils/call-title';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalOutcomeLabel,
+  asksNext,
   pendingDeclineMessage,
   approvalStatusVariant,
   approvedButDidNotRun,
@@ -1790,8 +1796,10 @@ export class ApprovalView extends AuthedElement {
     if (remaining === null) return null;
     if (remaining <= 0) return 'expired';
     const totalSeconds = Math.floor(remaining / 1000);
-    const prefix =
-      request.timeout_decision === 'approve'
+    const asks = asksNext(request);
+    const prefix = asks
+      ? `${asks} in`
+      : request.timeout_decision === 'approve'
         ? 'auto-approves in'
         : 'expires in';
     if (totalSeconds < 60) return `${prefix} ${totalSeconds}s`;
@@ -2235,8 +2243,15 @@ export class ApprovalView extends AuthedElement {
           : ''
       }
     `;
+    // The case heading has the agent's own words, so the server's list of
+    // the same arguments says nothing more.
+    const listed =
+      isNewConsole() &&
+      !this.publicOnly &&
+      agentWords(request.tool_args) !== null &&
+      isGeneratedSummary(request.summary, request.tool_name);
     const requestSummary =
-      request.summary && !isQuestion
+      request.summary && !isQuestion && !listed
         ? html`
             <div class="content-section">
               <h2>Request</h2>
@@ -2788,9 +2803,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         ? ` ${routing.approvals_required} approvals are needed.`
         : '';
     const timeout =
-      request.timeout_decision === 'approve'
+      asksNext(request) ??
+      (request.timeout_decision === 'approve'
         ? 'it is approved on timeout'
-        : 'the request expires';
+        : 'the request expires');
     const approval =
       request.status === 'pending'
         ? html`${
@@ -2799,14 +2815,20 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               : 'Any approver can decide in Inbox.'
           }${quorum}${
             countdown
-              ? ` If nobody decides ${countdown.replace(/^(expires|auto-approves) /, '')}, ${timeout}.`
+              ? ` If nobody decides ${countdown.slice(countdown.lastIndexOf(' in ') + 1)}, ${timeout}.`
               : ''
           }`
         : html`${approvalOutcomeLabel(request)}${
             request.resolved_at
               ? ` ${formatRelativeTime(request.resolved_at)}`
               : ''
-          }.`;
+          }.${
+            request.status === 'declined' && request.approver_comment?.trim()
+              ? html` <span data-testid="case-reason"
+                  >Reason: “${request.approver_comment.trim()}”</span
+                >`
+              : nothing
+          }`;
     const unasked =
       request.status === 'approved' && request.auto_approved_reason
         ? ` ${approvalDecisionCause(request).description}`
@@ -3038,6 +3060,16 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         .then(() => showToast('Link copied.', 'success'));
     };
     const auditHref = data?.record.can_open ? data.record.href : null;
+    const requested =
+      !!data?.access_request_state && data.access_request_state !== 'withdrawn';
+    // Who may edit rules changes the rule and has nobody to ask.
+    const draft = data?.rule_draft?.propose_only === false && data.rule_draft;
+    const heldBy = data?.links?.find((link) => link.kind === 'rule');
+    const editRule = !draft
+      ? null
+      : heldBy?.href
+        ? { href: heldBy.href, label: 'Open the rule' }
+        : { href: draft.href, label: 'Create a rule from this call' };
     const primary = decidable
       ? html`${
             command || (this.hiddenCallLines && !isQuestion)
@@ -3082,27 +3114,36 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             @click=${this.handleApprove}
             >Approve</sl-button
           >`
-      : data?.own_refusal
+      : data?.own_refusal && !requested && editRule
         ? html`<sl-button
             slot="actions"
             size="small"
             variant="primary"
-            href=${consoleHref(`/console/settings/access-grants?request=approval:${request.id}`)}
-            >${data.access_request_state && data.access_request_state !== 'withdrawn' ? 'View access request' : 'Ask for access'}</sl-button
+            data-testid="case-edit-rule"
+            href=${consoleHref(editRule.href)}
+            >${editRule.label}</sl-button
           >`
-        : auditHref && !parts.isPending
+        : data?.own_refusal
           ? html`<sl-button
               slot="actions"
               size="small"
               variant="primary"
-              href=${auditHref}
-              >Open in Audit log</sl-button
+              href=${consoleHref(`/console/settings/access-grants?request=approval:${request.id}`)}
+              >${requested ? 'View access request' : 'Ask for access'}</sl-button
             >`
-          : !(parts.isPending && isQuestion)
-            ? html`<sl-button slot="actions" size="small" @click=${copyLink}
-                >Copy link</sl-button
+          : auditHref && !parts.isPending
+            ? html`<sl-button
+                slot="actions"
+                size="small"
+                variant="primary"
+                href=${auditHref}
+                >Open in Audit log</sl-button
               >`
-            : nothing;
+            : !(parts.isPending && isQuestion)
+              ? html`<sl-button slot="actions" size="small" @click=${copyLink}
+                  >Copy link</sl-button
+                >`
+              : nothing;
     return html`<work-case
       kind="approval"
       crumb="Inbox"
@@ -3354,9 +3395,21 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           // Once decided there is nothing left to expire, so the deadline goes.
           isPending && countdown
             ? html`<div class="fact">
-                <span class="fact-label">Expires</span>
+                <span class="fact-label"
+                  >${
+                    asksNext(request)
+                      ? request.rule_context?.asked_locally_by
+                        ? 'Goes back to the agent'
+                        : 'Asked in Claude Code'
+                      : 'Expires'
+                  }</span
+                >
                 <span title=${this.formatDate(request.expires_at || '')}
-                  >${countdown.replace('expires ', '')}</span
+                  >${
+                    asksNext(request)
+                      ? countdown.slice(countdown.lastIndexOf(' in ') + 1)
+                      : countdown.replace('expires ', '')
+                  }</span
                 >
               </div>`
             : ''

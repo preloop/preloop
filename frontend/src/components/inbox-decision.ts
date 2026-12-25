@@ -13,7 +13,11 @@ import { visibleApprovalArguments } from '../utils/approval-identity';
 import {
   agentCallTitle,
   argumentsBesideTitle,
+  callCommand,
   commandLine,
+  isGeneratedSummary,
+  summaryAmounts,
+  titleSaysCommand,
 } from '../utils/call-title';
 import { visibleText } from '../utils/visible-text';
 import './bounded-content';
@@ -42,10 +46,12 @@ import { reducedMotionStyles } from '../styles/reduced-motion';
 import { Router } from '../router';
 import {
   DID_NOT_RUN,
+  DID_NOT_RUN_LABEL,
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
 } from '../utils/approvals';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import { shortValue } from '../utils/rule-page-draft';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
 import './question-answer-panel';
@@ -180,8 +186,6 @@ export function decidedText(
 export const STOPPED_WAITING =
   'The agent stopped waiting, so this call will not run';
 
-const DID_NOT_RUN_LABEL = 'Approved, did not run';
-
 const RUNS_LATER = 'Runs when the agent asks again';
 
 /** Who took part in a decision, as far as this reader may know. */
@@ -235,11 +239,20 @@ export function decidedTitle(row: InboxRow): string {
   );
 }
 
-/** Who decided, then the arguments that tell two calls apart. */
+/** How much of a reason a closed row shows; the case has all of it. */
+const REASON_LENGTH = 80;
+
+/** Who decided and why, then the arguments that tell two calls apart. */
 export function decidedLine(row: InboxRow): string {
   const evidence = row.evidence as unknown as ApprovalEvidence;
   const question = row.kind === 'questions';
-  const parts = [decidedBy(evidence, question)];
+  const by = decidedBy(evidence, question);
+  const why = evidence.status === 'declined' ? evidence.comment?.trim() : '';
+  const parts = [
+    by && why
+      ? `${by}: “${shortValue(why.replace(/\s+/g, ' '), REASON_LENGTH)}”`
+      : by,
+  ];
   if (evidence.status === 'pending')
     parts.push(
       `You ${evidence.my_vote ? 'approved' : 'denied'}. Waiting on others`
@@ -408,22 +421,28 @@ const names = (text: string, name: string): boolean =>
   text.toLowerCase().includes(name.trim().toLowerCase());
 
 /**
- * Who wants to do what. Only a generated title is reworded: a summary the
- * agent supplied is its own text.
+ * Who wants to do what. Only a title the server generated is reworded: any
+ * other summary is the agent's text. The arguments stand in the line below.
  */
 export function requestTitle(row: InboxRow): string {
+  // One flow can fail for several reasons, each a row of its own.
+  if (row.kind === 'failures' && row.evidence.flow && row.detail)
+    return `${row.title}: ${row.detail.toLowerCase()}`;
   const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (
-    row.kind !== 'approvals' ||
-    !evidence?.agent ||
-    row.title !== `${evidence.agent} asks to run ${evidence.tool}`
-  )
+  if (row.kind !== 'approvals' || !evidence?.agent) return row.title;
+  const listed = isGeneratedSummary(row.title, evidence.tool);
+  if (!listed && row.title !== `${evidence.agent} asks to run ${evidence.tool}`)
     return row.title;
   const who = askedBy(evidence);
   const tool = inboxToolLabel(evidence);
   return (
     agentCallTitle(who, tool, evidence.arguments) ??
-    `${who} asks to run ${tool}`
+    [
+      `${who} asks to run ${tool}`,
+      listed ? summaryAmounts(row.title, evidence.tool) : '',
+    ]
+      .filter(Boolean)
+      .join(': ')
   );
 }
 
@@ -1187,7 +1206,11 @@ export class InboxDecision extends LitElement {
    * it shows all of them; an open row only what the row itself leaves out.
    */
   private renderFacts(evidence: ApprovalEvidence, all = false): unknown {
-    const args = visibleApprovalArguments(evidence.arguments);
+    // The row's title already has a short command in full.
+    const args =
+      !all && this.titleHasCommand(evidence)
+        ? argumentsBesideTitle(evidence.arguments)
+        : visibleApprovalArguments(evidence.arguments);
     const summary = argumentSummary(args);
     const inline = evidence.inspection ? null : inlineArguments(args);
     const name = heldBy(evidence);
@@ -1252,12 +1275,26 @@ export class InboxDecision extends LitElement {
       : html`<bounded-content><dl>${facts}</dl></bounded-content>`;
   }
 
+  /** Whether the title of this row spells out the whole command. */
+  private titleHasCommand(evidence: ApprovalEvidence): boolean {
+    return (
+      !!this.row &&
+      requestTitle(this.row) !== this.row.title &&
+      titleSaysCommand(evidence.arguments)
+    );
+  }
+
   /** The call in one line beside its decision, when the text is long. */
   private renderCall(evidence: ApprovalEvidence): unknown {
+    if (this.titleHasCommand(evidence)) return nothing;
     const args = visibleApprovalArguments(evidence.arguments);
     const summary = argumentSummary(args);
     if (!summary.hidden && !summary.shortened) return nothing;
     const command = commandLine(args);
+    // A command of a few lines stays on screen with its title.
+    const text = callCommand(args) ?? '';
+    if (command && text.length <= 240 && text.split('\n').length <= 3)
+      return nothing;
     return html`<p class="call">
       ${inboxToolLabel(evidence)}:
       <code>${command?.text ?? summary.line}</code>${
@@ -1398,7 +1435,11 @@ export class InboxDecision extends LitElement {
     this.reviewed = true;
     this.reasonOpen = true;
     await this.updateComplete;
-    this.renderRoot.querySelector('textarea')?.focus();
+    // The browser counts a field under the sticky decision row as visible,
+    // so focus alone would leave it there on a phone.
+    const field = this.renderRoot.querySelector('textarea');
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: 'center' });
   }
 
   /** Home keeps one link in view; the rest wait behind More. */
@@ -1445,8 +1486,8 @@ export class InboxDecision extends LitElement {
   }
 
   /**
-   * Approve, Deny, Open case and Add a reason. The closed rows of Home and
-   * the Inbox put the decision last at the right edge; the DOM follows, so
+   * Deny, Approve, Open case and Add a reason, in one order everywhere. The
+   * closed rows of Home and the Inbox put the decision last at the right edge; the DOM follows, so
    * focus order matches what is on screen.
    */
   private renderActions(evidence: ApprovalEvidence): unknown {
@@ -1504,7 +1545,7 @@ export class InboxDecision extends LitElement {
     return this.compact
       ? html`<span class="links">${open}${this.renderMore(evidence)}</span
           ><span class="decide">${why}${deny}${approve}</span>`
-      : html`${approve}${deny}${open}${draft}${this.renderReasonLink(evidence)}`;
+      : html`${deny}${approve}${open}${draft}${this.renderReasonLink(evidence)}`;
   }
 
   render(): unknown {

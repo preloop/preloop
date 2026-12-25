@@ -62006,6 +62006,14 @@ components:
         status:
           type: string
           title: Status
+        did_not_run:
+          type: boolean
+          title: Did Not Run
+          default: false
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         local_prompt:
           anyOf:
           - type: string
@@ -62027,6 +62035,11 @@ components:
           type: boolean
           title: Decided By Rule
           default: false
+        denial_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Denial Reason
         requested_at:
           type: string
           format: date-time
@@ -77627,6 +77640,11 @@ components:
         unpriced:
           type: integer
           title: Unpriced
+        unpriced_use:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Use
         health:
           additionalProperties:
             type: integer
@@ -111144,6 +111162,11 @@ components:
           type: boolean
           title: Metered
           default: false
+        internal_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Internal Cost
         spend_href:
           anyOf:
           - type: string
@@ -111909,6 +111932,14 @@ components:
         status:
           type: string
           title: Status
+        did_not_run:
+          type: boolean
+          title: Did Not Run
+          default: false
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         local_prompt:
           anyOf:
           - type: string

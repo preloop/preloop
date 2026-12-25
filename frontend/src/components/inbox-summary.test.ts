@@ -154,6 +154,36 @@ describe('inbox-summary', () => {
     await waitUntil(() => grantCalls().length === 1);
   });
 
+  it('shows the native delivery warning only to people who decide', async () => {
+    stats = { ...STATS, has_native_delivery_warning: true };
+    const shown = async (permissions: string[]) => {
+      setConsoleSession({
+        enabled: true,
+        permissions,
+        cache: new ConsoleReadCache({
+          scope: permissions.join(),
+          account: 'a',
+          person: 'member',
+          effectivePerson: 'member',
+          accessRevision: '1',
+        }),
+      });
+      const element = await fixture<InboxSummary>(
+        html`<inbox-summary mode="waiting" native-warning></inbox-summary>`
+      );
+      await element.updateComplete;
+      return !!element.shadowRoot!.querySelector('[data-native-delivery]');
+    };
+    try {
+      expect(await shown(['view_approvals'])).to.equal(false);
+      expect(await shown(['view_approvals', 'decide_approvals'])).to.equal(
+        true
+      );
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('forgets the delivery warning on a membership switch', async () => {
     const select = (scope: string) =>
       setConsoleSession({

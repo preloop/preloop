@@ -51,6 +51,26 @@ describe('Approval readiness', () => {
     ).to.exist;
     expect(String(fetch.firstCall.args[0])).to.include('agent_id=agent-1');
   });
+  it('names a few people and says the wait in hours', async () => {
+    localStorage.setItem('accessToken', 'test-token');
+    sinon.stub(window, 'fetch').resolves(
+      new Response(
+        JSON.stringify({
+          ...route,
+          deciders: Array.from({ length: 40 }, (_, i) => `Person ${i}`),
+          timeout_seconds: 86400,
+        })
+      )
+    );
+    const el = await fixture<ApprovalReadiness>(
+      html`<approval-readiness .agentId=${'agent-1'}></approval-readiness>`
+    );
+    await waitUntil(() => !!el.shadowRoot?.querySelector('section'));
+    const said = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(said).to.include('Person 0, Person 1, Person 2 and 37 more.');
+    expect(said).to.include('Who receives requests: Jane Doe.');
+    expect(said).to.include('Default approval window: 24 hours.');
+  });
   it('claims no route when the server names one without an id', async () => {
     localStorage.setItem('accessToken', 'test-token');
     sinon.stub(window, 'fetch').resolves(

@@ -29,7 +29,11 @@ import {
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import '../../../components/view-header.ts';
 import { confirmDialog } from '../../../components/confirm-dialog';
-import { formatRelativeTime, parseUTCDate } from '../../../utils/date';
+import {
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUTCDate,
+} from '../../../utils/date';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -501,7 +505,7 @@ export class EmergencyView extends LitElement {
                       ? html`<small
                             >${row.activated_by_username || 'Unknown operator'}
                             ·
-                            ${row.activated_at ? parseUTCDate(row.activated_at).toUTCString() : 'Time unknown'}</small
+                            ${row.activated_at ? formatLocalDateTime(row.activated_at) : 'Time unknown'}</small
                           >
                           <small>${row.reason}</small>`
                       : nothing
@@ -583,7 +587,7 @@ export class EmergencyView extends LitElement {
           <div class="settings-body">
             Direct traffic outside Preloop is unaffected. Interrupted work will
             not restart automatically.
-            ${status?.checked_at ? html`<p class="settings-meta">Last checked · ${parseUTCDate(status.checked_at).toUTCString()}</p>` : nothing}
+            ${status?.checked_at ? html`<p class="settings-meta">Last checked · ${formatLocalDateTime(status.checked_at)}</p>` : nothing}
           </div>
           ${canAudit ? html`<a class="settings-row" href="/console/audit?action=kill_switch_activated">Find events in Audit log</a>` : nothing}
         </aside>

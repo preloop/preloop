@@ -142,7 +142,7 @@ import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import { hasCapability } from '../../capabilities';
+import { flagsToolCosts, hasCapability } from '../../capabilities';
 import { Router } from '../../router';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
@@ -428,7 +428,10 @@ export class CostView extends AuthedElement {
   @state() private ownerAttributionAvailable = true;
   // Tool cost flags fetched here so the Tools tab can choose between the full
   // <tool-cost-flags-panel> (when flags exist) and a small inline notice.
-  @state() private toolFlagCount = 0;
+  /** Null until the analysis answered: then nothing is said about it. */
+  @state() private toolFlagCount: number | null = null;
+  /** The load that already asks for the count. */
+  private toolFlagsAsked?: number;
   // Tracks which tabs have already triggered their lazy auxiliary fetch, so we
   // fetch per-tab data only when a tab is first opened (see D). Reset on every
   // core reload (e.g. date-range change) so the aux data re-fetches for the new
@@ -1536,9 +1539,22 @@ export class CostView extends AuthedElement {
 
   // Fetch the tool cost flag count so the Tools tab can decide between the full
   // <tool-cost-flags-panel> and a lightweight inline notice.
+  // The features may arrive after the tab has started: then they start it.
   private async loadToolFlagCount(generation: number) {
-    const flags = await getToolCostFlags();
-    if (generation === this.loadGeneration) this.toolFlagCount = flags.length;
+    if (
+      !flagsToolCosts(this.featureFlags) ||
+      this.toolFlagsAsked === generation
+    )
+      return;
+    this.toolFlagsAsked = generation;
+    try {
+      const flags = await getToolCostFlags();
+      if (generation === this.loadGeneration) this.toolFlagCount = flags.length;
+    } catch (error) {
+      // Retry asks again.
+      if (this.toolFlagsAsked === generation) this.toolFlagsAsked = undefined;
+      throw error;
+    }
   }
 
   // Date-range selector change handler. Defined as a bound arrow property so
@@ -1876,6 +1892,12 @@ export class CostView extends AuthedElement {
           if (generation !== this.loadGeneration) return;
           this.featureFlags = features.features || {};
           if (this.teamBudgetsEnabled) void this.loadTeamNames(generation);
+          if (
+            this.sectionStates.tools === 'loading' ||
+            this.loadedTabs.has('tools')
+          )
+            // An answer that fails leaves the tab without the notice.
+            void this.loadToolFlagCount(generation).catch(() => undefined);
           if (this.section === 'imports' && this.reconciliationEnabled)
             void this.loadTab('reconciliation', generation);
           // The whole list, not only the active rows: an expired or disabled
@@ -5032,6 +5054,9 @@ export class CostView extends AuthedElement {
   // are flags we keep the richer <tool-cost-flags-panel>; when there are none
   // we degrade to a single-line muted notice rather than a full standalone card.
   private renderToolCostFlagsNotice() {
+    // Without the analysis nothing was looked at, so nothing is said.
+    if (!flagsToolCosts(this.featureFlags) || this.toolFlagCount === null)
+      return nothing;
     if (this.toolFlagCount > 0) {
       return html`
         <div class="tool-cost-flags-section">

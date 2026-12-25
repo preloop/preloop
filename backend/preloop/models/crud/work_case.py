@@ -96,6 +96,9 @@ class SessionUsageTotals:
     spend: Optional[float]
     currency: Optional[str]
     subscription: Optional[dict[str, Any]] = None
+    # What Preloop's own requests about the session cost, such as its summary.
+    # The list of sessions leaves these out, so they are never in ``spend``.
+    internal_spend: Optional[float] = None
 
 
 def _uuid(value: Any) -> Optional[uuid.UUID]:
@@ -771,6 +774,8 @@ class CRUDWorkCase:
     ) -> SessionUsageTotals:
         """Metered requests of one session: count, priced, spend and currency.
 
+        Preloop's own requests are apart, as in the list of sessions.
+
         Args:
             db: Database session.
             account_id: The caller's account.
@@ -781,6 +786,7 @@ class CRUDWorkCase:
             Totals; zero requests when nothing was metered.
         """
         from ..models.api_usage import ApiUsage
+        from .runtime_session import _exclude_internal_usage_condition
         from .session_collection import subscription_facts, subscription_values
 
         session_uuid = _uuid(runtime_session_id) if runtime_session_id else None
@@ -792,18 +798,23 @@ class CRUDWorkCase:
             names.append(ApiUsage.flow_execution_id == execution_uuid)
         if not names:
             return SessionUsageTotals(0, 0, None, None)
-        requests, priced, covered, spend, currency = (
+        own = _exclude_internal_usage_condition()
+        requests, priced, covered, spend, currency, internal = (
             db.query(
-                func.count(ApiUsage.id),
+                func.count(ApiUsage.id).filter(own),
                 func.count(ApiUsage.id).filter(
+                    own,
                     or_(
                         ApiUsage.estimated_cost.is_not(None),
                         ApiUsage.cost_source == "subscription",
-                    )
+                    ),
                 ),
-                func.count(ApiUsage.id).filter(ApiUsage.cost_source == "subscription"),
-                func.sum(ApiUsage.estimated_cost),
-                func.max(ApiUsage.currency),
+                func.count(ApiUsage.id).filter(
+                    own, ApiUsage.cost_source == "subscription"
+                ),
+                func.sum(ApiUsage.estimated_cost).filter(own),
+                func.max(ApiUsage.currency).filter(own),
+                func.sum(ApiUsage.estimated_cost).filter(~own),
             )
             .filter(ApiUsage.account_id == account_id, or_(*names))
             .one()
@@ -821,6 +832,7 @@ class CRUDWorkCase:
                 if covered and session_uuid is not None and execution_uuid is None
                 else None,
             ),
+            float(internal) if internal else None,
         )
 
     def agent_owner(self, db: Session, *, account_id: Any, agent_id: Any) -> Any:

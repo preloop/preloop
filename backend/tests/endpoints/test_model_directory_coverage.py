@@ -217,6 +217,8 @@ async def test_directory_cost_coverage(
     # have no price now, whatever this period's requests cost.
     assert row.unpriced == alerts
     assert count.unpriced == int(row.needs_price) == int(row.price == "none")
+    # Spend names a model with a price now and requests without one; so does this.
+    assert count.unpriced_use == int(alerts > 0 and not row.needs_price)
     assert (row.cost, count.cost, count.prior_cost) == (cost, cost, prior_cost)
 
 

@@ -114,6 +114,112 @@ describe('Needs you and the Inbox badge', () => {
   const label = (el: InboxNeedsYou) =>
     el.shadowRoot!.querySelector('.count')?.textContent ?? '';
 
+  describe('rule reviews beside the first rows', () => {
+    const review = {
+      id: 'example',
+      kind: 'policy_change',
+      status: 'pending',
+      summary: { added: 1, removed: 0, changed: 0, loosens: false },
+      expires_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    let answers: ((proposals: unknown[]) => void)[];
+    let showRows: () => void;
+
+    beforeEach(() => {
+      answers = [];
+      const rows = new Promise<void>((resolve) => (showRows = resolve));
+      setConsoleSession({
+        enabled: true,
+        permissions: ['manage_policies', 'view_policies'],
+        cache: currentConsoleSession()!.cache,
+      });
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/policies\/proposals/))
+        .callsFake(
+          () =>
+            new Promise<Response>((resolve) =>
+              answers.push((proposals) => resolve(json(proposals)))
+            )
+        );
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/console\/inbox(?!\/count)/))
+        .callsFake(async () => {
+          await rows;
+          return json({ items: [1, 2, 3].map(row), next_cursor: null });
+        });
+    });
+
+    const shadow = (el: InboxNeedsYou) => el.shadowRoot!;
+    const cards = (el: InboxNeedsYou) =>
+      shadow(el).querySelectorAll('article[data-id]');
+    const place = (el: InboxNeedsYou) =>
+      shadow(el).querySelector<HTMLElement>('.policy-place')!;
+    const open = async () => {
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => answers.length);
+      return el;
+    };
+    const settle = async (el: InboxNeedsYou) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await el.updateComplete;
+    };
+
+    for (const last of ['rows', 'reviews'])
+      it(`leaves no line when there is no review and the ${last} answer last`, async () => {
+        const el = await open();
+        if (last === 'rows') {
+          answers[0]([]);
+          await waitUntil(
+            () => !shadow(el).textContent!.includes('Checking rule reviews')
+          );
+        }
+        showRows();
+        await waitUntil(() => cards(el).length);
+        const top = cards(el)[0].getBoundingClientRect().top;
+        if (last === 'reviews') answers[0]([]);
+        await settle(el);
+        expect(shadow(el).textContent).not.to.match(/rule review/i);
+        expect(place(el).getBoundingClientRect().height).to.equal(0);
+        expect(shadow(el).querySelector('button.latest')).not.to.exist;
+        expect(cards(el)[0].getBoundingClientRect().top).to.equal(top);
+      });
+
+    it('offers a review that comes after the rows, and moves nothing', async () => {
+      const el = await open();
+      showRows();
+      await waitUntil(() => cards(el).length);
+      const top = cards(el)[0].getBoundingClientRect().top;
+      answers[0]([review]);
+      await waitUntil(() => shadow(el).querySelector('button.latest'));
+      expect(shadow(el).textContent).to.include('1 rule review');
+      expect(cards(el)[0].getBoundingClientRect().top).to.equal(top);
+      shadow(el).querySelector<HTMLButtonElement>('button.latest')!.click();
+      await waitUntil(() => shadow(el).querySelector('[data-policy-review]'));
+      expect(shadow(el).querySelector('button.latest')).not.to.exist;
+    });
+
+    it('keeps the place of a review the person has seen', async () => {
+      const el = await open();
+      answers[0]([review]);
+      await waitUntil(() => shadow(el).querySelector('[data-policy-review]'));
+      showRows();
+      await waitUntil(() => cards(el).length);
+      expect(shadow(el).querySelector('[data-policy-review]')).to.exist;
+      await settle(el);
+      const top = cards(el)[0].getBoundingClientRect().top;
+      currentConsoleSession()!.cache.invalidate('/api/v1/policies/proposals');
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(() => answers.length === 2);
+      answers[1]([]);
+      await waitUntil(() =>
+        place(el).textContent!.includes('Rule reviews updated.')
+      );
+      expect(cards(el)[0].getBoundingClientRect().top).to.equal(top);
+    });
+  });
+
   it('follows a call that runs when its agent asks again', async () => {
     let live: (message: unknown) => void = () => undefined;
     sinon
@@ -918,10 +1024,11 @@ describe('Needs you and the Inbox badge', () => {
   // Wider letters stand in for the wider fonts of other systems.
   for (const [width, spacing] of [
     [320, 0],
+    [320, 0.5],
     [390, 0],
     [390, 1],
   ])
-    it(`keeps the late queue count and scroll boundary clear at ${width}, letters ${spacing}px apart`, async () => {
+    it(`keeps the late queue count clear and shows whole cards at ${width}, letters ${spacing}px apart`, async () => {
       await setViewport({ width, height: 844 });
       await loadShoelaceTokens();
       const counts = {
@@ -985,9 +1092,7 @@ describe('Needs you and the Inbox badge', () => {
         })
       );
       await waitUntil(() => root.querySelector('button.full'));
-      const body = root.querySelector<HTMLElement>('.kept-body')!;
       const count = root.querySelector<HTMLElement>('.count')!;
-      const full = root.querySelector<HTMLButtonElement>('button.full')!;
       const all = root.querySelector<HTMLAnchorElement>('header a')!;
       const explanation = root
         .querySelector('inbox-decision')!
@@ -1000,37 +1105,136 @@ describe('Needs you and the Inbox badge', () => {
       expect(all.getBoundingClientRect().right).to.be.at.most(
         el.getBoundingClientRect().right
       );
-      expect(full.getBoundingClientRect().right).to.be.at.most(
-        all.getBoundingClientRect().left
-      );
       expect(
         root.querySelector('header')!.getBoundingClientRect().height
       ).to.equal(header);
       expect(el.getBoundingClientRect().height).to.equal(height);
-      expect(body.tabIndex).to.equal(0);
-      const cue = root.querySelector<HTMLElement>('.scroll-cue')!;
-      expect(!!cue).to.equal(true);
-      expect(cue.getBoundingClientRect().height).to.be.at.least(
-        parseFloat(getComputedStyle(explanation).fontSize)
-      );
-      expect(cue.getBoundingClientRect().top).to.be.at.least(
-        body.getBoundingClientRect().bottom
-      );
-      expect(getComputedStyle(cue).visibility).to.equal('visible');
-      body.focus();
-      body.scrollTop = body.scrollHeight;
-      await waitUntil(() => getComputedStyle(cue).visibility === 'hidden');
-      expect(root.activeElement === body).to.equal(true);
-      body.scrollTop = 0;
-      await waitUntil(() => getComputedStyle(cue).visibility === 'visible');
-      expect(el.getBoundingClientRect().height).to.equal(height);
-      full.click();
+      expectWholeCards(root);
+      root.querySelector<HTMLButtonElement>('button.full')!.click();
       await waitUntil(
         () => root.activeElement === root.querySelector('article')
       );
-      expect(root.querySelector('.scroll-cue')).to.equal(null);
+      expect(root.querySelector('button.full')).to.equal(null);
+      expect(root.querySelector('[data-beyond]')).to.equal(null);
       expect(root.querySelectorAll('article[data-id]')).to.have.length(3);
     });
+
+  /** Every card on show is complete, and the line below counts the others. */
+  function expectWholeCards(root: ShadowRoot): void {
+    const more = root.querySelector<HTMLButtonElement>('button.full')!;
+    const kept = root.querySelector('.kept-body')!.getBoundingClientRect();
+    const cards = [...root.querySelectorAll<HTMLElement>('article[data-id]')];
+    const shown = cards.filter(
+      (card) => getComputedStyle(card).visibility === 'visible'
+    );
+    expect(shown.length).to.be.within(1, cards.length - 1);
+    expect(
+      shown[shown.length - 1].getBoundingClientRect().bottom
+    ).to.be.at.most(kept.bottom + 1);
+    const others = `${cards.length - shown.length} more`;
+    expect(more.textContent!.trim()).to.equal(
+      more.closest('header') ? others : `Show ${others}`
+    );
+    expect(more.ariaLabel ?? `Show ${others}`).to.equal(`Show ${others}`);
+    const line = more.getBoundingClientRect();
+    const end = root.querySelector('section')!.getBoundingClientRect().bottom;
+    expect(kept.bottom).to.be.at.most(end + 1);
+    if (more.closest('header')) {
+      // One tall card leaves no height for a line under it.
+      expect(shown).to.have.length(1);
+      expect(end - kept.bottom).to.be.below(28);
+      return;
+    }
+    expect(line.top).to.be.at.least(kept.bottom - 1);
+    expect(line.bottom).to.be.at.most(end + 1);
+    expect(line.height).to.be.at.least(24);
+  }
+
+  /** Three requests of one height, late in a place that is `height` tall. */
+  async function lateRequests(height: number): Promise<InboxNeedsYou> {
+    await setViewport({ width: 1440, height: 900 });
+    await loadShoelaceTokens();
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count')
+        ? Promise.resolve(json({ waiting: 3, by_kind: { failures: 3 } }))
+        : page.promise
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you style="width:1100px"></inbox-needs-you>`
+    );
+    await waitUntil(() => badge === 3);
+    el.holdPlace();
+    (el as unknown as { place: number }).place = height;
+    page.resolve(json({ items: [row(1), row(2), row(3)], next_cursor: null }));
+    await waitUntil(() => el.shadowRoot!.querySelector('button.full'));
+    return el;
+  }
+
+  it('calls notices Problems, without amber, when nothing asks for an answer', async () => {
+    const head = async (decisions: number) => {
+      const failures = 3 - decisions;
+      (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+        json(
+          String(input).includes('/inbox/count')
+            ? {
+                waiting: 3,
+                decisions,
+                by_kind: { failures, approvals: decisions },
+              }
+            : { items: [row(1), row(2), row(3)], next_cursor: null }
+        )
+      );
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('#needs-you'));
+      await waitUntil(() => el['decisions'] === decisions);
+      await el.updateComplete;
+      const header = el.shadowRoot!.querySelector('header')!;
+      const found = [
+        header.querySelector('h2')!.textContent!.trim(),
+        header.classList.contains('notices'),
+        el.shadowRoot!.querySelectorAll('article[data-id]').length,
+      ];
+      el.remove();
+      return found;
+    };
+    expect(await head(0)).to.deep.equal(['Problems', true, 3]);
+    expect(await head(1)).to.deep.equal(['Needs you', false, 3]);
+  });
+
+  it('leaves out the card that would be cut and counts it', async () => {
+    const probe = await lateRequests(90);
+    const one = probe
+      .shadowRoot!.querySelector('article')!
+      .getBoundingClientRect().height;
+    const head = probe
+      .shadowRoot!.querySelector('header')!
+      .getBoundingClientRect().height;
+    probe.remove();
+    // Room for two cards and a half.
+    const el = await lateRequests(Math.round(head + one * 2.5 + 28));
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('.more')?.textContent?.trim() ===
+        'Show 1 more'
+    );
+    expectWholeCards(el.shadowRoot!);
+  });
+
+  it('scrolls when not even the first card fits', async () => {
+    const el = await lateRequests(60);
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.more')).to.equal(null);
+    expect(root.querySelector('[data-beyond]')).to.equal(null);
+    const body = root.querySelector<HTMLElement>('.kept-body')!;
+    const cue = root.querySelector<HTMLElement>('.scroll-cue')!;
+    expect(body.tabIndex).to.equal(0);
+    expect(getComputedStyle(cue).visibility).to.equal('visible');
+    body.scrollTop = body.scrollHeight;
+    await waitUntil(() => getComputedStyle(cue).visibility === 'hidden');
+  });
 
   const reserveDiscoveries = async (width: number, waiting: number) => {
     // The viewport sizes the targets and the container positions them.

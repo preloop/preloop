@@ -51,12 +51,11 @@ import { approvalRequesterName } from '../../utils/approval-identity';
 import '../../components/repository-chip';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
-  approvalOutcomeLabel,
+  approvalStateLabel,
+  approvalStateVariant,
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
-  isAbandoned,
-  NO_LONGER_WAITING,
   decisionOutcome,
   isResolvedStatus,
   isExpiringSoon,
@@ -2485,16 +2484,14 @@ export class ApprovalsView extends AuthedElement {
               <sl-badge
                 pill
                 class="chip"
-                variant=${this.getStatusVariant(request.status)}
+                variant=${approvalStateVariant(request)}
               >
                 <sl-icon name=${this.getStatusIcon(request.status)}></sl-icon>
                 ${
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
                     ? 'Denial recorded'
-                    : isAbandoned(request)
-                      ? NO_LONGER_WAITING
-                      : approvalOutcomeLabel(request)
+                    : approvalStateLabel(request)
                 }
               </sl-badge>
               <sl-badge pill class="tag-chip" variant="neutral">

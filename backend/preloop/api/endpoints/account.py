@@ -57,6 +57,7 @@ from preloop.models.crud import (
     crud_api_usage,
     crud_attention_dismissal,
     crud_audit_log,
+    crud_approval_request,
     crud_approval_workflow,
     crud_flow,
     crud_managed_agent,
@@ -2380,12 +2381,16 @@ class AgentRecentCase(BaseModel):
     server_name: Optional[str] = None
     summary: Optional[str] = None
     status: str
+    did_not_run: bool = False
+    awaiting_poll: bool = False
     #: The agent asked again at its own prompt after nobody answered: ``ran``
     #: when it reported the call, ``unknown`` when it did not.
     local_prompt: Optional[Literal["ran", "unknown"]] = None
     approver: Optional[str] = None
     approver_hidden: bool = False
     decided_by_rule: bool = False
+    # Why it was denied, when the person who decided said so.
+    denial_reason: Optional[str] = None
     requested_at: datetime
     resolved_at: Optional[datetime] = None
     href: str
@@ -2587,7 +2592,9 @@ def read_agent_activity(
     ]
     people = crud_work_case.users(db, account_id=account.id, user_ids=visible_voters)
     cases: list[AgentRecentCase] = []
+    states = crud_approval_request.call_states(db, rows)
     for row in rows:
+        did_not_run, awaiting_poll = states.get(row.id, (False, False))
         decisive = next(
             (
                 vote
@@ -2612,10 +2619,15 @@ def read_agent_activity(
                 server_name=row.server_name,
                 summary=row.summary,
                 status=str(row.status),
+                did_not_run=did_not_run,
+                awaiting_poll=awaiting_poll,
                 local_prompt=local_prompt_outcome(row),
                 approver=name,
                 approver_hidden=decisive is not None and person is None,
                 decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
+                denial_reason=(row.approver_comment or "").strip() or None
+                if str(row.status) == "declined"
+                else None,
                 requested_at=(
                     requested if requested.tzinfo else requested.replace(tzinfo=UTC)
                 ),

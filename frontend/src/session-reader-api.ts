@@ -270,6 +270,8 @@ export interface SessionCase {
       server_name: string | null;
       rule_name: string | null;
       status: string;
+      did_not_run?: boolean;
+      awaiting_poll?: boolean;
       /** Set when the agent asked again at its own prompt. */
       local_prompt?: 'ran' | 'unknown' | null;
       agent_gone?: boolean;
@@ -299,6 +301,8 @@ export interface SessionCase {
     unpriced_requests: number;
     subscription?: CoveredUse | null;
     metered: boolean;
+    /** Preloop's own requests about the session, left out of the estimate. */
+    internal_cost?: number | null;
     spend_href: string | null;
   };
   record: CaseRecord;

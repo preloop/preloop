@@ -3,7 +3,7 @@ import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import type { SessionRow } from '../session-reader-api';
-import './session-subagents';
+import { subagentSummary } from './session-subagents';
 import type { SessionSubagents } from './session-subagents';
 import './session-table';
 import type { SessionTable } from './session-table';
@@ -93,6 +93,10 @@ describe('session-subagents', () => {
   it('says how many run and finished, and reads nothing until opened', async () => {
     const el = await mount();
     expect(text(el)).to.equal('Show 3 subagents · 1 running, 2 finished');
+    // The numbers add up: one that neither runs nor finished is idle.
+    expect(subagentSummary({ total: 3, running: 0, finished: 2 })).to.equal(
+      '3 subagents · 0 running, 2 finished, 1 idle'
+    );
     expect(bodies).to.have.length(0);
   });
 

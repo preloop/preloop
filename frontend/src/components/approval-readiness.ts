@@ -5,7 +5,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { ClaudeCodePrompts } from '../types';
-import { formatLocalDateTime } from '../utils/date';
+import { durationWords, formatLocalDateTime } from '../utils/date';
 
 interface Readiness {
   enforced?: boolean;
@@ -19,6 +19,14 @@ interface Readiness {
   timeout_seconds: number | null;
   ai_fallback: string | null;
   external: boolean;
+}
+
+/** The first names of a list, and how many more there are. */
+function nameList(names: string[] | undefined): string {
+  const all = names ?? [];
+  return all.length > 4
+    ? `${all.slice(0, 3).join(', ')} and ${(all.length - 3).toLocaleString()} more`
+    : all.join(', ');
 }
 
 /** Shared routing facts beside native mode controls and pending requests. */
@@ -172,15 +180,15 @@ export class ApprovalReadiness extends LitElement {
             ? nothing
             : html` <p>
                   Who can decide in the console:
-                  ${data.deciders?.join(', ') || 'No active member with approval permission'}.
+                  ${nameList(data.deciders) || 'No active member with approval permission'}.
                 </p>
                 <p>
-                  Route recipients: ${data.recipients?.join(', ') || 'None'}.
-                  Notification destinations:
-                  ${data.destinations?.join(', ') || 'None'}.
+                  Who receives requests:
+                  ${nameList(data.recipients) || 'Nobody'}. Notification
+                  destinations: ${data.destinations?.join(', ') || 'None'}.
                 </p>`
       }
-      ${this.requestId ? html`<p>Deadline: ${this.expiresAt ? formatLocalDateTime(this.expiresAt) : 'Not provided by the server'}. The request's stored expiry controls this wait.</p>` : data.timeout_seconds ? html`<p>Default approval window: ${data.timeout_seconds} seconds. A specific rule or client deadline can change the wait; each request shows its actual expiry.</p>` : nothing}
+      ${this.requestId ? html`<p>Deadline: ${this.expiresAt ? formatLocalDateTime(this.expiresAt) : 'Not provided by the server'}. The request's stored expiry controls this wait.</p>` : data.timeout_seconds ? html`<p>Default approval window: ${durationWords(data.timeout_seconds)}. A specific rule or client deadline can change the wait; each request shows its actual expiry.</p>` : nothing}
       ${data.issues?.length ? html`<p><a href=${consoleHref(`/console/inbox/approval-routes?edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`)}>Configure approval route</a> · <a href=${consoleHref('/console/settings/notification-preferences')}>My notifications</a> · <a href=${consoleHref('/console/settings/users')}>Manage members</a></p>` : nothing}
       <p>
         Configured destinations do not confirm delivery or that someone is

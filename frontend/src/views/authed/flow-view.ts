@@ -3671,7 +3671,7 @@ export class FlowView extends LitElement {
                           class="case-time"
                           title=${formatLocalDateTime(exec.start_time)}
                           ><span
-                            >${formatRelativeTime(exec.start_time)}${executionDurationText(exec) ? html` · ${executionDurationText(exec)}` : nothing}</span
+                            >${exec.status === 'FAILED' && failureCategoryLabel(exec.failure_category) ? html`<span data-testid="case-cause">${failureCategoryLabel(exec.failure_category)}</span> · ` : nothing}${formatRelativeTime(exec.start_time)}${executionDurationText(exec) ? html` · ${executionDurationText(exec)}` : nothing}</span
                           >${
                             !this.permissionsKnown && exec.status !== 'SKIPPED'
                               ? html`<span class="case-cost" aria-hidden="true"

@@ -16,6 +16,8 @@ from preloop.schemas.ai_model import AIModelAliasFailure
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.services.ai_model_pricing import provider_label
+from preloop.services.local_model_pricing import uses_local_inference
+from preloop.services.model_pricing import _get_configured_pricing
 from preloop.services.model_runtime_resolver import effective_gateway_alias
 
 
@@ -97,6 +99,9 @@ class DirectoryCount(BaseModel):
     matched: int
     total: int
     unpriced: int
+    # Models that have a price now but had requests without one in this period,
+    # such as after an alias was renamed. Spend counts these. None: withheld.
+    unpriced_use: int | None = None
     health: dict[str, int]
     providers: list[str]
     requests: int | None
@@ -135,6 +140,17 @@ def is_zero_cost(usage: dict[str, Any]) -> bool:
         and not usage.get("unpriced_request_count")
         and usage.get("estimated_cost") == 0
     )
+
+
+def _price_source(model: models.AIModel, rate: AIModelPricingResponse) -> str:
+    """Tell a price somebody set on the model from the zero of a local model."""
+    if (
+        rate.source == "model_config"
+        and _get_configured_pricing(model) is None
+        and uses_local_inference(model)
+    ):
+        return "local"
+    return rate.source
 
 
 def registration(
@@ -205,7 +221,7 @@ def registration(
         and (owned or model.model_kind not in default_kinds),
         health=health,
         failures=failures,
-        price=rate.source,
+        price=_price_source(model, rate),
         needs_price=rate.source == "none",
         quote=owned and rate.fetch_supported,
         route="Through a runner"
@@ -357,6 +373,9 @@ def directory(
             providers=sorted({r.provider for r in rows}),
             health=dict(Counter(r.health for r in visible)),
             unpriced=sum(r.needs_price for r in selected),
+            unpriced_use=sum(r.unpriced > 0 and not r.needs_price for r in selected)
+            if can_view_cost and usage_available
+            else None,
             requests=sum(r.requests or 0 for r in measured)
             if usage_available
             else None,

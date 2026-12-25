@@ -19,7 +19,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
-from preloop.models.crud import access_request, console_inbox, tool_inventory
+from preloop.models.crud import (
+    access_request,
+    agent_note_policy,
+    console_inbox,
+    tool_inventory,
+)
 from preloop.models.crud.approval_workflow import MEMBER_RULE, generated_consent_route
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
@@ -315,6 +320,15 @@ def rule_index(
             .where(ranked.c["_copy"] == 1)
             .subquery()
         )
+    # The rules every account starts with come after the ones people wrote, in
+    # both directions.
+    seeded = and_(
+        rows.c.tool_name == "send_note",
+        rows.c.tool_source == "builtin",
+        rows.c.name.in_(agent_note_policy.SEEDED_DESCRIPTIONS),
+    )
+    first, last = ("1", "0") if sort.startswith("-") else ("0", "1")
+    place = case((seeded, last), else_=first)
     result = tool_inventory.page(
         db,
         rows,
@@ -322,9 +336,12 @@ def rule_index(
         cursor=cursor,
         limit=limit,
         columns={
-            "name": func.lower(func.left(rows.c.name, 240), type_=String),
+            "name": func.concat(
+                place, func.lower(func.left(rows.c.name, 240)), type_=String
+            ),
             # The rules of one server stay together, by name.
             "source": func.concat(
+                place,
                 func.lower(rows.c.source),
                 literal("\x1f"),
                 func.lower(func.left(rows.c.name, 240)),

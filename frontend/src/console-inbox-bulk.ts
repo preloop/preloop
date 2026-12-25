@@ -89,7 +89,7 @@ export function extensionSelection(row: InboxRow): Selection | undefined {
 export function bulkChoices(rows: readonly InboxRow[]): BulkChoice[] {
   const kinds = new Set(rows.map(bulkKind));
   if (kinds.size !== 1 || kinds.has(null)) return [];
-  return kinds.has('extension') ? ['review'] : ['approve', 'deny'];
+  return kinds.has('extension') ? ['review'] : ['deny', 'approve'];
 }
 
 /** A readable name for a confirm dialog or a failure line. */

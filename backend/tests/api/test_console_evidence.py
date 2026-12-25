@@ -624,6 +624,7 @@ def test_decider_and_caller(
         assert [r["id"] for r in linked["items"]] == [str(call.id)]
     assert row["decider"] == "Jane Doe" and row["actor"] == test_user.full_name
     assert row["approval"]["requested_at"] and row["approval"]["resolved_at"]
+    assert row["approval"]["did_not_run"] is row["approval"]["awaiting_poll"] is False
     assert (
         console.post(EVENTS + "/count", json={**filters, "actor": "Jane"}).json()[
             "matched"

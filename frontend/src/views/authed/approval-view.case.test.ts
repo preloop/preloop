@@ -200,6 +200,46 @@ describe('ApprovalView in the new console', () => {
     expect(links[0].closest('[slot="side"]'), 'beside the actions').to.exist;
   });
 
+  it('says that Claude Code asks in its terminal, as the Inbox does', async () => {
+    stubFetch(
+      request({
+        tool_name: 'Bash',
+        tool_args: { command: 'npm test', description: 'Run the unit tests' },
+        summary: 'Allow Bash with command=npm test?',
+        rule_context: { asked_locally_on_expiry: true },
+      }),
+      caseOf()
+    );
+    const { view, frame } = await mount();
+    const said = text(frame.shadowRoot);
+    expect(said).to.match(
+      /If nobody decides in \d+m \d+s, Claude Code asks in its terminal\./
+    );
+    expect(said).not.to.contain('expires');
+    // The heading has the call, so its generated list is not printed too.
+    expect(text(view.shadowRoot)).not.to.contain('Allow Bash with');
+  });
+
+  it('names the prompt of the agent that a held call goes back to', async () => {
+    stubFetch(
+      request({
+        rule_context: {
+          asked_locally_on_expiry: true,
+          asked_locally_by: 'cursor',
+        },
+      }),
+      caseOf()
+    );
+    const { view, frame } = await mount();
+    const said = text(frame.shadowRoot);
+    expect(said).to.match(
+      /If nobody decides in \d+m \d+s, the agent asks at its own prompt\./
+    );
+    const page = said + text(view.shadowRoot);
+    expect(page).to.match(/Goes back to the agent\s*in \d+m \d+s/);
+    expect(page).not.to.contain('Claude Code');
+  });
+
   it('says that nobody reviewed an automatic approval', async () => {
     stubFetch(
       request({
@@ -1092,6 +1132,67 @@ describe('ApprovalView in the new console', () => {
     expect(primary.textContent!.trim()).to.equal('Ask for access');
     expect(frame.chip).to.equal('Denied');
     expect(text(frame.shadowRoot)).to.include('The call did not run.');
+  });
+
+  it('offers the rule, not a request, to someone who can edit rules', async () => {
+    const refusal = (links: ApprovalCase['links'], state: string | null) =>
+      caseOf({
+        status: 'declined',
+        own_refusal: true,
+        access_request_state: state as ApprovalCase['access_request_state'],
+        rule_draft: {
+          tool_name: 'create_refund',
+          server_name: 'payments',
+          propose_only: false,
+          fields: ['amount'],
+          href: '/console/rule-editor?from_approval=req-1',
+        },
+        links,
+        receipt: { state: 'not_run', status: null, summary: null },
+      });
+    const primary = async (data: ApprovalCase) => {
+      stubFetch(request({ status: 'declined' }), data);
+      const { view } = await mount();
+      const button = view.shadowRoot!.querySelector(
+        'work-case > [slot="actions"][variant="primary"]'
+      )!;
+      const found = [button.textContent!.trim(), button.getAttribute('href')];
+      view.remove();
+      fetchStub.restore();
+      return found;
+    };
+    const rule = {
+      kind: 'rule',
+      id: 't-1',
+      label: 'Refunds over 100',
+      href: '/console/rules?tool=t-1',
+    };
+    expect(await primary(refusal([rule], null))).to.deep.equal([
+      'Open the rule',
+      '/console/rules?tool=t-1',
+    ]);
+    expect(await primary(refusal([], null))).to.deep.equal([
+      'Create a rule from this call',
+      '/console/rules/edit?from_approval=req-1',
+    ]);
+    expect((await primary(refusal([rule], 'pending')))[0]).to.equal(
+      'View access request'
+    );
+  });
+
+  it('gives the reason next to Denied', async () => {
+    stubFetch(
+      request({
+        status: 'declined',
+        approver_comment: 'The amount is too high.',
+        resolved_at: new Date().toISOString(),
+      }),
+      caseOf({ status: 'declined' })
+    );
+    const { frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="approval"]'))
+    ).to.match(/Denied .*\. Reason: “The amount is too high\.”/);
   });
 
   it('opens a decided request in the audit log and says when no receipt came back', async () => {

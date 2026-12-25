@@ -43,7 +43,12 @@ from preloop.api.managed_credentials import (
     is_runtime_key,
 )
 from preloop.models import models
-from preloop.models.crud import access_request, crud_account, crud_work_case
+from preloop.models.crud import (
+    access_request,
+    crud_account,
+    crud_approval_request,
+    crud_work_case,
+)
 from preloop.models.crud.approval_request import local_prompt_outcome
 from preloop.models.crud.console_inbox import InboxAccess, request_askers, rule_text
 from preloop.models.crud.flow_execution import STOPPABLE_RUN_STATES
@@ -1117,6 +1122,8 @@ class SessionRuleRow(BaseModel):
     server_name: Optional[str] = None
     rule_name: Optional[str] = None
     status: str
+    did_not_run: bool = False
+    awaiting_poll: bool = False
     #: The agent asked again at its own prompt after nobody answered: ``ran``
     #: when it reported the call, ``unknown`` when it did not.
     local_prompt: Optional[Literal["ran", "unknown"]] = None
@@ -1171,6 +1178,8 @@ class SessionCost(BaseModel):
     unpriced_requests: int = 0
     subscription: Optional[SessionSubscription] = None
     metered: bool = False
+    # Preloop's own requests about the session, in USD; not in estimated_cost.
+    internal_cost: Optional[float] = None
     spend_href: Optional[str] = None
 
 
@@ -1349,7 +1358,9 @@ def read_session_case(
         rules.total - rules.pending - rules.agent_gone - rules.approved - rules.declined
     )
     if may_approvals:
+        states = crud_approval_request.call_states(db, held.rows)
         for item in held.rows:
+            did_not_run, awaiting_poll = states.get(item.id, (False, False))
             context = item.rule_context if isinstance(item.rule_context, dict) else {}
             rule_name = context.get("rule_name")
             rules.rows.append(
@@ -1359,6 +1370,8 @@ def read_session_case(
                     server_name=item.server_name,
                     rule_name=str(rule_name)[:120] if rule_name else None,
                     status=str(item.status),
+                    did_not_run=did_not_run,
+                    awaiting_poll=awaiting_poll,
                     local_prompt=local_prompt_outcome(item),
                     agent_gone=item.status == "pending"
                     and item.item_kind is None
@@ -1409,6 +1422,7 @@ def read_session_case(
             unpriced_requests=usage.requests - usage.priced,
             subscription=usage.subscription,
             metered=usage.requests > 0,
+            internal_cost=usage.internal_spend,
             spend_href="/console/spend",
         )
     else:

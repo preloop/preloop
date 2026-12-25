@@ -110,6 +110,8 @@ export async function readFailureCounts(
 
 export interface ModelCount extends ConsoleCount {
   unpriced: number;
+  /** Models with a price now that had requests without one in the period. */
+  unpriced_use?: number | null;
   health: Record<string, number>;
   providers: string[];
   requests: number | null;
@@ -151,7 +153,8 @@ export function withoutPrice(row: ModelRow): boolean {
 
 export const priceLabels: Record<string, string> = {
   override: 'Account override',
-  model_config: 'Model',
+  model_config: 'Set on the model',
+  local: 'Local model, $0',
   catalog: 'Provider catalog',
   none: 'No price',
   shared: 'Shared price',

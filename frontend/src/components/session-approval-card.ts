@@ -14,10 +14,9 @@ import type { ApprovalRequest, ApprovalDecisionOptions } from '../types';
 import {
   awaitsMyDecision,
   normalizeApprovalRequest,
-  approvalOutcomeLabel,
+  approvalStateLabel,
+  approvalStateVariant,
   isAbandoned,
-  NO_LONGER_WAITING,
-  approvalStatusVariant,
 } from '../utils/approvals';
 import './approval-request-content';
 import { visibleApprovalArguments } from '../utils/approval-identity';
@@ -332,8 +331,12 @@ export class SessionApprovalCard extends LitElement {
       >
         <header>
           <span>${callLabel(r)}</span>${resolvedChip(
-            approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status),
-            approvedAtTimeout ? 'Approved at timeout' : resolution
+            approvedAtTimeout ? 'neutral' : approvalStateVariant(r),
+            approvedAtTimeout
+              ? 'Approved at timeout'
+              : approvalStateVariant(r) === 'warning'
+                ? approvalStateLabel(r)
+                : resolution
           )}
         </header>
         ${by ? html`<span class="keys">Resolved · ${by}</span>` : nothing}
@@ -355,8 +358,8 @@ export class SessionApprovalCard extends LitElement {
         ><sl-badge
           pill
           class="chip"
-          variant=${approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status)}
-          >${approvedAtTimeout ? 'Approved at timeout' : isAbandoned(r) ? NO_LONGER_WAITING : approvalOutcomeLabel(r)}</sl-badge
+          variant=${approvedAtTimeout ? 'neutral' : approvalStateVariant(r)}
+          >${approvedAtTimeout ? 'Approved at timeout' : approvalStateLabel(r)}</sl-badge
         >
       </header>
       ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${r.agent_reasoning}</p>` : nothing}

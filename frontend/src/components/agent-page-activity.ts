@@ -245,7 +245,7 @@ export class AgentPageActivity extends LitElement {
                 datetime=${row.requested_at}
                 title=${formatAbsoluteTime(row.requested_at)}
                 >${formatRelativeTime(row.requested_at)}</time
-              >
+              >${row.denial_reason ? html` · <span data-testid="agent-case-reason">Reason: “${row.denial_reason}”</span>` : nothing}
             </div>
           </div>
           <div class="ap-row-side">

@@ -59,7 +59,11 @@ let statsRequest: Promise<InboxStats | null> | null = null;
 
 /** Read the decision counts; `null` without approval access or on error. */
 export function readInboxStats(fresh = false): Promise<InboxStats | null> {
-  const cache = currentConsoleSession()?.cache;
+  const session = currentConsoleSession();
+  // Without approval access the answer is known: nothing to count.
+  if (session?.enabled && !hasPermission(session.permissions, 'view_approvals'))
+    return Promise.resolve(null);
+  const cache = session?.cache;
   if (!statsRequest || fresh || cache !== statsScope) {
     statsScope = cache;
     statsRequest = fetchWithAuth(REST_API_PREFIX + '/approval-requests/stats')
@@ -249,7 +253,9 @@ export class InboxSummary extends LitElement {
   private renderBanners(): unknown {
     const failures = this.stats?.chat_delivery_failures ?? [];
     const native =
-      this.nativeWarning || this.stats?.has_native_delivery_warning;
+      // Only people who decide can be reached, so only they can set it up.
+      hasPermission(currentConsoleSession()?.permissions, 'decide_approvals') &&
+      (this.nativeWarning || this.stats?.has_native_delivery_warning);
     return html`${
       failures.length
         ? html`<div class="banner danger" role="alert" data-chat-delivery>

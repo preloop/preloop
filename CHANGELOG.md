@@ -444,6 +444,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console on a phone: agent cards show owner and device, there is one
   **Menu**, **Emergency stop** needs no scrolling, and a session's replay stays
   within the page.
+- The reason for a denial stands next to **Denied** on the case page and in the
+  Decided list. The agent page, a session, the audit log and Classic also say
+  **Approved, not run yet** or **Approved, did not run** when the call has not run.
+- New console, Home: requests are no longer cut in the middle of a line; **Show N
+  more** opens the rest. With notices only, the heading is **Problems**, without
+  the warning colour, and a failure title names its cause.
+- New console, Home: "Rule reviews updated." no longer shows when there was no
+  rule review.
+- New console: **Deny** comes before **Approve** on every page. After a denial of
+  their own call, people who can edit rules get the rule instead of **Ask for
+  access**.
+- A run without model use says so, instead of an error with **Retry**. The counts
+  of subagents add up.
+- New console: a held command has the agent's own words as its title on Home and
+  in the Inbox too, and prints a short command once. A call that
+  goes back to the agent when nobody answers says so on the case page. On a phone,
+  **Add a reason** opens where it can be seen.
+- Who can decide a request: only the people on its approval route are named, at
+  most four, and the wait is in hours.
+- The agent's **Recent cases** give the reason for a denial, and a flow's give the
+  cause of a failed run. The rules an account starts with are listed after your own.
+- **Emergency stop** has the same words, times and one set of **Resume** buttons in
+  the banner and on its page. **Models** counts the models that had requests without
+  a price, as **Spend** does. Home says why a limit counted less than the estimate.
+- A session's page and the list of sessions show the same cost. The cost of the
+  summary that Preloop writes stands apart on the page.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - Creating an account for an invited person is refused when the invitation was
