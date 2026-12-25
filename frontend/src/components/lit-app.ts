@@ -37,6 +37,7 @@ import {
 } from '../static-markdown-pages';
 import { getFeatures, getUserProfile, hasAnyPermission } from '../api';
 import { enrollmentOnly } from '../services/mfa';
+import { trackGoal } from '../services/web-analytics';
 import '../views/public/landing-view';
 import './static-view-wrapper';
 import './article-install';
@@ -740,6 +741,13 @@ export class LitApp extends LitElement {
             const cleanUrl = new URL(window.location.href);
             cleanUrl.hash = '';
             window.history.replaceState({}, '', cleanUrl.pathname);
+
+            // The email form fires this goal itself; an OAuth signup only
+            // comes back here. Keep it after the cleanup above: the analytics
+            // script reports the page URL, which held the tokens until then.
+            if (params.get('new_user')) {
+              trackGoal('Signup');
+            }
 
             // Notify components of auth change
             window.dispatchEvent(
