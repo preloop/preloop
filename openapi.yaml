@@ -22479,6 +22479,34 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/subscriptions/members:
+    get:
+      tags:
+      - Subscriptions
+      summary: List Assignable Members
+      description: List active account members without exposing user administration
+        data.
+      operationId: list_assignable_members_api_v1_account_subscriptions_members_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/SubscriptionPerson'
+                type: array
+                title: Response List Assignable Members Api V1 Account Subscriptions
+                  Members Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/account/subscriptions/plans:
     get:
       tags:
@@ -97700,6 +97728,20 @@ components:
         The console owns the route. Only the fields of the named form travel, and
 
         opening it checks access and this revision again and writes nothing.'
+    ParentHint:
+      properties:
+        name:
+          type: string
+          title: Name
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - name
+      - count
+      title: ParentHint
+      description: Only shown for an accessible parent on an empty account.
     PasskeyOnlyStatus:
       properties:
         enabled:
@@ -101171,6 +101213,11 @@ components:
           - type: string
           - type: 'null'
           title: Tier
+        price_override:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Price Override
         price:
           anyOf:
           - $ref: '#/components/schemas/Price'
@@ -116381,6 +116428,10 @@ components:
       description: Identity evidence for one login.
     SubscriptionListResponse:
       properties:
+        overview:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionOverview'
+          - type: 'null'
         provider_subscriptions:
           items:
             $ref: '#/components/schemas/ProviderSubscriptionRead'
@@ -116514,6 +116565,32 @@ components:
       - name
       title: SubscriptionModel
       description: A model row that authenticates with the credential.
+    SubscriptionOverview:
+      properties:
+        active:
+          type: integer
+          title: Active
+          default: 0
+        seats:
+          type: integer
+          title: Seats
+          default: 0
+        unpriced:
+          type: integer
+          title: Unpriced
+          default: 0
+        monthly:
+          additionalProperties:
+            type: string
+          type: object
+          title: Monthly
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/ParentHint'
+          - type: 'null'
+      type: object
+      title: SubscriptionOverview
+      description: Account-wide active totals, independent of filters or pagination.
     SubscriptionPerson:
       properties:
         id:
@@ -116741,6 +116818,16 @@ components:
             format: date-time
           - type: 'null'
           title: Last Reading At
+        last_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Used At
+        stale:
+          type: boolean
+          title: Stale
+          default: false
         idle_days:
           anyOf:
           - type: integer

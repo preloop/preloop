@@ -8,6 +8,14 @@ Preloop turns model gateway telemetry into explainable spend. The console **Cost
 
 ## Subscription prices
 
+In **Settings > Subscriptions**, choose **Add subscription** or **Set price**.
+Select a plan to see its dated list price. Enter a different amount for a
+negotiated rate, or choose **Use list price** to clear that override.
+**Add seat** records a named seat on a team plan. **Assign person** assigns
+the fee to an account member. The summary shows active plans and a separate
+monthly total for each currency. Use **Edit > End subscription** to set the
+last day on which a fee accrues.
+
 Use `GET /api/v1/account/subscriptions/plans` to see the dated list prices.
 With `manage_budgets`, add a plan through `POST /api/v1/account/subscriptions`
 or update a detected subscription with `PATCH /api/v1/account/subscriptions/{id}`.

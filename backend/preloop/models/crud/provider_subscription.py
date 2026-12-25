@@ -7,7 +7,7 @@ from itertools import groupby
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
-from sqlalchemy.orm import Session, aliased, defer
+from sqlalchemy.orm import Session, aliased, defer, load_only
 
 from preloop.models import models
 from preloop.services.provider_plans import PLANS, match_label
@@ -548,6 +548,41 @@ def list_for_account(
     if not result:
         return entries
     secret_ids = list(result)
+    usage, model, audit = models.ApiUsage, models.AIModel, models.AuditLog
+    # Look up the latest gateway request per bound model through the existing
+    # timestamp index. A quota reading can belong to a different login.
+    last_request = (
+        select(usage.timestamp)
+        .where(
+            usage.account_id == account_id,
+            usage.ai_model_id == model.id,
+            usage.action_type == "model_gateway",
+        )
+        .order_by(usage.timestamp.desc(), usage.id.desc())
+        .limit(1)
+        .correlate(model)
+        .scalar_subquery()
+    )
+    for key, used in db.execute(
+        select(model.credentials_secret_id, func.max(last_request))
+        .where(
+            model.account_id == account_id, model.credentials_secret_id.in_(secret_ids)
+        )
+        .group_by(model.credentials_secret_id)
+    ):
+        result[key]["last_used_at"] = used
+    for secret_id, refreshed in db.execute(
+        select(audit.resource_id, func.max(audit.timestamp))
+        .where(
+            audit.account_id == account_id,
+            audit.resource_type == "secret_reference",
+            audit.action == "subscription.refreshed",
+            audit.status == "success",
+            audit.resource_id.in_([str(key) for key in secret_ids]),
+        )
+        .group_by(audit.resource_id)
+    ):
+        result[UUID(secret_id)]["refreshed"] = refreshed
     ai_models = (
         db.execute(
             select(models.AIModel)
@@ -862,3 +897,67 @@ def covers_copilot_organization(
         )
         is not None
     )
+
+
+def directory_billing(
+    db: Session, account_id: UUID
+) -> dict[models.ProviderSubscription, list[models.ProviderSubscriptionSeat]]:
+    """Read the minimal account-wide billing inputs for a paginated directory."""
+    sub, seat = models.ProviderSubscription, models.ProviderSubscriptionSeat
+    result: dict[
+        models.ProviderSubscription, list[models.ProviderSubscriptionSeat]
+    ] = {}
+    for plan, member in db.execute(
+        select(sub, seat)
+        .select_from(sub)
+        .outerjoin(
+            seat, and_(seat.account_id == account_id, seat.subscription_id == sub.id)
+        )
+        .options(load_only(seat.id, seat.seat_tier, seat.price_amount))
+        .where(sub.account_id == account_id)
+    ):
+        members = result.setdefault(plan, [])
+        if member is not None:
+            members.append(member)
+    return result
+
+
+def parent_overview(
+    db: Session, account: models.Account, user: models.User
+) -> tuple[models.User, str, int] | None:
+    """Return only the count for a parent with an explicit active membership."""
+    if (
+        not account.parent_account_id
+        or not user.person_id
+        or account.id != user.account_id
+    ):
+        return None
+    member, parent, sub = models.User, models.Account, models.ProviderSubscription
+    row = db.execute(
+        select(member, parent.organization_name, func.count(sub.id))
+        .select_from(member)
+        .join(parent, parent.id == member.account_id)
+        .join(sub, sub.account_id == parent.id)
+        .where(
+            member.person_id == user.person_id,
+            member.is_active,
+            parent.id == account.parent_account_id,
+            parent.is_active,
+        )
+        .group_by(member.id, parent.id)
+    ).first()
+    return (row[0], row[1] or "Parent account", row[2]) if row else None
+
+
+def assignment_options(db: Session, account_id: UUID) -> list[tuple[UUID, str]]:
+    """Read only display names and IDs for the account member picker."""
+    user = models.User
+    name = func.coalesce(func.nullif(user.full_name, ""), user.username)
+    return [
+        (key, label)
+        for key, label in db.execute(
+            select(user.id, name)
+            .where(user.account_id == account_id, user.is_active)
+            .order_by(name, user.id)
+        )
+    ]

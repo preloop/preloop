@@ -1,5 +1,6 @@
 """One row per visible provider seat before hydrating logins or quota."""
 
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -24,8 +25,14 @@ def _directory(account_id: UUID) -> CTE:
     seat, sub = models.ProviderSubscriptionSeat, models.ProviderSubscription
     device, connection = models.ClaudeOrgDevice, models.ClaudeOrgConnection
     trim = " \t\n\r\f\v"
+    today = datetime.now(timezone.utc).date()
     stored = (
         select(
+            case(
+                (sub.ended_on < today, 2),
+                (sub.started_on > today, 1),
+                else_=0,
+            ).label("period_rank"),
             literal(False).label("enrolled"),
             seat.id,
             sub.provider,
@@ -81,6 +88,7 @@ def _directory(account_id: UUID) -> CTE:
         stored.c.provider == "anthropic", stored.c.email == devices.email
     )
     enrolled = select(
+        literal(0),
         literal(True),
         devices.id,
         literal("anthropic"),
@@ -142,7 +150,13 @@ def page(
 ) -> tuple[list[UUID], list[dict[str, Any]]]:
     """Return bounded projection inputs in provider, subscription and seat order."""
     rows, matches = _search(account_id, search, labels)
-    keys = (rows.c.enrolled, rows.c.provider, rows.c.group_id, rows.c.id)
+    keys = (
+        rows.c.period_rank,
+        rows.c.enrolled,
+        rows.c.provider,
+        rows.c.group_id,
+        rows.c.id,
+    )
     query = select(rows).where(matches)
     if cursor:
         boundary = select(*keys).where(rows.c.id == cursor, matches).correlate(None)

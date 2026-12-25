@@ -232,7 +232,19 @@ export class AccountSwitcher extends LitElement {
     this.toggleAttribute('new-frame', this.newFrame);
   }
 
+  private openMenu = (): void => {
+    this.renderRoot
+      .querySelector<HTMLElement>('[data-testid="account-trigger"]')
+      ?.click();
+  };
+
+  disconnectedCallback(): void {
+    window.removeEventListener('open-account-switcher', this.openMenu);
+    super.disconnectedCallback();
+  }
+
   connectedCallback() {
+    window.addEventListener('open-account-switcher', this.openMenu);
     super.connectedCallback();
     const { memberships, accountId } = this.context;
     if (
