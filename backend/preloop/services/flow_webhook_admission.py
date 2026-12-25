@@ -151,12 +151,35 @@ def admit(
     delivery_key: str | None,
     *,
     readmit: bool = False,
+    verified_key: str | None = None,
 ) -> dict[str, Any] | None:
     """Return a coalesced or skipped result, or hold the lock for insertion."""
     db = service.db
     crud_flow_execution.lock_webhook_admission(db, flow.id)
-    note_id = _note_id(flow, delivery_key)
-    if delivery_key:
+    if verified_key:
+        # Another request may have committed while we waited for admission.
+        duplicate = find_execution_for_delivery(
+            db,
+            flow_id=flow.id,
+            delivery_key=verified_key,
+            signed=True,
+            window_seconds=int(
+                (flow.webhook_config or {}).get("replay_window_seconds") or 300
+            ),
+        )
+        if duplicate is not None:
+            return {
+                "id": str(duplicate.id),
+                "status": duplicate.status,
+                "coalesced": True,
+                "replayed": True,
+            }
+    # An expired body fingerprint must not reuse a permanent note identity.
+    windowed = verified_key == delivery_key and bool(
+        verified_key and verified_key.startswith("content:")
+    )
+    note_id = _note_id(flow, None if windowed else delivery_key)
+    if delivery_key and delivery_key != verified_key:
         duplicate = find_execution_for_delivery(
             db, flow_id=flow.id, delivery_key=delivery_key
         )
@@ -166,6 +189,7 @@ def admit(
                 "status": duplicate.status,
                 "coalesced": True,
             }
+    if delivery_key and not windowed:
         note = (
             None
             if readmit

@@ -787,7 +787,18 @@ def _prepare_flow_create(
                 {
                     key: value
                     for key, value in preset.webhook_config.items()
-                    if key in {"supersede_on_update", "dedupe_path"}
+                    if key
+                    in {
+                        "supersede_on_update",
+                        "dedupe_path",
+                        "signature_header",
+                        "signature_algorithm",
+                        "signature_scheme",
+                        "replay_window_seconds",
+                        "delivery_id_path",
+                        "inputs",
+                        "pass_payload",
+                    }
                 }
             )
             if flow_in.webhook_config and flow_in.webhook_config.webhook_secret:
@@ -4540,6 +4551,21 @@ def _log_payload(
     return payload
 
 
+def _runtime_log_entry(execution: models.FlowExecution, line: str) -> Dict[str, Any]:
+    """One line of a runtime, under the time and id the live feed gives it."""
+    from preloop.agents.log_lines import log_line_id
+
+    at = getattr(line, "at", None) or execution.start_time or execution.created_at
+    log_id = log_line_id(execution.id, line)
+    return {
+        "execution_id": str(execution.id),
+        **({"log_id": log_id} if log_id else {}),
+        "timestamp": at.isoformat(),
+        "type": "agent_log_line",
+        "payload": {"line": line.rstrip()},
+    }
+
+
 @router.get("/flows/executions/{execution_id}/logs")
 @require_permission("view_flows")
 async def get_flow_execution_logs(
@@ -4616,7 +4642,6 @@ async def get_flow_execution_logs(
             execution=execution,
         )
         lines = await agent.get_logs(session_reference)
-        timestamp = (execution.start_time or execution.created_at).isoformat()
         page_size = limit if limit is not None else (tail if tail is not None else 5000)
         if tail is not None:
             end = max(0, len(lines) - max(0, skip))
@@ -4628,15 +4653,7 @@ async def get_flow_execution_logs(
             selected = lines[start : start + max(0, page_size)]
             has_more = len(lines) > start + len(selected)
         return {
-            "logs": [
-                {
-                    "execution_id": str(execution_id),
-                    "timestamp": timestamp,
-                    "type": "agent_log_line",
-                    "payload": {"line": line},
-                }
-                for line in selected
-            ],
+            "logs": [_runtime_log_entry(execution, line) for line in selected],
             "source": "agent_control",
             "has_more": has_more,
         }
@@ -4665,23 +4682,13 @@ async def get_flow_execution_logs(
                 execution.agent_session_reference, tail=tail
             )
 
-            # Format logs as execution updates (matching the WebSocket format)
-            formatted_logs = []
-            for log_line in container_logs:
-                # Use start_time if available, otherwise use current time
-                timestamp = (
-                    execution.start_time.isoformat()
-                    if execution.start_time
-                    else execution.created_at.isoformat()
-                )
-                formatted_logs.append(
-                    {
-                        "execution_id": str(execution_id),
-                        "timestamp": timestamp,
-                        "type": "agent_log_line",
-                        "payload": {"line": log_line},
-                    }
-                )
+            # Format logs as execution updates (matching the WebSocket format).
+            # The live feed leaves blank lines out and so does this read.
+            formatted_logs = [
+                _runtime_log_entry(execution, log_line)
+                for log_line in container_logs
+                if log_line.strip()
+            ]
 
             return {"logs": formatted_logs, "source": "container", "has_more": False}
 
@@ -7251,6 +7258,17 @@ def prepare_flow_update(
                 "employee_secret": (flow.webhook_config or {}).get("employee_secret")
             }
         )
+    if (
+        flow_in.webhook_config is not None
+        and "signing_secret" not in flow_in.webhook_config.model_fields_set
+    ):
+        # Omitted keeps the stored signing secret; an explicit null clears it
+        # and turns signature checking off (#1415).
+        stored_signing_secret = (flow.webhook_config or {}).get("signing_secret")
+        if stored_signing_secret:
+            flow_in.webhook_config = flow_in.webhook_config.model_copy(
+                update={"signing_secret": stored_signing_secret}
+            )
     if flow_in.webhook_config is not None and not flow_in.webhook_config.webhook_secret:
         # A client updating another webhook_config key (for example
         # supersede_on_update) does not resend the secret: keep it.
@@ -7617,12 +7635,35 @@ def update_flow(
         and flow_in.webhook_config.webhook_secret
         and flow_in.webhook_config.webhook_secret != existing_secret
     )
+    existing_signing_secret = (flow.webhook_config or {}).get("signing_secret")
+    signing_secret_changed = bool(
+        "webhook_config" in flow_in.model_fields_set
+        and flow_in.webhook_config is not None
+        and (flow_in.webhook_config.signing_secret or None)
+        != (existing_signing_secret or None)
+    )
+    signing_secret_now_set = bool(
+        flow_in.webhook_config and flow_in.webhook_config.signing_secret
+    )
     try:
         flow = crud_flow.update(
             db=db, db_obj=flow, flow_in=flow_in, account_id=current_user.account_id
         )
     except ResultSchemaError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if signing_secret_changed:
+        log_config_change(
+            db,
+            user=current_user,
+            config_type="flow",
+            action="webhook_signing_secret_changed",
+            new_value={
+                "id": str(flow.id),
+                "name": flow.name,
+                "signing_secret_set": signing_secret_now_set,
+            },
+        )
 
     if webhook_secret_changed:
         log_config_change(
@@ -8175,6 +8216,12 @@ def dismiss_preset_update(
                 "disabled or is not a webhook trigger."
             )
         },
+        401: {
+            "description": (
+                "The flow requires signed deliveries and the signature is "
+                "missing, malformed, stale or wrong. No execution was created."
+            )
+        },
         422: {
             "description": (
                 "Payload does not match the flow's trigger_config; no "
@@ -8248,8 +8295,76 @@ async def trigger_flow_via_webhook(
     configured_admission = native_ci or webhook_config.get("concurrency") is not None
     webhook_revision = flow.config_revision if configured_admission else None
 
-    # Parse webhook payload: empty is {}, malformed is a 400
-    payload = parse_webhook_payload(await request.body())
+    # Read the raw body once; the signature covers these exact bytes.
+    raw_body = await request.body()
+
+    verified_delivery_key: Optional[str] = None
+    if webhook_config.get("signing_secret"):
+        import time as _time
+
+        from preloop.services.flow_webhook_signature import verify_delivery
+        from preloop.services.webhook_delivery_dedupe import (
+            find_execution_for_delivery,
+        )
+
+        def _audit_rejection(reason: str) -> None:
+            # Never the body, the signature value or the secret.
+            crud.crud_audit_log.log_action(
+                db,
+                account_id=flow.account_id,
+                user_id=None,
+                action="flow_webhook_rejected",
+                resource_type="flow",
+                resource_id=str(flow.id),
+                status="denied",
+                ip_address=request.client.host if request.client else None,
+                user_agent=request.headers.get("user-agent"),
+                details={
+                    "reason": reason,
+                    "scheme": webhook_config.get("signature_scheme") or "timestamp",
+                    "header": webhook_config.get("signature_header")
+                    or "X-Preloop-Signature",
+                },
+            )
+
+        verification = verify_delivery(
+            webhook_config, request.headers, raw_body, int(_time.time())
+        )
+        if not verification.ok or not verification.delivery_key:
+            _audit_rejection(verification.reason or "bad_signature")
+            raise HTTPException(status_code=401, detail="Invalid webhook signature")
+        verified_delivery_key = verification.delivery_key
+        replayed = find_execution_for_delivery(
+            db,
+            flow_id=flow.id,
+            delivery_key=verified_delivery_key,
+            signed=True,
+            window_seconds=int(webhook_config.get("replay_window_seconds") or 300),
+        )
+        if replayed is not None:
+            _audit_rejection("replayed")
+            from preloop.config import settings as _settings
+
+            return {
+                "status": "triggered",
+                "flow_id": str(flow_id),
+                "deduplicated": True,
+                "replayed": True,
+                "execution": {
+                    "id": str(replayed.id),
+                    "status": replayed.status,
+                    "flow_id": str(flow_id),
+                },
+                "execution_id": str(replayed.id),
+                "execution_status": replayed.status,
+                "execution_url": (
+                    f"{_settings.preloop_url}/console/flows/executions/{replayed.id}"
+                ),
+            }
+
+    # Parse webhook payload: empty is {}, malformed is a 400. A signed flow
+    # verifies first, so an unsigned caller only ever learns 401.
+    payload = parse_webhook_payload(raw_body)
 
     # Trigger flow execution with webhook payload
     import logging
@@ -8272,6 +8387,10 @@ async def trigger_flow_via_webhook(
         "payload": payload,
         "account_id": str(flow.account_id),
     }
+    if verified_delivery_key:
+        # Set here, never read from the body.
+        event_data["signature_verified"] = True
+        event_data["webhook_delivery_key"] = verified_delivery_key
 
     if native_ci:
         from preloop.models.schemas.flow import CIWebhookConfig
@@ -8378,6 +8497,18 @@ async def trigger_flow_via_webhook(
             f"Webhook for flow {flow_id} deduplicated to existing execution "
             f"{duplicate.id} (status {duplicate.status})"
         )
+        if verified_delivery_key:
+            winner = trigger_service.commit_webhook_admission(
+                flow_id=flow_id,
+                execution_id=duplicate.id,
+                verified_key=verified_delivery_key,
+            )
+            if winner is not None:
+                _audit_rejection("replayed")
+                return {
+                    **_response_body(str(winner.id), winner.status, deduplicated=True),
+                    "replayed": True,
+                }
         return _response_body(str(duplicate.id), duplicate.status, deduplicated=True)
 
     # Trigger this specific flow directly. The flow was already resolved and
@@ -8391,6 +8522,11 @@ async def trigger_flow_via_webhook(
             test_mode=False,
             trigger_event_data=event_data,
             **({"webhook_revision": webhook_revision} if configured_admission else {}),
+            **(
+                {"verified_delivery_key": verified_delivery_key}
+                if verified_delivery_key
+                else {}
+            ),
         )
     except FlowRevisionMismatchError as exc:
         raise HTTPException(
@@ -8450,6 +8586,13 @@ async def trigger_flow_via_webhook(
                 result["id"], result["status"], status="forwarded", deduplicated=True
             ),
             "note_id": result["note_id"],
+        }
+    if verified_delivery_key and result.get("replayed"):
+        # Lost the race against a concurrent copy of the same delivery.
+        _audit_rejection("replayed")
+        return {
+            **_response_body(result["id"], result["status"], deduplicated=True),
+            "replayed": True,
         }
     return _response_body(
         result["id"], result["status"], deduplicated=result.get("coalesced", False)

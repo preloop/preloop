@@ -56,7 +56,7 @@ tools:
 - **New** · Open **Rules** → **Write a rule**, choose the tool and select **Continue**. In **Decision**, choose **Hold for approval**. Look for **Ask agents why** below the route controls. You can also find it when creating or editing a route under **Inbox** → **Approval routes**.
 - **Classic** · Open **Tools** → **MCP tools**, expand the server and tool, then choose **Add a rule**. In **Decision**, choose **Ask**. You can also open a route under **Audit** → **Approvals** → **Approval routes**.
 
-Changing **Ask agents why** saves immediately across the account. Cancelling the rule or route draft leaves that change in place. Viewing the default requires permission to view rules. Changing it requires permission to manage rules, even if you can already manage routes.
+**Ask agents why** applies to the whole account, not only to the rule or route you are editing. Choosing another value saves nothing yet: confirm it with **Change for the account**, or keep the old value. Once confirmed, cancelling the rule or route draft leaves that change in place. Viewing the default requires permission to view rules. Changing it requires permission to manage rules, even if you can already manage routes.
 
 ### Override one tool
 

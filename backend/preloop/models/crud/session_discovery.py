@@ -4,28 +4,39 @@ from datetime import UTC, datetime
 from typing import Any, Sequence
 from uuid import UUID
 
-from sqlalchemy import String, case, cast, false, func, or_, select, true
+from sqlalchemy import String, and_, case, cast, false, func, or_, select, true
 from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.models.crud.runtime_session_activity import (
+    sessions_with_withheld_prompt,
+    text_withheld,
+)
 from preloop.models.crud.session_supervision import _owned_sessions
 
 OPENING_PROMPT_SEARCH_LIMIT = 500
 
 
 def opening_prompt(candidates: Any, since: datetime | None) -> Any:
-    """Select the earliest captured user request without loading its transcript."""
+    """Select the earliest captured user request without loading its transcript.
+
+    A withheld first prompt gives nothing: neither a later prompt nor a copy of
+    its text may take its place.
+    """
     activity = models.RuntimeSessionActivity
     transcript = (
         select(
             case(
-                (activity.timestamp >= since, func.substr(activity.summary, 1, 1000)),
-                else_=None,
+                (
+                    and_(
+                        ~text_withheld(),
+                        activity.timestamp >= since if since else true(),
+                    ),
+                    func.substr(activity.summary, 1, 1000),
+                )
             )
-            if since
-            else func.substr(activity.summary, 1, 1000)
         )
         .where(
             activity.account_id == candidates.c.account_id,
@@ -56,6 +67,9 @@ def opening_prompt(candidates: Any, since: datetime | None) -> Any:
             document.role == "user",
             document.chunk_index == 0,
             document.redaction_state.in_(("clear", "redacted")),
+            candidates.c.id.notin_(
+                sessions_with_withheld_prompt(select(candidates.c.id).correlate(None))
+            ),
         )
         .order_by(document.occurred_at, document.id)
         .limit(1)
@@ -134,7 +148,10 @@ def opening_prompts(
     activity = models.RuntimeSessionActivity
     transcript = (
         select(
-            func.substr(activity.summary, 1, 1000).label("prompt"),
+            # A withheld first prompt still counts: a later one is not the first.
+            case((~text_withheld(), func.substr(activity.summary, 1, 1000))).label(
+                "prompt"
+            ),
             activity.timestamp,
         )
         .where(
@@ -174,6 +191,7 @@ def opening_prompts(
                 document.role == "user",
                 document.chunk_index == 0,
                 document.redaction_state.in_(("clear", "redacted")),
+                sessions.c.id.notin_(sessions_with_withheld_prompt(missing)),
             )
             .order_by(document.occurred_at, document.id)
             .limit(1)
@@ -191,7 +209,8 @@ def opening_prompts(
     return {
         str(session_id): prompt
         for session_id, prompt, timestamp in rows
-        if cutoff is None or timestamp.replace(tzinfo=UTC) >= cutoff
+        if prompt is not None
+        and (cutoff is None or timestamp.replace(tzinfo=UTC) >= cutoff)
     }
 
 

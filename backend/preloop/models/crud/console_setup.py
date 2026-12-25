@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
 from preloop.models.crud import tool_sets, upstream_connections
+from preloop.models.crud.approval_request import crud_approval_request
+from preloop.models.models.approval_request import CALL_NOT_RUN_YET
 from preloop.plugins import account_hooks
 
 DONE = "done"
@@ -320,20 +322,39 @@ def _decision(
             ]
         )
     base = select(func.count(request.id)).where(*scope)
-    completed = [*scope, request.status.in_(DECIDED), request.decided_by_ai.is_(False)]
+    # A decision proves the gate only if it reached the call: an approved call
+    # ran, or a denied one was refused. Nobody waits for a late decision.
+    completed = [
+        *scope,
+        or_(crud_approval_request.released(), crud_approval_request.refused()),
+        request.decided_by_ai.is_(False),
+    ]
     decided = _count(db, base.where(*completed))
     if decided:
-        latest = db.scalar(
-            select(request.id)
+        latest = db.execute(
+            select(
+                request.id,
+                request.status,
+                crud_approval_request.waited().label("waited"),
+            )
             .where(*completed)
             .order_by(request.resolved_at.desc().nulls_last())
             .limit(1)
-        )
+        ).one()
+        denied = latest.status == "declined"
+        if latest.waited:
+            evidence = (
+                "The call was denied and did not run."
+                if denied
+                else "An approved call ran."
+            )
+        else:
+            evidence = f"A held call was {'denied' if denied else 'approved'}."
         return Step(
             "decision",
             DONE,
-            "First decision recorded.",
-            f"/console/approval/{latest}",
+            evidence,
+            f"/console/approval/{latest.id}",
             {"decided": decided},
         )
     pending = _count(db, base.where(request.status == "pending"))
@@ -344,6 +365,35 @@ def _decision(
             "A held call is waiting for a decision.",
             "/console/inbox/approvals",
             {"pending": pending},
+        )
+    last = db.execute(
+        select(
+            request.id,
+            request.status,
+            (
+                func.coalesce(request.rule_context["caller_stopped_at"].astext, "")
+                != ""
+            ).label("stopped"),
+            crud_approval_request.awaiting_poll().label("awaiting_poll"),
+        )
+        .where(*scope, request.status.in_(DECIDED), request.decided_by_ai.is_(False))
+        .order_by(request.resolved_at.desc().nulls_last())
+        .limit(1)
+    ).first()
+    if last:
+        return Step(
+            "decision",
+            WAITING,
+            "The last call was denied when nobody was waiting for it any more."
+            if last.status == "declined" and last.stopped
+            else "The last call was denied. Nothing shows that its agent got the answer."
+            if last.status == "declined"
+            else "The last approved call did not run. Its agent had stopped waiting."
+            if last.stopped
+            else CALL_NOT_RUN_YET
+            if last.awaiting_poll
+            else "Approved. The call is running.",
+            f"/console/approval/{last.id}",
         )
     return Step("decision", WAITING, "Waiting for a matching call.")
 
@@ -1491,7 +1541,12 @@ def personal_call(db: Session, user: models.User) -> dict[str, str] | None:
     """Link only a governed call by this member's own app or agent key."""
     token, request = models.OAuthMCPAccessToken, models.ApprovalRequest
     row = db.execute(
-        select(request.id, request.status)
+        select(
+            request.id,
+            request.status,
+            crud_approval_request.did_not_run().label("did_not_run"),
+            crud_approval_request.awaiting_poll().label("awaiting_poll"),
+        )
         .where(
             request.account_id == user.account_id,
             or_(
@@ -1511,6 +1566,10 @@ def personal_call(db: Session, user: models.User) -> dict[str, str] | None:
     status = {"pending": "Held", "approved": "Approved", "declined": "Refused"}[
         row.status
     ]
+    if row.did_not_run:
+        status = "Approved, did not run"
+    elif row.awaiting_poll and row.status == "approved":
+        status = "Approved, not run yet"
     return {"href": f"/console/approval/{row.id}", "status": status}
 
 

@@ -4,6 +4,7 @@ IMPORTANT: Tool descriptions and schemas must match shared defs in
 preloop.tools.builtin_defs (and BUILTIN_TOOLS in tools.py).
 """
 
+import asyncio
 import logging
 import weakref
 from copy import deepcopy
@@ -239,6 +240,31 @@ async def _can_poll_approval(
         ):
             return False
     return True
+
+
+async def _announce_replay(approval_id: Any, call_state: str) -> None:
+    """Tell open pages that an approved call started or ended.
+
+    Best effort and bounded: a slow broker never holds up the call itself.
+
+    Args:
+        approval_id: The approval request whose call it is.
+        call_state: ``running``, or how the call ended.
+    """
+    from preloop.models.crud.approval_request import get_approval_request_async
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.approval_service import ApprovalService
+
+    try:
+        async with asyncio.timeout(2):
+            async with get_async_db_session() as db:
+                request = await get_approval_request_async(db, approval_id)
+                if request is not None:
+                    await ApprovalService(db, "")._broadcast_approval_update(
+                        request, "updated", {"call_state": call_state}, webhook=False
+                    )
+    except Exception as exc:  # noqa: BLE001 - the page catches up on its next read
+        logger.warning("Replay announcement failed: %s", type(exc).__name__)
 
 
 async def _approval_correlation_id(account_id: Any, approval_id: Any) -> Optional[str]:
@@ -2820,6 +2846,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         approver_answer = approval_request.structured_answer
                         approval_request.tool_result = {"_executing": True}
                         await db.commit()
+                        await _announce_replay(req_id, "running")
 
                         # Translate user-facing tool name to internal name.
                         # Tools from external MCP servers are registered under
@@ -3001,6 +3028,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                     else None,
                                 )
                                 await db2.commit()
+                        await _announce_replay(req_id, exec_status)
 
                         if "_error" not in (result_data or {}):
                             response["tool_result"] = result_data

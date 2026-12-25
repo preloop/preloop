@@ -30,10 +30,13 @@ from preloop.models.crud import crud_account, crud_user
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
 
-# The MCP router and the endpoints it imports bind get_db_session at import
-# time. Import them once here so a test that patches get_db_session and then
-# triggers the first import cannot leave the patch bound for later tests.
+# The MCP router, the MCP server and the endpoints they import bind
+# get_db_session at import time. Import them once here so a test that patches
+# get_db_session and then triggers the first import cannot leave the patch
+# bound for later tests.
 import preloop.api.endpoints.mcp  # noqa: E402,F401
+import preloop.services.dynamic_fastmcp  # noqa: E402,F401
+import preloop.services.management_auth  # noqa: E402,F401
 
 
 async def maybe_await(result):

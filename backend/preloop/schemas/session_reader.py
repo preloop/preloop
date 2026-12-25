@@ -68,6 +68,14 @@ class SessionQuery(BaseModel):
     cursor: str | None = Field(None, max_length=2048)
     count_only: bool = False
     include_snippet_text: bool = True
+    nest: bool = Field(
+        False,
+        description="Leave out a subagent whose parent also matches. The parent "
+        "counts it, and ``parent_id`` reads it.",
+    )
+    parent_id: UUID | None = Field(
+        None, description="Only the sessions this session started itself."
+    )
     find_scope: str | None = Field(
         None,
         min_length=64,
@@ -101,6 +109,21 @@ class TabLabel(BaseModel):
     tab_label: str
 
 
+class SessionParent(BaseModel):
+    """The session that started this one, when the reader may see it."""
+
+    id: str
+    title: str
+
+
+class SubagentCounts(BaseModel):
+    """Every session below this one, at any depth, that the reader may see."""
+
+    total: int
+    running: int
+    finished: int
+
+
 class SessionRow(BaseModel):
     """One canonical interaction, including optional hosted routing."""
 
@@ -130,6 +153,9 @@ class SessionRow(BaseModel):
     unpriced_requests: int | None = None
     can_continue: bool
     control: SessionControl
+    is_subagent: bool = False
+    parent: SessionParent | None = None
+    subagents: SubagentCounts | None = None
     match_id: str | None = None
     excerpt: str | None = None
 
@@ -140,6 +166,9 @@ class SessionPage(BaseModel):
     cost_withheld: bool
     items: list[SessionRow]
     total: int
+    nested: int = Field(
+        0, description="Matching subagents left out of ``total`` by ``nest``."
+    )
     next_cursor: str | None = None
     snapshot: datetime
     coverage: Literal["indexed", "names_only"] | None = None
@@ -161,6 +190,8 @@ class Turn(BaseModel):
     last_gateway_id: UUID | None = None
     next_timestamp: datetime | None = None
     prompt: str | None = None
+    #: A person prompted, and no text of it was recorded.
+    prompt_missing: bool = False
     answer: str | None = None
     model: str | None = None
     total_tokens: int | None = None

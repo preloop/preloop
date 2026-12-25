@@ -307,25 +307,28 @@ export function readablePayload(value: string | undefined): string {
   }
 }
 
+/** The one argument that tells a call from the next, else the first three. */
+export function argumentLine(args: Record<string, unknown>): string {
+  for (const key of ['command', 'cmd', 'path', 'file_path', 'url', 'query'])
+    if (typeof args[key] === 'string')
+      return String(args[key]).replace(/\s+/g, ' ').slice(0, 180);
+  return Object.entries(args)
+    .slice(0, 3)
+    .map(
+      ([key, item]) =>
+        `${key}: ${typeof item === 'string' ? item : JSON.stringify(item)}`
+    )
+    .join(' · ')
+    .slice(0, 180);
+}
+
 /** Short, readable captured command/path/url; never interpreted as executable content. */
 export function toolSummary(tool: SessionTool): string {
   const value = tool.arguments || tool.result || '';
   try {
     const parsed = JSON.parse(value);
     const args = record(parsed);
-    if (args) {
-      for (const key of ['command', 'cmd', 'path', 'file_path', 'url', 'query'])
-        if (typeof args[key] === 'string')
-          return String(args[key]).replace(/\s+/g, ' ').slice(0, 180);
-      return Object.entries(args)
-        .slice(0, 3)
-        .map(
-          ([key, item]) =>
-            `${key}: ${typeof item === 'string' ? item : JSON.stringify(item)}`
-        )
-        .join(' · ')
-        .slice(0, 180);
-    }
+    if (args) return argumentLine(args);
   } catch {
     /* Malformed or plain multiline captures remain readable text. */
   }

@@ -71,6 +71,7 @@ def _command_record(*, status: str, **overrides: Any) -> SimpleNamespace:
         "created_at": datetime.now(UTC),
         "delivered_at": None,
         "acked_at": None,
+        "updated_at": datetime.now(UTC),
         "last_error": None,
         "envelope": {"payload": {"text": "review this"}},
         "account_id": uuid4(),
@@ -659,6 +660,51 @@ def test_parse_control_session_reference() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stream_sends_every_line_once_when_the_result_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result is listed above the activity that came before it."""
+    record = _command_record(status="acked", acked_at=datetime.now(UTC))
+    executor, reference = _status_executor(monkeypatch, record)
+    first, last = (
+        SimpleNamespace(
+            id=uuid4(),
+            timestamp=datetime.now(UTC),
+            summary=summary,
+            activity_type="tool_call",
+            metadata_={"command_id": record.command_id},
+        )
+        for summary in ("read the file", "read the file")
+    )
+    activity = [first]
+    monkeypatch.setattr(
+        "preloop.agents.agent_control.crud_runtime_session_activity."
+        "list_for_runtime_session",
+        lambda *args, **kwargs: list(reversed(activity)),
+    )
+    monkeypatch.setattr(
+        "preloop.agents.agent_control.crud_flow_execution.get",
+        lambda *args, **kwargs: None,
+    )
+    states = iter([AgentStatus.RUNNING, AgentStatus.SUCCEEDED])
+
+    async def status(_: str) -> AgentStatus:
+        activity[:] = [first, last]
+        record.envelope[COMMAND_RESULT_ENVELOPE_KEY] = {
+            "status": "completed",
+            "reply_text": "ok",
+        }
+        return next(states)
+
+    monkeypatch.setattr(executor, "get_status", status)
+    monkeypatch.setattr("preloop.agents.agent_control.asyncio.sleep", AsyncMock())
+    lines = [line async for line in executor.stream_logs(reference)]
+    assert sum("read the file" in line for line in lines) == 2
+    assert sum("result: completed: ok" in line for line in lines) == 1
+    assert len({line.key for line in lines}) == len(lines)
+
+
+@pytest.mark.asyncio
 async def test_get_logs_include_lifecycle_and_activity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -676,12 +722,14 @@ async def test_get_logs_include_lifecycle_and_activity(
         "list_for_runtime_session",
         lambda *args, **kwargs: [
             SimpleNamespace(
+                id=uuid4(),
                 timestamp=datetime.now(UTC),
                 summary="unrelated operator note",
                 activity_type="agent_control_message",
                 metadata_={"command_id": "cmd-other"},
             ),
             SimpleNamespace(
+                id=uuid4(),
                 timestamp=datetime.now(UTC),
                 summary="wrote review comment",
                 activity_type="tool_call",

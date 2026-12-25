@@ -419,6 +419,40 @@ describe('ConsolePager', () => {
       expect(changed.calledOnce).to.be.true;
       expect(page.calledOnce).to.be.true;
     });
+
+    it('renews the loaded rows where they stand and counts new ones', async () => {
+      const row = (id: string, state = 'old'): Row => ({ id, state });
+      const page = sinon.stub();
+      page.onCall(0).resolves({ items: [row('a'), row('b')], nextCursor: 'x' });
+      const count = sinon.stub().resolves({ matched: 9, total: 9 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      const kept = [...pager.rows];
+      page.onCall(1).resolves({
+        items: [row('new', 'new'), row('b', 'moved')],
+        nextCursor: 'y',
+      });
+      page
+        .onCall(2)
+        .resolves({ items: [row('a', 'read'), row('c')], nextCursor: 'z' });
+      expect(await pager.renew()).to.equal(1);
+      expect(pager.rows.map((r) => r.id + r.state)).to.deep.equal([
+        'aread',
+        'bmoved',
+      ]);
+      expect(pager.rows[0]).to.equal(kept[0]);
+      // Every loaded row was found, so the third page is not read.
+      expect(page.callCount).to.equal(3);
+      page.onCall(3).rejects(new Error('offline'));
+      expect(await pager.renew()).to.equal(undefined);
+      expect(pager.pageFailed).to.be.false;
+      expect(pager.rows[0].state).to.equal('read');
+    });
   });
 
   for (const whole of [true, false])

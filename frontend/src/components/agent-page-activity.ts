@@ -35,6 +35,8 @@ import {
 } from '../utils/agent-page';
 import { formatAbsoluteTime, formatRelativeTime } from '../utils/date';
 import { sessionPrice } from './session-table';
+import './session-subagents';
+import { subagentOrigin } from './session-subagents';
 import { sessionTitle } from '../utils/session-title';
 import {
   openSessionWindow,
@@ -308,7 +310,16 @@ export class AgentPageActivity extends LitElement {
                 ? nothing
                 : html`· ${sessionPrice(row)}`
           }
+          ${row.is_subagent ? html`· ${subagentOrigin(row)}` : nothing}
         </div>
+        ${
+          row.subagents
+            ? html`<session-subagents
+                .parentId=${row.runtime_session_id ?? ''}
+                .counts=${row.subagents}
+              ></session-subagents>`
+            : nothing
+        }
       </div>
       <div class="ap-row-side">
         ${statusBadge(live ? 'Active' : stateLabels[row.state], live ? 'success' : row.state === 'idle' ? 'warning' : 'neutral')}
