@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Every iOS alert says `mutable-content: 1`, so the app can hide the text of
+  alerts for accounts the phone is not signed in to. Behind a push proxy, the
+  proxy's own server has to run this version.
 - The [Claude organization guide](https://docs.preloop.ai/guide/clients/claude-organization/)
   explains what Team and Enterprise owners can deliver in one block, which
   extensions Preloop checks and how to remove the setup from a device.
