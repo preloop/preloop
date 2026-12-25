@@ -2,6 +2,8 @@ import { expect } from '@open-wc/testing';
 import {
   sessionExportHref,
   clampRetentionDays,
+  daysInWords,
+  removableFrom,
   defaultVerifyRange,
   retentionDiff,
   retentionRowEditable,
@@ -16,6 +18,16 @@ describe('records format', () => {
     expect(
       defaultVerifyRange({ head_seq: 40, pruned_below_seq: 10 })
     ).to.deep.equal({ start: 11, end: 40 });
+  });
+
+  it('says a period in years and a removal date in words', () => {
+    expect(daysInWords(7300)).to.equal('20 years');
+    expect(daysInWords(365)).to.equal('1 year');
+    expect(daysInWords(90)).to.equal('90 days');
+    const text = removableFrom('2046-12-19T23:30:00Z');
+    expect(text).to.match(/^Can be removed from /);
+    expect(text).to.contain('2046').and.to.contain('19');
+    expect(text).not.to.match(/\d+\/\d+/);
   });
 
   it('refuses a retention day below the floor or above the max', () => {

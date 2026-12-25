@@ -7,6 +7,7 @@ import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
 import type { SavedRead } from './console-read-cache';
+import { daysInWords } from './utils/records-format';
 
 export type CaseKind = 'approval' | 'run' | 'session';
 
@@ -235,14 +236,17 @@ export function invalidateCase(kind: 'approval' | 'run'): void {
 }
 
 /**
- * The record line: "Kept 365 days". Without a record it says why: the read
+ * The record line: "Kept for 1 year". Without a record it says why: the read
  * failed, or it has not answered yet.
  */
 export function retentionText(
   record: CaseRecord | undefined,
   failed = false
 ): string {
-  if (record) return `Kept ${record.retention_days} days`;
+  if (record)
+    return record.retention_days < 0
+      ? 'No scheduled removal'
+      : `Kept for ${daysInWords(record.retention_days)}`;
   return failed
     ? 'Retention not shown: the case record did not load'
     : 'Checking how long this record is kept…';

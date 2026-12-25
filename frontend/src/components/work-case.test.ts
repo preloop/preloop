@@ -94,7 +94,7 @@ describe('work-case', () => {
       );
       expect(labels(el)).to.deep.equal(CHAIN_LABELS[kind]);
       const recordLine = el.shadowRoot!.querySelector('[data-step="record"]')!;
-      expect(recordLine.textContent).to.include('Kept 365 days');
+      expect(recordLine.textContent).to.include('Kept for 1 year');
       expect(recordLine.querySelector('a')!.getAttribute('href')).to.equal(
         '/console/audit?approval_id=req-1'
       );
@@ -134,7 +134,7 @@ describe('work-case', () => {
     await el.updateComplete;
     expect(
       el.shadowRoot!.querySelector('[data-testid="record-line"]')!.textContent
-    ).to.include('Kept 365 days');
+    ).to.include('Kept for 1 year');
   });
 
   it('says when nothing names the case and when the record needs audit access', async () => {

@@ -65,6 +65,24 @@ export function wholeChainRange(status: {
   return { start: Math.max(1, floor + 1), end };
 }
 
+/** "20 years" for 7300 days. A period that is not whole years stays in days. */
+export function daysInWords(days: number): string {
+  const years = days / 365;
+  if (days > 0 && Number.isInteger(years)) {
+    return years === 1 ? '1 year' : `${years} years`;
+  }
+  return days === 1 ? '1 day' : `${days.toLocaleString()} days`;
+}
+
+/** "Can be removed from Dec 19, 2046", the day in UTC as the job counts it. */
+export function removableFrom(eligibleAt: string): string {
+  const day = new Date(eligibleAt).toLocaleDateString(undefined, {
+    timeZone: 'UTC',
+    dateStyle: 'medium',
+  });
+  return `Can be removed from ${day}`;
+}
+
 export function clampRetentionDays(
   days: number,
   floorDays: number,
