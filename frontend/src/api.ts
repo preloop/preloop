@@ -2042,6 +2042,52 @@ export async function dismissAttentionItem(
   return response.json();
 }
 
+/** Where an answer to a supervised worker was sent. */
+export interface WorkerAnswerReceipt {
+  item_id: string;
+  delivered_to: {
+    kind: 'worker' | 'parent';
+    session_id: string;
+    name: string | null;
+  };
+  /** A note only when no managed agent can take a prompt for the session. */
+  delivery: 'prompt' | 'note';
+  /** The prompt waits for the running turn or for a reconnect. */
+  queued: boolean;
+  /** Why it is queued, or why it is a note. */
+  reason: string | null;
+  state: string;
+}
+
+/** Answer the question a worker declared, naming the exact declaration. */
+export async function answerWorkerQuestion(
+  spawnId: string,
+  outcomeId: string,
+  answer: string
+): Promise<WorkerAnswerReceipt> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/console/inbox/workers/${encodeURIComponent(spawnId)}/answer`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer, outcome_id: outcomeId }),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail: unknown = body?.detail;
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : (detail as { message?: unknown } | null)?.message;
+    throw Object.assign(
+      new Error(typeof message === 'string' ? message : 'Answer not sent.'),
+      { status: response.status }
+    );
+  }
+  return response.json();
+}
+
 export async function restoreAttentionItem(itemId: string): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/attention/dismissals/${encodeURIComponent(itemId)}`,
