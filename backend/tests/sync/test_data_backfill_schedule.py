@@ -63,6 +63,11 @@ async def test_scheduler_registers_an_early_bounded_job(
     first = job.kwargs["next_run_time"] - datetime.now(timezone.utc)
     assert timedelta(0) < first <= timedelta(minutes=1)
 
+    # Read-only monitoring shares the scheduler, on its own hourly job.
+    size_job = jobs["database_size_sample"]
+    assert size_job.kwargs["max_instances"] == 1
+    assert size_job.kwargs["trigger"].interval == timedelta(hours=1)
+
 
 @pytest.mark.asyncio
 async def test_failed_pass_raises_and_closes_session(mocker: MockerFixture) -> None:

@@ -323,6 +323,15 @@ def _shutdown_locked() -> None:
     _state.session_span_context = {}
 
 
+def start_export() -> bool:
+    """Start the exporters in a process that emits metrics but no spans.
+
+    Returns:
+        Whether OTLP export is running.
+    """
+    return is_enabled() and _ensure_provider() is not None
+
+
 def _ensure_provider() -> Optional[TracerProvider]:
     if _state.provider is not None:
         return _state.provider

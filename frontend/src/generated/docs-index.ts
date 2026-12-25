@@ -3468,6 +3468,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Check the health endpoints',
       'Ping',
       'Health',
+      'Database size and growth',
       'Plugin health',
       'Kubernetes probes in the Helm chart',
       'Set the log level and format',

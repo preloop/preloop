@@ -17,7 +17,6 @@ from preloop.models import crud, models
 from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.session_search_document import SessionSearchChunk
 from preloop.plugins import account_hooks
-from preloop.services.gateway_usage_search import GatewayUsageSearchService
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.utils import permissions
 
@@ -174,8 +173,15 @@ def test_metering_across_readers(
     row = _usage(
         db, model, runtime_session_id=session.id, meta_data=deepcopy(metadata(details))
     )
-    text = GatewayUsageSearchService().build_searchable_text(
-        usage=row, request_payload=invoice, response_payload={"usage": details}
+    # A row written before the index was limited to content.
+    text = (
+        "request.cost: 86.41\n"
+        "request.invoice_usd: 73\n"
+        "request.text: The invoice cost was 19\n"
+        "response.usage.cost: 9.87\n"
+        "response.usage.input_tokens_details.cost_details"
+        ".upstream_inference_cost: 2.34\n"
+        "response.usage.prompt_tokens_details.cached_tokens: 5"
     )
     crud.crud_gateway_usage_search_document.upsert_for_api_usage(
         db, api_usage=row, searchable_text=text
