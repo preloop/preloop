@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,6 +39,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		if agent.state != nil && agent.state.mcp.ManagedModelAlias != "" {
 			if u := agent.state.upstream; u != nil && u.seatLine != "" {
 				fmt.Fprintln(r.output, "      "+u.seatLine)
+			}
+			if line := agent.state.claudeProviderLine(); line != "" {
+				fmt.Fprintln(r.output, "      "+line)
 			}
 			agent.state.writeOrgPolicyReview(r.output)
 			if agent.state.opts.AddAllowedModel {
@@ -80,10 +82,7 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 	}
 	for _, agent := range plan.Agents {
 		if agent.Blocked != "" {
-			reason := "Setup requires attention before continuing"
-			if errors.Is(agent.planErr, errClaudeLoginExpired) {
-				reason = agent.Blocked
-			}
+			reason := strings.TrimPrefix(agent.Blocked, agent.DisplayName+": ")
 			if agent.state != nil && agent.state.blocked != nil {
 				if r.autoApprove && strings.Contains(agent.Blocked, "unattended subscription OAuth transfer") {
 					reason = "Subscription transfer needs interactive approval"
@@ -120,6 +119,23 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 	if r.interactive() {
 		fmt.Fprintln(r.output, "  e edit setup   ? explain")
 	}
+}
+
+// claudeProviderLine names a Claude model that onboarding picked from a provider
+// other than Anthropic, since nobody chose it.
+func (s *enrollmentPlanState) claudeProviderLine() string {
+	model := s.gatewayHints.SelectedAIModel
+	if model == nil || s.opts.PreferredModel != "" ||
+		(!isClaudeCodeAgent(s.agent) && !isClaudeDesktopAgent(s.agent)) {
+		return ""
+	}
+	choice := gatewayModelChoice{Alias: s.mcp.ManagedModelAlias, Model: model}
+	family := gatewayModelChoiceFamily(choice)
+	if family == "anthropic" || !isClaudeModelChoice(choice) {
+		return ""
+	}
+	return fmt.Sprintf("Uses the account's Claude model on %s: %s. Pass --model <alias> to use another.",
+		family, strings.TrimPrefix(choice.Alias, "preloop/"))
 }
 
 func (r *onboardRun) skippedLine(name, reason string) {

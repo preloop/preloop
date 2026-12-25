@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 
 	"github.com/preloop/preloop/cli/internal/api"
 	"path/filepath"
@@ -391,26 +392,38 @@ func TestSubscriptionLoginIsRefusedUnderYes(t *testing.T) {
 // the command that would apply the plan is missing; no_claim=stand-in
 // planning.
 func TestNoTerminalPrintsThePlanThenRefuses(t *testing.T) {
-	for _, yes := range []bool{false, true} {
-		fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "", yes)
-		setStdinTerminal(t, false)
-		err := fake.run.execute()
-		if err == nil {
-			t.Fatalf("yes=%v: want the no-terminal refusal", yes)
-		}
-		first, rest, _ := strings.Cut(err.Error(), "\n")
-		if first != noTerminalOnboardingError {
-			t.Fatalf("first error line changed: %q", first)
-		}
-		if !strings.Contains(rest, "PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code,codex-cli,cursor") {
-			t.Fatalf("the applying command is missing: %q", rest)
-		}
-		if len(fake.applied) != 0 || fake.reports != 0 {
-			t.Fatalf("applied without a terminal: %v", fake.applied)
-		}
-		if !strings.Contains(fake.out.String(), "[x] Claude Code") {
-			t.Fatalf("the plan was not printed:\n%s", fake.out.String())
-		}
+	fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "", false)
+	setStdinTerminal(t, false)
+	err := fake.run.execute()
+	if err == nil {
+		t.Fatal("want the no-terminal refusal")
+	}
+	first, rest, _ := strings.Cut(err.Error(), "\n")
+	if first != noTerminalOnboardingError {
+		t.Fatalf("first error line changed: %q", first)
+	}
+	if !strings.Contains(rest, "preloop agents onboard --agents claude-code,codex-cli,cursor") || !strings.HasSuffix(rest, " --yes") {
+		t.Fatalf("the applying command is missing: %q", rest)
+	}
+	if len(fake.applied) != 0 || fake.reports != 0 {
+		t.Fatalf("applied without a terminal: %v", fake.applied)
+	}
+	if !strings.Contains(fake.out.String(), "[x] Claude Code") {
+		t.Fatalf("the plan was not printed:\n%s", fake.out.String())
+	}
+}
+
+// protects=--yes alone is enough without a terminal; fails_when=the run is
+// refused, asks something, or applies fewer agents; no_claim=stand-in apply.
+func TestYesAppliesWithoutATerminal(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "", true)
+	setStdinTerminal(t, false)
+	t.Setenv("PRELOOP_CONFIRM", "")
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.applied) != 3 || promptCount(fake.out.String()) != 0 {
+		t.Fatalf("applied %v:\n%s", fake.applied, fake.out.String())
 	}
 }
 
@@ -832,8 +845,53 @@ func TestSpendReviewSkipsMissingLogin(t *testing.T) {
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.applied) != 0 || !strings.Contains(fake.out.String(), "Model login unavailable for setup") {
+	if len(fake.applied) != 0 {
 		t.Fatal("agent without a login was selected")
+	}
+	output := fake.out.String()
+	for _, want := range []string{
+		"Model login unavailable for setup: no Claude login was readable here and the account has no Claude model",
+		"run `claude /login`", "--model <alias>", "--level native", "Nothing was changed",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in:\n%s", want, output)
+		}
+	}
+}
+
+func TestModelLoginReason(t *testing.T) {
+	agents := threeAgents()
+	if got := modelLoginReason(agents[0], modelLoginError{errors.New("the login has expired")}); got != "Model login unavailable for setup: the login has expired" {
+		t.Errorf("reason = %q", got)
+	}
+	got := modelLoginReason(agents[1], nil)
+	if strings.Contains(got, "claude") || !strings.Contains(got, "sign in to Codex CLI") {
+		t.Errorf("reason = %q", got)
+	}
+}
+
+func TestAccountClaudeModelNeedsNoLocalLogin(t *testing.T) {
+	agent := threeAgents()[0]
+	agent.AuthState = string(agentAuthStateNotLoggedIn)
+	for name, tc := range map[string]struct {
+		model       aiModelResponse
+		unavailable bool
+	}{
+		"stored Bedrock key": {aiModelResponse{ProviderName: "bedrock", ModelIdentifier: "eu.anthropic.claude-example", HasAPIKey: true}, false},
+		"no credential":      {aiModelResponse{ProviderName: "bedrock", ModelIdentifier: "eu.anthropic.claude-example"}, true},
+		"another family":     {aiModelResponse{ProviderName: "openai", ModelIdentifier: "gpt-example", HasAPIKey: true}, true},
+		"built-in model":     {aiModelResponse{ProviderName: "bedrock", ModelIdentifier: "claude-example", HasAPIKey: true, IsBuiltIn: true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeOnboardRun(t, []AgentConfig{agent}, testSelection("spend"), "", true)
+			state := &enrollmentPlanState{agent: agent}
+			state.mcp.ManagedModelAlias = "preloop/" + tc.model.ProviderName + "/" + tc.model.ModelIdentifier
+			state.gatewayHints.SelectedAIModel = &tc.model
+			state.upstream = applySelectedModelToUpstream(nil, state.mcp.ManagedModelAlias, &tc.model)
+			if got := fake.run.modelLoginUnavailable(agent, managedEnrollmentOptions{}, state, nil); got != tc.unavailable {
+				t.Fatalf("unavailable = %v, want %v", got, tc.unavailable)
+			}
+		})
 	}
 }
 
@@ -854,16 +912,31 @@ func TestInteractiveOnboardingCanChooseTools(t *testing.T) {
 	}
 }
 
-func TestBlockedReviewOmitsRawError(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "n\n", false)
-	fake.run.planAgent = func(AgentConfig, managedEnrollmentOptions) (*enrollmentPlanState, error) {
-		return nil, errors.New("/private/example/path")
-	}
-	if err := fake.run.execute(); err == nil {
-		t.Fatal("expected blocked setup to fail")
-	}
-	if strings.Contains(fake.out.String(), "Set up 0 agents") || strings.Contains(fake.out.String(), "/private/example/path") || len(fake.applied) > 0 {
-		t.Fatal("blocked review exposed a path")
+func TestBlockedReviewPrintsTheReason(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"plan error": {errNoClaudeDefault(threeAgents()[0]), "[ ] Claude Code — no Claude login was readable here and the account has no Claude model"},
+		// Filesystem diagnostics stay out of the review.
+		"local file": {&os.PathError{Op: "open", Path: "/private/example/path", Err: os.ErrPermission}, "[ ] Claude Code — the local configuration could not be accessed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "n\n", false)
+			fake.run.planAgent = func(AgentConfig, managedEnrollmentOptions) (*enrollmentPlanState, error) {
+				return nil, tc.err
+			}
+			if err := fake.run.execute(); err == nil {
+				t.Fatal("expected blocked setup to fail")
+			}
+			out := fake.out.String()
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("the reason is missing:\n%s", out)
+			}
+			if strings.Contains(out, "Set up 0 agents") || strings.Contains(out, "/private/example/path") || len(fake.applied) > 0 {
+				t.Fatalf("unexpected review:\n%s", out)
+			}
+		})
 	}
 }
 

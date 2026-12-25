@@ -64,7 +64,7 @@ The installer:
 If this is your first time, choose **`s`** (sign up) at the prompt. The CLI opens a browser to `https://preloop.ai/register?…` and remembers the OAuth context it was about to consent to. After you create your account:
 
 1. Preloop signs you in (no detour through the sign-in page).
-2. The OAuth consent page resumes where it left off. Choose **Authorize CLI**.
+2. The OAuth consent page resumes where it left off. Choose **Allow** (**Authorize CLI** in the Classic console).
 3. With local loopback login, your browser lands on **`https://preloop.ai/console/agents?cli=connected`**. Return to the waiting terminal and look for **Successfully authenticated!**. The terminal waits up to five minutes for browser approval.
 
 If you already have an account, choose **`Y`** (default) and the same flow runs from `/login` instead.

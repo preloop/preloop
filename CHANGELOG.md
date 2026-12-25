@@ -718,6 +718,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Codex, Gemini and OpenCode runs wait for a held tool call as long as the
   approval route allows. The lookup failed on every run, so the wait was always
   600 seconds. It is now never shorter than that.
+- CLI: `preloop agents onboard` says why an agent cannot be set up. Claude Code
+  uses a Claude model of any provider when the account has no Anthropic one, for
+  example Claude on Amazon Bedrock. `--yes` is enough without a terminal, and
+  the login steps name the button as each console labels it.
 
 ### Added
 

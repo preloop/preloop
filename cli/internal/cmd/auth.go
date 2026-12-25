@@ -480,12 +480,16 @@ func buildAuthorizationURL(baseURL, redirectURI, state string) string {
 	return fmt.Sprintf("%s%s?%s", baseURL, authorizePath, values.Encode())
 }
 
+// consoleConsentButton names the approval button as each console labels it. The
+// CLI cannot tell which console the browser will open.
+const consoleConsentButton = "Allow (Authorize CLI in the Classic console)"
+
 // printOAuthLoginInstructions keeps the browser action and waiting terminal
 // together in plain text, including when stdout is redirected.
 func printOAuthLoginInstructions(output io.Writer, authURL string, headless bool) {
-	fmt.Fprintln(output, "Complete login in your browser:")                        //nolint:errcheck
-	fmt.Fprintln(output, "  1. Open this URL, sign in, and choose Authorize CLI:") //nolint:errcheck
-	fmt.Fprintf(output, "\n     %s\n\n", authURL)                                  //nolint:errcheck
+	fmt.Fprintln(output, "Complete login in your browser:")                                   //nolint:errcheck
+	fmt.Fprintln(output, "  1. Open this URL, sign in, and choose "+consoleConsentButton+":") //nolint:errcheck
+	fmt.Fprintf(output, "\n     %s\n\n", authURL)                                             //nolint:errcheck
 	if headless {
 		fmt.Fprintln(output, "  2. Copy the browser's ONE-TIME CODE and paste it below.")                               //nolint:errcheck
 		fmt.Fprintln(output, "Waiting for your code (no terminal timeout; the code expires 5 minutes after approval).") //nolint:errcheck
@@ -574,9 +578,9 @@ func runLoopbackOAuthLogin(baseURL string) error {
 				fmt.Println("Opened the page again.")
 			}
 		case <-stillWaiting.C:
-			fmt.Println("Still waiting. The page must show Authorize CLI; choose it to continue.")
+			fmt.Println("Still waiting. Choose " + consoleConsentButton + " on the page to continue.")
 		case <-ctx.Done():
-			return fmt.Errorf("authentication timed out after 5 minutes; run 'preloop login' again and choose Authorize CLI in the browser")
+			return fmt.Errorf("authentication timed out after 5 minutes; run 'preloop login' again and choose %s in the browser", consoleConsentButton)
 		}
 	}
 
@@ -672,7 +676,7 @@ func runHeadlessOAuthLogin(baseURL string) error {
 				if empty > maxEmptyAuthorizationCodes {
 					return fmt.Errorf("authorization code is required")
 				}
-				fmt.Printf("Open this URL, choose Authorize CLI, and paste the ONE-TIME CODE it shows:\n\n     %s\n\n", authURL)
+				fmt.Printf("Open this URL, choose %s, and paste the ONE-TIME CODE it shows:\n\n     %s\n\n", consoleConsentButton, authURL)
 				continue
 			}
 			loginErr := finishOAuthLogin(baseURL, code, redirectURI, true)

@@ -144,7 +144,7 @@ preloop auth status                  # Show authentication status
 preloop auth token                   # Print token for scripting
 ```
 
-For local browser login, sign in and choose **Authorize CLI**, then return to the
+For local browser login, sign in and choose **Allow** (**Authorize CLI** in the Classic console), then return to the
 terminal. It waits up to five minutes and prints **Successfully authenticated!**
 when the login is saved. If you closed the browser tab, reopen the URL printed
 by the terminal before the wait ends.
@@ -429,7 +429,7 @@ With closed or non-terminal stdin, including SSH jobs, pipes and CI, discovery
 always skips onboarding, even with `--yes` or `PRELOOP_CONFIRM=1`.
 `--no-onboard-prompt` also suppresses onboarding in a terminal. To onboard,
 run `preloop agents onboard` interactively. Accepting defaults without a terminal
-requires `PRELOOP_CONFIRM=1 preloop agents onboard`; `--yes` alone is insufficient.
+takes `preloop agents onboard --yes`; `PRELOOP_CONFIRM=1` does the same.
 The separate `--unattended` enrollment-token flow retains its explicit authority.
 EOF never accepts a prompt default. For a non-interactive preview, use
 `preloop agents onboard --dry-run`; it prints plans without onboarding prompts.

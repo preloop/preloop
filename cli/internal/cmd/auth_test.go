@@ -740,7 +740,7 @@ func TestOAuthLoginInstructions(t *testing.T) {
 		var output bytes.Buffer
 		printOAuthLoginInstructions(&output, "https://example.com/oauth/authorize?state=example", headless)
 		text := output.String()
-		for _, want := range []string{"Authorize CLI", "https://example.com/oauth/authorize?state=example", "Closed the browser tab?", "Successfully authenticated!"} {
+		for _, want := range []string{"choose Allow (Authorize CLI in the Classic console):", "https://example.com/oauth/authorize?state=example", "Closed the browser tab?", "Successfully authenticated!"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("headless=%v: missing %q in %q", headless, want, text)
 			}
