@@ -91,9 +91,15 @@ describe('PreloopSessionObserver', () => {
       'turned off in the account settings'
     );
     const written = await mount('Reviewed the example change');
-    await waitUntil(() => (written as any).summarySetting);
+    await waitUntil(() => Boolean((written as any).activeSession));
     await written.updateComplete;
     expect(line(written)).to.equal(null);
+    // Nothing to explain, so the setting was not read for it.
+    expect(
+      fetchStub.args.filter(([url]) =>
+        String(url).includes('/settings/summaries')
+      )
+    ).to.have.length(1);
   });
 
   it('labels imported usage estimates in the detail header (#2425)', async () => {

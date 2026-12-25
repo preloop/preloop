@@ -1377,6 +1377,7 @@ export class PreloopSessionObserver extends LitElement {
   };
 
   @state() private summarySetting: SessionSummarySetting | null = null;
+  private summarySettingRead = false;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -1399,12 +1400,17 @@ export class PreloopSessionObserver extends LitElement {
     this.addEventListener('session-create-budget', this.handleCreateBudget);
     if (this.replayMode === 'optimize') void this.loadAIModels();
     void this.loadSessions();
-    void this.loadSummarySetting();
   }
 
-  /** Read once: it only explains a missing summary, so it fails silently. */
+  /**
+   * Read once, when the open session has no summary. It only explains that,
+   * so it fails silently.
+   */
   private async loadSummarySetting(): Promise<void> {
-    if (this.caseMode) return;
+    if (this.summarySettingRead || this.caseMode) return;
+    const raw = this.activeSession?.raw as { summary?: string } | undefined;
+    if (!raw || raw.summary) return;
+    this.summarySettingRead = true;
     this.summarySetting = await getSessionSummarySetting().catch(() => null);
   }
 
@@ -3380,6 +3386,7 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   updated(changed: Map<string | number | symbol, unknown>): void {
+    void this.loadSummarySetting();
     // Scrolling away in one view says nothing about the next one.
     if (changed.has('replayMode') && this.follow.away) this.follow.resume();
     // Live mounts this reader only when Requests is selected.
