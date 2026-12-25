@@ -24,6 +24,7 @@ on:
   pull_request:
     paths:
       - 'runtime-plugins/claude-org-governance/**'
+      - 'backend/preloop/services/claude_org_hooks.py'
       - 'cli/internal/cmd/agents_inventory_extension_hash*'
       - 'cli/internal/cmd/agents_plugin_hook*'
       - 'examples/claude-org-plugin-image/**'
@@ -120,3 +121,9 @@ jobs:
       # a stateless report arrived and an unapproved skill was denied.
       - name: Build the image and run recipe B
         run: python runtime-plugins/claude-org-governance/tests/e2e/run_image_e2e.py
+
+      - name: Check seed plus tmpfs and both plugin crash policies
+        run: |
+          for scenario in seed kill-open kill-strict; do
+            python runtime-plugins/claude-org-governance/tests/e2e/run_image_e2e.py --skip-build --scenario "$scenario"
+          done

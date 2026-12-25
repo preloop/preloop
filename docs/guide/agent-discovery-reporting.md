@@ -86,6 +86,26 @@ that onboarding was skipped and directs you to run `preloop agents onboard`
 from a terminal. JSON and inventory output retain their machine-readable format.
 Use `--no-onboard-prompt` to suppress onboarding in an interactive terminal too.
 
+## Reports from the organization plugin
+
+For [Claude organization seats](clients/claude-organization.md), the plugin
+claims a device with the organization and seat identity, hashed device and
+user references, OS and architecture. The claim can include host and OS
+user labels. A session or configuration change sends session ID, versions,
+block revision and bootstrap status. It lists up to 200 installed plugins,
+skills, commands and subagents with IDs, scopes, available versions, hashed
+project references, hashes and hash status. It sends no extension text.
+
+Completeness is per kind. Only a complete listing can establish removal.
+Partial results preserve unseen entries. The shell reports hooks and MCP
+servers as failed scans. An empty list cannot establish their absence.
+A stateless session reports that fact and keeps no device token on disk.
+
+At exchange the CLI links the account-salted fingerprint to the device.
+Preloop retires the enrolling profile's plugin rows and accepts the runner's
+full inventory. Later plugin reports still retrieve policy without creating
+duplicate extensions. The runner follows the content settings below.
+
 ## Automatic runner reports
 
 A resident runner reports once after a randomized 30-second to five-minute startup

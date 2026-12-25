@@ -48,7 +48,10 @@ def test_claim_request_matches_contract(device: Device) -> None:
 
 
 def test_claim_retries_older_server_without_display_metadata(device: Device) -> None:
-    """A server with the earlier schema can still issue a device token."""
+    """protects=A server with the earlier schema can still issue a device token;
+    fails_when=a 422 retry still sends display metadata or loses the token;
+    no_claim=fixture server.
+    """
     claim = "POST /api/v1/claude-org/devices/claim"
     naming_fields = {"hostname", "os_user"}
     success = device.server.routes[claim]
@@ -70,7 +73,9 @@ def test_claim_retries_older_server_without_display_metadata(device: Device) -> 
 def test_claim_uses_http_status_with_a_token_in_the_body(
     device: Device, http_status: int
 ) -> None:
-    """Only a successful HTTP response can persist a token or start reporting."""
+    """protects=Only a successful HTTP response can persist a token or start reporting;
+    fails_when=a failed HTTP response persists a token; no_claim=fixture server.
+    """
     claim = "POST /api/v1/claude-org/devices/claim"
     response = dict(CONTRACT["claim"]["response_200"], token="cod_Example422")
     device.server.set_json(claim, response, http_status)
@@ -145,7 +150,10 @@ def test_contract_responses_drive_the_cache(device: Device) -> None:
 
 
 def test_offer_notice_shows_inventory_message(device: Device) -> None:
-    """Show the offer-mode report notice once using its published fields."""
+    """protects=Show the offer-mode report notice once using its published fields;
+    fails_when=the notice repeats or omits the organization; no_claim=fixture
+    policy.
+    """
     response = json.loads(json.dumps(CONTRACT["report"]["response_200"]))
     response["policy"]["notice"]["mode"] = "offer"
     response["bootstrap"] = {"mode": "offer", "action": "none"}
@@ -178,7 +186,10 @@ def test_unauthorized_token_is_forgotten(device: Device, route: str) -> None:
 
 
 def test_reported_states_and_reasons_are_in_the_contract() -> None:
-    """Bootstrap emits accepted states and reasons or a known local diagnostic."""
+    """protects=Bootstrap emits accepted states and reasons or a known local
+    diagnostic; fails_when=a new code has no contract entry; no_claim=static
+    comparison only.
+    """
     states = set(CONTRACT["status"]["states"])
     # The current server maps this local offboarding diagnostic to "other".
     reasons = set(CONTRACT["status"]["reasons"]) | {"remove_failed"}

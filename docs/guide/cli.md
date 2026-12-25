@@ -7,10 +7,15 @@ After this page you can install the `preloop` CLI, authenticate it against Prelo
 ## Install
 
 ```bash
-curl -fsSL https://preloop.ai/install/cli | sh
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=https://preloop.ai sh
 ```
 
-The installer downloads the release binary for your OS/arch from GitHub Releases. Useful environment variables:
+For self-hosting, change `PRELOOP_URL` to your instance. Keep the installer
+URL on preloop.ai. The installer downloads your platform's binary from GitHub
+Releases and checks it against `SHA256SUMS`. It stops on a mismatch. If
+verification is unavailable, `PRELOOP_INSTALL_ALLOW_UNVERIFIED=1` lets a
+manual install proceed with a warning. A mismatch still stops installation.
+[Verify the release independently](../release-verification.md).
 
 | Variable | Effect |
 |----------|--------|
@@ -441,6 +446,37 @@ the sole copy. See [subscription recovery](clients/subscription-recovery.md)
 for reconnecting and handing back credentials.
 
 With a read-only configuration and neither flag, `agents offboard` prints the exact removal, changes nothing in Preloop until the block is gone, and prints `Offboarded` only for a file that no longer points at Preloop.
+
+### Organization bootstrap
+
+[Claude organization delivery](clients/claude-organization.md) can install
+an inventory-only runner. This hidden command uses a device token issued
+to the plugin. Never paste the token into a command line. In offer mode,
+use the path to the enabled plugin's own `device.json`. Inside a plugin
+hook, `CLAUDE_PLUGIN_DATA` names its data directory.
+
+```bash
+preloop agents bootstrap --url https://preloop.example.com --device-token-file "$CLAUDE_PLUGIN_DATA/device.json"
+preloop agents bootstrap --status
+preloop agents status "Claude Code" --json
+```
+
+Use the HTTPS origin without a path. Account credentials, profile and config
+overrides are refused. Enrollment reads no answers from stdin. Exit 0 means
+success or another bootstrap in progress, 3 means skipped and 1 means failed.
+Choose `--quiet` for silence or `--json` for the state, reason, runner ID and
+CLI version. The runner credential is separate from the attended runner.
+
+| Action | Result |
+| --- | --- |
+| `--status` | Read `~/.preloop/org-bootstrap/state.json` and the last 20 entries of `~/.preloop/logs/org-bootstrap.jsonl`. Add `--json` for structured output. |
+| `--remove` | Remove the background setup and matching bootstrap-owned binary. Explicit removal can clean orphaned Preloop settings. A separate local enrollment has its own offboard command. |
+| `--opt-out` | Request permission to opt out before removing the setup. Keep the log and an opt-out marker. A refusal leaves the install in place. |
+
+Use one action at a time. On Windows, `~` means the user profile. The
+`org_enrollment` field in agent status distinguishes `none`, `plugin`,
+`bootstrapped (inventory only)` and `opted out`. If local routing prevents
+organization delivery, check the [base URL conflict](clients/claude-organization.md#troubleshooting).
 
 ### Unattended enrollment
 

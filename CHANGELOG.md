@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The [Claude organization guide](https://docs.preloop.ai/guide/clients/claude-organization/)
+  explains what Team and Enterprise owners can deliver in one block, which
+  extensions Preloop checks and how to remove the setup from a device.
 - Push notifications have one switch per kind: worker questions, worker failures,
   flow failures, budgets and delivery reports, next to the existing ones for
   approvals and replies. One more switch hides worker names and questions from

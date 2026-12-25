@@ -12,6 +12,9 @@ hooks:
 exclude_docs: |
   scripts/
 
+extra_javascript:
+  - assets/claude-organization-link.js
+
 theme:
   name: material
   logo: assets/preloop-badge.svg
@@ -141,6 +144,7 @@ nav:
 
   - Onboarding agents:
       - Agent credentials: guide/agent-credentials.md
+      - Claude organization: guide/clients/claude-organization.md
       - Claude Code: guide/clients/claude-code.md
       - Sandboxed and containerised agents: guide/clients/sandboxed-agents.md
       - Claude Team in Docker Compose: guide/clients/claude-team-compose.md

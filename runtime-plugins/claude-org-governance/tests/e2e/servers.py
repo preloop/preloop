@@ -28,6 +28,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--preloop-port", type=int, default=8765)
     parser.add_argument("--mock-port", type=int, default=8080)
+    parser.add_argument("--bootstrap", action="store_true")
     args = parser.parse_args()
     sys.path[:0] = [str(args.tests), str(args.mock)]
     from fake_server import FakePreloop  # type: ignore[import-not-found]  # noqa: PLC0415
@@ -35,6 +36,11 @@ def main() -> None:
 
     fake = FakePreloop()
     fake.defaults()
+    if args.bootstrap:
+        route = fake.routes["POST /api/v1/claude-org/devices/report"]
+        body = json.loads(route.body)
+        body["bootstrap"]["action"] = "start"
+        route.body = json.dumps(body).encode()
     fake.start(args.preloop_port)
     mock = ThreadingHTTPServer(("127.0.0.1", args.mock_port), Handler)
     mock.daemon_threads = True
@@ -54,6 +60,10 @@ def main() -> None:
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, dump)
+    if args.bootstrap:
+        while not fake.calls("POST /api/v1/claude-org/devices/status"):
+            threading.Event().wait(0.1)
+        args.out.with_name("status").touch()
     threading.Event().wait()
 
 

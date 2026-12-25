@@ -1,0 +1,166 @@
+name: Claude organization nightly
+
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PRELOOP_DISABLE_TELEMETRY: 'true'
+
+jobs:
+  services:
+    name: Bootstrap on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Enroll, check the running service and remove it
+        working-directory: cli
+        shell: bash
+        env:
+          PRELOOP_TEST_RUNNER_ENV: ${{ runner.environment }}
+        run: |
+          # A login service starts outside the workflow shell.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export XDG_RUNTIME_DIR
+            sudo systemctl start "user@$(id -u).service"
+            systemctl --user set-environment PRELOOP_DISABLE_TELEMETRY=true
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            launchctl setenv PRELOOP_DISABLE_TELEMETRY true
+          else
+            setx.exe PRELOOP_DISABLE_TELEMETRY true
+          fi
+          export PRELOOP_TEST_SERVICE_HOME="${USERPROFILE:-$HOME}"
+          export PRELOOP_TEST_SERVICE_BINARY="$RUNNER_TEMP/preloop.exe"
+          CGO_ENABLED=0 go build -o "$PRELOOP_TEST_SERVICE_BINARY" ./cmd/preloop
+          go test -v -count=1 -run '^TestOrgBootstrap' ./internal/cmd
+      - name: Check the skip in a container without a service manager
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        # protects=bootstrap refuses to install without a user manager
+        # fails_when=the reason or exit code changes
+        # no_claim=loopback is offline, so no status delivery is asserted
+        run: |
+          docker run --rm --network none -e PRELOOP_DISABLE_TELEMETRY=true \
+            -v "$RUNNER_TEMP/preloop.exe:/usr/local/bin/preloop:ro" python:3.11-slim sh -ec '
+              printf "%s" "cod_synthetic_device" > /tmp/device
+              result=0
+              preloop agents bootstrap --url http://127.0.0.1:8765 --device-token-file /tmp/device --json > /tmp/out || result=$?
+              test "$result" = 3
+              python -c "import json; r=json.load(open(\"/tmp/out\")); assert r[\"state\"] == \"skipped\" and r[\"reason\"] == \"no_service_manager\""
+            '
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        with:
+          python-version: '3.11'
+      - name: Hook decisions, handoff from Git Bash and stateless inventory on PowerShell 5.1
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: powershell
+        env:
+          PRELOOP_TEST_SHELLS: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Expected Windows PowerShell 5.1' }
+          $env:PRELOOP_PWSH = "$PSHOME\powershell.exe"
+          $env:PATH = "$env:ProgramFiles\Git\bin;$env:PATH"
+          python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location runtime-plugins/claude-org-governance/tests
+          python -m pytest -v test_hooks.py -k 'windows or deny_line or allow_line or unknown or no_usable_cache or unparsable_stdin or strict_without_policy or closed_mode or tool_input or org_origin or own_registration or unconfigured or discovery_off or prompt_hook'
+
+  local-stack:
+    name: Go bootstrap with the local API and PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: preloop_test
+          POSTGRES_PASSWORD: test_password
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:test_password@127.0.0.1:5432/preloop_test
+      PYTHONPATH: ${{ github.workspace }}/backend
+      DISABLE_PROPRIETARY_PLUGINS: 'true'
+      PRELOOP_TEST_ORG_STACK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install locked backend and test dependencies
+        run: |
+          python -m pip install --require-hashes -r .github/requirements/app-dev.txt
+          python -m pip install --no-deps -e .
+      - run: alembic upgrade head
+        working-directory: backend/preloop/models
+      - run: pytest -q backend/tests/endpoints/test_claude_org_{bootstrap,coverage,stack}.py
+
+  release:
+    name: Verify the shell installer against a published CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # protects=the installer accepts a published asset and its real checksum
+      # fails_when=download, verification or the installed version is wrong
+      # no_claim=local installer source, no account onboarding
+      - name: Install the latest stable release into a temporary home
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRELOOP_URL: http://127.0.0.1:8765
+        run: |
+          version=$(gh release view --json tagName --jq .tagName)
+          export PRELOOP_VERSION="$version"
+          unset GH_TOKEN
+          export HOME="$RUNNER_TEMP/release-home" INSTALL_DIR="$RUNNER_TEMP/release-bin"
+          mkdir -p "$HOME" "$INSTALL_DIR"
+          sh scripts/install-cli.sh </dev/null
+          "$INSTALL_DIR/preloop" version | grep -F "${version#v}"
+
+  latency:
+    name: Hook p95 with 2,000 decisions
+    runs-on: ${{ vars.PRELOOP_HOOK_PERF_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Enforce 50 ms for both warm pins and publish measurements
+        working-directory: cli
+        shell: bash
+        env:
+          PRELOOP_ENFORCE_HOOK_LATENCY_BUDGET: '1'
+        run: |
+          status=0
+          go test -count=1 -v -run '^TestPluginHookPreToolUseLatency$' ./internal/cmd | tee "$RUNNER_TEMP/latency.log" || status=$?
+          grep 'pre-tool-use p95 =' "$RUNNER_TEMP/latency.log" >> "$GITHUB_STEP_SUMMARY"
+          test "$(grep -c 'pre-tool-use p95 =' "$RUNNER_TEMP/latency.log")" = 2
+          exit "$status"

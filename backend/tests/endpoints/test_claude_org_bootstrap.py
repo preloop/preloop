@@ -578,7 +578,10 @@ def test_heartbeat_reconciles_a_linked_plugin_candidate(
     test_user: models.User,
     device_token: str,
 ) -> None:
-    """A manual heartbeat can merge pre-existing CLI and plugin candidates."""
+    """protects=A manual heartbeat can merge pre-existing CLI and plugin candidates;
+    fails_when=the same candidate is still pending twice; no_claim=synthetic
+    manual report.
+    """
     from preloop.models.crud import crud_api_key, discovery_review
     from tests.test_discovery_rules import save
 
@@ -613,7 +616,10 @@ def test_heartbeat_reconciles_a_linked_plugin_candidate(
 def test_org_route_enrollment_names_agent_from_bootstrap_device(
     real_client: TestClient, db_session: Session, device_token: str
 ) -> None:
-    """An older plugin can omit the host when the bootstrap CLI supplies it."""
+    """protects=An older plugin can omit the host when the bootstrap CLI supplies it;
+    fails_when=the bootstrap hostname is missing from the agent name;
+    no_claim=fixture exchange.
+    """
     result = _enrolled(real_client, device_token)
     runner_report = real_client.post(
         f"/api/v1/runners/{result['runner_id']}/discovery-reports",
@@ -638,7 +644,10 @@ def test_org_route_enrollment_names_agent_from_bootstrap_device(
 def test_org_route_names_each_bootstrapped_os_user_on_one_host(
     real_client: TestClient, db_session: Session, org: dict
 ) -> None:
-    """Inventory-only runners link the candidate belonging to their own OS user."""
+    """protects=Inventory-only runners link the candidate belonging to their own OS
+    user; fails_when=a profile links to the other user's agent; no_claim=two
+    synthetic exchanges.
+    """
     runners = []
     for user in ("jane", "alex"):
         claim = _claim(

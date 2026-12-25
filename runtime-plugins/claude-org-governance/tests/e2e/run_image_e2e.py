@@ -17,7 +17,16 @@ without ``stateless: true`` reaches the instance, or the Skill call runs;
 no_claim=tests/fake_server.py stands in for Preloop (fixture responses, no
 server-side validation), mock_anthropic.py for the model provider, and a
 synthetic credentials file for a real Team login; organization settings
-delivered from claude.ai and the seed-directory recipe are not exercised.
+delivered from claude.ai are not exercised.
+
+Seed card: protects=recipe A loads the baked seed in a container with tmpfs;
+fails_when=the plugin loads from another path, never reports or starts a
+download instead of reporting a container skip; no_claim=local marketplace
+and synthetic login as above.
+
+Crash card: protects=Claude Code blocks a Skill after SIGKILL only in strict
+mode; fails_when=the hook did not run, the default plugin blocks or the
+strict plugin runs the skill; no_claim=Linux, mock model, injected signal.
 
 The fake instance and the mock run in a sidecar container with no network;
 the agent container joins its namespace, so the plugin talks to
@@ -33,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -71,7 +81,7 @@ def fail(message: str, detail: str = "") -> None:
     raise SystemExit("FAIL: " + message)
 
 
-def managed_settings() -> dict[str, Any]:
+def managed_settings(plugin: str) -> dict[str, Any]:
     """The endpoint-managed recipe: directory marketplace plus plugin options."""
     return {
         "extraKnownMarketplaces": {
@@ -79,9 +89,9 @@ def managed_settings() -> dict[str, Any]:
                 "source": {"source": "directory", "path": "/opt/preloop-marketplace"}
             }
         },
-        "enabledPlugins": {"preloop@preloop": True},
+        "enabledPlugins": {f"{plugin}@preloop": True},
         "pluginConfigs": {
-            "preloop@preloop": {
+            f"{plugin}@preloop": {
                 "options": {
                     "url": f"http://127.0.0.1:{PRELOOP_PORT}",
                     "org": "11111111-2222-4333-8444-000000000e2e",
@@ -175,8 +185,10 @@ ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {tool}' \\
 """
 
 
-def check_transcript(lines: list[dict[str, Any]], raw: str) -> None:
-    """Assert the init event lists the plugin and the Skill call was denied."""
+def check_transcript(
+    lines: list[dict[str, Any]], raw: str, scenario: str, plugin: str
+) -> None:
+    """Assert the init event lists the plugin and the expected Skill outcome."""
     init = next(
         (e for e in lines if e.get("type") == "system" and e.get("subtype") == "init"),
         None,
@@ -187,8 +199,15 @@ def check_transcript(lines: list[dict[str, Any]], raw: str) -> None:
     plugins = init.get("plugins") or []
     paths = [str(p.get("path", "")) for p in plugins if isinstance(p, dict)]
     print("init plugins:", json.dumps(plugins))
-    if not any(p.startswith("/opt/preloop-marketplace/plugins/preloop") for p in paths):
-        fail("the init event does not list the preloop plugin", raw)
+    expected = (
+        f"/opt/claude-seed/cache/preloop/{plugin}/"
+        if scenario == "seed"
+        else f"/opt/preloop-marketplace/plugins/{plugin}"
+    )
+    if not any(
+        p == expected or p.startswith(expected.rstrip("/") + "/") for p in paths
+    ):
+        fail("the plugin did not load from the expected location", raw)
     results = [
         block
         for e in lines
@@ -200,14 +219,21 @@ def check_transcript(lines: list[dict[str, Any]], raw: str) -> None:
         fail("the scripted Skill call produced no tool result", raw)
     text = json.dumps(results)
     print("skill tool result:", text[:400])
-    if DENY_REASON not in text:
+    if scenario == "kill-open":
+        if "E2E-SKILL-BODY-RAN" not in raw or results[0].get("is_error"):
+            fail("the skill did not run after the default hook died", raw)
+        return
+    if scenario == "kill-strict":
+        if not results[0].get("is_error") or "blocking because onFailure" not in text:
+            fail("Claude Code did not block on hook failure", raw)
+    elif DENY_REASON not in text:
         fail("the Skill call was not denied with the decision's reason", raw)
     if "E2E-SKILL-BODY-RAN" in raw:
         fail("the denied skill's body reached the model", raw)
 
 
-def check_requests(records: list[dict[str, Any]]) -> None:
-    """Assert the fake instance got a claim and a stateless report."""
+def check_requests(records: list[dict[str, Any]], scenario: str) -> None:
+    """Assert the fake instance got a claim, inventory and the expected bootstrap state."""
     paths = [f"{r['method']} {r['path']}" for r in records]
     print("fake instance requests:", paths)
     if "POST /api/v1/claude-org/devices/claim" not in paths:
@@ -219,7 +245,20 @@ def check_requests(records: list[dict[str, Any]]) -> None:
     ]
     if not reports:
         fail("no report reached the fake instance")
-    if not all(report.get("stateless") is True for report in reports):
+    if scenario == "seed":
+        states = [
+            json.loads(r["body"])["bootstrap"]
+            for r in records
+            if r["path"].endswith("/status")
+        ]
+        if not any(
+            s.get("state") == "skipped" and s.get("reason") == "container"
+            for s in states
+        ):
+            fail("seed did not report a container skip")
+        if any("/cli-manifest" in path for path in paths):
+            fail("bootstrap attempted a download")
+    elif not all(report.get("stateless") is True for report in reports):
         fail("a report is not marked stateless", json.dumps(reports)[:2000])
 
 
@@ -228,7 +267,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--image", default="preloop-org-plugin-e2e:local")
     parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument(
+        "--scenario",
+        choices=("readonly", "seed", "kill-open", "kill-strict"),
+        default="readonly",
+    )
     args = parser.parse_args()
+    scenario = args.scenario
+    plugin = "preloop-strict" if scenario == "kill-strict" else "preloop"
     os.environ["PRELOOP_DISABLE_TELEMETRY"] = "true"
 
     run_id = uuid.uuid4().hex[:8]
@@ -238,7 +284,27 @@ def main() -> None:
         if not args.skip_build:
             build(args.image, work)
         settings = work / "managed-settings.json"
-        settings.write_text(json.dumps(managed_settings(), indent=1))
+        block = managed_settings(plugin)
+        if scenario == "seed":
+            # Use the same managed hooks as the console without installing
+            # the backend in this Docker-only job.
+            hooks = runpy.run_path(
+                str(REPO / "backend/preloop/services/claude_org_hooks.py")
+            )
+            options = block["pluginConfigs"]["preloop@preloop"]["options"]
+            block["env"] = {
+                "PRELOOP_ORG_HOOKS": "1",
+                "PRELOOP_ORG_ENROLL": options.pop("enroll"),
+                "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1",
+            }
+            block["hooks"] = hooks["block_hooks"](
+                plugin=plugin, options=options, closed=False
+            )
+            block["extraKnownMarketplaces"]["preloop"]["source"] = {
+                "source": "github",
+                "repo": "preloop/claude-plugins",
+            }
+        settings.write_text(json.dumps(block, indent=1))
         settings.chmod(0o644)
         # Read-only (EROFS), as a locked-down sandbox mounts it. The plugin's
         # data directory exists in it but cannot be written. Claude Code
@@ -247,8 +313,8 @@ def main() -> None:
         # fails the hook without running it: the plugin never gets the chance
         # to run stateless.
         plugins = work / "plugins"
-        (plugins / "data" / "preloop-preloop").mkdir(parents=True)
-        for path in (plugins, plugins / "data", plugins / "data" / "preloop-preloop"):
+        (plugins / "data" / f"{plugin}-preloop").mkdir(parents=True)
+        for path in (plugins, plugins / "data", plugins / "data" / f"{plugin}-preloop"):
             path.chmod(0o755)
         out = work / "out"
         out.mkdir()
@@ -257,50 +323,111 @@ def main() -> None:
             sh(
                 "docker", "run", "-d", "--name", sidecar, "--network", "none",
                 "-v", f"{TESTS}:/tests:ro", "-v", f"{MOCK_DIR}:/mock:ro",
+                "-e", "PRELOOP_DISABLE_TELEMETRY=true",
                 "-v", f"{out}:/out", SIDECAR_IMAGE,
                 "python", "/tests/e2e/servers.py", "--tests", "/tests",
+                *(["--bootstrap"] if scenario == "seed" else []),
                 "--mock", "/mock", "--out", "/out/requests.json",
                 "--preloop-port", str(PRELOOP_PORT), "--mock-port", str(MOCK_PORT),
             )  # fmt: skip
             wait_ready(sidecar)
+            mount = (
+                ["--tmpfs", "/home/agent/.claude/plugins:uid=10001,gid=10001,mode=700"]
+                if scenario == "seed"
+                else ["-v", f"{plugins}:/home/agent/.claude/plugins:ro"]
+            )
             sh(
                 "docker", "run", "-d", "--name", agent,
                 "--network", f"container:{sidecar}",
-                "-v", f"{plugins}:/home/agent/.claude/plugins:ro",
+                *mount,
                 "-v", f"{settings}:/etc/claude-code/managed-settings.json:ro",
                 "-e", f"ANTHROPIC_BASE_URL=http://127.0.0.1:{MOCK_PORT}",
                 "-e", "PRELOOP_DISABLE_TELEMETRY=true",
                 args.image,
             )  # fmt: skip
+            if scenario == "seed":
+                # A directory source runs in place. Give the offline checkout
+                # the layout and source the public GitHub seed build records.
+                sh(
+                    "docker",
+                    "exec",
+                    "-u",
+                    "root",
+                    agent,
+                    "node",
+                    "-e",
+                    """
+                    const fs = require('fs')
+                    const seed = '/opt/claude-seed'
+                    const file = seed + '/known_marketplaces.json'
+                    const data = JSON.parse(fs.readFileSync(file))
+                    const dir = seed + '/marketplaces/preloop'
+                    fs.cpSync('/opt/preloop-marketplace', dir, {recursive: true})
+                    data.preloop.installLocation = dir
+                    data.preloop.source = {source: 'github', repo: 'preloop/claude-plugins'}
+                    fs.writeFileSync(file, JSON.stringify(data))
+                """,
+                )
+            if scenario.startswith("kill-"):
+                # Only patch the disposable container's copy. Leave the actual
+                # matcher, launcher and Claude Code failure handling in place.
+                sh(
+                    "docker",
+                    "exec",
+                    "-u",
+                    "root",
+                    agent,
+                    "sed",
+                    "-i",
+                    r"/^input=\$(cat)/a touch /tmp/hook-started; kill -KILL $$",
+                    f"/opt/preloop-marketplace/plugins/{plugin}/scripts/pre-tool-use.sh",
+                )
             raw = sh("docker", "exec", "-i", agent, "bash", "-s", stdin=agent_script())
-            if "plugins-writable" in raw:
-                fail("~/.claude/plugins is writable; the test needs it read-only")
+            if scenario.startswith("kill-"):
+                sh("docker", "exec", agent, "test", "-f", "/tmp/hook-started")
+            if ("plugins-writable" in raw) != (scenario == "seed"):
+                fail("unexpected plugin directory writability")
+            if scenario == "seed":
+                # The first call can precede the detached refresh. Wait for
+                # its final status, then require a denial in the next session.
+                sh(
+                    "docker",
+                    "exec",
+                    sidecar,
+                    "sh",
+                    "-ec",
+                    "for i in $(seq 1 100); do test ! -f /out/status || exit 0; "
+                    "sleep 0.1; done; exit 1",
+                )
+                raw = sh(
+                    "docker", "exec", "-i", agent, "bash", "-s", stdin=agent_script()
+                )
             lines = []
             for line in raw.splitlines():
                 try:
                     lines.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-            check_transcript(lines, raw)
+            check_transcript(lines, raw, scenario, plugin)
             leftovers = sh(
                 "docker", "exec", agent, "find", "/home/agent/.claude/plugins",
                 "-mindepth", "1", "!", "-path", "*/data", "!", "-path",
-                "*/data/preloop-preloop",
+                f"*/data/{plugin}-preloop",
             )  # fmt: skip
-            if leftovers.strip():
+            if scenario != "seed" and leftovers.strip():
                 fail("files appeared under the read-only plugins directory", leftovers)
             sh("docker", "stop", "-t", "10", sidecar)
             records_file = out / "requests.json"
             if not records_file.exists():
                 fail("the fake instance did not write its request log")
-            check_requests(json.loads(records_file.read_text()))
+            check_requests(json.loads(records_file.read_text()), scenario)
         finally:
             subprocess.run(
                 ["docker", "rm", "-f", agent, sidecar],
                 capture_output=True,
                 check=False,
             )
-    print("PASS: example image, read-only plugins directory, stateless report, deny")
+    print(f"PASS: example image, {scenario}")
 
 
 if __name__ == "__main__":

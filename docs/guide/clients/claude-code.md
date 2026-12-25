@@ -2,7 +2,9 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safety Layer with the `preloop` CLI.
+For Claude Team or Enterprise, start with
+[organization delivery](claude-organization.md). This page covers local
+Claude Code onboarding and the settings it changes.
 
 ---
 
@@ -14,7 +16,8 @@ Preloop governs Claude Code on two planes:
 - **Model traffic**: onboarding can rewrite Claude Code's environment so model calls go through the **Preloop Gateway** using a managed model alias, giving you cost analytics and budget controls.
 
 Onboarding offers a **native tool-approval hook**, with Yes selected by default,
-so calls that need approval wait for a person in Preloop.
+so a call can request approval in Preloop. The hook times out if the
+decision arrives too late.
 
 ## Before confirming gateway enrollment
 
@@ -156,10 +159,10 @@ reason, and includes the count in the lifecycle audit transaction.
 - The Preloop CLI:
 
 ```bash
-curl -fsSL https://preloop.ai/install/cli | sh
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=https://preloop.ai sh
 ```
 
-The installer discovers local agents, walks you through login/signup, and offers to onboard everything it found. See the [CLI quickstart](../quickstart-cli.md) for the full flow.
+For self-hosting, change `PRELOOP_URL` to your instance. The installer verifies the download, discovers local agents, walks you through login/signup, and offers to onboard everything it found. See the [CLI quickstart](../quickstart-cli.md) for the full flow.
 
 ## MCP servers missing in Claude
 
@@ -451,8 +454,8 @@ same. Then restart running Claude Code sessions to use the hook.
     or onboard with `--no-claude-prompts`. The choice is remembered until you
     run the command without the flag. Other approvals keep working.
 
-Settings delivered through a Claude organization contain only the `PreToolUse`
-hook.
+The optional approval hooks download for an organization uses `PreToolUse`.
+The extension plugin also registers separate discovery and decision hooks.
 
 ---
 
@@ -495,93 +498,24 @@ approval route's timeout instead.
 
 ## Deliver through Claude organization managed settings
 
-A Claude Team or Enterprise organization can deliver the Preloop MCP server
-to every member through server-managed settings. Model routing is optional
-and uses each seat's Claude subscription.
+For Claude Team or Enterprise, start with the
+[organization guide](claude-organization.md). A Claude owner pastes one block.
+It can deliver tools, extension inventory and checks, model routing and
+telemetry. Discovery works without a CLI login. Members sign in through
+`/mcp` to use the Preloop tools.
 
-![Settings > Claude organization with the organization ID and allowed email domains](../../assets/screenshots/guide/claude-org.png)
+If the Agents page says **Organization managed**, the plugin has reported
+inventory. Run `preloop agents status "Claude Code" --json` on a device with
+the CLI. Check `org_enrollment` and the local routing state before onboarding.
+A local `ANTHROPIC_BASE_URL` can prevent the organization settings fetch.
+[Restore the organization route](claude-organization.md#troubleshooting)
+if you intended to use it. A cached setting alone cannot confirm delivery.
+Check `/status` and [verify the remote source](https://code.claude.com/docs/en/server-managed-settings#verify-settings-delivery).
 
-1. In Preloop, open **Settings > Claude organization** as an account admin.
-   Enter the Claude organization ID and any email domains to accept for
-   model routing. If another Preloop account already has the organization
-   connected, Preloop warns you first and connects only after you choose
-   **Connect anyway**. To move seats, apply the new account's managed
-   settings in Claude. After confirming the seats report to the new account,
-   have an admin of the previous account disable its connection to retire
-   its credentials and request offboarding of its devices.
-2. Select **Tools** for Preloop MCP tool rules, approvals, and audit.
-   Select **Discovery and enforcement** to include the organization plugin
-   and choose its bootstrap and failure behavior. **Apply approvals in
-   managed settings too** includes the current extension restrictions.
-   Select **Model routing** to send model requests through Preloop.
-   With routing on, Claude Code stops fetching the organization's own
-   policy from claude.ai (`/status` shows "Organization policy: not fetched
-   with a custom ANTHROPIC_BASE_URL"), so organization-level controls set in
-   claude.ai stop applying to routed seats. Selecting **Tools** includes this
-   MCP entry.
-
-   ```json
-   {
-     "managedMcpServers": {
-       "preloop": {
-         "type": "http",
-         "url": "https://preloop.example.com/mcp/v1"
-       }
-     }
-   }
-   ```
-
-3. As an organization owner, open **Organization settings > Claude Code**
-   in claude.ai and click **Manage** under **Managed settings**.
-   Saving replaces the whole configuration. Merge the selected block into
-   your existing settings before saving.
-   The provided server skips the MCP allowlist check.
-   [Managed MCP server precedence](https://code.claude.com/docs/en/managed-mcp#how-provided-servers-load)
-4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
-   They sign in with their own Preloop account.
-5. Check that it took effect under **Check that it took effect** on the same
-   page. The seat list includes plugin claims and routed seats. A seat email
-   matches an active Preloop member in this account regardless of case. The
-   member owns the discovered Claude Code agent and its inventory. A device
-   keeps its **Claimed** identity until a matching routed session or an admin
-   verifies it. Joining the account also links inventory already reported.
-   **Devices** shows the block revision at the last report. Re-copy and
-   paste the block after a change to the managed approvals or enrollment key.
-6. To invite a member, follow [Invite one Claude seat](#invite-one-claude-seat).
-
-Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
-Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered
-settings without a security prompt when the machine's
-`forceLoginOrgUUID` is unset or permits that organization. Use `/status`
-to check effective policy sources and `claude doctor` to check the remote
-fetch outcome. [Verify settings delivery](https://code.claude.com/docs/en/server-managed-settings#verify-settings-delivery)
-
-A custom `ANTHROPIC_BASE_URL` exported in the shell skips the organization
-settings fetch. Claude Code waits for confirmation from Anthropic before
-using a cached managed MCP server or cached routing environment variables.
-[Claude Code server-managed settings](https://code.claude.com/docs/en/server-managed-settings)
-
-**Tools** delivers the Preloop MCP tools. **Model routing** adds per-seat
-metering. **Discovery and enforcement** adds a Claude Code plugin that reports
-the seat's Claude extensions when a session starts. The Preloop CLI adds
-background reporting between sessions and inventory across supported agents.
-
-After the first inventory report, the Agents page shows **Organization managed**
-for a device without a separate local enrollment. This confirms that the
-Claude organization plugin reported inventory. MCP sign-in, model routing
-and Agent Control each have their own setup. Running the CLI just to clear
-this status is unnecessary.
-
-For built-in tools, enable [local setup](#local-setup-through-claude-organization-settings)
-or install the CLI and provision a Preloop hook credential on each device. If you use the **Optional: approval
-hooks** download, merge it into the managed settings after provisioning those
-credentials. The hooks deny tool calls when the credential is missing.
-
-By default, the first time an admin selects discovery, **Show developers a
-command to run** is selected. A self-hosted operator can set
-`CLAUDE_ORG_AUTO_BOOTSTRAP_PILOT` to the pilot's Claude organization UUID
-to preselect automatic CLI installation for that organization. The admin can
-change the choice before copying the block.
+For built-in tool approvals, use [local setup](#local-setup-through-claude-organization-settings)
+or provision a hook credential on each device before merging the optional
+approval hooks. Missing credentials can cause denials. Approval hooks have
+a [time limit](#native-approval-waits).
 
 ### Invite one Claude seat
 
@@ -609,58 +543,18 @@ the email, find the pending invitation in your console.
 
 ### Install the organization plugin
 
-The organization plugin reports installed skills, commands, subagents and
-plugins to Preloop and checks cached extension decisions as they are invoked.
-Seats can use it without installing the Preloop CLI.
-
-1. In Preloop, open **Settings > Claude organization** and copy the managed
-   settings block for the organization plugin. The block registers the
-   `preloop/claude-plugins` marketplace, enables one plugin and supplies the
-   connection's enrollment options.
-2. In claude.ai, open **Organization settings > Claude Code > Managed
-   settings** and merge the block into the organization's settings. Keep the
-   enrollment key in the managed settings.
-3. Have members restart Claude Code. Check that the selected Preloop plugin
-   appears under `/plugin` and that the devices report to Preloop.
-
-The default `preloop` plugin permits an extension when it cannot check a
-decision and has no cached fail-mode policy. Choose `preloop-strict` to block
-in that situation and when a decision hook crashes or times out. Both plugins
-apply fresh cached allow and deny decisions, and a cached organization policy
-sets the fail mode when the decision data is unavailable. Enable one build
-per organization.
+An owner can [compose and paste a block](claude-organization.md#compose-and-paste-the-block)
+that enables one plugin and registers its hooks. Check `/plugin` after restart.
+Use [the failure policy](claude-organization.md#what-is-enforced) to choose
+between `preloop` and `preloop-strict`.
 
 ### Headless runs, containers and read-only plugin directories
 
-Claude Code applies the organization's managed settings after it has loaded
-its plugins. Hooks that only the plugin registers would therefore miss
-`claude -p` and other headless runs, the first session of a fresh container
-(the plugin installs in the background and Claude Code asks for
-`/reload-plugins`), and seats that cannot install plugins at all. The block
-from Preloop registers the plugin's hooks itself, and Claude Code runs those
-in all three cases:
-
-| Seat | What happens |
-|---|---|
-| Interactive session, plugin installed | The block's hooks run the plugin's scripts. The plugin's own registration steps aside (`PRELOOP_ORG_HOOKS=1`), so each call is checked once. |
-| `claude -p`, or the first session of a fresh container | Extension calls are checked once the plugin's files are on disk. Until then they follow **If Preloop cannot be reached**, and the first call starts the inventory. |
-| Image with the plugin baked in (`CLAUDE_CODE_PLUGIN_SEED_DIR`) | Checked from the first call: the block's hooks also look in the seed directory. |
-| `~/.claude/plugins` read-only, plugin not in the image | Not checked. The seat tells the developer, and **Settings > Claude organization** lists it as "plugin could not install (read-only)". |
-
-`CLAUDE_CODE_SYNC_PLUGIN_INSTALL` in the block does not help a first run:
-Claude Code reads it only in headless runs, and before the organization's
-settings arrive. To make `claude -p` wait for the plugin in a container, set
-`CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` in the image's environment, or bake the
-plugin into the image. A container whose `~/.claude/plugins` must stay
-read-only needs the plugin in the image's seed directory, or the Preloop CLI
-([Sandboxed and containerised agents](sandboxed-agents.md)).
-
-Under **Block** (Settings > Compliance), an extension that a seat reported
-and nobody has decided on yet is refused with the same wording as on the CLI
-route, and a link to its page in **Extensions**. Built-in subagents and
-commands that no seat reports are not affected. A definition created during
-a session is checked from the next report, at most a minute after the change.
-Under **Warn** it runs and is reported.
+A fresh headless session can load plugins before managed settings arrive.
+For first-session coverage, set `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` before
+launch or bake the plugin into the image. See
+[read-only and ephemeral environments](claude-organization.md#read-only-and-ephemeral-environments)
+for seed, tmpfs and stateless reporting requirements.
 
 ### Seat model routing
 
@@ -739,11 +633,11 @@ the new key and start over. A pending admin offboard still applies.
 ### Organization plugin policy
 
 With discovery on, the Preloop plugin on each seat reports the device's
-skills, commands, plugins and MCP servers to
+skills, commands, subagents and installed plugins to
 `POST /api/v1/claude-org/devices/report`. The rows appear in Compliance
 next to the ones the CLI reports. It reads its allow and deny decisions from
-`GET /api/v1/claude-org/devices/decisions`. Four connection fields control
-the plugin. Until the Settings page shows them, set them with
+`GET /api/v1/claude-org/devices/decisions`. These connection fields control
+the plugin. To set them through the API, use
 `PATCH /api/v1/account/claude-org-connections/{id}`:
 
 | Field | Values (default) | Effect |
