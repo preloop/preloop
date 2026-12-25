@@ -56,8 +56,8 @@ describe('Home Inventory body', () => {
     for (const [tab, label] of [
       ['agents', 'Managed agents'],
       ['flows', 'Flows'],
-      ['models', 'Models and aliases'],
-      ['tools', 'Enabled tools'],
+      ['models', 'Models'],
+      ['tools', 'Tools'],
       ['devices', 'Devices'],
     ]) {
       expect(root.querySelector(`[data-tab="${tab}"]`)?.textContent).to.contain(

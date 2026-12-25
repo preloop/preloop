@@ -1495,3 +1495,48 @@ def test_legacy_delivery_report_cost(
     assert row["cost_usd"] == page["cost_usd"] == visible_price
     assert row["cost_withheld"] is page["cost_withheld"] is withheld
     assert run.result == report
+
+
+def test_flows_runs_and_spend_state_one_cost(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    runs: tuple[models.FlowExecution, ...],
+) -> None:
+    """Priced, unpriced and re-priced runs add up the same on all three pages."""
+    root, child = runs
+    flow_id = str(root.flow_id)
+    unpriced = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate(
+            flow_id=root.flow_id,
+            start_time=root.start_time,
+            status="SUCCEEDED",
+            # Written before anybody knew the price, and never corrected.
+            estimated_cost=0,
+        ),
+    )
+    _gateway_row(db_session, test_user, unpriced.id, None, flow_id=root.flow_id)
+    # A price set after the run is written to its receipts, not to the run.
+    db_session.query(models.ApiUsage).filter_by(flow_execution_id=child.id).update(
+        {"estimated_cost": 2.0}
+    )
+    db_session.commit()
+
+    since = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+    flow = next(
+        item
+        for item in client.get(
+            "/api/v1/flows/summary",
+            params={"include_stats": True, "stats_since": since},
+        ).json()
+        if item["id"] == flow_id
+    )
+    group = client.get("/api/v1/runs/groups?by=flow").json()["items"][0]
+    spend = client.get("/api/v1/cost/spend/groups?dimension=flow&range=30d").json()
+    row = next(item for item in spend["groups"] if item["key"] == flow_id)
+
+    assert group["runs"] == 3 and group["priced_runs"] == 2
+    assert group["estimated_cost_usd"] == 2.25
+    assert flow["execution_stats"]["cost"] == 2.25
+    assert row["amount"] == 2.25 and row["unpriced"] == 1

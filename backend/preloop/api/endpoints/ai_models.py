@@ -616,6 +616,23 @@ def _visible_overview_models(
     return models, account_default_kinds
 
 
+def _shared_models(db: Session, current_user: User) -> list[Any]:
+    """Public projections of the models other accounts share with this one."""
+    from preloop.models.crud.resource_share import crud_resource_share
+    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+
+    shared = crud_resource_share.public_list(
+        db, account_id=current_user.account_id, resource_type="ai_model"
+    )
+    return list(filter_viewable(db, current_user, VISIBLE_AI_MODEL, shared))
+
+
+def listed_model_ids(db: Session, current_user: User) -> list[uuid.UUID]:
+    """Every model the Models page lists, so other pages can count the same."""
+    registered, _ = _visible_overview_models(db, current_user)
+    return [row.id for row in (*registered, *_shared_models(db, current_user))]
+
+
 class CatalogDraft(BaseModel):
     """Non-secret identifiers for previewing a new model."""
 
@@ -692,8 +709,6 @@ def get_model_directory(
 ) -> DirectoryPage | DirectoryCount:
     """List visible models or provider contexts with a fixed set of bulk reads."""
     from sqlalchemy.exc import SQLAlchemyError
-    from preloop.models.crud.resource_share import crud_resource_share
-    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
     from preloop.services.model_directory import can_view_directory_cost, is_zero_cost
 
     from preloop.services.analytics_history import (
@@ -728,13 +743,7 @@ def get_model_directory(
     )
     assert start is not None and end is not None
     registrations, kinds = _visible_overview_models(db, current_user)
-    shared = crud_resource_share.public_list(
-        db, account_id=current_user.account_id, resource_type="ai_model"
-    )
-    rows = [
-        shared_registration(row)
-        for row in filter_viewable(db, current_user, VISIBLE_AI_MODEL, shared)
-    ]
+    rows = [shared_registration(row) for row in _shared_models(db, current_user)]
     ids = [str(row.id) for row in registrations]
     rates = get_effective_pricing_bulk(
         db, account_id=current_user.account_id, ai_models=registrations

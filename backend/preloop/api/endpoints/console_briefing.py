@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import get_user_permissions
+from preloop.api.endpoints.ai_models import listed_model_ids
 from preloop.api.endpoints.console_inbox import inbox_access
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
 from preloop.api.endpoints.console_preferences import UsageUnit, view_scope
@@ -237,9 +238,9 @@ class Context:
                     **query.model_dump(exclude={"cursor", "scope", "limit"}),
                 },
                 tools=DEFAULT_TOOLS
-                if section in ("inventory", "delivery", "definition")
-                and "tools" in rights
+                if section in ("delivery", "definition") and "tools" in rights
                 else (),
+                listed_models=lambda: listed_model_ids(self.db, self.user),
                 cursor=query.cursor if isinstance(query, PageQuery) else None,
             )
         except StalePageError as exc:

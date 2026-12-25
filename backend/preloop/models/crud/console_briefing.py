@@ -2,6 +2,7 @@
 
 import base64
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -87,6 +88,8 @@ class Read:
     filters: dict[str, Any] = field(default_factory=dict)
     cursor: str | None = None
     tools: tuple[tuple[str, str], ...] = ()
+    #: Ids the Models page lists. Asked for only when models are read.
+    listed_models: Callable[[], list[UUID]] = list
     window: pulse.Window = field(init=False)
     previous: pulse.Window = field(init=False)
     key: str = field(init=False)

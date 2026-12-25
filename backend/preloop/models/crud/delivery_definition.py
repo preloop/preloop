@@ -82,7 +82,7 @@ def _selectors(read: Read, kind: str) -> Any:
             .subquery()
         )
     # The audit contract records the exposed name, including any tool prefix.
-    tools = briefing_inventory._tools(read).subquery()
+    tools = briefing_inventory.enabled_tools(read).subquery()
     return (
         select(
             func.encode(

@@ -34,18 +34,16 @@ type PageRead = BriefingSection<InventoryDetails, InventoryRow>;
 const INVENTORY_COUNT_LABELS: Partial<Record<InventoryTab, string>> = {
   agents: 'Managed agents',
   flows: 'Flows',
-  models: 'Models and aliases',
-  tools: 'Enabled tools',
+  models: 'Models',
+  tools: 'Tools',
   devices: 'Devices',
 };
 
 /** What a count includes, where another page counts a wider set. */
 const INVENTORY_INCLUDES: Partial<Record<InventoryTab, string>> = {
-  flows: 'Your own flows. Shared flows and presets are on the Flows page.',
-  models:
-    'Your own models and the names seen in traffic. Shared models and those Preloop hosts are on the Models page.',
-  agents: 'Discovered agents and all-time usage are on the Agents page.',
-  tools: 'Enabled MCP, built-in and native tools.',
+  agents:
+    'Onboarded agents. Discovered agents and all-time usage are on the Agents page.',
+  tools: 'Tools of your servers. Built-in and native tools are not counted.',
 };
 
 export const TAB_PATH: Record<InventoryTab, string> = {
