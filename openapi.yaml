@@ -58192,6 +58192,16 @@ components:
           - type: boolean
           - type: 'null'
           title: Is Default
+        expected_default_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Default Model Id
+          description: 'Precondition for a change of is_default: the id of the model
+            that is the account''s own default of this kind now, or null when the
+            account has none. The update answers 409 and changes nothing when it does
+            not hold. Omit it to change the default without a check.'
         model_parameters:
           anyOf:
           - additionalProperties: true

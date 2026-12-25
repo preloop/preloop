@@ -83,19 +83,61 @@ async function currentDefault(kind: string): Promise<AIModel | undefined> {
 }
 
 /**
+ * Change the default only while the account's own default is `expected`, or
+ * while there is none for null. The server checks this together with the write.
+ *
+ * @returns False when the default was another one and nothing was changed.
+ */
+async function changeDefault(
+  target: DefaultTarget,
+  isDefault: boolean,
+  expected: string | null
+): Promise<boolean> {
+  try {
+    await updateAIModel(
+      target.id,
+      { is_default: isDefault, expected_default_model_id: expected },
+      true
+    );
+    return true;
+  } catch (error) {
+    if ((error as { status?: number }).status === 409) return false;
+    throw error;
+  }
+}
+
+/** The outcome of a removal. Undo is offered only for a change made here. */
+export interface RemovedDefault {
+  message: string;
+  undo: boolean;
+}
+
+/**
  * Clear the default and read the model again. Says what is used instead.
  *
  * @throws When the server does not confirm that it is no longer the default.
  */
-export async function removeDefault(target: DefaultTarget): Promise<string> {
-  await updateAIModel(target.id, { is_default: false }, true);
+export async function removeDefault(
+  target: DefaultTarget
+): Promise<RemovedDefault> {
+  const undo = await changeDefault(target, false, target.id);
+  const message = await removalMessage(target, undo);
+  return { message, undo };
+}
+
+async function removalMessage(
+  target: DefaultTarget,
+  removed: boolean
+): Promise<string> {
   if ((await getAIModel(target.id)).is_default)
     throw new Error('The model is still the default.');
-  const done = target.name + ' is no longer the default.';
+  const done = removed
+    ? target.name + ' is no longer the default.'
+    : target.name + ' was not the default any more. Nothing was changed.';
   try {
     const next = await currentDefault(target.kind);
     return next
-      ? `${done} ${next.name} is used instead.`
+      ? `${done} ${next.name} is ${removed ? 'used instead' : 'the default'}.`
       : done + ' Nothing is the default until you choose one.';
   } catch {
     // The removal is confirmed. Only what follows it is not known.
@@ -105,10 +147,14 @@ export async function removeDefault(target: DefaultTarget): Promise<string> {
 
 /** Undo a removal, unless someone has chosen another default meanwhile. */
 export async function restoreDefault(target: DefaultTarget): Promise<string> {
-  const now = await currentDefault(target.kind);
-  if (now && !now.is_built_in && now.id !== target.id)
-    return `${now.name} was made the default meanwhile. It stays the default.`;
-  await updateAIModel(target.id, { is_default: true }, true);
+  if (!(await changeDefault(target, true, null))) {
+    // The newer default can be a model this person may not see.
+    const now = await currentDefault(target.kind).catch(() => undefined);
+    if (now?.id !== target.id)
+      return `${
+        now && !now.is_built_in ? now.name : 'Another model'
+      } was made the default meanwhile. It stays the default.`;
+  }
   if (!(await getAIModel(target.id)).is_default)
     throw new Error('The model is not the default.');
   return target.name + ' is the default again.';
@@ -155,16 +201,19 @@ export async function reviewDefaultRemoval(
   });
   if (!confirmed || signal.aborted) return;
   try {
-    showToast(await removeDefault(target), 'success', {
-      label: 'Undo',
-      onClick: () =>
-        void restoreDefault(target)
-          .then(
-            (message) => showToast(message, 'success'),
-            () => showToast(unconfirmed, 'danger')
-          )
-          .then(changed),
-    });
+    const { message, undo } = await removeDefault(target);
+    if (undo)
+      showToast(message, 'success', {
+        label: 'Undo',
+        onClick: () =>
+          void restoreDefault(target)
+            .then(
+              (restored) => showToast(restored, 'success'),
+              () => showToast(unconfirmed, 'danger')
+            )
+            .then(changed),
+      });
+    else showToast(message, 'warning');
   } catch {
     showToast(unconfirmed, 'danger');
   }

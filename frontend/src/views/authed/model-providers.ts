@@ -963,10 +963,10 @@ export class ModelDirectory extends LitElement {
           affected.flows.length +
           ' visible flows follow it.';
       } else if (action === 'Remove default') {
-        const message = await removeDefault(row);
+        const { message, undo } = await removeDefault(row);
         if (this.review !== review) return;
         this.message = message;
-        this.removed = { row, message };
+        this.removed = undo ? { row, message } : undefined;
       } else {
         const before =
           action === 'Rotate credential' ? await getAIModel(row.id) : undefined;

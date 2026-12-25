@@ -1056,10 +1056,15 @@ describe('AIModelsView', () => {
     const undo = () =>
       document.querySelector<HTMLElement>('[data-toast-action]');
     await waitUntil(() => !!undo());
-    expect(puts).to.deep.equal([{ is_default: false }]);
+    expect(puts).to.deep.equal([
+      { is_default: false, expected_default_model_id: 'model-1' },
+    ]);
     undo()!.click();
     await waitUntil(() => puts.length === 2);
-    expect(puts[1]).to.deep.equal({ is_default: true });
+    expect(puts[1]).to.deep.equal({
+      is_default: true,
+      expected_default_model_id: null,
+    });
     await waitUntil(() =>
       [...document.querySelectorAll('sl-alert')].some((n) =>
         n.textContent!.includes('is the default again')

@@ -6,7 +6,7 @@ import logging
 import uuid
 from typing import Any, Dict, Optional, Sequence
 
-from sqlalchemy import case, or_
+from sqlalchemy import case, or_, text
 from sqlalchemy.orm import Session, joinedload
 
 from preloop.models import models
@@ -58,6 +58,10 @@ _CREDENTIAL_MATERIAL_FIELDS = {
 
 class SubscriptionCredentialConflictError(ValueError):
     """A model credential change needs an explicit subscription hand-back."""
+
+
+class DefaultModelConflictError(ValueError):
+    """The account default is not the one the caller expected."""
 
 
 class CRUDAIModel(CRUDBase[AIModel]):
@@ -710,6 +714,31 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 return model
         return self.create_with_account(db, obj_in=data, account_id=account_id)
 
+    @staticmethod
+    def _lock_default(db: Session, account_id: Any) -> None:
+        """Serialize changes of one account's default until the transaction ends.
+
+        Every write that makes a model the default takes this lock. Without a
+        default there is no row to lock, so a row lock could not hold an
+        "expect no default" precondition.
+        """
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"ai_model_default:{account_id}"},
+        )
+
+    def _account_defaults(
+        self, db: Session, *, account_id: Any, model_kind: str
+    ) -> list[AIModel]:
+        """Read the account's own defaults of one kind as the database has them."""
+        rows = (
+            db.query(self.model)
+            .populate_existing()
+            .filter(self.model.account_id == account_id, self.model.is_default)
+            .all()
+        )
+        return [row for row in rows if self._model_kind(row) == model_kind]
+
     def create_with_account(
         self,
         db: Session,
@@ -729,6 +758,8 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 and commit themselves.
         """
         obj_data = self._normalize_model_kind_fields(dict(obj_in))
+        if obj_data.get("is_default"):
+            self._lock_default(db, account_id)
         if "model_parameters" in obj_data:
             obj_data["model_parameters"] = validate_model_routing(
                 obj_data["model_parameters"]
@@ -748,15 +779,12 @@ class CRUDAIModel(CRUDBase[AIModel]):
             account_id=account_id,
         )
         if obj_in.get("is_default"):
-            for existing_model in (
-                db.query(self.model)
-                .filter(self.model.account_id == account_id, self.model.is_default)
-                .all()
+            for existing_model in self._account_defaults(
+                db,
+                account_id=account_id,
+                model_kind=(obj_data.get("meta_data") or {}).get("service_kind", "llm"),
             ):
-                if self._model_kind(existing_model) == (
-                    obj_data.get("meta_data") or {}
-                ).get("service_kind", "llm"):
-                    existing_model.is_default = False
+                existing_model.is_default = False
 
         self._apply_secret_reference_fields(
             db,
@@ -1028,8 +1056,46 @@ class CRUDAIModel(CRUDBase[AIModel]):
         obj_in: Dict,
         model_only: bool = False,
     ) -> AIModel:
-        """Update an AIModel. If setting a model as default, ensure others are not."""
+        """Update an AIModel. If setting a model as default, ensure others are not.
+
+        Args:
+            db: Database session.
+            db_obj: Row to change.
+            obj_in: Changed values. ``expected_default_model_id``, when present,
+                is a precondition and not a column: the id of the account's own
+                default of this model's kind, or ``None`` for no such default.
+                It is checked under the lock that every new default takes, so
+                it still holds when this change commits.
+            model_only: Keep a credential shared with other models unchanged.
+
+        Returns:
+            The updated row.
+
+        Raises:
+            DefaultModelConflictError: If the precondition does not hold.
+        """
         obj_data = self._normalize_model_kind_fields(dict(obj_in))
+        checks_default = "expected_default_model_id" in obj_data
+        expected_default = obj_data.pop("expected_default_model_id", None)
+        if checks_default or obj_data.get("is_default"):
+            self._lock_default(db, db_obj.account_id)
+            # Loaded before the lock, so another request may have changed it.
+            db.refresh(db_obj, ["is_default"])
+        if checks_default:
+            current = {
+                str(row.id)
+                for row in self._account_defaults(
+                    db, account_id=db_obj.account_id, model_kind=db_obj.model_kind
+                )
+            }
+            if (
+                str(expected_default) not in current
+                if expected_default is not None
+                else current
+            ):
+                raise DefaultModelConflictError(
+                    "The default model changed meanwhile. Reload and try again."
+                )
         if "model_parameters" in obj_data:
             obj_data["model_parameters"] = validate_model_routing(
                 obj_data["model_parameters"]
@@ -1148,16 +1214,10 @@ class CRUDAIModel(CRUDBase[AIModel]):
         ) or db_obj.model_kind
         if obj_in.get("is_default") and not db_obj.is_default:
             # Set all other models for this account to not be default
-            for existing_model in (
-                db.query(self.model)
-                .filter(
-                    self.model.account_id == db_obj.account_id,
-                    self.model.id != db_obj.id,
-                    self.model.is_default,
-                )
-                .all()
+            for existing_model in self._account_defaults(
+                db, account_id=db_obj.account_id, model_kind=target_model_kind
             ):
-                if self._model_kind(existing_model) == target_model_kind:
+                if existing_model.id != db_obj.id:
                     existing_model.is_default = False
 
         # An explicit ``credentials_secret_id: null`` survives ``exclude_unset``

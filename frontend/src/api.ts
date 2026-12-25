@@ -5995,8 +5995,10 @@ export async function updateAIModel(
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to update AI model')
+    // 409 tells a caller that its precondition did not hold.
+    throw Object.assign(
+      new Error(extractErrorMessage(errorData, 'Failed to update AI model')),
+      { status: response.status }
     );
   }
   return response.json();

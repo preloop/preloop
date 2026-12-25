@@ -1549,3 +1549,96 @@ def test_put_is_default_false_clears_only_an_account_owned_default(
         assert refused.status_code == 404, refused.text
     db_session.refresh(built_in)
     assert built_in.is_default is True
+
+
+def _own_model(
+    db_session: Session, user: User, *, is_default: bool = False, kind: str = "llm"
+) -> models.AIModel:
+    """Create a synthetic model of the user's account."""
+    return crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Example model",
+            "provider_name": "openai",
+            "model_identifier": f"example-{uuid.uuid4()}",
+            "api_key": "synthetic-key",
+            "model_kind": kind,
+            "is_default": is_default,
+        },
+        account_id=user.account_id,
+    )
+
+
+def test_put_refuses_a_default_change_when_another_default_was_chosen(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """A stale expectation answers 409, names no model and changes nothing."""
+    first = _own_model(db_session, test_user)
+    newer = _own_model(db_session, test_user, is_default=True)
+
+    for expected in (None, str(first.id), str(uuid.uuid4())):
+        response = client.put(
+            f"/api/v1/ai-models/{first.id}",
+            json={
+                "is_default": True,
+                "expected_default_model_id": expected,
+                "name": "Not stored",
+            },
+        )
+        assert response.status_code == 409, response.text
+        assert str(newer.id) not in response.text
+    removal = client.put(
+        f"/api/v1/ai-models/{first.id}",
+        json={"is_default": False, "expected_default_model_id": str(first.id)},
+    )
+    assert removal.status_code == 409, removal.text
+
+    db_session.expire_all()
+    assert (first.is_default, newer.is_default) == (False, True)
+    assert first.name == "Example model"
+
+
+def test_put_changes_the_default_when_the_expectation_holds(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Remove and restore apply, and a default of another kind does not count."""
+    speech = _own_model(db_session, test_user, is_default=True, kind="stt")
+    first = _own_model(db_session, test_user, is_default=True)
+    second = _own_model(db_session, test_user)
+
+    for model, wanted, expected in (
+        (first, False, str(first.id)),
+        (first, True, None),
+        (second, True, str(first.id)),
+    ):
+        response = client.put(
+            f"/api/v1/ai-models/{model.id}",
+            json={"is_default": wanted, "expected_default_model_id": expected},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["is_default"] is wanted
+        assert "expected_default_model_id" not in response.json()
+
+    db_session.expire_all()
+    assert (first.is_default, second.is_default) == (False, True)
+    assert speech.is_default is True
+
+
+def test_put_without_an_expectation_replaces_any_default(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Callers that send no precondition keep the last write wins behaviour."""
+    first = _own_model(db_session, test_user)
+    newer = _own_model(db_session, test_user, is_default=True)
+
+    response = client.put(f"/api/v1/ai-models/{first.id}", json={"is_default": True})
+
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    assert (first.is_default, newer.is_default) == (True, False)
+
+
+def test_an_expectation_needs_a_default_change() -> None:
+    """A precondition without the change it guards is a caller's mistake."""
+    with pytest.raises(ValidationError, match="requires is_default"):
+        AIModelUpdate(expected_default_model_id=None, name="Example")

@@ -471,6 +471,15 @@ class AIModelUpdate(BaseModel):
         ),
     )
     is_default: Optional[bool] = None
+    expected_default_model_id: Optional[uuid.UUID] = Field(
+        None,
+        description=(
+            "Precondition for a change of is_default: the id of the model that is "
+            "the account's own default of this kind now, or null when the account "
+            "has none. The update answers 409 and changes nothing when it does not "
+            "hold. Omit it to change the default without a check."
+        ),
+    )
     model_parameters: Optional[Dict] = None
     meta_data: Optional[Dict] = None
     _validate_model_routing = field_validator("model_parameters")(
@@ -490,6 +499,11 @@ class AIModelUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_credentials(self):
+        if (
+            "expected_default_model_id" in self.model_fields_set
+            and self.is_default is None
+        ):
+            raise ValueError("expected_default_model_id requires is_default")
         # Azure auth mode lives in provider_runtime (azure_auth key|entra).
         # provider_name is optional on update; CRUD re-runs this with the
         # stored provider so a partial write still cannot mark a non-Azure

@@ -140,6 +140,7 @@ describe('Scoped model directory and budgets', () => {
   let detached: boolean;
   let replaced: boolean;
   let stored: Payload;
+  let defaultChanged: boolean;
   let catalogue: Payload[];
   let pricingGate: Promise<void> | null;
   function session(permissions: string[] | null = null): void {
@@ -174,6 +175,7 @@ describe('Scoped model directory and budgets', () => {
     detached = false;
     replaced = false;
     stored = {};
+    defaultChanged = false;
     catalogue = [];
     pricingGate = null;
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
@@ -193,6 +195,8 @@ describe('Scoped model directory and budgets', () => {
           status,
           headers: { 'Content-Type': 'application/json' },
         });
+      if (defaultChanged && 'expected_default_model_id' in data)
+        return json({ detail: 'The default model changed meanwhile.' }, 409);
       if (path.endsWith('/me')) return json(profile);
       if (path.endsWith('/features'))
         return json({ features: { model_price_overrides: priceEnabled } });
@@ -1798,7 +1802,7 @@ describe('Scoped model directory and budgets', () => {
       expect(writes).to.deep.equal([
         {
           path: '/api/v1/ai-models/model?model_only=true',
-          data: { is_default: false },
+          data: { is_default: false, expected_default_model_id: 'model' },
         },
       ]);
       await directory.updateComplete;
@@ -1806,7 +1810,10 @@ describe('Scoped model directory and budgets', () => {
       await waitUntil(() =>
         content(directory).includes('Review model is the default again.')
       );
-      expect(writes[1].data).to.deep.equal({ is_default: true });
+      expect(writes[1].data).to.deep.equal({
+        is_default: true,
+        expected_default_model_id: null,
+      });
       expect(content(directory)).not.to.contain('Undo');
     });
 
@@ -1827,6 +1834,7 @@ describe('Scoped model directory and budgets', () => {
           is_default: true,
         },
       ];
+      defaultChanged = true;
       await directory.updateComplete;
       button(directory, 'Undo').click();
       await waitUntil(() =>
@@ -1834,7 +1842,50 @@ describe('Scoped model directory and budgets', () => {
           'Newer model was made the default meanwhile'
         )
       );
-      expect(writes).to.have.lengthOf(1);
+      // The server refused it. Nothing is sent again without the condition.
+      expect(writes).to.have.lengthOf(2);
+      expect(writes[1].data).to.have.property(
+        'expected_default_model_id',
+        null
+      );
+      expect(stored.is_default).to.equal(false);
+    });
+
+    it('does not name a newer default the person cannot see', async () => {
+      const directory = await review();
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes('is no longer the default.')
+      );
+      defaultChanged = true;
+      await directory.updateComplete;
+      button(directory, 'Undo').click();
+      await waitUntil(() =>
+        content(directory).includes(
+          'Another model was made the default meanwhile. It stays the default.'
+        )
+      );
+    });
+
+    it('says so when the model was not the default any more, without Undo', async () => {
+      const directory = await review();
+      stored = { is_default: false };
+      defaultChanged = true;
+      catalogue = [
+        {
+          id: 'other',
+          name: 'Newer model',
+          model_kind: 'llm',
+          is_default: true,
+        },
+      ];
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes(
+          'Review model was not the default any more. Nothing was changed. Newer model is the default.'
+        )
+      );
+      expect(content(directory)).not.to.contain('Undo');
     });
 
     it('does not speak of flows for an audio model', () => {
@@ -1896,7 +1947,10 @@ describe('Scoped model directory and budgets', () => {
         'Nothing is the default until you choose one.'
       );
       await waitUntil(() => !item());
-      expect(writes[0].data).to.deep.equal({ is_default: false });
+      expect(writes[0].data).to.deep.equal({
+        is_default: false,
+        expected_default_model_id: 'model',
+      });
       const undo = () =>
         document.querySelector<HTMLElement>('[data-toast-action]');
       await waitUntil(() => !!undo());
