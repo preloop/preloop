@@ -3804,12 +3804,26 @@ async def validate_account_managed_agent_enrollment(
     already_validated = (
         existing is not None and existing.status == ENROLLMENT_STATUS_VALIDATED
     )
+    evidence = payload.validation_result
+    receipt = (
+        crud_managed_agent_enrollment.receipt_fields(evidence, "live_validation_token")
+        if payload.status == "validation_inconclusive"
+        else None
+    )
+    # The config sanitizer redacts *_token. Persist only this strict non-secret
+    # probe identifier and never reuse a marker from a previous check.
+    if (
+        receipt
+        or "usage_receipt_marker" in evidence
+        or (existing and (existing.validation_result or {}).get("usage_receipt_marker"))
+    ):
+        evidence = {**evidence, "usage_receipt_marker": receipt[0] if receipt else None}
     enrollment = crud_managed_agent_enrollment.mark_validated(
         db,
         account_id=str(account.id),
         agent_id=agent_id,
         enrollment_id=enrollment_id,
-        validation_result=payload.validation_result,
+        validation_result=evidence,
         status=payload.status,
         commit=False,
     )
@@ -3827,21 +3841,12 @@ async def validate_account_managed_agent_enrollment(
         )
     db.commit()
     db.refresh(enrollment)
-    evidence = payload.validation_result
-    marker = evidence.get("live_validation_token")
-    alias = evidence.get("live_validation_model_alias")
-    principal = evidence.get("live_validation_runtime_source")
     if (
-        enrollment.status == "validation_inconclusive"
+        receipt
+        and enrollment.status == "validation_inconclusive"
         and enrollment.last_validated_at is not None
-        and evidence.get("live_validation_status") == "usage_pending"
-        and isinstance(marker, str)
-        and re.fullmatch(r"preloop-validation-[0-9]{16,20}", marker)
-        and isinstance(alias, str)
-        and 0 < len(alias) <= 255
-        and isinstance(principal, str)
-        and 0 < len(principal) <= 255
     ):
+        marker, alias, principal = receipt
         background_tasks.add_task(
             _retry_usage_receipt,
             str(account.id),
@@ -3876,9 +3881,9 @@ async def validate_account_managed_agent_enrollment(
     summary = ManagedAgentEnrollmentSummary(
         **crud_managed_agent_enrollment._to_summary(enrollment)
     )
-    if evidence.get("live_validation_status") == "usage_pending":
+    if receipt:
         # Release the read transaction before the background task sleeps.
-        await run_db_off_loop(db.close, releasing_connection=True)
+        await run_db_off_loop(db.rollback, releasing_connection=True)
     return summary
 
 

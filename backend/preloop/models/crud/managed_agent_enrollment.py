@@ -67,6 +67,45 @@ def _utc_now() -> datetime:
 class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
     """CRUD helpers for managed-agent enrollment records."""
 
+    @staticmethod
+    def receipt_fields(
+        evidence: dict[str, Any], marker_field: str
+    ) -> tuple[str, str, str] | None:
+        """Accept only the non-secret CLI probe format for accounting lookups."""
+        marker = evidence.get(marker_field)
+        alias = evidence.get("live_validation_model_alias")
+        principal = evidence.get("live_validation_runtime_source")
+        if (
+            evidence.get("live_validation_status") == "usage_pending"
+            and isinstance(marker, str)
+            and re.fullmatch(r"preloop-validation-[0-9]{16,20}", marker)
+            and isinstance(alias, str)
+            and 0 < len(alias) <= 255
+            and isinstance(principal, str)
+            and 0 < len(principal) <= 255
+        ):
+            return marker, alias, principal
+        return None
+
+    def pending_receipts(self, db: Session) -> list[ManagedAgentEnrollment]:
+        """Recover recent probes missed by the fast path after a restart."""
+        now = _utc_now().replace(tzinfo=None)
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.status == "validation_inconclusive",
+                self.model.last_validated_at.between(
+                    now - timedelta(minutes=15), now - timedelta(seconds=45)
+                ),
+                self.model.validation_result["live_validation_status"].astext
+                == "usage_pending",
+                self.model.validation_result["usage_receipt_marker"].astext.isnot(None),
+            )
+            .order_by(self.model.last_validated_at.desc())
+            .limit(50)
+            .all()
+        )
+
     def confirm_pending_receipt(
         self,
         db: Session,

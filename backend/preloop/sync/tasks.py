@@ -51,6 +51,7 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "expire_stale_approvals",
     "deactivate_ended_run_keys",
     "expire_pending_enrollments",
+    "recover_usage_receipts",
     "prune_api_traffic",
     "sweep_classifier_verdicts",
     "keep_classifier_models_warm",
@@ -1075,6 +1076,52 @@ async def deactivate_ended_run_keys() -> dict[str, Any]:
             db.close()
 
     return await asyncio.to_thread(_sweep)
+
+
+async def recover_usage_receipts() -> int:
+    """Finish recent gateway probes even if the API restarted after validation."""
+    from preloop.models.db.session import get_session_factory
+
+    def recover() -> int:
+        with get_session_factory()() as db:
+            return recover_usage_receipts_once(db)
+
+    return await run_db_off_loop(recover)
+
+
+def recover_usage_receipts_once(db: Session) -> int:
+    """Recheck only accounting. The locked confirmation guards concurrent workers."""
+    from preloop.api.endpoints.account import _emit_agent_onboarded
+    from preloop.models.crud import crud_managed_agent_enrollment as enrollments
+
+    confirmed = 0
+    for row in enrollments.pending_receipts(db):
+        receipt = enrollments.receipt_fields(
+            row.validation_result, "usage_receipt_marker"
+        )
+        if receipt is None or row.last_validated_at is None:
+            continue
+        marker, alias, principal = receipt
+        matched = enrollments.confirm_pending_receipt(
+            db,
+            account_id=str(row.account_id),
+            agent_id=str(row.managed_agent_id),
+            enrollment_id=str(row.id),
+            checked_at=row.last_validated_at,
+            marker=marker,
+            alias=alias,
+            principal=principal,
+        )
+        if matched is not None:
+            _emit_agent_onboarded(
+                db,
+                account_id=str(row.account_id),
+                enrollment=matched,
+                actor_user_id=None,
+            )
+            confirmed += 1
+    db.commit()
+    return confirmed
 
 
 async def expire_pending_enrollments() -> int:

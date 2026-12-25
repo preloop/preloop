@@ -4075,14 +4075,18 @@ export class AgentsView extends LitElement {
 
   /**
    * Whether the live-validation badge belongs on the list card. Quiet chrome:
-   * only failure states surface here (badges mean "look here"); passed and
+   * only failures and inconclusive checks surface here (badges mean "look here"); passed and
    * not-run stay off the card and remain visible on the detail page.
    */
   private shouldShowValidationBadge(agent: ManagedAgentSummary): boolean {
     if (!agent.live_validation_supported) return false;
-    return ['failed', 'throttled', 'upstream_unavailable', 'timeout'].includes(
-      agent.live_validation_status
-    );
+    return [
+      'failed',
+      'throttled',
+      'upstream_unavailable',
+      'timeout',
+      'usage_pending',
+    ].includes(agent.live_validation_status);
   }
 
   /**

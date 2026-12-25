@@ -81,7 +81,9 @@ When the cached organization route matches this Preloop instance, onboarding
 defaults to keeping it. A matching setting alone does not prove a successful
 request. If a local gateway probe succeeds but its usage receipt is delayed,
 Preloop keeps the configuration unverified and checks accounting again in the
-background for about a minute. These checks do not send another model request.
+background for about a minute. A scheduled worker also checks recent pending
+receipts once a minute for up to 15 minutes, including after an API restart.
+These checks do not send another model request.
 
 When onboarding finds a non-empty Claude remote policy cache, it shows the
 organization route before changing model routing. The review includes the JSON directly. Instances that

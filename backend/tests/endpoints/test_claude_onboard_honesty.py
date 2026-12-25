@@ -265,3 +265,73 @@ def test_pending_usage_confirms_only_matching_live_attempt(
     assert row.status == "validated"
     assert row.validation_result["live_validation_passed"] is True
     assert confirm(db_session, **kwargs, marker=marker) is None
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_pending_usage_schedules_and_recovers_after_restart(
+    client: Any,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    valid: bool,
+) -> None:
+    """Only a valid probe schedules a retry and survives a lost background task."""
+    from unittest.mock import AsyncMock
+    from preloop.api.endpoints import account
+    from preloop.sync import tasks
+
+    agent_id, token = _seed_pauseable_agent(
+        client, db_session, test_user, source_id="restart"
+    )
+    row = _failed_enrollment(db_session, test_user, agent_id)
+    marker = "preloop-validation-1234567890123456789"
+    lost_task = AsyncMock()
+    monkeypatch.setattr(account, "_retry_usage_receipt", lost_task)
+    response = client.post(
+        f"/api/v1/agents/{agent_id}/enrollments/{row.id}/validate",
+        json={
+            "status": "validation_inconclusive",
+            "validation_result": {
+                "live_validation_status": "usage_pending",
+                "live_validation_token": marker if valid else "invalid",
+                "usage_receipt_marker": marker,
+                "live_validation_model_alias": "example/model",
+                "live_validation_runtime_source": "restart",
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert lost_task.await_count == int(valid)
+    db_session.refresh(row)
+    assert row.status == "validation_inconclusive"
+    assert row.validation_result.get("usage_receipt_marker") == (
+        marker if valid else None
+    )
+    row.last_validated_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+        minutes=2
+    )
+    key = crud_api_key.get_by_key(db_session, key=token)
+    usage = models.ApiUsage(
+        account_id=test_user.account_id,
+        api_key_id=key.id,
+        endpoint="/anthropic/v1/messages",
+        method="POST",
+        status_code=200,
+        duration=0.01,
+        action_type="model_gateway",
+        runtime_principal_id="restart",
+        model_alias="example/model",
+        timestamp=datetime.now(UTC),
+    )
+    db_session.add(usage)
+    db_session.flush()
+    db_session.add(
+        models.GatewayUsageSearchDocument(
+            api_usage_id=usage.id, searchable_text=marker, content_hash="b" * 64
+        )
+    )
+    db_session.commit()
+    assert "recover_usage_receipts" in tasks.DISPATCHABLE_TASKS
+    assert tasks.recover_usage_receipts_once(db_session) == int(valid)
+    assert tasks.recover_usage_receipts_once(db_session) == 0
+    assert row.status == ("validated" if valid else "validation_inconclusive")
