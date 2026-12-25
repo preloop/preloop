@@ -418,6 +418,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Activity on Home answers quickly for an account with a very large audit log,
+  for every period, filter, agent and further page. Each of these used to read
+  every event of the period first. The upgrade builds two indexes on the audit
+  log without blocking writes.
 - The console writes out characters that hide text or turn it around, such as
   `\u{202E}`, in every text of a call: tool, arguments, summary, question,
   options, agent and its reasoning. Pushes did so already. The Inbox, the
