@@ -309,6 +309,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, Home: requests are no longer cut in the middle of a line; **Show N
   more** opens the rest. With notices only, the heading is **Problems**, without
   the warning colour, and a failure title names its cause.
+- New console, Home: "Rule reviews updated." no longer shows when there was no
+  rule review.
 - New console: **Deny** comes before **Approve** on every page. After a denial of
   their own call, people who can edit rules get the rule instead of **Ask for
   access**.

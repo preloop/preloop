@@ -44,6 +44,7 @@ import { formatCount } from '../utils/count-format';
 import { onLiveReturn } from '../utils/live-return';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import { InboxPolicyReview, policyReviewStyles } from './inbox-policy-review';
+import { policyReviewLabel } from '../console-inbox-policy';
 import './inbox-access';
 import {
   hasMoreMenu,
@@ -399,7 +400,10 @@ export class InboxNeedsYou extends LitElement {
   /** A previously absent strip has no space above the live plan. */
   private collapsed = false;
   private reportedDeferred = false;
-  /** Keep a late policy result from shifting already usable routed rows. */
+  /**
+   * Keep a late policy result from shifting already usable routed rows: the
+   * height of the review the person has seen here, or 0 beside rows without one.
+   */
   private policyHeight?: number;
   private policyId?: string;
   /** The last visit's measured rows, used only at the same strip width. */
@@ -1156,6 +1160,7 @@ export class InboxNeedsYou extends LitElement {
   /** Expand in response to a deliberate action, keeping focus in the queue. */
   reveal = async (): Promise<void> => {
     const policy =
+      !!this.policies.preview &&
       this.policies.visible &&
       !this.renderRoot.querySelector('[data-policy-review]');
     this.collapsed = false;
@@ -1671,8 +1676,12 @@ export class InboxNeedsYou extends LitElement {
       this.policyHeight = undefined;
       this.policyId = undefined;
     } else if (this.loaded && this.policyHeight === undefined) {
+      // Only a review itself earns a lasting place, never the line that says
+      // it is being looked for or could not be read.
       const slot = this.renderRoot.querySelector<HTMLElement>('.policy-place');
-      this.policyHeight = slot ? cssHeight(slot) : 0;
+      if (slot?.querySelector('[data-policy-review]'))
+        this.policyHeight = cssHeight(slot);
+      else if (!slot?.childElementCount) this.policyHeight = 0;
     }
     if (!this.hidden && this.renderRoot.querySelector('[data-policy-review]'))
       this.policyId = this.policies.preview?.first?.id;
@@ -2444,8 +2453,13 @@ export class InboxNeedsYou extends LitElement {
               this.asides
             )
           : needsYouLabel(shown || waiting, waiting);
+    // Beside rows that can be used, say nothing until the answer is there:
+    // most often there is no review, and a line that goes moves the buttons.
+    const looking =
+      this.policies.visible && !reviews && routed && !!this.rows.length;
     const newPolicy =
       this.policies.visible &&
+      !looking &&
       (this.policyHeight === 0 ||
         (!!this.policyId && this.policyId !== reviews?.first?.id));
     const latest = this.unseen || newPolicy;
@@ -2454,7 +2468,7 @@ export class InboxNeedsYou extends LitElement {
         style=${this.policyHeight !== undefined ? `height:${this.policyHeight}px` : nothing}
       >
         ${
-          !newPolicy && this.policies.visible
+          !newPolicy && !looking && this.policies.visible
             ? this.policies.render('summary')
             : this.policyHeight
               ? html`<div class="policy-preview" role="status">
@@ -2546,7 +2560,13 @@ export class InboxNeedsYou extends LitElement {
     const header = html`${
       latest
         ? html`<span class="count held" role="status"
-              >${this.held ? this.heldLabel : 'Updated'}</span
+              >${
+                this.held
+                  ? this.heldLabel
+                  : newPolicy && !this.unseen && reviews?.first
+                    ? policyReviewLabel(reviews)
+                    : 'Updated'
+              }</span
             >
             <button class="link latest" type="button" @click=${this.reveal}>
               Show latest

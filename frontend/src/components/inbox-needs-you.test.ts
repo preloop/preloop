@@ -113,6 +113,112 @@ describe('Needs you and the Inbox badge', () => {
   const label = (el: InboxNeedsYou) =>
     el.shadowRoot!.querySelector('.count')?.textContent ?? '';
 
+  describe('rule reviews beside the first rows', () => {
+    const review = {
+      id: 'example',
+      kind: 'policy_change',
+      status: 'pending',
+      summary: { added: 1, removed: 0, changed: 0, loosens: false },
+      expires_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    let answers: ((proposals: unknown[]) => void)[];
+    let showRows: () => void;
+
+    beforeEach(() => {
+      answers = [];
+      const rows = new Promise<void>((resolve) => (showRows = resolve));
+      setConsoleSession({
+        enabled: true,
+        permissions: ['manage_policies', 'view_policies'],
+        cache: currentConsoleSession()!.cache,
+      });
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/policies\/proposals/))
+        .callsFake(
+          () =>
+            new Promise<Response>((resolve) =>
+              answers.push((proposals) => resolve(json(proposals)))
+            )
+        );
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/console\/inbox(?!\/count)/))
+        .callsFake(async () => {
+          await rows;
+          return json({ items: [1, 2, 3].map(row), next_cursor: null });
+        });
+    });
+
+    const shadow = (el: InboxNeedsYou) => el.shadowRoot!;
+    const cards = (el: InboxNeedsYou) =>
+      shadow(el).querySelectorAll('article[data-id]');
+    const place = (el: InboxNeedsYou) =>
+      shadow(el).querySelector<HTMLElement>('.policy-place')!;
+    const open = async () => {
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => answers.length);
+      return el;
+    };
+    const settle = async (el: InboxNeedsYou) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await el.updateComplete;
+    };
+
+    for (const last of ['rows', 'reviews'])
+      it(`leaves no line when there is no review and the ${last} answer last`, async () => {
+        const el = await open();
+        if (last === 'rows') {
+          answers[0]([]);
+          await waitUntil(
+            () => !shadow(el).textContent!.includes('Checking rule reviews')
+          );
+        }
+        showRows();
+        await waitUntil(() => cards(el).length);
+        const top = cards(el)[0].getBoundingClientRect().top;
+        if (last === 'reviews') answers[0]([]);
+        await settle(el);
+        expect(shadow(el).textContent).not.to.match(/rule review/i);
+        expect(place(el).getBoundingClientRect().height).to.equal(0);
+        expect(shadow(el).querySelector('button.latest')).not.to.exist;
+        expect(cards(el)[0].getBoundingClientRect().top).to.equal(top);
+      });
+
+    it('offers a review that comes after the rows, and moves nothing', async () => {
+      const el = await open();
+      showRows();
+      await waitUntil(() => cards(el).length);
+      const top = cards(el)[0].getBoundingClientRect().top;
+      answers[0]([review]);
+      await waitUntil(() => shadow(el).querySelector('button.latest'));
+      expect(shadow(el).textContent).to.include('1 rule review');
+      expect(cards(el)[0].getBoundingClientRect().top).to.equal(top);
+      shadow(el).querySelector<HTMLButtonElement>('button.latest')!.click();
+      await waitUntil(() => shadow(el).querySelector('[data-policy-review]'));
+      expect(shadow(el).querySelector('button.latest')).not.to.exist;
+    });
+
+    it('keeps the place of a review the person has seen', async () => {
+      const el = await open();
+      answers[0]([review]);
+      await waitUntil(() => shadow(el).querySelector('[data-policy-review]'));
+      showRows();
+      await waitUntil(() => cards(el).length);
+      expect(shadow(el).querySelector('[data-policy-review]')).to.exist;
+      await settle(el);
+      const top = cards(el)[0].getBoundingClientRect().top;
+      currentConsoleSession()!.cache.invalidate('/api/v1/policies/proposals');
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(() => answers.length === 2);
+      answers[1]([]);
+      await waitUntil(() =>
+        place(el).textContent!.includes('Rule reviews updated.')
+      );
+      expect(cards(el)[0].getBoundingClientRect().top).to.equal(top);
+    });
+  });
+
   it('follows a call that runs when its agent asks again', async () => {
     let live: (message: unknown) => void = () => undefined;
     sinon
