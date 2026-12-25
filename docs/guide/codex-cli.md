@@ -35,6 +35,19 @@ See the [CLI quick start](quickstart-cli.md), [Safety Layer and access
 rules](concepts/safety-layer.md) and [Claude Code](clients/claude-code.md) for
 the equivalent flow on other agents.
 
+## Newer models
+
+An agent allowed `openai/gpt-6.1-sol` may use `gpt-6.2-sol` as soon as your
+subscription serves it. It appears in Codex's `/model` picker without a
+refresh. See
+[New model releases and blocked models](concepts/subject-scoped-governance.md#new-model-releases-and-blocked-models).
+
+At session start the hook also moves the `model` that onboarding wrote to
+`~/.codex/config.toml`, if the gateway offers a newer release of the same
+family. It changes that line only, and never one you edited. Codex may already
+have read the file, so the new model can start with your next session. If the
+lookup fails, nothing changes.
+
 ## Choose a ChatGPT subscription seat
 
 When an account model already uses a ChatGPT login, onboarding compares its

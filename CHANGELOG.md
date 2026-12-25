@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Block a model for an agent with `denied_models`, and turn automatic new
+  releases off with `follow_new_releases`, per agent or as account default.
+  Both are in the governance API. A block also holds back later releases until
+  you list one. `GET /api/v1/agents/{id}/governance` returns `model_access`,
+  which says why each model is allowed or blocked. The console does not show
+  these settings yet.
+- Codex: at session start Preloop moves the model it wrote to `config.toml` to
+  a newer release of the same family, if the agent may use it. A model you
+  edited stays. `preloop agents refresh` does the same for OpenCode, OpenClaw,
+  Gemini CLI, Hermes, Pi and DeepSeek Harness, and leaves models the agent may
+  not use out of their lists. Needs an updated CLI on the agent's machine.
+- The audit log records the first use of a new release that an agent followed,
+  and every change to its model rules.
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)
@@ -59,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An OpenAI, Codex or Gemini entry in an agent's allowed models now also allows
+  newer releases of that family, as Claude entries already did. An agent
+  allowed `openai/gpt-6.1-sol` can use `gpt-6.2-sol` without a change to its
+  list. Previews and other families stay refused. To keep one exact model,
+  enter its AI model ID, or set `follow_new_releases` to `false`.
+- A refused model request now says why, and lists the models that work instead.
+  Before: `Model 'x' is not in this agent's allowed models (y).` Now: `Model
+  'x' is not in this agent's allowed models. Allowed now: y.` plus the reason
+  and what to do. Update integrations that match the old sentence; the error
+  code `model_not_allowed` is unchanged.
 - `preloop update`: adding missing approval hooks or Claude Code's own prompts
   no longer runs a complete onboarding. The agent keeps its key, model and MCP
   servers. OpenCode, Pi and DeepSeek still go through onboarding.
@@ -177,6 +200,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A refused first use of a Claude or Codex model no longer adds that model to
+  the account. Codex first use now also runs the account's model access rule.
+- `preloop agents refresh`: `[1m]` no longer counts as part of a Claude
+  version, and previews are never picked as the newest release.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
