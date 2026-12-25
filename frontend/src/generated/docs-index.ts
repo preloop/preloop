@@ -182,6 +182,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Overview',
       'Before confirming gateway enrollment',
       'Choosing a subscription seat',
+      'Local setup through Claude organization settings',
       'Organization-managed routing',
       'Native approval waits',
       'Gateway evidence and offboarding',
@@ -202,7 +203,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Rollback and offboarding',
       'Deliver through Claude organization managed settings',
       'Invite one Claude seat',
-      'Install the organization plugin',
     ],
     excerpt:
       "How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safety Layer with the preloop CLI.",
@@ -2208,6 +2208,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Running tests',
       'Review delivery check',
       'Enable an existing flow',
+      'Hold the verdict for a person',
       'Read-only review posted by Preloop',
       'Estimating and checking review cost',
       'Current limits',

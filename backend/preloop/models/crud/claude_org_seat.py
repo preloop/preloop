@@ -536,6 +536,22 @@ def link_reported_agent(
             and agent.session_source_type == "claude_org_device"
             and agent.session_source_id == str(device.id)
         )
+        # A verified member's local enrollment remains authoritative for
+        # their own profile. Never move credentials between principals.
+        if (
+            agent is not None
+            and agent.session_source_type == "claude_code"
+            and device.identity_state == "verified"
+            and device.member_user_id is not None
+            and agent.owner_user_id == device.member_user_id
+            and candidate.status == "onboarded"
+            and device.enrollment_os_user
+            and device.enrollment_os_user
+            == candidate.os_user
+            == agent.enrollment_os_user
+            and device.workstation_fingerprint == candidate.workstation_fingerprint
+        ):
+            return
         stale = (
             replace_enrollment
             and agent is not None
@@ -558,3 +574,56 @@ def link_reported_agent(
     agent.owner_user_id = device.member_user_id
     candidate.managed_agent_id = agent.id
     db.flush()
+
+
+def visible_agent_identity(account_id: object, scope: Any = None) -> Any:
+    """Fold verified inventory into its visible local agent without moving keys."""
+    from sqlalchemy import String, cast, func, or_, select
+    from sqlalchemy.orm import aliased
+    from sqlalchemy.sql.util import ClauseAdapter
+
+    seat = models.ManagedAgent
+    local = aliased(seat)
+    device, candidate = models.ClaudeOrgDevice, models.DiscoveredAgentCandidate
+    credential, key = models.ManagedAgentCredential, models.ApiKey
+    linked = (
+        select(local.id)
+        .select_from(local)
+        .join(candidate, candidate.managed_agent_id == local.id)
+        .join(
+            device, device.workstation_fingerprint == candidate.workstation_fingerprint
+        )
+        .join(credential, credential.managed_agent_id == local.id)
+        .join(key, key.id == credential.api_key_id)
+        .where(
+            device.account_id == account_id,
+            candidate.account_id == account_id,
+            local.account_id == account_id,
+            credential.account_id == account_id,
+            key.account_id == account_id,
+            device.identity_state == "verified",
+            device.member_user_id == local.owner_user_id,
+            seat.owner_user_id == local.owner_user_id,
+            seat.session_source_id == cast(device.id, String),
+            device.enrollment_os_user != "",
+            device.enrollment_os_user == candidate.os_user,
+            local.enrollment_os_user == candidate.os_user,
+            candidate.status == "onboarded",
+            candidate.agent_kind == "claude_code",
+            local.agent_kind == candidate.agent_kind,
+            local.session_source_type == "claude_code",
+            credential.status == "active",
+            key.is_active.is_(True),
+            or_(key.expires_at.is_(None), key.expires_at > func.now()),
+        )
+        .correlate(seat)
+    )
+    if scope is not None:
+        from sqlalchemy import inspect
+
+        linked = linked.where(ClauseAdapter(inspect(local).selectable).traverse(scope))
+    return or_(
+        seat.account_id != account_id,
+        seat.session_source_type.is_distinct_from("claude_org_device"),
+        ~linked.exists(),
+    )

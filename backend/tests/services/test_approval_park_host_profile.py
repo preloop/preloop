@@ -200,6 +200,38 @@ def test_host_profile_resume_restarts_fresh_with_the_answer() -> None:
     assert "Continue from where you stopped" not in prompt
 
 
+@pytest.mark.parametrize(
+    "mode", [approval_park.RESUME_FRESH_CHECKOUT, approval_park.RESUME_SAME_DIRECTORY]
+)
+def test_host_profile_resume_is_told_what_was_done(mode: str) -> None:
+    from preloop.services.chain_replay import ApprovedCall, EarlierWork, PostedCall
+
+    answer = _answer()
+    earlier = EarlierWork(
+        approvals=(
+            ApprovedCall(
+                answer["request_id"], "update_issue", {"title": "Agreed"}, "pending"
+            ),
+        ),
+        posts=(
+            PostedCall(
+                "add_comment",
+                None,
+                {"action": "commented", "repo": "example/api", "ref": "#7"},
+            ),
+        ),
+    )
+    details = approval_park.build_resume_details(
+        _parked(), answer, resume_mode=mode, earlier=earlier
+    )
+    prompt = details[approval_park.ANSWERS_PROMPT_KEY]
+    assert "add_comment on example/api#7" in prompt
+    assert '{"title": "Agreed"}' in prompt
+    assert "git rev-parse HEAD" in prompt
+    assert "fresh run" in prompt and "Redo the task" not in prompt
+    assert approval_park.continuation_lead(details)
+
+
 def test_container_resume_keeps_the_native_binding() -> None:
     parked = _parked()
     details = approval_park.build_resume_details(parked, _answer())

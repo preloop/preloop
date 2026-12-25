@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import get_user_permissions, has_permission
-from preloop.api.endpoints.console_navigation import operator_id
+from preloop.api.endpoints.console_navigation import operator_id, reader_id
 from preloop.api.endpoints.console_outcomes import (
     can_edit_outcomes,
     can_target,
@@ -508,7 +508,7 @@ def read(db: Session, user: models.User, provider_offset: int = 0) -> dict[str, 
 def read_plan(
     provider_offset: int = Query(default=0, ge=0),
     user: models.User = Depends(get_current_active_user),
-    _operator: Any = Depends(operator_id),
+    _operator: Any = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Return derived rails, the team plan and the personal plan as allowed."""

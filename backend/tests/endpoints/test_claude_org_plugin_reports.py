@@ -1146,3 +1146,48 @@ def test_undecided_local_follows_block_and_changes_revision(
     on = client.get(DECISIONS, headers=device["auth"])
     assert on.json()["undecided_local"] == "deny"
     assert on.headers["ETag"] != off.headers["ETag"]
+
+
+def test_local_setup_requires_verified_member_and_explicit_auto_policy(
+    client: TestClient, db_session: Session, test_user: models.User, device: dict
+) -> None:
+    """Inventory alone never enables native approval hooks or Agent Control."""
+    runner = crud_flow_runner.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "name": "Test runner",
+            "token_hash": "0" * 64,
+        },
+    )
+    row = crud_claude_org_device.get(db_session, id=device["device_id"])
+    row.runner_id = runner.id
+    row.bootstrap_state = "enrolled"
+    row.member_user_id = test_user.id
+    db_session.commit()
+    url = f"{API}/{device['org']['id']}"
+
+    def policy() -> dict[str, Any]:
+        response = _post(client, device, _report([]))
+        assert response.status_code == 200, response.text
+        return response.json()["policy"]
+
+    assert "local_setup" not in policy()
+    assert (
+        client.patch(
+            url, json={"block_sections": ["discovery", "local_setup"]}
+        ).status_code
+        == 200
+    )
+    assert "local_setup" not in policy()
+    row.identity_state = "verified"
+    row.verified_via = "admin"
+    db_session.commit()
+    assert policy()["local_setup"] == {
+        "member_id": str(test_user.id),
+        "account_id": str(test_user.account_id),
+        "runner_id": str(runner.id),
+        "connection_id": device["org"]["id"],
+    }
+    assert client.patch(url, json={"bootstrap_mode": "offer"}).status_code == 200
+    assert "local_setup" not in policy()

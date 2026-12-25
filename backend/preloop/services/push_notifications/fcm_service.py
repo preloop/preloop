@@ -13,6 +13,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Dict, Optional
 
+from preloop.utils.visible_text import visible_alert, visible_text
+
 logger = logging.getLogger(__name__)
 
 # Thread pool for FCM operations to avoid blocking the event loop
@@ -529,5 +531,13 @@ async def send_fcm_notification(
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         _fcm_executor,
-        partial(_send_fcm_sync, token, title, body, data, priority, subtitle),
+        partial(
+            _send_fcm_sync,
+            token,
+            visible_text(title),
+            visible_text(body),
+            visible_alert(data),
+            priority,
+            visible_text(subtitle) if subtitle else subtitle,
+        ),
     )

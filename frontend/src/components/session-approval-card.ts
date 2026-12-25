@@ -19,7 +19,7 @@ import {
   isAbandoned,
 } from '../utils/approvals';
 import './approval-request-content';
-import { withoutApprovalMetadata } from '../utils/approval-identity';
+import { visibleApprovalArguments } from '../utils/approval-identity';
 import { requestNeedsForm } from '../actions/approval-actions';
 import { confirmDialog } from './confirm-dialog';
 import './question-answer-panel';
@@ -385,7 +385,7 @@ export class SessionApprovalCard extends LitElement {
         <summary>Arguments</summary>
         <approval-request-content
           outline
-          .args=${withoutApprovalMetadata(r.tool_args ?? {})}
+          .args=${visibleApprovalArguments(r.tool_args ?? {})}
           .inspection=${argumentInspection(r.rule_context)}
         ></approval-request-content>
       </details>

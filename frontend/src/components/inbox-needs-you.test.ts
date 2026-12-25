@@ -1024,6 +1024,7 @@ describe('Needs you and the Inbox badge', () => {
   // Wider letters stand in for the wider fonts of other systems.
   for (const [width, spacing] of [
     [320, 0],
+    [320, 1],
     [390, 0],
     [390, 1],
   ])
@@ -1108,7 +1109,19 @@ describe('Needs you and the Inbox badge', () => {
         root.querySelector('header')!.getBoundingClientRect().height
       ).to.equal(header);
       expect(el.getBoundingClientRect().height).to.equal(height);
-      expectWholeCards(root);
+      const place = root.querySelector<HTMLElement>('.kept-body')!;
+      const first = root.querySelector('article[data-id]')!;
+      const left =
+        root.querySelector('section')!.getBoundingClientRect().bottom -
+        first.getBoundingClientRect().bottom;
+      // On a narrow phone wide letters make the first card so tall that the
+      // line under it has no room. Then the place scrolls, by keyboard too.
+      if (left < 28) {
+        expect(width).to.equal(320);
+        expect(place.tabIndex).to.equal(0);
+        expect(place.scrollHeight).to.be.greaterThan(place.clientHeight);
+        expect(root.querySelector('.scroll-cue')).to.exist;
+      } else expectWholeCards(root);
       root.querySelector<HTMLButtonElement>('button.full')!.click();
       await waitUntil(
         () => root.activeElement === root.querySelector('article')

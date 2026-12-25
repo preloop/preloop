@@ -150,6 +150,17 @@ prompt for that session. `evidence.answer_delivery` says which before sending,
 the receipt says which after. An answer that expires or cannot be
 delivered puts the question back.
 
+A read of one worker says what it did last: `last_step` has the tool, its input
+and its output, each redacted and then cut to 500 characters.
+`GET /api/v1/runtime-sessions/workers/spawns/{spawn_id}` returns it, and so does
+the Inbox in `evidence` when `q` is the item id. A list leaves it out, because
+each one takes several reads of a session. It is read for questions and failures
+only, and is null when nothing is recorded or the reader may not open the
+worker's transcript. Sources are captured model calls, the rows of a runner
+session, and for governed calls the audit log, under its own permission.
+`GET /api/v1/runtime-sessions/workers/results/counts` takes `since` to count only
+the workers whose process ended at that time or later.
+
 ## Flow execution on a persistent agent
 
 A flow can target a live managed agent instead of provisioning an ephemeral

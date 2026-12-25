@@ -71,6 +71,10 @@ func printLiveValidationRoundTripResult(
 		) //nolint:errcheck
 		return
 	}
+	if outcome != nil && outcome.ValidationResult["live_validation_status"] == "usage_pending" {
+		fmt.Fprintln(w, " gateway request succeeded; usage confirmation pending") //nolint:errcheck
+		return
+	}
 	if outcome == nil && err == nil {
 		// Finish the inline "Sending test prompt..." line without inventing a
 		// failure when a future caller passes neither outcome nor error.

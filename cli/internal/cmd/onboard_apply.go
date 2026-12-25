@@ -898,6 +898,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 
 	var liveValidationErr error
 	keepFailedProbe := false
+	usagePending := false
 
 	var liveValidationDuration time.Duration
 	if requestedLiveValidation {
@@ -913,11 +914,14 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if err == nil && liveOutcome != nil && !liveOutcome.Attempted && !liveOutcome.Passed {
 			err = fmt.Errorf("gateway validation not run: %v", validationResult["live_validation_skip_reason"])
 		}
+		usagePending = validationResult["live_validation_status"] == "usage_pending"
 		modelAlias := strings.TrimSpace(plan.ManagedModelAlias)
 		if alias, _ := validationResult["live_validation_model_alias"].(string); strings.TrimSpace(alias) != "" {
 			modelAlias = strings.TrimSpace(alias)
 		}
-		if liveOutcome != nil && liveOutcome.Passed {
+		if usagePending {
+			ui.step(stepProbe, stepStatusWaiting, "gateway request succeeded; usage confirmation pending")
+		} else if liveOutcome != nil && liveOutcome.Passed {
 			ui.step(stepProbe, stepStatusOK, "test request through the gateway ("+formatStepSeconds(liveValidationDuration)+")")
 		} else if err != nil || liveOutcome != nil {
 			probeDetail := "test request through the gateway"
@@ -938,7 +942,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if hint := allowedModelsLiveCheckHint(agent, liveOutcome, err); hint != "" {
 			fmt.Fprintln(output, formatCLIError(hint)) //nolint:errcheck
 		}
-		if err != nil {
+		if err != nil && !usagePending {
 			keepFailedProbe = keepAfterFailedProbe(agent, opts, err, input, output)
 			if keepFailedProbe {
 				validationResult[liveValidationKeptKey] = true
@@ -956,7 +960,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 				return persistErr
 			}
 		}
-		if err != nil {
+		if err != nil && !usagePending {
 			liveValidationErr = err
 		}
 	}
@@ -979,7 +983,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		liveValidationErr,
 		false,
 	)
-	if deferredForParallelRun {
+	if usagePending {
+		completionHeadline = fmt.Sprintf("Configured %s; usage confirmation pending", resolveAgentDisplayName(agent))
+	} else if deferredForParallelRun {
 		completionHeadline = fmt.Sprintf("Configured %s; gateway validation pending", resolveAgentDisplayName(agent))
 	}
 	if unverified := subscriptionUnverifiedHeadline(agent, plannedUpstream, requestedLiveValidation, deferredForParallelRun); unverified != "" {
@@ -1055,7 +1061,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		receipt := agentReceipt{
 			BackupPath: backupState.BackupPath, DisplayName: resolveAgentDisplayName(agent),
 			Headline:  completionHeadline,
-			Onboarded: liveValidationErr == nil,
+			Onboarded: liveValidationErr == nil && !usagePending,
 			Warnings:  append([]string{}, serverSync.Warnings...),
 		}
 		if opts.Level == "tools" && backupState.MCPBackupPath != "" {

@@ -2721,6 +2721,8 @@ export class AgentDetailView extends LitElement {
     // The upstream provider refused the probe (rate limit / billing): the
     // gateway plumbing is proven but model traffic is UNVERIFIED. Never
     // present this as a check that is still in flight.
+    if (this.agent.live_validation_status === 'usage_pending')
+      return 'Gateway responded, usage unverified';
     if (this.agent.live_validation_status === 'timeout')
       return 'Live check timed out, unverified';
     if (this.agent.live_validation_status === 'throttled')

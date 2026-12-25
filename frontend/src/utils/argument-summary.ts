@@ -1,9 +1,9 @@
+import { visibleLine } from './visible-text';
+
 /** How many arguments Home shows before it summarises the rest. */
 export const HOME_ARGUMENTS = 3;
 /** The longest single value Home shows before it shortens it. */
 const HOME_VALUE_LENGTH = 60;
-// eslint-disable-next-line no-control-regex
-const UNREADABLE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
 
 /**
  * The first few arguments, each shortened, and how many were left out. Home
@@ -24,16 +24,19 @@ export function argumentSummary(
         typeof value === 'object'
           ? JSON.stringify(value)
           : String(value) || 'empty';
-      // A line break or a text-direction mark would not read as it is.
-      if (UNREADABLE.test(text)) {
-        text = text.replace(new RegExp(UNREADABLE, 'g'), ' ');
+      // A line break or a hidden character would not read as it is.
+      const line = visibleLine(text);
+      if (line !== text) {
+        text = line;
         shortened = true;
       }
       if (text.length > HOME_VALUE_LENGTH) {
         text = text.slice(0, HOME_VALUE_LENGTH - 1) + '…';
         shortened = true;
       }
-      return `${key}: ${text}`;
+      const name = visibleLine(key);
+      if (name !== key) shortened = true;
+      return `${name}: ${text}`;
     })
     .join(' · ');
   return { line, hidden: Math.max(0, entries.length - limit), shortened };

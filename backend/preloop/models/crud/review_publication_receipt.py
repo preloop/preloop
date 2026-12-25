@@ -54,13 +54,21 @@ class CRUDReviewPublicationReceipt(CRUDBase[models.ReviewPublicationReceipt]):
     def list_for_execution(
         self, db: Session, *, account_id: UUID | str, execution_id: UUID | str
     ) -> List[models.ReviewPublicationReceipt]:
-        """Receipts of one execution in one account, oldest first."""
+        """Receipts of one run in one account, oldest first.
+
+        A run resumed after an approval continues the task of the runs it
+        followed, so their receipts are its receipts.
+        """
+        from . import crud_flow_execution
+
         model = models.ReviewPublicationReceipt
+        execution = UUID(str(execution_id))
+        chain = crud_flow_execution.park_ancestor_ids(db, execution_id=execution)
         return (
             db.query(model)
             .filter(
                 model.account_id == UUID(str(account_id)),
-                model.execution_id == UUID(str(execution_id)),
+                model.execution_id.in_([execution, *chain]),
             )
             .order_by(model.created_at.asc())
             .all()

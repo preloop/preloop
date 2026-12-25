@@ -410,7 +410,10 @@ jobs:
         run: cd frontend && npm ci
 
       - name: Typecheck CI selection and control scripts
-        run: mypy --follow-imports=skip --ignore-missing-imports scripts/ci_select.py scripts/ci_import_graph.py scripts/ci_control.py scripts/ci_receipt.py
+        run: >-
+          mypy --follow-imports=skip --ignore-missing-imports
+          scripts/ci_select.py scripts/ci_import_graph.py scripts/ci_control.py
+          scripts/ci_receipt.py scripts/milestone.py
 
       - name: Python type baseline (comparison only)
         continue-on-error: true

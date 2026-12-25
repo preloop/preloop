@@ -195,12 +195,16 @@ func resumeManualEnrollment(
 			validationResult = outcome.ValidationResult
 		}
 		if outcome != nil && outcome.Attempted {
-			if probeErr != nil || !outcome.Passed {
+			if validationResult["live_validation_status"] == "usage_pending" {
+				printManualLine(output, " request succeeded; usage confirmation pending.")
+				status = "validation_inconclusive"
+			} else if probeErr != nil || !outcome.Passed {
 				printManualLine(output, " failed.")
 				return reportManualProbeFailure(client, state, agent, displayName, validationResult, probeErr, output)
+			} else {
+				printManualLine(output, " ok.")
+				status = "validated"
 			}
-			printManualLine(output, " ok.")
-			status = "validated"
 		} else {
 			reason, _ := validationResult["live_validation_skip_reason"].(string)
 			printManualLine(output, " not run (%s).", firstNonEmptyString(reason, "the gateway route could not be verified"))
@@ -249,7 +253,9 @@ func resumeManualEnrollment(
 	}
 	removeManualResumeState(state.AgentName, state.ConfigPath)
 
-	if routesModel && opts.SkipLiveValidate && status != "validated" && effective != nil && supportsManagedLiveValidation(agent) {
+	if status == "validation_inconclusive" {
+		printManualLine(output, "Configured %s; the gateway request succeeded but usage confirmation is pending.", displayName)
+	} else if routesModel && opts.SkipLiveValidate && status != "validated" && effective != nil && supportsManagedLiveValidation(agent) {
 		// No request was made, so nothing shows that the route, or a
 		// subscription login behind it, works: do not call it onboarded.
 		printManualLine(output, "Configured %s; the change is in place but the route and any subscription login behind it were NOT verified (gateway validation skipped).", displayName)
@@ -261,6 +267,8 @@ func resumeManualEnrollment(
 	switch {
 	case status == "validated":
 		printManualLine(output, "  Gateway validation: passed (one real request, recorded in the console)")
+	case status == "validation_inconclusive":
+		printManualLine(output, "  Gateway validation: usage confirmation pending")
 	case !routesModel:
 		printManualLine(output, "  Gateway validation: not applicable (MCP only)")
 	}

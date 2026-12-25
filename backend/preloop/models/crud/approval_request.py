@@ -1,9 +1,19 @@
 """CRUD operations for ApprovalRequest model."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional, Union
+from typing import Any, List, Literal, Optional, Sequence, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, cast, false, func, literal_column, or_
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    cast,
+    false,
+    func,
+    literal,
+    literal_column,
+    or_,
+)
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, aliased, selectinload
@@ -105,6 +115,34 @@ def _sent_before_deadline(value: str | None, deadline: datetime) -> bool:
 
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
+
+    def approved_parks(
+        self, db: Session, *, account_id: Any, execution_ids: Sequence[UUID]
+    ) -> List[ApprovalRequest]:
+        """Approved requests these runs were parked on, newest first.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the runs.
+            execution_ids: Parked flow executions.
+
+        Returns:
+            Requests with their tool configuration loaded.
+        """
+        parked = models.FlowExecution
+        return (
+            db.query(ApprovalRequest)
+            .join(parked, parked.park_request_id == ApprovalRequest.id)
+            .options(selectinload(ApprovalRequest.tool_configuration))
+            .filter(
+                parked.id.in_(list(execution_ids)),
+                ApprovalRequest.account_id == account_id,
+                ApprovalRequest.status == "approved",
+                visible_approval(None),
+            )
+            .order_by(ApprovalRequest.requested_at.desc(), ApprovalRequest.id)
+            .all()
+        )
 
     def active_voter(
         self, db: Session, *, account_id: UUID, user_id: UUID
@@ -1616,7 +1654,8 @@ async def is_approval_continuation(
         user_id: User behind the polling credential.
 
     Returns:
-        Whether this execution directly resumed this user's parked call.
+        Whether this execution continues this user's parked call, directly or
+        after further parks of the same run.
     """
     from . import crud_flow_execution
 
@@ -1633,11 +1672,28 @@ async def is_approval_continuation(
     parked = models.FlowExecution
     continuation = aliased(models.FlowExecution)
     key = models.ApiKey
+    # A continuation can park again, so follow the committed links. Every hop
+    # stays in this flow; the last one is checked against the parked run below.
+    first, hop = aliased(models.FlowExecution), aliased(models.FlowExecution)
+    chain = (
+        select(first.resume_execution_id.label("id"), literal(1).label("depth"))
+        .where(first.id == original, first.flow_id == flow)
+        .cte("continuations", recursive=True)
+    )
+    chain = chain.union_all(
+        select(hop.resume_execution_id, chain.c.depth + 1).where(
+            hop.id == chain.c.id,
+            hop.flow_id == flow,
+            hop.parked_at.is_not(None),
+            hop.resume_execution_id.is_not(None),
+            chain.c.depth < crud_flow_execution.MAX_PARK_CHAIN_LINKS,
+        )
+    )
     # The original key is normally inactive by now. Its ownership survives
     # rotation, while the runtime session and execution principal both change.
     result = await db.execute(
         select(parked.id)
-        .join(continuation, continuation.id == parked.resume_execution_id)
+        .join(continuation, continuation.id.in_(select(chain.c.id)))
         .join(models.Flow, models.Flow.id == parked.flow_id)
         .join(key, key.id == request.api_key_id)
         .where(

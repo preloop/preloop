@@ -1,3 +1,5 @@
+import { RESERVED_ARGUMENTS } from '../generated/reserved-arguments';
+
 export const APPROVAL_ORIGIN_KEY = '_preloop_origin';
 export const APPROVAL_SOURCE_KEY = '_preloop_source';
 export const APPROVAL_REPOSITORY_KEY = '_preloop_repository';
@@ -139,26 +141,8 @@ export function approvalRequesterName(
   );
 }
 
-// Only the top-level transport fields are metadata. Tool-defined keys and
-// nested content must survive, even when their names start with an underscore.
-const INTERNAL_ARGUMENTS = new Set([
-  APPROVAL_SOURCE_KEY,
-  APPROVAL_ORIGIN_KEY,
-  APPROVAL_REPOSITORY_KEY,
-  '_preloop_tool_origin',
-  '_preloop_anthropic_auth_token',
-  '_preloop_meta',
-  '_preloop_upload_evidence',
-  '_preloop_native_delivery_warning',
-  '_preloop_native_park',
-  '_preloop_native_result_candidates_v1',
-  '_preloop_sealed_args',
-  '_preloop_policy_held_args',
-  '_preloop_reference',
-  '_permission_prompt_fingerprint',
-  '_permission_prompt_consumed',
-  '_claude_tool_use_id',
-]);
+const INTERNAL_ARGUMENTS = new Set(RESERVED_ARGUMENTS);
+
 /** Where and how long a command runs: details, after what it does. */
 const CALL_DETAILS = new Set([
   'cwd',
@@ -168,8 +152,17 @@ const CALL_DETAILS = new Set([
   'timeout_ms',
 ]);
 
+/**
+ * The arguments of a call without the server's own stamps.
+ *
+ * Every surface that draws a call uses this one filter. It drops the exact
+ * top-level names the server reserves and nothing else: a tool's own `_` keys,
+ * nested content and a made-up `_preloop_` name on an older record are part of
+ * the call, so the approver must see them. A command comes first and where it
+ * runs last; the order changes, never what is there.
+ */
 export function visibleApprovalArguments(
-  args: Record<string, unknown>
+  args: Record<string, unknown> | null | undefined
 ): Record<string, unknown> {
   const entries = Object.entries(args ?? {}).filter(
     ([key]) => !INTERNAL_ARGUMENTS.has(key)
@@ -179,20 +172,6 @@ export function visibleApprovalArguments(
   const rank = (key: string) =>
     key === 'command' ? 0 : CALL_DETAILS.has(key) ? 2 : 1;
   return Object.fromEntries(entries.sort(([a], [b]) => rank(a) - rank(b)));
-}
-
-export function withoutApprovalMetadata(
-  toolArgs: Record<string, unknown>
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(toolArgs).filter(
-      ([key]) =>
-        !key.startsWith('_preloop_') &&
-        key !== '_permission_prompt_fingerprint' &&
-        key !== '_permission_prompt_consumed' &&
-        key !== '_claude_tool_use_id'
-    )
-  );
 }
 
 /** Immutable originating hook context, distinct from a shared credential session. */

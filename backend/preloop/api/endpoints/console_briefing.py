@@ -12,10 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.approval_credentials import is_pairing_key
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.ai_models import listed_model_ids
 from preloop.api.endpoints.console_inbox import inbox_access
-from preloop.api.endpoints.console_navigation import operator_id, permitted_children
+from preloop.api.endpoints.console_navigation import (
+    operator_id,
+    permitted_children,
+    reader_id,
+)
 from preloop.api.endpoints.console_preferences import UsageUnit, view_scope
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.api.managed_credentials import is_managed_execution_credential
@@ -252,9 +257,31 @@ def _context(
     operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),
 ) -> Context:
+    """Admit a console sign-in whose person turned the new console on."""
     state = console_preference.get(db, user, operator)
     if not state.frame or not state.frame.new_console:
         raise HTTPException(403, "Turn on the new console first.")
+    return _presented(db, user, operator, state)
+
+
+def _reader(
+    user: models.User = Depends(get_current_active_user),
+    operator: UUID | None = Depends(reader_id),
+    db: Session = Depends(get_db_session),
+) -> Context:
+    """Admit a paired phone too, whichever console its owner uses in a browser."""
+    if is_pairing_key(getattr(user, "_auth_api_key", None)):
+        return _presented(db, user, None, console_preference.get(db, user))
+    return _context(user, operator, db)
+
+
+def _presented(
+    db: Session,
+    user: models.User,
+    operator: UUID | None,
+    state: console_preference.Preferences,
+) -> Context:
+    """Apply the saved usage unit and the person's own-work scope."""
     owner = own_work_user_id(db, user)
     scoped = state.views(view_scope(state.scope, owner))
     unit: UsageUnit = "tokens" if scoped.get("usage_unit") == "tokens" else "dollars"
@@ -343,7 +370,7 @@ def _response(read: Read, result: Result) -> BriefingSection:
 
 @router.get("/usage", response_model_exclude_unset=True)
 def briefing_usage(
-    query: Annotated[UsageQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[UsageQuery, Query()], ctx: Context = Depends(_reader)
 ) -> BriefingSection:
     """Read metered units and separately labelled calendar budgets."""
     read = ctx.request("usage", query)
@@ -352,7 +379,7 @@ def briefing_usage(
 
 @router.get("/gateway", response_model_exclude_unset=True)
 def briefing_gateway(
-    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_reader)
 ) -> BriefingSection:
     """Read the authorized gateway planes and count usable personal keys."""
     read = ctx.request("gateway", query)
@@ -361,7 +388,7 @@ def briefing_gateway(
 
 @router.get("/compliance", response_model_exclude_unset=True)
 def briefing_compliance(
-    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_reader)
 ) -> BriefingSection:
     """Read live checks alongside selected-period findings."""
     read = ctx.request("compliance", query)
@@ -372,7 +399,7 @@ def briefing_compliance(
 def briefing_activity_page(
     query: Annotated[ActivityQuery, Query()],
     lean: Annotated[bool, Header(alias="X-Preloop-Lean-Activity")] = False,
-    ctx: Context = Depends(_context),
+    ctx: Context = Depends(_reader),
     checkpoint: Callable[[], None] = Depends(read_checkpoint),
 ) -> BriefingSection:
     """Read a filtered histogram, record totals and folded evidence."""
@@ -397,7 +424,7 @@ def briefing_activity_page(
 
 @router.get("/delivery", response_model_exclude_unset=True)
 def briefing_delivery_page(
-    query: Annotated[DeliveryQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[DeliveryQuery, Query()], ctx: Context = Depends(_reader)
 ) -> BriefingSection:
     """Read distinct authorized outputs and their estimated cost shares."""
     if query.outcome_id and query.kind not in (None, "outcome"):
@@ -441,7 +468,7 @@ def briefing_delivery_page(
 
 @router.get("/inventory", response_model_exclude_unset=True)
 def briefing_inventory_counts(
-    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_reader)
 ) -> BriefingSection:
     """Return full authorized tab counts and the first populated tab's history."""
     read = ctx.request("inventory", query)
@@ -450,7 +477,7 @@ def briefing_inventory_counts(
 
 @router.get("/inventory/page", response_model_exclude_unset=True)
 def briefing_inventory_page(
-    query: Annotated[InventoryQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[InventoryQuery, Query()], ctx: Context = Depends(_reader)
 ) -> BriefingSection:
     """Fetch one sorted inventory page without recounting any tab."""
     read = ctx.request("inventory", query)

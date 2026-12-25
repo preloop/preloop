@@ -48080,6 +48080,48 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/proposals/{pid}/resubmit:
+    post:
+      tags:
+      - Policies
+      summary: Resubmit
+      description: Revalidate the proposer's original change and queue a new independent
+        review.
+      operationId: resubmit_api_v1_policies_proposals__pid__resubmit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Pid
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Resubmit Api V1 Policies Proposals  Pid  Resubmit
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/policies/proposals/{pid}/withdraw:
     post:
       tags:
@@ -50832,6 +50874,19 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Q
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Count only workers whose process ended at this time or later.
+            A time without an offset is UTC.
+          title: Since
+        description: Count only workers whose process ended at this time or later.
+          A time without an offset is UTC.
       responses:
         '200':
           description: Successful Response
@@ -50880,7 +50935,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TreeNode'
+                $ref: '#/components/schemas/WorkerNode'
         '422':
           description: Validation Error
           content:
@@ -71790,8 +71845,9 @@ components:
               - discovery
               - overlay
               - telemetry
+              - local_setup
             type: array
-            maxItems: 5
+            maxItems: 6
           - type: 'null'
           title: Block Sections
         telemetry_tool_details:
@@ -89373,6 +89429,13 @@ components:
           type: object
           title: Outcomes
           default: {}
+        web_only:
+          anyOf:
+          - $ref: '#/components/schemas/InboxWebOnly'
+          - type: 'null'
+          description: 'Only for a paired phone: decisions its owner can make in the
+            web console and not here. In no other number, and never filtered. `decisions`
+            plus these is the number on the console''s Inbox.'
       type: object
       required:
       - scope
@@ -89426,6 +89489,24 @@ components:
       - next_cursor
       title: InboxPage
       description: One page of routed items in tab order.
+    InboxWebOnly:
+      properties:
+        access:
+          type: integer
+          title: Access
+        server_requests:
+          type: integer
+          title: Server Requests
+        rule_reviews:
+          type: integer
+          title: Rule Reviews
+      type: object
+      required:
+      - access
+      - server_requests
+      - rule_reviews
+      title: InboxWebOnly
+      description: How many decisions wait in the web console and not on a phone.
     InheritedSet:
       properties:
         source:
@@ -91424,6 +91505,31 @@ components:
       - kinds
       title: LaneOut
       description: A fixed lane and the kinds the caller may read in it.
+    LastStep:
+      properties:
+        tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool
+          description: Tool name.
+        input:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Input
+          description: What the tool was asked to do, redacted and cut to 500 characters.
+            Null when it was not recorded or may not be read.
+        output:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Output
+          description: What came back, redacted and cut to 500 characters. Null when
+            nothing was recorded.
+      type: object
+      title: LastStep
+      description: The newest recorded tool call of a session.
     LedgerBackfillBucket:
       properties:
         day:
@@ -91696,6 +91802,32 @@ components:
       - decision
       title: LimitedTool
       description: One tool an agent's sets leave it, by the name it is called with.
+    LocalSetupTarget:
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          title: Account Id
+        member_id:
+          type: string
+          format: uuid
+          title: Member Id
+        connection_id:
+          type: string
+          format: uuid
+          title: Connection Id
+        runner_id:
+          type: string
+          format: uuid
+          title: Runner Id
+      type: object
+      required:
+      - account_id
+      - member_id
+      - connection_id
+      - runner_id
+      title: LocalSetupTarget
+      description: Match the signed-in member and installed runner. Grants no authority.
     LoginRequest:
       properties:
         username:
@@ -97609,6 +97741,10 @@ components:
           title: Allow Opt Out
         notice:
           $ref: '#/components/schemas/PluginNotice'
+        local_setup:
+          anyOf:
+          - $ref: '#/components/schemas/LocalSetupTarget'
+          - type: 'null'
       type: object
       required:
       - discovery
@@ -120680,6 +120816,92 @@ components:
       - session_id
       title: WorkerAnswerTarget
       description: The session an answer was sent to.
+    WorkerNode:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        root_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Root Session Id
+        spawn_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Spawn Id
+        spawned_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Spawned At
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Signal
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        exited:
+          type: boolean
+          title: Exited
+          default: false
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/Outcome'
+          - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
+        last_step:
+          anyOf:
+          - $ref: '#/components/schemas/LastStep'
+          - type: 'null'
+          description: The newest recorded tool call of a worker that asked, failed
+            or ended without a report. Null for other results, when nothing is recorded,
+            or when the caller may not open the worker's session.
+      type: object
+      required:
+      - id
+      title: WorkerNode
+      description: One worker, with what it did last.
     WorkerResultCounts:
       properties:
         counts:
