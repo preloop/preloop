@@ -2055,7 +2055,7 @@ export class ApprovalsView extends AuthedElement {
               }
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
-              <sl-option value="expired">Timed out</sl-option>
+              <sl-option value="expired">Not answered</sl-option>
               <sl-option value="cancelled">Cancelled</sl-option>
             </sl-select>
 
