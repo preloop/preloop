@@ -1058,6 +1058,17 @@ describe('LandingView responsive screenshots', () => {
     expect(customElements.get('sl-dialog'), 'sl-dialog is registered').to.exist;
     await dialog.updateComplete;
     expect(dialog.open).to.equal(true);
+    // The dialog is named after the screenshot it shows, for screen readers
+    // and as the visible title.
+    expect(dialog.getAttribute('label')).to.equal('Screenshot: Audit');
+    const panel = dialog.shadowRoot!.querySelector('[part="panel"]')!;
+    const titleId = panel.getAttribute('aria-labelledby')!;
+    expect(
+      dialog.shadowRoot!.getElementById(titleId)?.textContent?.trim()
+    ).to.equal('Screenshot: Audit');
+    expect(
+      el.shadowRoot!.querySelector('.lightbox-image')?.getAttribute('alt')
+    ).to.equal('Audit, enlarged');
     expect(
       getComputedStyle(dialog.shadowRoot!.querySelector('[part="base"]')!)
         .position

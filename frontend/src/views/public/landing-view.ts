@@ -285,6 +285,8 @@ export class LandingView extends LitElement {
   } | null = null;
 
   @state() private _lightboxImage: string | null = null;
+  /** What the enlarged screenshot shows; names the dialog. */
+  @state() private _lightboxTitle = '';
   /** The enlarged screenshot is shown at reading size and can be panned. */
   @state() private _lightboxZoomed = false;
   private _animTimer?: number;
@@ -492,6 +494,13 @@ export class LandingView extends LitElement {
         width: auto;
         background: transparent;
         box-shadow: none;
+      }
+
+      /* The dialog's name is also its visible title, above the picture. */
+      .lightbox-dialog::part(title) {
+        font-size: 1rem;
+        font-weight: 500;
+        color: #e6edf3;
       }
 
       .lightbox-dialog::part(body) {
@@ -1474,7 +1483,11 @@ export class LandingView extends LitElement {
     }
   }
 
-  private _openScreenshot(event: MouseEvent, original: string): void {
+  private _openScreenshot(
+    event: MouseEvent,
+    original: string,
+    title = ''
+  ): void {
     if (
       event.button !== 0 ||
       event.metaKey ||
@@ -1485,6 +1498,7 @@ export class LandingView extends LitElement {
       return;
     event.preventDefault();
     this._lightboxZoomed = false;
+    this._lightboxTitle = title;
     this._lightboxImage = original;
   }
 
@@ -2136,7 +2150,8 @@ export class LandingView extends LitElement {
                                             } else if (slide.placeholderImg) {
                                               this._openScreenshot(
                                                 event,
-                                                slide.placeholderImg
+                                                slide.placeholderImg,
+                                                slide.title
                                               );
                                             }
                                           }}
@@ -2230,7 +2245,7 @@ export class LandingView extends LitElement {
                                       href=${slide.placeholderImg}
                                       title="Click to enlarge"
                                       aria-label=${`Enlarge the screenshot: ${slide.title}`}
-                                      @click=${(event: MouseEvent) => this._openScreenshot(event, slide.placeholderImg)}
+                                      @click=${(event: MouseEvent) => this._openScreenshot(event, slide.placeholderImg, slide.title)}
                                     >
                                       ${this._renderScreenshot(
                                         slide.placeholderImg,
@@ -2456,6 +2471,11 @@ export class LandingView extends LitElement {
       <sl-dialog
         class="lightbox-dialog"
         style="--width: 90vw;"
+        label=${
+          this._lightboxTitle
+            ? `Screenshot: ${this._lightboxTitle}`
+            : 'Enlarged screenshot'
+        }
         ?open=${!!this._lightboxImage}
         @sl-request-close=${(e: Event) => {
           if ((e as CustomEvent).detail.source === 'overlay') {
@@ -2481,7 +2501,11 @@ export class LandingView extends LitElement {
                     <img
                       src="${this._lightboxImage}"
                       class="lightbox-image"
-                      alt="Enlarged product screenshot"
+                      alt=${
+                        this._lightboxTitle
+                          ? `${this._lightboxTitle}, enlarged`
+                          : 'Enlarged product screenshot'
+                      }
                     />
                   </button>
                 </div>
