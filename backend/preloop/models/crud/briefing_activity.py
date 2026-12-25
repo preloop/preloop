@@ -17,6 +17,7 @@ from sqlalchemy import (
     literal,
     literal_column,
     not_,
+    null,
     or_,
     select,
     true,
@@ -316,12 +317,13 @@ def _row(counting: bool, **values: Any) -> Any:
     Returns:
         A select whose columns are ``_COLUMNS``.
     """
+    # Cast each NULL: not every driver sends the type of an empty parameter.
     return select(
         *(
             (
                 values[name]
                 if name in values and (not counting or name in _COUNTED)
-                else literal(None, DateTime if name == "at" else String)
+                else null().cast(DateTime if name == "at" else String)
             ).label(name)
             for name in _COLUMNS
         )
