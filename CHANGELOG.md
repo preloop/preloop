@@ -52,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
 - An agent's model list can allow the default model for session summaries only,
-  under **Models & spend** on the agent. The agent itself still cannot use it.
-  Off by default and audited; a changed default model needs a new choice.
+  under **Cost**, **Available models** on the agent. The agent itself still
+  cannot use it. Off by default and audited; a changed default model needs a new choice.
   **Models** names the agents that do not allow the default model.
 
 ### Changed
