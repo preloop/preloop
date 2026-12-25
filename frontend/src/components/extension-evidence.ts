@@ -28,6 +28,11 @@ import {
   reportStale,
   COLLECTOR_TOO_OLD,
 } from './extension-inventory';
+import {
+  ExtensionContentFacts,
+  contentFacts,
+  type ContentsByHash,
+} from '../utils/extension-content-facts';
 import './extension-content';
 
 export const path = '/agents/discovery-extensions/directory';
@@ -311,8 +316,17 @@ export class ExtensionFiles extends LitElement {
   static styles = evidenceStyles;
   @property({ attribute: false }) review!: Review;
   @property({ type: Boolean }) manage = false;
+  /** Shared by a parent that names the same contents; read here otherwise. */
+  @property({ attribute: false }) contents?: ContentsByHash;
   @state() private reading = '';
+  private readonly own = new ExtensionContentFacts(this);
+  protected willUpdate(): void {
+    this.own.show(
+      !this.contents && this.review?.hashes.length ? this.review : undefined
+    );
+  }
   render(): unknown {
+    const contents = this.contents ?? this.own.contents;
     const r = this.review,
       active = pins(r),
       all = [...new Set([...r.hashes, ...active])];
@@ -322,6 +336,7 @@ export class ExtensionFiles extends LitElement {
       const pin = r.approval?.pins?.find((p) => p.content_hash === h);
       return html`<div class="hash">
         ${pin ? 'Pinned' : active.length ? 'Changed' : 'Reported'}${!r.hashes.includes(h) ? ' · No current installation' : ''}
+        ${contents.has(h) ? html`<div>${contentFacts(contents.get(h))}</div>` : nothing}
         <code>${h}</code
         >${pin ? html`<small>${pin.pinned_by || 'Former member'} · ${when(pin.pinned_at)} ${pin.version} ${pin.note}</small>` : nothing}
         <small

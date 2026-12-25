@@ -190,6 +190,11 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
     tooltip:
       'The review contains only minimal text without a usable conclusion or findings, so its verdict is not recorded or posted.',
   },
+  review_not_posted: {
+    label: 'review not posted',
+    tooltip:
+      'The review ran, but Preloop found no review from this run on the pull request. Check that its tracker sign-in may post reviews, then run it again.',
+  },
   review_not_inspected: {
     label: 'review not inspected',
     tooltip:
@@ -394,4 +399,27 @@ export function failureCategoryBreakdown(
   return failureCategoryCounts(values)
     .map(({ category, count }) => `${count} ${failureCategoryLabel(category)}`)
     .join(', ');
+}
+
+/** Stored review outcomes, which the server keeps as stable codes. */
+const REVIEW_NOT_POSTED: Record<string, string> = {
+  no_receipt:
+    'The run finished without posting its review on the pull request.',
+  receipt_for_other_pull_request:
+    'The run posted its review on a different pull request.',
+  receipt_for_other_head:
+    'The run posted its review on an older version of the pull request.',
+  receipt_unavailable: 'Preloop could not confirm that the review was posted.',
+  receipt_lookup_failed:
+    'Preloop could not confirm that the review was posted.',
+  trigger_head_missing:
+    'The event did not say which version to review, so the review could not be confirmed.',
+};
+
+/** Say a stored code in words. Any other message stays as it is. */
+export function plainFailure(message: string): string {
+  const code = /^review_publication_incomplete:\s*(\w+)\s*$/.exec(message);
+  return code
+    ? (REVIEW_NOT_POSTED[code[1]] ?? 'The review was not posted.')
+    : message;
 }

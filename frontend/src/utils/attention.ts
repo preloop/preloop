@@ -37,6 +37,7 @@ import {
 import {
   failureCategoryBreakdown,
   failureCategoryLabel,
+  plainFailure,
 } from './failure-category';
 import { isAbandoned, NO_LONGER_WAITING } from './approvals';
 import { sessionBelongsToAgent } from './agent-display';
@@ -1198,7 +1199,7 @@ export function errorHeadline(text: string | null | undefined): string {
   const useful = lines.find(
     (line) => !/^(?:[A-Z][A-Z0-9_]*=|Wrote git recovery artifacts\b)/.test(line)
   );
-  if (useful) return useful;
+  if (useful) return plainFailure(useful);
   return firstLine(text);
 }
 

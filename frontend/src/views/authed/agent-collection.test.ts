@@ -503,6 +503,29 @@ describe('Agents and connections directories', () => {
     expect(details.querySelector('a[href$="identify=key:live"]')).to.exist;
     expect(api.callsTo(connections)).to.have.length(0);
   });
+  it('opens a discovered agent in place from its name', async () => {
+    api = mockApi({
+      routes: [
+        page(agents, [
+          {
+            ...rows[0],
+            agent: null,
+            state: 'discovered',
+            candidate_id: 'candidate',
+          },
+        ]),
+      ],
+    });
+    const root = await inventory();
+    const address = location.href;
+    const name = list(root).querySelector<HTMLAnchorElement>('td.name a')!;
+    name.click();
+    await waitUntil(() => !!list(root).querySelector('.details'));
+    expect(list(root).querySelector('.details')!.textContent).to.include(
+      'Reported by'
+    );
+    expect(location.href).to.equal(address);
+  });
   it('retains the reversible discovery action without a type decision', async () => {
     session.permissions = ['view_agents', 'manage_own_agents'];
     api = mockApi({

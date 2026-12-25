@@ -29,6 +29,7 @@ import type { InboxNeedsYou } from '../../components/inbox-needs-you';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import {
+  homeTabTarget,
   mayRedirectToStart,
   pinsFitBeside,
   PINS_BESIDE_MIN_WIDTH,
@@ -1527,6 +1528,21 @@ describe('Home in the new frame', () => {
       }
     );
   }
+
+  it('opens Map from a link that names its tab, with its filters', () => {
+    const at = (search: string, pathname = '/console', hash = '') => ({
+      pathname,
+      search,
+      hash,
+    });
+    expect(homeTabTarget(null, at('?tab=map'))).to.equal('/console/map');
+    expect(homeTabTarget('briefing', at('?tab=map&kind=agent'))).to.equal(
+      '/console/map?kind=agent'
+    );
+    expect(homeTabTarget('map', at('?tab=briefing'))).to.equal(null);
+    expect(homeTabTarget('briefing', at(''))).to.equal(null);
+    expect(homeTabTarget('map', at(''))).to.equal('/console/map');
+  });
 
   it('sends a new owner to Start only from a bare Home link', () => {
     const at = (pathname: string, search = '', hash = '') => ({

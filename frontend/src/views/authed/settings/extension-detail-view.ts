@@ -421,6 +421,7 @@ export class ExtensionDetailView extends LitElement {
     const choice = await this.deps.askApprove({
       name,
       kind: key.extension_kind,
+      extension: key,
       hashes: await this.deps.currentHashes(key),
       hasPins: (this.data?.pins.length ?? 0) > 0,
       pinOnly,
@@ -465,6 +466,7 @@ export class ExtensionDetailView extends LitElement {
       const choice = await this.deps.askApprove({
         name: this.name(),
         kind: key.extension_kind,
+        extension: key,
         hashes: [contentHash],
         hasPins: true,
         pinOnly: true,

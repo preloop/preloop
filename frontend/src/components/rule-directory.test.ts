@@ -573,6 +573,28 @@ describe('Reviewed console rules', () => {
       list.shadowRoot!.querySelector('.details strong')?.textContent
     ).to.contain(name);
   });
+  it('shows no part of a third line of a long rule name on a phone', async () => {
+    await setViewport({ width: 320, height: 844 });
+    rows = [
+      {
+        ...items[0],
+        name: 'Ask the person who sent it before another run '.repeat(4).trim(),
+        tool_name: 'a_tool_with_a_long_name_that_takes_more_lines',
+        source: 'A server whose name also needs more than one line here',
+      },
+    ];
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => !!list.shadowRoot!.querySelector('tr.data .name a'));
+    const link = list.shadowRoot!.querySelector<HTMLElement>('.name a')!;
+    const line = parseFloat(getComputedStyle(link).lineHeight);
+    expect(link.getBoundingClientRect().height).to.be.at.most(2 * line + 1);
+    link.style.webkitLineClamp = 'none';
+    expect(
+      link.getBoundingClientRect().height,
+      'the whole name needs a third line'
+    ).to.be.above(2 * line + 1);
+  });
   it('uses a single scrollable tab row and puts sorting under Filters on phones', async () => {
     await setViewport({ width: 390, height: 844 });
     rows = [{ ...items[0], name: 'Check inventory before dispatch · 123' }];
