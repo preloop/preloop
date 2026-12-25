@@ -16,7 +16,10 @@ import { takeAgentPageReturn } from '../../components/agent-page-activity';
 import {
   AgentPageReadError,
   invalidateAgentPage,
+  forgetAgentCopies,
   readAgentActivity,
+  readAgentIdentity,
+  readAgentTotals,
   readNewestSession,
   type AgentActivity,
 } from '../../agent-page-api';
@@ -214,7 +217,7 @@ import {
   WAITING_FOR_LOCAL_CONFIG_LABEL,
 } from '../../utils/agent-display';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import '../../components/capability-extension';
+import { preloadExtension } from '../../components/capability-extension';
 import '../../components/desktop-view';
 import '../../components/desktop-enable';
 import '../../components/extension-inventory';
@@ -387,6 +390,7 @@ export class AgentDetailView extends LitElement {
     ) {
       if (!this.spendWithheld)
         forgetAgentSnapshots(access.scope ?? this.access?.scope ?? null);
+      forgetAgentCopies('agent-totals');
       this.clearSpend();
     }
     this.access = access;
@@ -1332,6 +1336,12 @@ export class AgentDetailView extends LitElement {
         .ap-page .page-head .page-state {
           min-height: 40px;
         }
+        /* Range, access and tags, then More: three lines of controls. The
+           middle one comes last, so its place is held. */
+        .page-head .page-actions.with-access {
+          min-height: 135px;
+          align-content: flex-start;
+        }
         .ap-row,
         .ap-card-head {
           padding-left: 14px;
@@ -1540,8 +1550,15 @@ export class AgentDetailView extends LitElement {
     if (this.activeTab === 'credentials') this.credentialsOpened = true;
   }
 
+  /** The header will hold access and tags, which take a line on a phone. */
+  @state() private accessControls = false;
+
   connectedCallback(): void {
     super.connectedCallback();
+    if (isNewConsole())
+      void preloadExtension('resource-access').then(
+        (has) => (this.accessControls = has)
+      );
     const retire = (): void => {
       ++this.pageGeneration;
       ++this.newestGeneration;
@@ -1905,10 +1922,17 @@ export class AgentDetailView extends LitElement {
     // Identity, sessions and spend have independent critical paths.
     void this.loadActiveTabData(isSoftRefresh);
     const access = readAgentAccess();
-    const identity = getAccountAgent(this.agentId, {
-      include: [],
-      lightweight: true,
-    });
+    const read = this.readIdentity();
+    // A return paints the kept identity at once. The live answer replaces it.
+    const kept = !isSoftRefresh && !this.agent ? read.hit?.value : undefined;
+    if (kept) {
+      this.agent = kept.agent;
+      this.devices = kept.devices ?? [];
+      this.selectedOwnerUserId = kept.agent.owner_user_id ?? '';
+      this.editableDisplayName = kept.agent.display_name;
+      this.loading = false;
+    }
+    const identity = read.refresh;
     void this.loadSpend();
     if (isNewConsole()) {
       void this.refreshPageSessions();
@@ -1926,7 +1950,11 @@ export class AgentDetailView extends LitElement {
           this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
-          if (!isSoftRefresh)
+          // Keep a name the person began to edit on the kept copy.
+          if (
+            !isSoftRefresh &&
+            (!kept || this.editableDisplayName === kept.agent.display_name)
+          )
             this.editableDisplayName = detail.agent.display_name;
           this.loading = false;
         }),
@@ -1964,6 +1992,9 @@ export class AgentDetailView extends LitElement {
       const verified = await access;
       if (generation !== this.detailLoadGeneration) return;
       this.assignmentStatus = 'unavailable';
+      // A copy the server no longer confirms does not stay on screen.
+      forgetAgentCopies('agent-identity', 'agent-totals');
+      if (kept) this.agent = null;
       this.checkAccess(null, verified);
       this.clearSpend();
       forgetAgentSnapshots(verified.scope);
@@ -1985,6 +2016,22 @@ export class AgentDetailView extends LitElement {
 
   private loadedSectionsAgentId = '';
 
+  /** Only the new page keeps copies. A withheld price is never kept. */
+  private readIdentity(): ReturnType<typeof readAgentIdentity> {
+    if (!isNewConsole())
+      return {
+        refresh: getAccountAgent(this.agentId, {
+          include: [],
+          lightweight: true,
+        }),
+      };
+    const spend = this.pagePermission('view_cost');
+    return readAgentIdentity(this.agentId, (detail) => ({
+      ...detail,
+      agent: visibleAgent(detail.agent, spend),
+    }));
+  }
+
   /** `start_date` of the spend range picked on the summary strip. */
   private rangeStartDate(): string | undefined {
     if (isNewConsole()) return agentRangeWindow(this.pageRange).start;
@@ -2001,9 +2048,13 @@ export class AgentDetailView extends LitElement {
   @state() private spendLoading = false;
   @state() private spendError: string | null = null;
   private spendGeneration = 0;
+  private spendController?: AbortController;
 
   private async loadSpend(): Promise<void> {
     const generation = ++this.spendGeneration;
+    // A read under way may be older than what made this one necessary.
+    this.spendController?.abort();
+    const controller = (this.spendController = new AbortController());
     if (isNewConsole() && !this.pagePermission('view_cost')) {
       this.aggregate = null;
       this.spendLoading = false;
@@ -2014,14 +2065,29 @@ export class AgentDetailView extends LitElement {
     this.spendError = null;
     const access = readAgentAccess();
     try {
-      const detail = await getAccountAgent(agentId, {
-        lightweight: true,
-        include: ['aggregate'],
-        start_date: this.rangeStartDate(),
-        end_date: isNewConsole()
-          ? agentRangeWindow(this.pageRange).end
-          : undefined,
-      });
+      let read: ReturnType<typeof readAgentTotals>;
+      if (isNewConsole()) {
+        read = readAgentTotals(
+          agentId,
+          agentRangeWindow(this.pageRange),
+          (detail) =>
+            detail.agent?.cost_withheld || detail.agent?.is_shared
+              ? { ...detail, aggregate: null }
+              : detail,
+          controller.signal
+        );
+        if (read.hit && !this.spendWithheld)
+          this.aggregate = read.hit.value.aggregate;
+      } else {
+        read = {
+          refresh: getAccountAgent(agentId, {
+            lightweight: true,
+            include: ['aggregate'],
+            start_date: this.rangeStartDate(),
+          }),
+        };
+      }
+      const detail = await read.refresh;
       const verified = await access;
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
@@ -5714,6 +5780,7 @@ export class AgentDetailView extends LitElement {
         this.newestSession = null;
         this.newestLoaded = false;
         this.aggregate = null;
+        forgetAgentCopies('agent-identity', 'agent-totals');
         invalidateAgentPage();
       }
       this.pageActivityError = 'Could not load this agent’s activity.';
@@ -6021,7 +6088,9 @@ export class AgentDetailView extends LitElement {
               }
             </p>
           </div>
-          <div class="ap-head-actions page-actions">
+          <div
+            class="ap-head-actions page-actions ${this.accessControls ? 'with-access' : ''}"
+          >
             ${this.renderRangeSelect()}
             <capability-extension
               name="resource-access"
@@ -6310,7 +6379,8 @@ export class AgentDetailView extends LitElement {
       value: number | null | undefined,
       permitted: boolean
     ): string => (permitted && value != null ? formatCount(value) : '—');
-    const busy = this.spendLoading || this.pageActivityLoading;
+    // Kept facts are readable while the live ones load behind them.
+    const busy = !ready && (this.spendLoading || this.pageActivityLoading);
     const unknown = !!this.spendError || !!this.pageActivityError;
     const seen = [
       canSeeSessions || (canSeeCases && activity?.totals.sessions == null)
@@ -6623,7 +6693,10 @@ export class AgentDetailView extends LitElement {
               <sl-skeleton effect="pulse" style="width: 20rem"></sl-skeleton>
             </div>
           </div>
-          <div class="page-actions" aria-hidden="true">
+          <div
+            class="page-actions ${this.accessControls ? 'with-access' : ''}"
+            aria-hidden="true"
+          >
             <span class="ap-wait"></span>
           </div>
         </header>

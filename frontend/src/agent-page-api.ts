@@ -6,7 +6,7 @@
  * agent, range and filter, so a revisit paints the last answer at once and
  * refreshes behind it. Nothing here reads a transcript or takes control.
  */
-import { fetchWithAuth } from './api';
+import { fetchWithAuth, getAccountAgent } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
 import type { SavedRead } from './console-read-cache';
@@ -15,6 +15,7 @@ import {
   type SessionPage,
   type SessionState,
 } from './session-reader-api';
+import type { ManagedAgentDetailResponse } from './types';
 
 export interface AgentRangeTotals {
   sessions: number | null;
@@ -172,6 +173,62 @@ export function readNewestSession(
       ),
     signal
   );
+}
+
+/**
+ * The agent's identity. `project` runs before the answer is kept, so a price
+ * the server withheld is never part of a kept copy.
+ */
+export function readAgentIdentity(
+  agentId: string,
+  project: (detail: ManagedAgentDetailResponse) => ManagedAgentDetailResponse
+): Read<ManagedAgentDetailResponse> {
+  return cached<ManagedAgentDetailResponse>(
+    'agent-identity',
+    { agent: agentId },
+    async (inner) =>
+      project(
+        await getAccountAgent(
+          agentId,
+          { include: [], lightweight: true },
+          inner
+        )
+      )
+  );
+}
+
+/** What the agent cost in the range, for a reader who may see it. */
+export function readAgentTotals(
+  agentId: string,
+  range: AgentRangeWindow,
+  project: (detail: ManagedAgentDetailResponse) => ManagedAgentDetailResponse,
+  signal?: AbortSignal
+): Read<ManagedAgentDetailResponse> {
+  return cached<ManagedAgentDetailResponse>(
+    'agent-totals',
+    { agent: agentId, range: range.key },
+    async (inner) =>
+      project(
+        await getAccountAgent(
+          agentId,
+          {
+            lightweight: true,
+            include: ['aggregate'],
+            start_date: range.start,
+            end_date: range.end,
+          },
+          inner
+        )
+      ),
+    signal
+  );
+}
+
+/** Forget kept identities and amounts without stopping a read under way. */
+export function forgetAgentCopies(
+  ...resources: ('agent-identity' | 'agent-totals')[]
+): void {
+  currentConsoleSession()?.cache.expire(...resources);
 }
 
 /** Forget this agent's page reads after a change on the page. */

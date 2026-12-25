@@ -909,6 +909,13 @@ export class WebhooksView extends LitElement {
         ${this.filter ? html`<sl-button size="small" @click=${() => this.search('')}>Clear filters</sl-button>` : nothing}
       </div>
       ${settingsRows(this.directory, 'endpoints', this.filter ? 'No matching endpoints.' : 'No endpoints yet. Add a webhook to receive events.', (row) => this.renderEndpoint(row))}
+      ${this.directory?.ready || this.directory?.pageFailed ? this.renderHistory() : nothing}
+    `;
+  }
+
+  /** Drawn once the list above has its height, so it never jumps. */
+  private renderHistory() {
+    return html`
       <div class="settings-controls">
         <h2 class="section-title">Delivery history</h2>
         <label

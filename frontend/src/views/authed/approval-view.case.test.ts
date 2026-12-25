@@ -8,6 +8,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { denyConfirmation } from '../../actions/approval-actions';
 import { invalidateApiCaches } from '../../api';
 import './approval-view';
@@ -226,6 +228,44 @@ describe('ApprovalView in the new console', () => {
       expect(decisions).to.deep.equal([]);
     } finally {
       endLive();
+    }
+  });
+
+  it('offers no decision from a kept case once somebody else decided', async () => {
+    const cache = new ConsoleReadCache({
+      account: 'acc-1',
+      scope: 'account',
+      person: 'p',
+      effectivePerson: 'p',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    try {
+      const current = request();
+      const data = caseOf();
+      stubFetch(current, data);
+      const first = await mount();
+      await waitUntil(() => first.view['caseData']);
+      first.view.remove();
+      Object.assign(current, { status: 'declined' });
+      // The case itself never answers, so only the kept one could be drawn.
+      fetchStub
+        .withArgs(sinon.match(/cases\/approval\/req-1$/))
+        .returns(new Promise(() => undefined));
+      const view = await fixture<ApprovalView>(
+        html`<approval-view requestId="req-1"></approval-view>`
+      );
+      await waitUntil(() => view['approvalRequest']?.status === 'declined');
+      await view.updateComplete;
+      const frame = view.shadowRoot!.querySelector('work-case')!;
+      expect(frame.chip).not.to.equal('Held');
+      const actions = [
+        ...view.shadowRoot!.querySelectorAll('work-case > [slot="actions"]'),
+      ].map((node) => node.textContent!.trim());
+      expect(actions).not.to.include('Approve');
+      expect(actions).not.to.include('Deny');
+    } finally {
+      setConsoleSession(null);
     }
   });
 

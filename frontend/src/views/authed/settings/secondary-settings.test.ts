@@ -314,6 +314,22 @@ describe('Secondary Settings lists', () => {
     expect(windowRoot(root)).to.equal(undefined);
   });
 
+  it('draws the delivery history once the endpoints above have their height', async () => {
+    const endpoints = Promise.withResolvers<void>();
+    serve = async ({ pathname, searchParams: q }) => {
+      if (pathname.endsWith('catalogue')) return json({ event_types: [] });
+      if (pathname.endsWith('endpoints')) await endpoints.promise;
+      return q.has('count_only') ? json({ matched: 0, total: 0 }) : json([]);
+    };
+    const root = (await fixture(html`<webhooks-view></webhooks-view>`))
+      .shadowRoot!;
+    await waitUntil(() => requests.some((r) => /endpoints/.test(r.pathname)));
+    await tick();
+    expect(root.textContent).not.to.contain('Delivery history');
+    endpoints.resolve();
+    await waitUntil(() => root.textContent?.includes('Delivery history'));
+  });
+
   it('keeps older webhook failures independent of the global feed and never caches the target path', async () => {
     serve = ({ pathname, searchParams: q }) => {
       if (pathname.endsWith('catalogue')) return json({ event_types: [] });

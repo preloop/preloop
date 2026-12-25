@@ -300,6 +300,21 @@ describe('Runners grouped behind the personal switch', () => {
     ).to.equal(false);
   });
 
+  it('draws what follows the list once the list has its height', async () => {
+    const held = Promise.withResolvers<Response>();
+    route(/\/runners\/groups$/, () => held.promise);
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('runner-compliance')
+    );
+    const after =
+      page(view)!.shadowRoot!.querySelector<HTMLElement>('runner-compliance')!;
+    expect(getComputedStyle(after).display).to.equal('none');
+    held.resolve(json({ items: [group('builds', 58, 46)], next_cursor: null }));
+    await ready(view);
+    await waitUntil(() => getComputedStyle(after).display !== 'none');
+  });
+
   it('shows closed pools with counts from the count call', async () => {
     const view = await mount(true);
     const root = await ready(view);

@@ -6,6 +6,7 @@ import {
   type CopilotSeatActivity,
   type CopilotOrganizationMetrics,
 } from '../api/copilot-activity';
+import { readKept } from '../console-session';
 import { parseUTCDate } from '../utils/date';
 
 /** Optional vendor evidence beside, and never part of, gateway measurements. */
@@ -15,6 +16,8 @@ export class CopilotActivityPanel extends LitElement {
   @property({ type: Boolean }) inventory = false;
   @property() startDate?: string;
   @property() endDate?: string;
+  /** The range by name, so a return finds the answer kept a minute ago. */
+  @property({ attribute: false }) keptRange = '';
   @state() private activity: CopilotSeatActivity | null = null;
   @state() private metrics: CopilotOrganizationMetrics | null = null;
   @state() private error = '';
@@ -91,16 +94,31 @@ export class CopilotActivityPanel extends LitElement {
     }
     this.loading = true;
     try {
-      const activity = await getCopilotSeatActivity();
+      const read = readKept({ resource: 'imports.copilot-seats' }, () =>
+        getCopilotSeatActivity()
+      );
+      if (read.hit) {
+        this.unavailable = read.hit.value === undefined;
+        this.activity = read.hit.value ?? null;
+      }
+      const activity = await read.refresh;
       if (generation !== this.generation) return;
-      if (activity === undefined) this.unavailable = true;
-      if (!activity) return;
-      this.activity = activity;
+      this.unavailable = activity === undefined;
+      this.activity = activity ?? null;
+      if (!activity) {
+        this.metrics = null;
+        return;
+      }
       if (!this.inventory) {
-        const metrics = await getCopilotOrganizationMetrics(
-          this.startDate,
-          this.endDate
+        const daily = readKept(
+          {
+            resource: 'imports.copilot-days',
+            range: this.keptRange || `${this.startDate}/${this.endDate}`,
+          },
+          () => getCopilotOrganizationMetrics(this.startDate, this.endDate)
         );
+        if (daily.hit) this.metrics = daily.hit.value ?? null;
+        const metrics = await daily.refresh;
         if (generation === this.generation) this.metrics = metrics;
       }
     } catch {

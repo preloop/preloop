@@ -1,12 +1,19 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { invalidateApiCaches } from '../api';
 import { mockApi } from '../test-helpers/capability-api';
 import {
+  CONSOLE_NAVIGATION_HINT_KEY,
+  prepareConsoleFrame,
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../utils/console-preferences';
-import { ConsoleNavigation } from './console-navigation';
+import {
+  ConsoleNavigation,
+  navigationFoot,
+  navigationTree,
+} from './console-navigation';
 import './console-launchers';
 import './briefing-sections';
 import '../views/authed/console-shell';
@@ -63,4 +70,125 @@ describe('More registration', () => {
     expect(trigger.getAttribute('aria-expanded')).to.equal('false');
     expect(api.callsTo(/^\/api\//).map((call) => call.path)).to.eql([path]);
   });
+});
+
+describe('the sidebar on a return', () => {
+  const frame = {
+    scope: 'test',
+    revision: '1',
+    impersonating: false,
+    new_console: true,
+    revealed: [],
+    show_everything: false,
+    home_tab: null,
+    sections: {},
+  };
+  const keep = (hint: object = {}) =>
+    localStorage.setItem(
+      CONSOLE_NAVIGATION_HINT_KEY,
+      JSON.stringify({
+        owner: 'member',
+        account: 'account',
+        access: JSON.stringify(['view_agents', 'view_flows']),
+        scope: 'test',
+        children: { home: ['briefing'], agents: ['agents'], flows: ['flows'] },
+        exists: { agents: true, flows: true },
+        ...hint,
+      })
+    );
+  const entries = (nav: ConsoleNavigation) =>
+    [...nav.shadowRoot!.querySelectorAll('.nav-item[data-entry]')].map((el) =>
+      el.getAttribute('data-entry')
+    );
+  const allowed = {
+    can: (permissions: readonly string[]) =>
+      permissions.some((p) => ['view_agents', 'view_flows'].includes(p)),
+    feature: () => true,
+    capability: () => true,
+    fleetAllowed: false,
+    superuser: false,
+    ciSetup: false,
+  };
+  const draw = () =>
+    fixture<ConsoleNavigation>(
+      html`<console-navigation
+        .tree=${navigationTree(allowed)}
+        .foot=${navigationFoot(allowed)}
+      ></console-navigation>`
+    );
+  let live: PromiseWithResolvers<Response>;
+  let patches: number;
+
+  beforeEach(() => {
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'fixture');
+    Object.assign(window, { BRAND_CONFIG: { name: 'Example', branding: {} } });
+    live = Promise.withResolvers<Response>();
+    patches = 0;
+    const reply = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200 });
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'PATCH') patches++;
+      if (url.endsWith('/console/navigation')) return live.promise;
+      if (url.endsWith('/console/me')) return reply(frame);
+      if (url.endsWith('/auth/users/me'))
+        return reply({
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_flows', 'view_agents'],
+        });
+      return reply({});
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    resetConsolePreferencesForTest();
+    localStorage.clear();
+    invalidateApiCaches();
+    Reflect.deleteProperty(window, 'BRAND_CONFIG');
+  });
+
+  it('draws the last known entries, then the live ones', async () => {
+    keep();
+    await prepareConsoleFrame();
+    const nav = await draw();
+    await waitUntil(() => entries(nav).includes('agents'));
+    expect(entries(nav)).to.include('flows');
+    // What the person sees was not decided now, so nothing is saved from it.
+    expect(patches).to.equal(0);
+    live.resolve(
+      new Response(
+        JSON.stringify({
+          scope: 'test',
+          permission_revision: 'p',
+          children: { home: ['briefing'], agents: ['agents'] },
+          exists: { agents: true },
+          sections: [],
+        })
+      )
+    );
+    await waitUntil(() => !entries(nav).includes('flows'));
+    expect(entries(nav)).to.include('agents');
+  });
+
+  for (const [who, hint] of [
+    ['another person', { owner: 'someone-else' }],
+    ['another account', { account: 'elsewhere' }],
+    ['other permissions', { access: JSON.stringify(['view_flows']) }],
+    ['another scope', { scope: 'other' }],
+  ] as const) {
+    it(
+      'waits for the live entries when the copy belongs to ' + who,
+      async () => {
+        keep(hint);
+        await prepareConsoleFrame();
+        const nav = await draw();
+        await nav.updateComplete;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(entries(nav)).not.to.include('agents');
+        expect(entries(nav)).not.to.include('flows');
+      }
+    );
+  }
 });

@@ -29,6 +29,7 @@ import {
 } from './extension-evidence';
 import type { ConsoleRow } from './console-windowed-list';
 import { downloadText } from '../utils/records-format';
+import { forgetKept, readKept } from '../console-session';
 import { plural } from '../views/authed/grouped-list';
 import { agentKindLabel } from '../utils/agent-kinds';
 import {
@@ -151,6 +152,11 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   @state() private failed = false;
   @state() private settings?: ExtensionContentSettings;
   @state() private collecting?: boolean;
+  /**
+   * Both settings are known or failed, so no notice can still arrive on top.
+   * Kept answers count: a return shows the list at once.
+   */
+  @state() private noticesSettled = false;
   private generation = 0;
   private opener?: HTMLElement;
   static styles = [
@@ -171,6 +177,13 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       .bar.extra sl-select {
         width: auto;
         flex: 1 1 10rem;
+      }
+      .notice.quiet {
+        box-sizing: border-box;
+        min-height: var(--target);
+        border-color: transparent;
+        background: none;
+        color: var(--console-meta-color);
       }
       .notice a {
         cursor: pointer;
@@ -210,6 +223,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
     this.selection = undefined;
     this.settings = undefined;
     this.collecting = undefined;
+    this.noticesSettled = false;
     this.opener = undefined;
     this.excluded = 0;
     this.selecting = this.extra = this.failed = this.freezing = false;
@@ -222,18 +236,34 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       this.panel = 'enforcement';
     void this.attention();
     const s = this.session;
-    void getExtensionInventorySettings()
-      .then((r) => {
+    const inventoryRead = readKept({ resource: 'extension.settings' }, () =>
+      getExtensionInventorySettings()
+    );
+    this.collecting = inventoryRead.hit?.value.collect_enabled;
+    let known = !!inventoryRead.hit;
+    const reads: Promise<unknown>[] = [
+      inventoryRead.refresh.then((r) => {
         if (this.live && s === this.session)
           this.collecting = r.collect_enabled;
-      })
-      .catch(() => {});
-    if (this.can('manage_policies'))
-      void getExtensionContentSettings()
-        .then((r) => {
+      }),
+    ];
+    if (this.can('manage_policies')) {
+      const contentRead = readKept(
+        { resource: 'extension.content-settings' },
+        () => getExtensionContentSettings()
+      );
+      this.settings = contentRead.hit?.value;
+      known &&= !!contentRead.hit;
+      reads.push(
+        contentRead.refresh.then((r) => {
           if (this.live && s === this.session) this.settings = r;
         })
-        .catch(() => {});
+      );
+    }
+    this.noticesSettled = known;
+    void Promise.allSettled(reads).then(() => {
+      if (this.live && s === this.session) this.noticesSettled = true;
+    });
   }
   private async attention(): Promise<void> {
     if (!this.can('manage_agents')) return;
@@ -301,7 +331,11 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       </div>`;
     const n = this.waiting,
       s = this.fleet;
-    if (!n && !s?.failed && !s?.missing) return nothing;
+    // The same height as a notice, so the list below stays where it is.
+    if (!n && !s?.failed && !s?.missing)
+      return html`<div class="notice quiet">
+        No extension waits for a decision.
+      </div>`;
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
       ><span
@@ -698,6 +732,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       const settings = await updateExtensionContentSettings({
         acknowledge_notice: true,
       });
+      forgetKept('extension.content-settings');
       if (this.live && session === this.session) this.settings = settings;
     } catch {
       if (!this.live || session !== this.session) return;
@@ -717,9 +752,15 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       empty = counts?.total === 0 && !this.filtered;
     const hint = grouped ? '' : reportingHint(d.pager.rows);
     const mismatch =
+      // Two reads under way answer one after the other. That is no change.
+      !d.pager.loading &&
+      d.pager.countConfirmed &&
       counts?.snapshot &&
       d.pager.rows.length &&
       counts.snapshot !== d.pager.rows[0].snapshot;
+    // The list takes its place once nothing can still arrive above it. Rows
+    // that come first wait for that, and later rows fill the list in place.
+    const listed = this.noticesSettled;
     const more = !!(
       f.agent_kind ||
       f.extension_kind ||
@@ -766,7 +807,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       ${this.notice ? html`<p role="alert">${this.notice}</p>` : nothing}
       ${f.view === 'decisions' ? html`<div class="bar">Saved decisions, including removed extensions <sl-button size="small" @click=${this.clear}>Show inventory</sl-button></div>` : nothing}
       ${
-        empty
+        empty || !listed
           ? nothing
           : html`<div class="bar page-bar">
               ${this.search('Search extensions')}${this.pick('state', 'All states', states)}
@@ -838,7 +879,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
           : nothing
       }
       ${hint ? html`<p class="meta">${hint}</p>` : nothing}
-      ${d.render('Extensions', grouped ? [{ label: 'Kind' }, { label: 'Definitions', numeric: true }] : columns, (r) => this.row(r), this.sort, this.empty(html`Onboard agents to see their extensions. ${this.can('manage_agents') ? html`<a href="/console/agents?dialog=onboard">Onboard agents</a>` : nothing}`))}
+      ${!listed ? nothing : d.render('Extensions', grouped ? [{ label: 'Kind' }, { label: 'Definitions', numeric: true }] : columns, (r) => this.row(r), this.sort, this.empty(html`Onboard agents to see their extensions. ${this.can('manage_agents') ? html`<a href="/console/agents?dialog=onboard">Onboard agents</a>` : nothing}`))}
       ${this.dialogs()}
       ${
         this.selection
