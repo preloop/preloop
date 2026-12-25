@@ -42,6 +42,8 @@ CONSOLE_EVENT_TYPES = ("session_start", "page_view")
 REPLAY_PURPOSE = "replay_validation"
 MAX_SOURCE_ROWS = 5000
 MAX_BOARD_ROWS = 20000
+# Rollup rows sent to the database at a time.
+ROLLUP_BATCH = 1000
 
 _COUNT_COLUMNS = (
     "requests",
@@ -186,7 +188,8 @@ class CRUDLiveActivity:
         """Add ``deltas`` to their rows, creating rows as needed.
 
         A row whose ``last_pass_id`` already equals ``pass_id`` is left alone,
-        so re-applying one pass's deltas cannot double count.
+        so re-applying one pass's deltas cannot double count. Batches run in the
+        caller's transaction, which publishes all of them or none.
 
         Returns:
             Number of deltas submitted.
@@ -210,7 +213,9 @@ class CRUDLiveActivity:
             for column in _COUNT_COLUMNS:
                 row[column] = getattr(delta, column)
             rows.append(row)
-        stmt = insert(ActivityRollup).values(rows)
+        # One row per execution of a small statement. A single statement for all
+        # rows hits PostgreSQL's limit of 65,535 parameters at about 3,400 rows.
+        stmt = insert(ActivityRollup)
         set_: dict[str, Any] = {
             column: getattr(ActivityRollup, column) + getattr(stmt.excluded, column)
             for column in _COUNT_COLUMNS
@@ -233,7 +238,8 @@ class CRUDLiveActivity:
                 ActivityRollup.last_pass_id != stmt.excluded.last_pass_id,
             ),
         )
-        db.execute(stmt)
+        for start in range(0, len(rows), ROLLUP_BATCH):
+            db.execute(stmt, rows[start : start + ROLLUP_BATCH])
         return len(rows)
 
     def read_rollups(

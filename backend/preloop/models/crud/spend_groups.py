@@ -214,7 +214,13 @@ def spend_groups(
         func.count(usage.id).filter(current).label("requests"),
         func.count(usage.id).filter(and_(current, unpriced)).label("unpriced"),
         func.count(usage.id)
-        .filter(and_(current, usage.estimated_cost == 0))
+        .filter(
+            and_(
+                current,
+                usage.estimated_cost == 0,
+                usage.cost_source.is_distinct_from("subscription"),
+            )
+        )
         .label("free"),
         func.count(usage.id)
         .filter(and_(current, usage.cost_source == "subscription"))
