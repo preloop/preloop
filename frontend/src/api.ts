@@ -896,18 +896,17 @@ async function rateLimitMessage(response: Response): Promise<string> {
   return RATE_LIMIT_FALLBACK_MESSAGE;
 }
 
-async function performFetchWithAuth(
+function performFetchWithAuth(
   url: string,
   requested: AuthFetchOptions,
   page: ReadPage,
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
   const answered = requestStarted();
-  try {
-    return await sendWithAuth(url, requested, page, accessToken);
-  } finally {
-    answered();
-  }
+  const sent = sendWithAuth(url, requested, page, accessToken);
+  // Counted beside the answer, so nobody gets it a tick later.
+  sent.then(answered, answered);
+  return sent;
 }
 
 async function sendWithAuth(
