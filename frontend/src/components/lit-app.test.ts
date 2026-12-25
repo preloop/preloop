@@ -535,6 +535,41 @@ describe('LitApp routing', () => {
     expect(localStorage.getItem('refreshToken')).to.equal('oauth-refresh');
   });
 
+  for (const [name, hint, goals] of [
+    ['a new account', '&new_user=1&oauth_provider=google', ['Signup']],
+    ['a returning user', '', []],
+  ] as const) {
+    it(`OAuth callback for ${name} fires ${goals.length} Signup goals`, async () => {
+      const seen: Array<{ goal: string; url: string }> = [];
+      const win = window as unknown as {
+        plausible?: (goal: string) => void;
+      };
+      win.plausible = (goal) => seen.push({ goal, url: window.location.href });
+      try {
+        window.history.replaceState(
+          {},
+          '',
+          `/console/settings/profile#access_token=oauth-access&refresh_token=oauth-refresh${hint}`
+        );
+        await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+        await waitUntil(
+          () => localStorage.getItem('accessToken') === 'oauth-access',
+          'Expected the OAuth tokens to be stored',
+          { timeout: 5000 }
+        );
+        await waitUntil(
+          () => !window.location.hash,
+          'Expected the tokens to leave the URL'
+        );
+        expect(seen.map((entry) => entry.goal)).to.eql(goals);
+        // The analytics script reports the page URL with the goal.
+        for (const { url } of seen) expect(url).not.to.contain('oauth-');
+      } finally {
+        delete win.plausible;
+      }
+    });
+  }
+
   it('redirects the legacy /console/onboarding route to /console/agents', async () => {
     window.history.replaceState({}, '', '/');
     const el = await fixture<LitApp>(html`<lit-app></lit-app>`);

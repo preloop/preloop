@@ -5411,6 +5411,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
             : 'Not recorded'
         }.
       </p>
+      ${this.renderWebhookSignatureStatus()}
       ${
         this.canEditFlows
           ? html`
@@ -5438,6 +5439,25 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
             `
           : nothing
       }
+    `;
+  }
+
+  /** Read-only signature and input mapping status (#1415). */
+  private renderWebhookSignatureStatus() {
+    const config = this.flow.webhook_config || {};
+    const inputCount = Object.keys(config.inputs || {}).length;
+    return html`
+      <p data-webhook-signature-status>
+        ${
+          this.flow.signing_secret_set
+            ? html`Signed deliveries required (header
+                <code>${config.signature_header || 'X-Preloop-Signature'}</code
+                >, <code>${config.signature_scheme || 'timestamp'}</code>,
+                <code>${config.signature_algorithm || 'sha256'}</code>).`
+            : 'Deliveries are not signature-checked.'
+        }
+        ${inputCount ? html`Inputs: ${inputCount} mapped.` : nothing}
+      </p>
     `;
   }
 

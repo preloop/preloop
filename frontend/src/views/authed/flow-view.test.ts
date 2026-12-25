@@ -2212,6 +2212,47 @@ describe('FlowView webhook URL', () => {
       .exist;
   });
 
+  // protects=the webhook panel says whether deliveries are signature-checked
+  // and how many inputs are mapped; fails_when=an unsigned flow claims
+  // signing, a signed flow omits header/scheme/algorithm, or the inputs line
+  // shows with an empty mapping; no_claim=the flow object is set directly.
+  it('shows the delivery signature status and mapped inputs', async () => {
+    const status = () =>
+      element.shadowRoot
+        .querySelector('[data-webhook-signature-status]')
+        ?.textContent.replace(/\s+/g, ' ')
+        .trim();
+    expect(status()).to.equal('Deliveries are not signature-checked.');
+
+    element.flow = {
+      ...element.flow,
+      signing_secret_set: true,
+      signing_secret_hint: 'wxyz',
+      webhook_config: {
+        signature_header: 'X-Hub-Signature-256',
+        signature_scheme: 'body',
+        signature_algorithm: 'sha512',
+        inputs: {
+          service: { path: 'data.project.slug', default: 'unknown' },
+          detail: { path: 'data.event.title', default: null },
+        },
+      },
+    };
+    await element.updateComplete;
+    expect(status()).to.equal(
+      'Signed deliveries required (header X-Hub-Signature-256, body, sha512). Inputs: 2 mapped.'
+    );
+
+    element.flow = {
+      ...element.flow,
+      webhook_config: { inputs: {} },
+    };
+    await element.updateComplete;
+    expect(status()).to.equal(
+      'Signed deliveries required (header X-Preloop-Signature, timestamp, sha256).'
+    );
+  });
+
   it('hides the URL and rotation action from readers', async () => {
     element.canEditFlows = false;
     await element.updateComplete;
