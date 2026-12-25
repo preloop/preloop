@@ -61,7 +61,10 @@ from preloop.services.session_hook_events import (
     record_session_event,
 )
 from preloop.tools.native_defs import CODEX_EXEC_TOOLS
-from preloop.utils.reserved_arguments import reserved_argument_error
+from preloop.utils.reserved_arguments import (
+    reserved_argument_error,
+    same_argument_name_error,
+)
 
 if TYPE_CHECKING:
     from preloop.services.fleet_work_refs import PushedRef
@@ -1364,6 +1367,10 @@ async def _agent_permission_check(
     if reserved := reserved_argument_error(payload.tool_input):
         return AgentPermissionCheckResponse(
             decision="deny", reason=reserved, reason_code="reserved_argument"
+        )
+    if same_name := same_argument_name_error(payload.tool_input):
+        return AgentPermissionCheckResponse(
+            decision="deny", reason=same_name, reason_code="same_argument_name"
         )
     tool_input = dict(payload.tool_input or {})
     server_args: Dict[str, Any] = {}

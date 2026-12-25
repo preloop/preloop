@@ -421,6 +421,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument no longer turns a call into a question. The console shows every
   argument that is not Preloop's own, also below a file diff, and an argument
   named `target` no longer changes what a held call looks like.
+- A call with two argument names that are the same name in another encoding (`é`
+  as one character or as two) is refused with a message that writes both out. The
+  iOS app would show only one of the two values.
+- An approval notification that shows a summary or a shortened call starts with
+  "Summary only. Open for the full call." and keeps Approve and Decline. Its data
+  has `shows_whole_call`. A call that Preloop masked or kept back still only
+  opens the request.
 - Push notifications write out characters that hide or reverse text, for example
   `\u{202E}`.
 - Session summaries that Preloop writes itself no longer count as failed requests

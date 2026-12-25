@@ -53,7 +53,7 @@ separate tool precisely so we do not break that contract.
 from __future__ import annotations
 
 from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
-from preloop.utils.reserved_arguments import reserved_argument_error
+from preloop.utils.reserved_arguments import argument_name_error
 from preloop.services.external_approval import agent_visible_comment
 
 import asyncio
@@ -258,8 +258,8 @@ async def evaluate_permission_prompt(
     See the module docstring for the retry/re-attach protocol that bridges
     Claude's short MCP wait and Preloop's long approval timeouts.
     """
-    if reserved := reserved_argument_error(tool_input):
-        return _deny(reserved)
+    if refused := argument_name_error(tool_input):
+        return _deny(refused)
     tool_input = dict(tool_input or {})
     budget = wait_seconds if wait_seconds is not None else _wait_budget_seconds()
     fingerprint = permission_prompt_fingerprint(tool_name, tool_input)

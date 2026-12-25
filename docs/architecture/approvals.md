@@ -58,6 +58,11 @@ decide on less than the tool receives.
 - A request is a question only when its tool is `ask_user`. An `is_question`
   argument is an ordinary argument.
 
+Two names of one object that are the same name in another encoding (`é` as one
+character or as two) are refused in the same places, at any depth. The iOS app
+reads them as one name and would show one of the two values. This covers
+canonical equivalence only: no client folds case or compatibility forms.
+
 Older requests are not rewritten. Characters that hide or reverse text are
 written out (`\u{202E}`) in the title, subtitle and body of every push.
 
@@ -121,6 +126,13 @@ to every push; after that each kind has its own switch:
 | Flow failure | `notify_flow_failures` |
 | Budget | `notify_budgets` |
 | Delivery report | `notify_reports` |
+
+An approval push says whether its text is the whole call. `shows_whole_call()` in
+`push_notifications/whole_call.py` makes the comparison of the phone apps on the
+text as sent. When it says no, the body starts with a fixed line and Approve and
+Decline stay. Only a call the server masked or kept back, an answer form or an
+external decision takes them away. The fields are described in
+[the payload reference](../question-notification-payload.md).
 
 `send_push_to_owners` takes the switch as `preference` and falls back to
 `notify_when_needed`. Worker and report pushes come from extensions, which have

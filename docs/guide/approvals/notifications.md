@@ -106,8 +106,10 @@ Client and proxy integrations use the [request notification payload](../../quest
 3. Choose Approve or Decline in the notification, or tap it to open the request
 
 Every request is sent for immediate delivery, whatever its priority. When the
-notification cannot show everything, for example a withheld or shortened value,
-it only opens the request.
+notification shows a summary, or a shortened part of the call, it starts with
+"Summary only. Open for the full call." Approve and Decline stay available. When
+Preloop masked or kept back part of the call, or an external service decides,
+the notification only opens the request.
 
 ### Setup
 

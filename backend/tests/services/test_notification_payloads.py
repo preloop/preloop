@@ -136,16 +136,14 @@ class TestNewApprovalRequestPayload:
             agent_reasoning="Need to update prod",
         )
 
-        assert (
-            payload["aps"]["alert"]["body"]
-            == "Allow the coding agent to force-push branch main?"
+        body = (
+            "Summary only. Open for the full call.\n"
+            "Allow the coding agent to force-push branch main?"
         )
+        assert payload["aps"]["alert"]["body"] == body
         assert payload["aps"]["alert"]["subtitle"] == "Force Push"
         assert payload["summary"] == "Allow the coding agent to force-push branch main?"
-        assert (
-            payload["data"]["body"]
-            == "Allow the coding agent to force-push branch main?"
-        )
+        assert payload["data"]["body"] == body
         assert (
             payload["data"]["summary"]
             == "Allow the coding agent to force-push branch main?"
