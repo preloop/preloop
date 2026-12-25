@@ -824,6 +824,13 @@ def _ingest_active(
     except (ChatProviderError, ValueError) as exc:
         raise HTTPException(401, "Invalid provider request") from exc
     crud_chat.record_ingress(db, connection.id, slack_app_id=ingress.slack_app_id)
+    if ingress.interaction and connection.provider == "mattermost":
+        from preloop.services.mattermost_approvals import handle_action
+
+        try:
+            return handle_action(db, connection, ingress.interaction)
+        except ChatProviderError as exc:
+            raise HTTPException(400, "Mattermost action unavailable") from exc
     if ingress.interaction:
         from preloop.services.slack_approvals import handle_interaction
 

@@ -1201,7 +1201,7 @@ class TestPostWebhookNotification:
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Mattermost uses the same attachment shape as Slack."""
+        """Mattermost has no link buttons, so the attachment title opens the case."""
         sample_approval_workflow.approval_type = "mattermost"
         captured = self._queue(monkeypatch)
 
@@ -1210,7 +1210,10 @@ class TestPostWebhookNotification:
         )
 
         assert result is True
-        assert "attachments" in captured["payload"]
+        (attachment,) = captured["payload"]["attachments"]
+        assert "actions" not in attachment
+        assert attachment["title"] == "Review this request"
+        assert str(sample_approval_request.id) in attachment["title_link"]
 
     async def test_post_webhook_teams_success(
         self,
@@ -3341,12 +3344,16 @@ class TestAIDrivenApprovalFlow:
             mock_notify.assert_called_once_with(refreshed_request, ai_driven_policy)
 
     @pytest.mark.parametrize(
-        ("decision", "confidence", "fallback"),
+        ("decision", "confidence", "fallback", "may_approve"),
         [
-            ("deny", 0.99, "escalate"),
-            ("approve", 0.99, "escalate"),
-            ("uncertain", 0.4, "deny"),
-            ("uncertain", 0.4, "approve"),
+            ("deny", 0.99, "escalate", False),
+            ("approve", 0.99, "escalate", False),
+            ("uncertain", 0.4, "deny", False),
+            ("uncertain", 0.4, "approve", False),
+            # Where rules answer these prompts, only a sure approval does.
+            ("deny", 0.99, "deny", True),
+            ("approve", 0.4, "approve", True),
+            ("uncertain", 0.99, "approve", True),
         ],
     )
     async def test_ai_review_never_decides_claude_codes_own_prompt(
@@ -3357,6 +3364,7 @@ class TestAIDrivenApprovalFlow:
         decision,
         confidence,
         fallback,
+        may_approve,
     ):
         """Such a question stays pending for a person, with the AI's view on it."""
         ai_driven_policy.ai_fallback_behavior = fallback
@@ -3390,6 +3398,7 @@ class TestAIDrivenApprovalFlow:
                 rule_context={
                     "approval_behavior": "every_call",
                     "asked_locally_on_expiry": True,
+                    **({"ai_review_may_approve": True} if may_approve else {}),
                 },
             )
         assert result is pending
@@ -3398,6 +3407,45 @@ class TestAIDrivenApprovalFlow:
         mocks["send_notifications"].assert_awaited_once_with(pending, ai_driven_policy)
         update = mocks["update_approval_request"].await_args.args[1]
         assert "My view" in update.ai_reasoning
+
+    async def test_a_sure_ai_approval_answers_where_rules_may(
+        self, approval_service, mock_db, ai_driven_policy
+    ):
+        """The setting lets the AI review approve Claude Code's own prompt."""
+        pending = MagicMock(spec=ApprovalRequest, id=uuid.uuid4())
+        approved = MagicMock(spec=ApprovalRequest, id=pending.id)
+        ai_service = AsyncMock()
+        ai_service.evaluate.return_value = self._mock_ai_result(
+            decision="approve", confidence=0.99, reasoning="Build output only"
+        )
+        mocks = {
+            "create_approval_request": AsyncMock(return_value=pending),
+            "update_approval_request": AsyncMock(return_value=pending),
+            "send_notifications": AsyncMock(),
+            "_auto_approve_request": AsyncMock(return_value=approved),
+        }
+        with (
+            patch.multiple(approval_service, **mocks),
+            patch(
+                "preloop.services.approval_service.get_ai_approval_service",
+                return_value=ai_service,
+            ),
+        ):
+            result = await approval_service.create_and_notify(
+                account_id="acct-1",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow=ai_driven_policy,
+                tool_name="Bash",
+                tool_args={},
+                rule_context={
+                    "approval_behavior": "every_call",
+                    "asked_locally_on_expiry": True,
+                    "ai_review_may_approve": True,
+                },
+            )
+        assert result is approved
+        assert mocks["_auto_approve_request"].await_args.kwargs["decided_by_ai"] is True
+        mocks["send_notifications"].assert_not_awaited()
 
     async def test_escalation_with_escalation_workflow(
         self, approval_service, mock_db, ai_driven_policy

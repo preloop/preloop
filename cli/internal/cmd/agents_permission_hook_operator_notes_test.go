@@ -225,13 +225,13 @@ func operatorNoteCaseNamed(t *testing.T, fixture operatorNoteFixture, hookEvent 
 func TestOperatorNoteSpoolIsScopedToItsSession(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "session-a", "note for a")
-	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-b"); len(blocks) != 0 {
+	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-b", ""); len(blocks) != 0 {
 		t.Fatalf("session-b drained %v", blocks)
 	}
-	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a"); len(blocks) != 0 {
+	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a", ""); len(blocks) != 0 {
 		t.Fatalf("codex drained a cursor note: %v", blocks)
 	}
-	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a", "")
 	if len(blocks) != 1 || blocks[0] != "note for a" {
 		t.Fatalf("session-a drained %v", blocks)
 	}
@@ -244,7 +244,7 @@ func TestOperatorNoteSpoolDropsExpiredAndOverflow(t *testing.T) {
 	for _, note := range []string{"one", "two", "three", "four", "five", "six"} {
 		defaultNoteRoute.spoolOperatorNote(permissionSourceCodexCLI, "session-a", note)
 	}
-	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a", "")
 	if len(blocks) != operatorNoteSpoolMaxEntries || blocks[0] != "two" {
 		t.Fatalf("spool kept %v", blocks)
 	}
@@ -260,7 +260,7 @@ func TestOperatorNoteSpoolDropsExpiredAndOverflow(t *testing.T) {
 	if err := os.WriteFile(path, []byte(stale), 0600); err != nil {
 		t.Fatalf("write spool: %v", err)
 	}
-	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a"); len(blocks) != 0 {
+	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a", ""); len(blocks) != 0 {
 		t.Fatalf("expired note delivered: %v", blocks)
 	}
 }
@@ -447,7 +447,7 @@ func TestOperatorNoteSpoolPurgesExpiredFiles(t *testing.T) {
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Fatalf("expired spool file was not purged: %v", err)
 	}
-	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "new-session")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "new-session", "")
 	if len(blocks) != 1 || blocks[0] != "fresh" {
 		t.Fatalf("fresh spool drained %v", blocks)
 	}
@@ -465,7 +465,7 @@ func TestOperatorNoteSpoolSerializesConcurrentWriters(t *testing.T) {
 		}(note)
 	}
 	wg.Wait()
-	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a", "")
 	if len(blocks) != len(notes) {
 		t.Fatalf("concurrent spool kept %v", blocks)
 	}
@@ -493,10 +493,10 @@ func TestOperatorNoteSpoolDrainDoesNotDuplicateOrDrop(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			drained = defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+			drained = defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a", "")
 		}()
 		wg.Wait()
-		leftover := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+		leftover := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a", "")
 		combined := append(append([]string{}, drained...), leftover...)
 		counts := map[string]int{}
 		for _, block := range combined {

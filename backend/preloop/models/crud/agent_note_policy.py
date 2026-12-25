@@ -153,6 +153,22 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
     return True
 
 
+def is_seeded_allow(expression: Any, description: Any) -> bool:
+    """Whether an allow rule reads exactly as this module seeded it.
+
+    Args:
+        expression: The rule's condition.
+        description: The rule's description.
+
+    Returns:
+        True for an unedited seeded allow rule.
+    """
+    return (expression, description) in (
+        (_ALLOW, _ALLOW_DESCRIPTION),
+        (_LEGACY_ALLOW, _LEGACY_ALLOW_DESCRIPTION),
+    )
+
+
 def seeded_rule() -> Any:
     """Match a tool rule exactly as this module seeded it.
 
