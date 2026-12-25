@@ -263,7 +263,7 @@ from preloop.services.model_runtime_resolver import (
     is_agent_managed_model,
     resolve_ai_model_runtime,
 )
-from preloop.services.gateway_stored_payload import stored_usage
+from preloop.services.gateway_stored_payload import stored_usage, usage_facts
 from preloop.services.gateway_usage_index_queue import (
     get_gateway_usage_index_queue,
 )
@@ -13018,7 +13018,7 @@ class OpenAIGatewayService:
                 "finish_reason": self._extract_finish_reason(upstream_response or {})
                 if upstream_response
                 else None,
-                "usage_details": usage_details or None,
+                "usage_details": usage_facts(usage_details) or None,
                 "input_token_estimate": input_estimate,
                 context_truncation.CONTEXT_TRUNCATED_SUSPECTED: truncation_signal,
                 "upstream_parameters": dict(self._last_upstream_parameters) or None,

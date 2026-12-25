@@ -139,6 +139,16 @@ def connect_args(url: str) -> dict[str, str]:
     return {"options": f"-c lock_timeout={lock_timeout()}"}
 
 
+def include_name(name: str | None, kind: str, _parents: Any) -> bool:
+    """Tell autogenerate which database objects the models describe.
+
+    Partitions come and go with the calendar and belong to their parent table.
+    """
+    return kind != "table" or not re.fullmatch(
+        r"gateway_call_body_(keep|\d{6})", name or ""
+    )
+
+
 def configure_online_context(
     context: _ConfigurableContext,
     *,
@@ -153,6 +163,7 @@ def configure_online_context(
         # before revision N+1 starts, and a retry resumes at the first revision
         # that did not commit.
         transaction_per_migration=True,
+        include_name=include_name,
     )
 
 

@@ -88,6 +88,7 @@ from .runner_remote_session import (
     RunnerRemoteSession,
 )
 from .flow_execution_log import FlowExecutionLog
+from .gateway_call_body import GatewayCallBody, GatewayRequestContext
 from .gateway_usage_search_document import GatewayUsageSearchDocument
 from .webauthn_credential import WebAuthnCredential
 from .webhook import Webhook
@@ -432,6 +433,8 @@ __all__ = [
     "DEFAULT_RUNNER_CONCURRENCY",
     "MAX_RUNNER_CONCURRENCY",
     "FlowExecutionLog",
+    "GatewayCallBody",
+    "GatewayRequestContext",
     "FlowConversation",
     "FlowConversationMessage",
     "SessionBinding",

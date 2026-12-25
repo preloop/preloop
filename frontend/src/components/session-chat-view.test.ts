@@ -1970,3 +1970,62 @@ describe('session-chat-view terminal-ordered turns', () => {
     expect(footer.textContent!.trim()).to.match(/^Worked for 42s · done /);
   });
 });
+
+describe('opening shortened content', () => {
+  const whole = `Start ${'of the report. '.repeat(250)}End`;
+  const cut = `${whole.slice(0, 900)}\n[... truncated ${whole.length - 1800} chars ...]\n${whole.slice(-900)}`;
+  const prompt = (id: string, text: string) =>
+    previewEvent(id, '2026-01-01T10:00:00Z', [{ role: 'user', text }]);
+  const withTool = (id: string, text: string) =>
+    previewEvent(id, '2026-01-01T10:00:00Z', [{ role: 'user', text: 'Go' }], {
+      tools: [
+        { kind: 'call', call_id: 'c1', name: 'Read', text: '{}' },
+        { kind: 'result', call_id: 'c1', text },
+      ],
+    });
+
+  it('asks for the event once opened and shows its full text', async () => {
+    const el = await fixture<SessionChatView>(html`
+      <session-chat-view .events=${[prompt('e1', cut)]}></session-chat-view>
+    `);
+    const asked: string[] = [];
+    el.addEventListener('session-event-detail-requested', (event) =>
+      asked.push((event as CustomEvent).detail.eventId)
+    );
+    const bubble = () =>
+      el.shadowRoot!.querySelector<HTMLElement>('[data-kind="user_prompt"]')!;
+    expect(bubble().textContent).to.contain('Truncated');
+    bubble().querySelector<HTMLButtonElement>('.inline-toggle')!.click();
+    expect(asked).to.deep.equal(['e1']);
+
+    el.eventDetails = { e1: prompt('e1', whole) };
+    await el.updateComplete;
+    expect(bubble().querySelector('pre')!.textContent).to.equal(whole);
+    expect(bubble().textContent).not.to.contain('Truncated');
+  });
+
+  it('asks for the event of an opened tool card', async () => {
+    const el = await fixture<SessionChatView>(html`
+      <session-chat-view .events=${[withTool('e1', cut)]}></session-chat-view>
+    `);
+    const asked: string[] = [];
+    el.addEventListener('session-event-detail-requested', (event) =>
+      asked.push((event as CustomEvent).detail.eventId)
+    );
+    const card = el.shadowRoot!.querySelector('session-tool-card')!;
+    card
+      .shadowRoot!.querySelector<HTMLButtonElement>(
+        '[data-testid="tool-toggle"]'
+      )!
+      .click();
+    expect(asked).to.deep.equal(['e1']);
+
+    el.eventDetails = { e1: withTool('e1', whole) };
+    await el.updateComplete;
+    await (card as unknown as { updateComplete: Promise<unknown> })
+      .updateComplete;
+    expect(
+      card.shadowRoot!.querySelector('[data-testid="tool-result"]')!.textContent
+    ).to.contain(whole);
+  });
+});

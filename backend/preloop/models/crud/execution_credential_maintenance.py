@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
+from preloop.models.crud import crud_gateway_call_body
 from preloop.models.crud import execution_credentials as inventory
 
 _RUNTIME_KEY = re.compile(r"flow_[A-Za-z0-9_-]{43}")
@@ -87,6 +88,10 @@ def _output_rows(
         models.RuntimeSession.session_source_type == "flow_execution",
         models.RuntimeSession.session_source_id == str(execution.id),
     )
+    body, context = models.GatewayCallBody, models.GatewayRequestContext
+    own_bodies = (body.flow_execution_id == execution.id) | (
+        body.runtime_session_id.in_(session_ids)
+    )
     sources = (
         (
             models.RuntimeSession,
@@ -103,6 +108,13 @@ def _output_rows(
             (models.RuntimeSessionActivity.flow_execution_id == execution.id)
             | models.RuntimeSessionActivity.runtime_session_id.in_(session_ids),
             ("summary", "metadata_", "server_name", "tool_name"),
+        ),
+        (body, own_bodies, ("body", "preview")),
+        (
+            context,
+            context.id.in_(select(body.tools_context_id).where(own_bodies))
+            | context.id.in_(select(body.system_context_id).where(own_bodies)),
+            ("body",),
         ),
         (
             models.SessionSearchDocument,
@@ -215,6 +227,8 @@ def redact_stored_execution_credentials(
                 if changed:
                     changed_execution = True
                     counts[row.__tablename__ + "_rows_changed"] += 1
+                    if apply and isinstance(row, models.GatewayCallBody):
+                        crud_gateway_call_body.refresh_preview(db, row)
                     if apply and isinstance(row, models.SessionSearchDocument):
                         row.content_hash = hashlib.sha256(
                             row.content.encode()

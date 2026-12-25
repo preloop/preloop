@@ -43248,12 +43248,12 @@ paths:
         \ of the execution\n    tail: Number of recent log lines to retrieve, or None\
         \ for all logs\n    skip: Number of logs to skip (for pagination)\n    limit:\
         \ Number of logs to return (for pagination)\n    exclude_model_calls: Leave\
-        \ out ``model_gateway_call`` rows. The\n        console reads those from the\
-        \ gateway-events endpoint and shows\n        them as cards; here each one\
-        \ is a large payload it already has.\n\nReturns:\n    Dictionary with:\n \
-        \   - logs: List of log lines\n    - source: Where logs were fetched from\
-        \ (\"container\" or \"database\")\n    - has_more: Boolean indicating if there\
-        \ are more logs (if paginated)"
+        \ out ``model_gateway_call`` rows, the\n        default. The gateway-events\
+        \ endpoint serves those. Pass ``false``\n        to get them here as well,\
+        \ each with its whole request and\n        response.\n\nReturns:\n    Dictionary\
+        \ with:\n    - logs: List of log lines\n    - source: Where logs were fetched\
+        \ from (\"container\" or \"database\")\n    - has_more: Boolean indicating\
+        \ if there are more logs (if paginated)"
       operationId: get_flow_execution_logs_api_v1_flows_executions__execution_id__logs_get
       security:
       - bearerAuth: []
@@ -43293,7 +43293,7 @@ paths:
         required: false
         schema:
           type: boolean
-          default: false
+          default: true
           title: Exclude Model Calls
       responses:
         '200':

@@ -368,7 +368,7 @@ What it covers:
 | --- | --- | --- |
 | Audit rows (`tool_call`, `policy_*`, approval execution and other rows with tool content) | `details.tool_args` (as `tool.args`), `details.result_preview` (as `tool.result`) | Redact and reference-only rules for the row's tool and agent |
 | Approval requests (decided, expired or cancelled) | `tool_args`, `tool_result` | Redact and reference-only rules for the tool and agent |
-| Session timeline (`runtime_session_activity`) | `summary` (tool rules), `metadata` (account-wide rules) | As the timeline writer applies them |
+| Session timeline (`runtime_session_activity`) | `summary` (tool rules), `metadata` and the content of its model calls in `gateway_call_body` and `gateway_request_context` (account-wide rules) | As the timeline writer applies them |
 | Session search index | chunk text | Account-wide redact rules, as the indexer applies them. A changed chunk loses its embedding and is queued to be embedded again from the redacted text. |
 
 Stored audit and approval rows do not record the MCP server of a call. On

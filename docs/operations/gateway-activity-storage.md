@@ -3,23 +3,44 @@
 Editions: Preloop (open source), Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Every model call that goes through the Preloop gateway inside a runtime
-session is stored as one row in the `runtime_session_activity` table. The
-row holds usage, cost and timing, plus the conversation content that the
-session views show.
+session is stored as one row in the `runtime_session_activity` table. A
+model call made by a flow run is stored instead as a `model_gateway_call` row
+in `flow_execution_log`, the execution's log. Both rows hold usage, cost and
+timing.
 
-A model call made by a flow run is stored instead as a `model_gateway_call`
-row in `flow_execution_log`, the execution's log, with the same payload. The
-flow execution page builds its Transcript tab from these rows. Everything
-below about what a row stores applies to both tables.
+The conversation content of the call is stored once, in its own table.
 
-## What one row stores
+## Where the content is
+
+| Table | Holds |
+| --- | --- |
+| `runtime_session_activity`, `flow_execution_log` | Facts: tokens, cost, model, outcome, timing, ids, and `body_ref`, which points at the content |
+| `gateway_call_body` | One row per call: `body` (the request and response, see below) and `preview` (the shortened form that lists show) |
+| `gateway_request_context` | Tool definitions and system prompts, once per distinct value per account. Agents send the same ones with every call |
+
+Lists read only `preview`. It holds at most 2,000 characters per message and
+8 KB per call; a longer text keeps its start and end around a
+`[... truncated 12345 chars ...]` marker. The console reads the full text
+from the event detail when you open the message or tool call.
+
+`gateway_call_body` has one partition per month, chosen by the month in which
+the call's retention ends. Content without a retention limit is in the
+partition `gateway_call_body_keep`.
+
+Calls stored by earlier releases keep their content on the activity or log
+row. Every view reads both forms. Nothing is copied or rewritten on upgrade.
+
+The execution log endpoint, `GET /api/v1/flows/executions/{id}/logs`, leaves
+model calls out unless you pass `exclude_model_calls=false`.
+
+## What is stored per call
 
 A model call sends the whole conversation so far. Older releases stored all
 of it on every row, so call 200 of a session repeated calls 1 to 199, and
 the table grew with the square of session length. Long agent sessions
 wrote several hundred kilobytes per model call.
 
-Rows are now stored slim:
+Calls are now stored slim:
 
 - The messages new to this call: what the caller added after the previous
   response (usually the latest tool result or user message), and the
@@ -27,7 +48,8 @@ Rows are now stored slim:
   title a call by it. Older messages are already on the session's earlier
   rows, and the console stitches the conversation back together by message
   position.
-- The request parameters, including tool definitions, as before.
+- The request parameters. Tool definitions and the system prompt are in
+  `gateway_request_context`.
 - Tool calls and results that belong to this call.
 - Usage, tokens, cost, model, outcome and timing, unchanged.
 
@@ -167,8 +189,7 @@ python -m preloop.services.gateway_activity_maintenance --flow-logs --no-compact
 python -m preloop.services.gateway_activity_maintenance --flow-logs --no-compaction --max-batches 500
 ```
 
-The summary reports flow log rows under `flow_log_compaction`. Body
-retention below does not apply to flow logs.
+The summary reports flow log rows under `flow_log_compaction`.
 
 ## Retention of conversation content
 
@@ -178,6 +199,19 @@ account's plan history window, whatever its size. Usage, tokens, cost and timing
 old periods still add up. Accounts with unlimited history are skipped, and
 so are sessions under legal hold. This is off by default because removed
 content cannot be restored. Run it by hand with `--retention`.
+
+For calls whose content is in `gateway_call_body`, the pass empties and drops
+whole partitions once their month has passed. Content can therefore stay up
+to a month longer than the window, never shorter. This also covers flow
+executions, whose content follows the evidence retention period under
+**Settings > Records** (rows from earlier releases do not). Content under
+legal hold, or whose retention was extended since, is moved out before its
+partition is emptied, and each account gets one `gateway_content_expired`
+audit row with the number of calls.
+
+The pass also adds partitions for the coming months and removes request
+context that no call uses any more. It does this whether or not retention is
+on. The summary reports all of it under `call_bodies`.
 
 Deleting whole sessions and their records is a separate job, the retention
 purge (`RETENTION_PURGE_ENABLED`, periods under **Settings > Records**).

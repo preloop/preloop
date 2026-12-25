@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Optional, Sequence, Tuple
+from uuid import UUID
 
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.gateway_call_body import crud_gateway_call_body
 from preloop.models.crud.legal_hold import execution_in_account
 
 #: ``(timestamp, id)`` of the last row a batch handled.
@@ -118,6 +120,57 @@ def activity_rows_batch(
         .with_for_update()
     )
     return list(db.execute(stmt).scalars().all())
+
+
+def body_id(row: models.RuntimeSessionActivity) -> Any:
+    """Id of the ``gateway_call_body`` row an activity row points at, if any."""
+    ref = (row.metadata_ or {}).get("body_ref")
+    return UUID(ref["api_usage_id"]) if ref else None
+
+
+def call_bodies(
+    db: Session, rows: Sequence[models.RuntimeSessionActivity]
+) -> list[models.GatewayCallBody]:
+    """Content of the model calls among ``rows``, locked."""
+    ids = [value for value in map(body_id, rows) if value is not None]
+    if not ids:
+        return []
+    table = models.GatewayCallBody
+    return list(
+        db.execute(
+            select(table).where(table.id.in_(ids)).order_by(table.id).with_for_update()
+        ).scalars()
+    )
+
+
+def request_contexts(
+    db: Session, *, account_id: Any, bodies: Sequence[models.GatewayCallBody]
+) -> list[models.GatewayRequestContext]:
+    """Shared context of ``bodies``, locked, unless a held call uses it too."""
+    ids = {
+        value
+        for body in bodies
+        for value in (body.tools_context_id, body.system_context_id)
+        if value is not None
+    }
+    if not ids:
+        return []
+    table, body = models.GatewayRequestContext, models.GatewayCallBody
+    held = crud_gateway_call_body.held_filter(account_id)
+    return list(
+        db.execute(
+            select(table)
+            .where(
+                table.id.in_(ids),
+                *(
+                    ~select(body.id).where(column == table.id, held).exists()
+                    for column in (body.tools_context_id, body.system_context_id)
+                ),
+            )
+            .order_by(table.id)
+            .with_for_update()
+        ).scalars()
+    )
 
 
 def search_documents_batch(

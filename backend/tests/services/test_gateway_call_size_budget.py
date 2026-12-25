@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import JSON, String, event, text
+from sqlalchemy import ARRAY, JSON, String, event, text
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
@@ -28,6 +28,7 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_ai_model,
     crud_api_key,
+    crud_gateway_call_body,
     crud_gateway_usage_search_document,
     crud_runtime_session,
     crud_session_search_document,
@@ -40,7 +41,7 @@ from preloop.services.openai_gateway import OpenAIGatewayService
 #: Mean uncompressed bytes one call may add, over both sessions. Lower it when
 #: storage improves; raising it means every gateway call costs more disk, for
 #: every deployment.
-BUDGET_BYTES_PER_CALL = 60_000
+BUDGET_BYTES_PER_CALL = 35_000
 #: Call 40 may write at most this much more than call 5. Replayed history
 #: fails here first, whatever the field that carries it is called.
 MAX_SESSION_GROWTH = 1.5
@@ -54,6 +55,8 @@ CALL_TABLES = frozenset(
         "audit_log",
         "audit_outbox",
         "budget_spend_activities",
+        "gateway_call_body",
+        "gateway_request_context",
         "gateway_usage_search_document",
         "runtime_session",
         "runtime_session_activity",
@@ -61,7 +64,7 @@ CALL_TABLES = frozenset(
     }
 )
 #: Tables keyed by gateway call, whether or not this path writes them.
-KEYED_BY_CALL = frozenset({"gateway_usage_search_document"})
+KEYED_BY_CALL = frozenset({"gateway_call_body", "gateway_usage_search_document"})
 
 _WRITE = re.compile(r'^\s*(?:INSERT INTO|UPDATE)\s+"?(\w+)"?', re.IGNORECASE)
 _WORDS = [
@@ -256,7 +259,7 @@ class Recorder:
             columns = " + ".join(
                 f'coalesce(octet_length("{column.name}"::text), 0)'
                 for column in table.columns
-                if isinstance(column.type, (String, JSON))
+                if isinstance(column.type, (String, JSON, ARRAY))
             )
             sizes[name] = self.db.execute(
                 text(f'SELECT coalesce(sum({columns}), 0) FROM "{name}"')
@@ -356,8 +359,7 @@ def recorder(
 
 
 #: Ceilings per session shape, close to today's cost, so that one shape cannot
-#: grow inside the slack of the other. The second one is above the mean budget
-#: because the tool definitions are stored on every row.
+#: grow inside the slack of the other.
 SHAPES = ((codex_session, 38_000), (anthropic_session, 65_000))
 
 
@@ -397,6 +399,7 @@ def test_a_call_stays_inside_the_size_budget(recorder: Recorder) -> None:
             f"{name} wrote nothing to {table}, so nothing was measured"
             for table in (
                 "api_usage",
+                "gateway_call_body",
                 "gateway_usage_search_document",
                 "runtime_session_activity",
                 "session_search_document",
@@ -479,7 +482,11 @@ def test_unread_provider_fields_are_not_stored(recorder: Recorder) -> None:
         "output_tokens": 300,
         "total_tokens": 1302,
     }
-    response = activity.metadata_["response"]
+    (stored_body,) = recorder.db.query(models.GatewayCallBody)
+    call_read = crud_gateway_call_body.load_gateway_call(
+        recorder.db, usage.id, account_id=usage.account_id
+    )
+    response = call_read["response"]
     assert response["usage"] == usage.meta_data["usage_details"]
     reasoning, message, tool_call = response["output"]
     assert reasoning["encrypted_content_length"] == len(ciphertext)
@@ -487,7 +494,9 @@ def test_unread_provider_fields_are_not_stored(recorder: Recorder) -> None:
     assert message["content"][0]["text"].startswith("replymark2 ")
     assert tool_call["name"] == "shell"
     # Not in the reasoning items the client sent back either.
-    stored = json.dumps([activity.metadata_, usage.meta_data])
+    stored = json.dumps(
+        [activity.metadata_, stored_body.body, stored_body.preview, usage.meta_data]
+    )
     assert "gAAAA" not in stored
     assert "attribution" not in stored
     # The payload that may still be streaming to the client is untouched.

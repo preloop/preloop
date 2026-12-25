@@ -60,7 +60,7 @@ from preloop.config import settings
 
 from preloop.models import models
 from preloop.models.crud import audit_chain as crud_audit_chain
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_audit_log, crud_gateway_call_body
 from preloop.models.crud import stored_redaction as crud_stored
 from preloop.models.crud.session_search_document import content_hash_for
 from preloop.models.models.session_search_document import (
@@ -566,14 +566,19 @@ class _Pass:
             until=self.until,
             limit=self.batch_size,
         )
+
+        def held(row: models.RuntimeSessionActivity) -> bool:
+            return _held(
+                self.holds, "runtime_session", row.runtime_session_id
+            ) or _held(self.holds, "execution", row.flow_execution_id)
+
+        content = self._call_content([row for row in rows if not held(row)], store)
         for row in rows:
             store.scanned += 1
-            if _held(self.holds, "runtime_session", row.runtime_session_id) or _held(
-                self.holds, "execution", row.flow_execution_id
-            ):
+            if held(row):
                 store.skipped_legal_hold += 1
                 continue
-            changed = False
+            changed = crud_stored.body_id(row) in content
             summary = self.outcome(
                 row.summary,
                 StorageScope(tool_name=row.tool_name, server_name=row.server_name),
@@ -594,6 +599,51 @@ class _Pass:
                 if not self.report.dry_run:
                     self.db.add(row)
         return len(rows), ((rows[-1].timestamp, rows[-1].id) if rows else None), {}
+
+    def _call_content(
+        self, rows: Sequence[models.RuntimeSessionActivity], store: StoreReport
+    ) -> set[Any]:
+        """Rewrite the content that these rows' model calls keep elsewhere.
+
+        Account-wide rules apply, like for the metadata the content used to be
+        part of. Shared context that a held call refers to stays as it is.
+
+        Returns:
+            Ids of the calls whose content changed.
+        """
+        dry_run = self.report.dry_run
+        bodies = crud_stored.call_bodies(self.db, rows)
+        contexts = crud_stored.request_contexts(
+            self.db, account_id=self.account_id, bodies=bodies
+        )
+        changed: set[Any] = set()
+        for context in contexts:
+            result = self.outcome(context.body, StorageScope(), store)
+            if not result.changed:
+                continue
+            changed.update(
+                body.id
+                for body in bodies
+                if context.id in (body.tools_context_id, body.system_context_id)
+            )
+            if not dry_run:
+                context.body = result.value
+        if not dry_run:
+            self.db.flush()
+        for body in bodies:
+            results = {
+                attr: self.outcome(getattr(body, attr), StorageScope(), store)
+                for attr in ("body", "preview")
+            }
+            if any(result.changed for result in results.values()):
+                changed.add(body.id)
+            if dry_run or body.id not in changed:
+                continue
+            for attr, result in results.items():
+                if result.changed:
+                    setattr(body, attr, result.value)
+            crud_gateway_call_body.refresh_preview(self.db, body)
+        return changed
 
     # -- session_search_document ---------------------------------------------
 

@@ -184,6 +184,7 @@ from .identity_directory import identity_directory
 from .flow import CRUDFlow  # Import CRUDFlow class
 from .flow_execution import CRUDFlowExecution
 from .flow_execution_log import CRUDFlowExecutionLog
+from .gateway_call_body import CRUDGatewayCallBody, crud_gateway_call_body
 from .flow_feedback import crud_flow_feedback
 from .forge_reconciliation import (
     crud_forge_webhook_delivery,
@@ -466,6 +467,8 @@ __all__ = [
     "CRUDFlow",
     "CRUDFlowExecution",
     "CRUDFlowExecutionLog",
+    "CRUDGatewayCallBody",
+    "crud_gateway_call_body",
     "CRUDFlowRunner",
     "crud_flow_runner",
     "CRUDWorkSelection",

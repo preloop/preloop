@@ -315,7 +315,11 @@ def test_run_events_hide_metering_without_changing_evidence(
     )
     path = f"/api/v1/flows/executions/{root.id}"
     with patch.object(work_selection, "holds_permission", return_value=False):
-        for suffix in ("logs", "gateway-events", "gateway-events?metadata_only=true"):
+        for suffix in (
+            "logs?exclude_model_calls=false",
+            "gateway-events",
+            "gateway-events?metadata_only=true",
+        ):
             payload = client.get(f"{path}/{suffix}").json()["logs"][0]["payload"]
             assert payload["model_alias"] == "example"
             if "metadata_only" in suffix:
@@ -638,7 +642,7 @@ def test_execution_cost_projection(
                 assert "total_tokens" not in group["rollup"]
                 assert all(row["estimated_cost"] is None for row in group["executions"])
         for surface in (
-            "logs",
+            "logs?exclude_model_calls=false",
             "gateway-events",
             "gateway-events?metadata_only=true",
             f"gateway-events/{event.id}",

@@ -49,6 +49,7 @@ import '../../components/talk-composer';
 import '../../components/talk-diff-view';
 import { getRuntimeSessionProgress } from '../../api';
 import { latestConversationFor } from '../../agent-sessions-api';
+import { EventDetails } from '../../utils/event-details';
 import { SessionSeqTracker, approvalScopes } from '../../utils/talk-control';
 import '../../components/talk-session-picker';
 import '../../components/talk-status-line';
@@ -62,6 +63,7 @@ import {
   getAccountAgent,
   getAccountRuntimeSessionActivityTimeline,
   getAccountRuntimeSessionDetail,
+  getRuntimeSessionGatewayEventDetail,
   getRuntimeSessionGatewayEvents,
   listApprovalRequests,
 } from '../../api';
@@ -438,6 +440,10 @@ export class AgentTalkView extends LitElement {
   /** The agent or the open session's conversation could not be loaded. */
   @state() private sessionLoadFailed = false;
   @state() private events: FlowGatewayEvent[] = [];
+  /** Full content of the shortened events the reader opened. */
+  private readonly eventDetails = new EventDetails(this, (eventId) =>
+    getRuntimeSessionGatewayEventDetail(this.sessionId || '', eventId)
+  );
   @state() private activity: RuntimeSessionActivityItem[] = [];
   @state() private pending: PendingTalkMessage[] = [];
   /** Pending approvals for the followed session only, never account-wide. */
@@ -1516,6 +1522,7 @@ export class AgentTalkView extends LitElement {
     this.eventsMoreQueued = false;
     this.sessionResolved = true;
     this.sessionId = sessionId;
+    this.eventDetails.clear();
     this.events = [];
     this.activity = [];
     this.pendingApprovals = [];
@@ -1696,6 +1703,8 @@ export class AgentTalkView extends LitElement {
           ).findIndex((item) => browserStepKey(item) === event.detail.key);
         }}
         .events=${this.events}
+        .eventDetails=${this.eventDetails.byId}
+        @session-event-detail-requested=${this.eventDetails.onRequest}
         .activity=${this.activity}
         .pendingApprovals=${this.pendingApprovals}
         .connected=${this.realtimeConnected ?? true}

@@ -16,6 +16,13 @@ resumable:
   than the account's plan history window, keeping tokens, cost and timing.
   Rows are never deleted here; deleting whole sessions is the retention
   purge's job (``RETENTION_PURGE_ENABLED``).
+* **Call bodies**: calls written since ``gateway_call_body`` exists keep their
+  content there, in one partition per month in which retention ends. Every
+  pass adds the partitions the coming months need and removes shared request
+  context that no call refers to. With body retention on, partitions whose
+  month has passed are emptied and dropped. Rows under legal hold, and rows
+  whose retention was extended, are moved out first, and each account gets one
+  audit row with its count.
 * **Size backfill** (on by default) fills ``metadata_bytes`` on gateway call
   rows written before that column existed, so payload readers stop
   detoasting them to measure their size. It writes only the size column.
@@ -40,13 +47,18 @@ import json
 import logging
 import time
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Callable, Optional
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
+from preloop.models import models
+from preloop.models.crud import crud_audit_log
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
+from preloop.models.crud.gateway_call_body import crud_gateway_call_body
+from preloop.models.crud.history_policy import lock_account_for_retention
 from preloop.models.crud.runtime_session_activity import crud_runtime_session_activity
 from preloop.services.gateway_activity_body import (
     payload_bytes,
@@ -96,6 +108,24 @@ class MaintenanceResult:
     bytes_before: int = 0
     bytes_after: int = 0
     exhausted: bool = False
+    dry_run: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the counts as a JSON-serializable dict."""
+        return asdict(self)
+
+
+@dataclass
+class CallBodyResult:
+    """Counts from one pass over the content of gateway calls."""
+
+    partitions_added: int = 0
+    partitions_dropped: int = 0
+    #: Partitions left for the next pass: locked, or changed meanwhile.
+    partitions_postponed: int = 0
+    expired_calls: int = 0
+    kept_calls: int = 0
+    contexts_removed: int = 0
     dry_run: bool = False
 
     def as_dict(self) -> dict[str, Any]:
@@ -286,7 +316,8 @@ def strip_expired_bodies(
     The window is the account's plan history retention
     (:func:`preloop.services.analytics_history.storage_history_days`); an
     account with unlimited history is skipped. ``max_batches`` is shared by
-    all accounts in the pass.
+    all accounts in the pass. Rows that keep their content in
+    ``gateway_call_body`` are left to :func:`expire_call_bodies`.
     """
     from preloop.services.analytics_history import storage_history_days
 
@@ -323,6 +354,144 @@ def strip_expired_bodies(
             )
     result.exhausted = budget > 0
     return result
+
+
+def maintain_call_bodies(
+    db: Session,
+    *,
+    batch_size: int,
+    retention: bool,
+    now: Optional[datetime] = None,
+    dry_run: bool = False,
+) -> CallBodyResult:
+    """Keep the partitions of ``gateway_call_body`` and its context in order.
+
+    Args:
+        db: Database session. Committed in several steps.
+        batch_size: Rows per account or table to move or delete in one step.
+        retention: Remove content whose retention has ended.
+        now: Clock, for tests.
+        dry_run: Only count the calls of partitions that are due.
+    """
+    current = now or datetime.now(UTC)
+    result = CallBodyResult(dry_run=dry_run)
+    if not dry_run:
+        try:
+            added = crud_gateway_call_body.add_partitions(db, now=current)
+            result.partitions_added = len(added)
+        except OperationalError:
+            # There are two years of partitions ahead, and rows of a missing
+            # month go to the default partition.
+            db.rollback()
+            logger.info("Adding a gateway_call_body partition was postponed")
+    if retention:
+        expire_call_bodies(
+            db, batch_size=batch_size, now=current, dry_run=dry_run, result=result
+        )
+    if not dry_run:
+        result.contexts_removed = crud_gateway_call_body.prune_contexts(
+            db, now=current, limit=batch_size
+        )
+        db.commit()
+    return result
+
+
+def expire_call_bodies(
+    db: Session,
+    *,
+    batch_size: int,
+    now: datetime,
+    result: CallBodyResult,
+    dry_run: bool = False,
+) -> None:
+    """Empty and drop the partitions whose month has passed.
+
+    A row lives until the end of the month in which its retention ends, so it
+    can stay up to a month longer than the setting and never less.
+    """
+    if not dry_run:
+        for account in crud_runtime_session_activity.maintenance_accounts(db):
+            crud_gateway_call_body.expire_early(
+                db, account=account, now=now, limit=batch_size
+            )
+            db.commit()
+    for month in crud_gateway_call_body.due_months(db, now=now):
+        if dry_run:
+            counts = crud_gateway_call_body.month_counts(db, month)
+            result.expired_calls += sum(counts.values())
+            continue
+        try:
+            emptied = _empty_month(db, month, now=now, result=result)
+        except OperationalError:
+            db.rollback()
+            emptied = False
+        if not emptied:
+            result.partitions_postponed += 1
+            continue
+        try:
+            crud_gateway_call_body.drop_month(db, month)
+            db.commit()
+            result.partitions_dropped += 1
+        except OperationalError:
+            # The content is gone. An empty table waits for a quieter hour.
+            db.rollback()
+            result.partitions_postponed += 1
+
+
+def _empty_month(
+    db: Session, month: date, *, now: datetime, result: CallBodyResult
+) -> bool:
+    """Remove one due month after moving out what has to stay.
+
+    Returns:
+        False when a hold or a retention change arrived in between. Nothing
+        was removed and the next pass starts over.
+    """
+    crud = crud_gateway_call_body
+
+    def windows(account: Any) -> tuple[Optional[int], Optional[int]]:
+        return (
+            crud.window_days(db, account=account, flow=False),
+            crud.window_days(db, account=account, flow=True),
+        )
+
+    seen: dict[Any, tuple[Optional[int], Optional[int]]] = {}
+    for account_id in crud.month_counts(db, month):
+        account = db.get(models.Account, account_id)
+        if account is None:
+            continue
+        seen[account_id] = windows(account)
+        result.kept_calls += crud.keep_unexpired(
+            db, account=account, month=month, now=now
+        )
+        db.commit()
+    counts = crud.month_counts(db, month)
+    # Placing a hold and changing retention take the same account lock, so
+    # from here on neither can happen until the month is gone.
+    for account_id in counts:
+        account = lock_account_for_retention(db, account_id=account_id)
+        if (
+            account is None
+            or seen.get(account_id) != windows(account)
+            or crud.keep_held(db, account_id=account_id, month=month)
+        ):
+            db.rollback()
+            return False
+    for account_id, count in counts.items():
+        crud_audit_log.log_action(
+            db,
+            account_id=account_id,
+            action="gateway_content_expired",
+            resource_type="gateway_call_body",
+            resource_id=f"{month:%Y-%m}",
+            status="success",
+            details={"calls": count, "retention_ended": f"{month:%Y-%m}"},
+            commit=False,
+        )
+    crud.empty_month(db, month)
+    db.commit()
+    result.expired_calls += sum(counts.values())
+    return True
 
 
 def backfill_metadata_sizes(
@@ -392,8 +561,8 @@ def run_gateway_activity_maintenance(
 
     Returns:
         ``{"compaction": {...}, "flow_log_compaction": {...},
-        "retention": {...}, "size_backfill": {...}, "elapsed_s": float}``; a
-        disabled part reports ``None``.
+        "retention": {...}, "call_bodies": {...}, "size_backfill": {...},
+        "elapsed_s": float}``; a disabled part reports ``None``.
     """
     size = batch_size or settings.gateway_activity_maintenance_batch_size
     batches = (
@@ -424,6 +593,7 @@ def run_gateway_activity_maintenance(
         "compaction": None,
         "flow_log_compaction": None,
         "retention": None,
+        "call_bodies": None,
         "size_backfill": None,
     }
     if do_compact:
@@ -438,6 +608,9 @@ def run_gateway_activity_maintenance(
         summary["retention"] = strip_expired_bodies(
             db, batch_size=size, max_batches=batches, dry_run=dry_run
         ).as_dict()
+    summary["call_bodies"] = maintain_call_bodies(
+        db, batch_size=size, retention=do_retain, dry_run=dry_run
+    ).as_dict()
     if do_size:
         summary["size_backfill"] = backfill_metadata_sizes(
             db, batch_size=size, max_batches=batches, dry_run=dry_run

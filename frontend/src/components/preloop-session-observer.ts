@@ -3512,6 +3512,9 @@ export class PreloopSessionObserver extends LitElement {
         )}
         @session-live-reload=${() => void this.reloadActiveSession()}
         .events=${this.activeEvents}
+        .eventDetails=${this.loadedEventDetails}
+        @session-event-detail-requested=${(event: CustomEvent) =>
+          void this.loadEventDetail(event.detail.eventId)}
         .activity=${this.activeActivity}
         .focusTurnId=${this.focusTurnId}
         .pendingApprovals=${this.activePendingApprovals}
