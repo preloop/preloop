@@ -1514,6 +1514,68 @@ describe('Shared rule page', () => {
     );
   }
 
+  it('refuses to reopen a proposal on a different rule', async () => {
+    reader();
+    overrides['policies/proposals/mine'] = [
+      { id: 'original', reopen_rule: { rule_id: 'other' } },
+    ];
+    const page = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    enter(page, 'rule=personal&intent=propose&reopen=original');
+    await waitUntil(() =>
+      page.shadowRoot!.textContent!.includes('no longer available to reopen')
+    );
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+    expect(writes()).to.be.empty;
+  });
+
+  it('reopens the proposed edit with the current caller revision', async () => {
+    reader();
+    overrides.tools = [
+      {
+        ...tool,
+        caller_rules: [
+          {
+            ...tool.access_rules[0],
+            id: 'personal',
+            rule_revision: 'current',
+            caller: { kind: 'member', id: 'reader', label: 'Me' },
+            proposal_only: true,
+          },
+        ],
+      },
+    ];
+    overrides['policies/proposals/mine'] = [
+      {
+        id: 'original',
+        reopen_rule: {
+          ids: ['payments/issue_refund'],
+          rule_id: 'personal',
+          member_id: 'reader',
+          action: 'deny',
+          condition_expression: 'true',
+          description: 'Limit refunds',
+          is_enabled: true,
+        },
+      },
+    ];
+    const page = await mount(
+      'rule=personal&step=check&intent=propose&reopen=original'
+    );
+    expect(page.shadowRoot!.textContent).to.contain('Current rule: Ask');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(proposalBody()).to.have.property('replaces', 'original');
+    expect(proposalBody().member_rule).to.include({
+      action: 'deny',
+      rule_id: 'personal',
+      rule_revision: 'current',
+      description: 'Limit refunds',
+      member_id: 'reader',
+    });
+  });
+
   it('routes removal of a personal restriction to owner review', async () => {
     reader();
     overrides.tools = [

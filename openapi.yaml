@@ -94666,6 +94666,12 @@ components:
       properties:
         member_rule:
           $ref: '#/components/schemas/RuleChange'
+        replaces:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Replaces
       additionalProperties: false
       type: object
       required:
@@ -110307,6 +110313,12 @@ components:
       properties:
         scoped_rule:
           $ref: '#/components/schemas/RuleChange'
+        replaces:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Replaces
       additionalProperties: false
       type: object
       required:

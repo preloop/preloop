@@ -44,6 +44,27 @@ describe('Rule proposals', () => {
     },
   };
 
+  it('links changed edits to the proposal editor without one-click resubmission', async () => {
+    const row = { ...proposal, status: 'conflict', rule_changed: true };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    expect(view.shadowRoot!.textContent).to.include(
+      'Ask the proposer to reopen the rule'
+    );
+    view.proposal = {
+      ...row,
+      reopen_rule: { rule_id: 'existing' },
+    } as typeof view.proposal;
+    await view.updateComplete;
+    const link = view.shadowRoot!.querySelector('sl-button[href]')!;
+    expect(link.textContent).to.contain('Reopen the rule');
+    expect(link.getAttribute('href')).to.contain(
+      'intent=propose&rule=existing&reopen=sample'
+    );
+    expect(view.shadowRoot!.textContent).not.to.contain('Resubmit for review');
+  });
+
   it('explains an account-wide approval change', async () => {
     const row = {
       ...proposal,

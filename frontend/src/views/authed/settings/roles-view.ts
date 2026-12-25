@@ -53,6 +53,8 @@ function sameRole(saved: Role | undefined, expected: Role): boolean {
   );
 }
 
+const proposalReads = ['view_policies', 'view_tools'];
+
 @customElement('classic-roles-view')
 export class RolesView extends LitElement {
   @state() private catalog?: RoleListResponse;
@@ -355,6 +357,8 @@ export class RolesView extends LitElement {
       is_system_role: false,
     };
     this.selected = new Set(permissionNames(this.editing));
+    if (this.selected.has('propose_rule_changes'))
+      this.toggle('propose_rule_changes', true);
     this.search = '';
   }
 
@@ -370,6 +374,7 @@ export class RolesView extends LitElement {
       ) === true;
     return (
       allowed(name) &&
+      (name !== 'propose_rule_changes' || proposalReads.every(allowed)) &&
       (name !== 'manage_agents' || allowed('manage_own_agents'))
     );
   }
@@ -379,6 +384,10 @@ export class RolesView extends LitElement {
     const grants = new Set(this.selected);
     if (checked) grants.add(name);
     else grants.delete(name);
+    if (checked && name === 'propose_rule_changes')
+      proposalReads.forEach((read) => grants.add(read));
+    if (!checked && proposalReads.includes(name))
+      grants.delete('propose_rule_changes');
     if (checked && name === 'manage_agents') grants.add('manage_own_agents');
     if (!checked && name === 'manage_own_agents')
       grants.delete('manage_agents');
@@ -624,7 +633,7 @@ export class RolesView extends LitElement {
                           ?disabled=${!this.canGrant(p.name)}
                           @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
                         />${p.label}</label
-                      >${p.name === 'propose_rule_changes' ? html`<small>Draft rules for all callers or a member, client or agent. A rule manager must approve before changes take effect. Select View rules and View tools for the rule builder, and View requests to choose approval routes.</small>` : nothing}`
+                      >${p.name === 'propose_rule_changes' ? html`<small>Draft rules for all callers or a member, client or agent. A rule manager must approve before changes take effect. Selecting this adds View rules and View tools. Removing either also removes Propose rule changes. Add View requests to choose approval routes.</small>` : nothing}`
                 )}
               </fieldset>`
             : nothing;
