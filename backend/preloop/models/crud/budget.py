@@ -687,7 +687,8 @@ def record_spend_for_request(
             users' estimate buckets, together with ``estimated_cost``, in the
             same statement as the metered buckets. It is never spend.
     """
-    estimated_cost = max(estimated_cost, 0.0)
+    # A cost read from a numeric column is a Decimal.
+    estimated_cost = max(float(estimated_cost), 0.0)
     estimate = estimated_cost + max(equivalent_cost, 0.0)
     if estimate <= 0:
         return
