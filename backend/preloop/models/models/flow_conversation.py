@@ -78,6 +78,8 @@ class FlowConversationMessage(Base):
     )
     turn: Mapped[int] = mapped_column(Integer)
     agent_intent: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Server-kept counters and read record of a Preloop agent turn.
+    agent_usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     input_source: Mapped[str] = mapped_column(
         String(8), default="typed", server_default="typed"
     )

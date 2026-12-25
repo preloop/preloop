@@ -1,5 +1,6 @@
 """Contract tests for the management bridge, including unreviewed route drift."""
 
+import re
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -35,6 +36,9 @@ from preloop.services.management_auth import Admission
 from preloop.services.management_tools import ManagementBridge, intent_key
 from preloop.services.operation_classifier import (
     CORE_ROUTES,
+    READ_KINDS,
+    ReadKind,
+    read_kind,
 )
 from preloop.services.operation_classifier import OperationClass as Kind
 from preloop.services.operation_classifier import build_manifest, classify
@@ -57,6 +61,108 @@ def test_all_routes_reviewed(schema: dict[str, Any]) -> None:
     manifest.require_coverage(exact=True)
     assert len(manifest.operations) == len(CORE_ROUTES)
     assert Counter(op.kind for op in manifest.operations.values()).keys() == set(Kind)
+
+
+def test_every_read_has_one_reviewed_kind(schema: dict[str, Any]) -> None:
+    """Each read has exactly one kind, and nothing else carries one."""
+    manifest = build_manifest(schema)
+    reads = {
+        op.operation_id for op in manifest.operations.values() if op.kind == Kind.READ
+    }
+    assert sorted(reads - set(READ_KINDS)) == []
+    assert sorted(set(READ_KINDS) - reads) == []
+    assert set(READ_KINDS.values()) == set(ReadKind)
+    for op in manifest.operations.values():
+        expected = READ_KINDS[op.operation_id] if op.kind == Kind.READ else None
+        assert op.read_kind is expected, op.operation_id
+
+
+def test_read_without_a_reviewed_kind_is_closed(schema: dict[str, Any]) -> None:
+    """A new read, a plugin read and an unknown id are never sent."""
+    paths = dict(schema["paths"])
+    paths["/api/v1/new"] = {"get": {"operationId": "unreviewed"}}
+    candidate = build_manifest({**schema, "paths": paths})
+    # An unreviewed route is not a read at all: it is protected and unusable.
+    assert candidate.operations["unreviewed"].kind == Kind.PROTECTED
+    assert not candidate.operations["unreviewed"].reviewed
+    assert read_kind("unreviewed") is ReadKind.CLOSED
+    paths = {"/api/v1/plugin/things": {"get": {"operationId": "plugin_things"}}}
+    plugin = build_manifest(
+        {"paths": paths},
+        plugins={("GET", "/api/v1/plugin/things"): ("plugin_things", Kind.READ)},
+    )
+    assert plugin.operations["plugin_things"].reviewed
+    assert plugin.operations["plugin_things"].read_kind is ReadKind.CLOSED
+
+
+# Areas that are never sent to the agent, restated here apart from the table:
+# sign-in, signing, telemetry, webhooks, exports, desktop and remote control,
+# credentials and pairing, and raw logs and transcripts of sessions and runs.
+_NEVER_SENT = re.compile(
+    r"^/api/v1/(auth|signing|telemetry|desktop|event-webhooks|webhooks|exports)"
+    r"(/|$)"
+    r"|/(export|logs|credentials|machine-credentials|webhook|control|workspace"
+    r"|interactions|enrollments?|device-overlay|managed-settings)(/|$)"
+    r"|^/api/v1/runtime-sessions/\{runtime_session_id\}/."
+    r"|telemetry"
+)
+
+
+def test_closed_areas_and_search_bodies_are_never_sent() -> None:
+    """Closed areas stay closed, and so does every read that is not a GET."""
+    reads = {
+        (method, template): READ_KINDS[operation]
+        for (method, template), (operation, kind) in CORE_ROUTES.items()
+        if kind == Kind.READ
+    }
+    covered = [route for route in reads if _NEVER_SENT.search(route[1])]
+    assert len(covered) > 50
+    assert [route for route in covered if reads[route] != ReadKind.CLOSED] == []
+    assert [
+        route
+        for route in reads
+        if route[0] != "GET" and reads[route] != ReadKind.CLOSED
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("flows/summary", ReadKind.PLAIN),
+        ("users", ReadKind.PLAIN),
+        ("runtime-sessions", ReadKind.PLAIN),
+        ("issues", ReadKind.CONTENT),
+        ("issues/{issue_id}", ReadKind.CONTENT),
+        ("flows/{flow_id}", ReadKind.CONTENT),
+        ("approval-requests/{request_id}", ReadKind.CONTENT),
+        ("audit-logs", ReadKind.CONTENT),
+        ("flow-conversations/{conversation_id}/turns", ReadKind.CONTENT),
+        ("flows/executions/{execution_id}/logs", ReadKind.CLOSED),
+        ("runtime-sessions/{runtime_session_id}/turns", ReadKind.CLOSED),
+        ("auth/api-keys", ReadKind.CLOSED),
+        ("auth/users/me", ReadKind.CLOSED),
+        ("event-webhooks/endpoints", ReadKind.CLOSED),
+        ("signing/keys", ReadKind.CLOSED),
+    ],
+)
+def test_read_kind_examples(path: str, expected: ReadKind) -> None:
+    """One reviewed example of each kind per area the first release names."""
+    assert READ_KINDS[CORE_ROUTES["GET", "/api/v1/" + path][0]] is expected
+
+
+def test_only_a_read_carries_a_kind(tmp_path: Path) -> None:
+    """A kind on a write, a second kind or an unknown kind is rejected."""
+    from preloop.services import operation_classifier
+
+    assert operation_classifier._row("R GET /api/v1/a a_get plain")[2] == "plain"
+    assert operation_classifier._row("R GET /api/v1/a a_get")[2] is None
+    for row in (
+        "W POST /api/v1/a a_post plain",
+        "R GET /api/v1/a a_get plain content",
+        "R GET /api/v1/a a_get open",
+    ):
+        with pytest.raises(ValueError):
+            operation_classifier._row(row)
 
 
 @pytest.mark.parametrize(

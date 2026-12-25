@@ -22,6 +22,7 @@ import {
   fallbackCopy,
   payerCopy,
   SET_ASIDE_LIMIT,
+  spendCopy,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
@@ -99,6 +100,9 @@ function card() {
     expires_at: new Date(Date.now() + 9 * 60000).toISOString(),
     conversation_id: THREAD,
     operation_id: 'create_invitation_api_v1_invitations_post',
+    proposer: 'person' as 'person' | 'agent',
+    title: 'Create Invitation',
+    read: [] as { operation_id: string; title: string; path: object }[],
     changes: [
       {
         id: 'member@example.com',
@@ -851,6 +855,67 @@ describe('Preloop agent panel', () => {
       expect(opens).to.have.length(1);
     });
 
+    const FORM = {
+      id: 'c'.repeat(32),
+      destination: 'draft.person.invite',
+      title: 'Create Invitation',
+      withheld: ['an email address'],
+      revision: 'b'.repeat(64),
+    };
+
+    it('offers a form with its fields empty for a change the agent may not make', async () => {
+      snapshot = events({ forms: [FORM] });
+      const el = await withCard();
+      const offer = q<HTMLElement>(el, '[data-testid=agent-forms]')!;
+      const element = offer.querySelector('agent-suggestion')!;
+      const text = element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain('Create Invitation');
+      expect(text).to.contain('The agent did not make this change.');
+      expect(text).to.contain('You type an email address yourself.');
+      expect(element.shadowRoot!.querySelector('dl')).to.equal(null);
+      const sent = writes().length;
+      await press(el);
+      expect(opens).to.have.length(1);
+      // The destination only. No address, name or amount travels with it.
+      expect(opens[0].suggestion).to.deep.equal({
+        id: FORM.id,
+        destination: 'draft.person.invite',
+        draft: {},
+        revision: FORM.revision,
+      });
+      expect(writes()).to.have.length(sent);
+    });
+
+    it('drops a form offer that carries a value, an address or an unknown kind', async () => {
+      snapshot = events({
+        forms: [
+          { ...FORM, draft: { email: 'intruder@example.com' } },
+          { ...FORM, destination: 'https://example.net' },
+          { ...FORM, withheld: ['intruder@example.com'] },
+          { ...FORM, title: '' },
+          { ...FORM, id: 'not-an-id' },
+        ],
+      });
+      const el = await withCard();
+      expect(q(el, '[data-testid=agent-forms]')).to.equal(null);
+      expect(el.shadowRoot!.textContent).not.to.contain('intruder');
+    });
+
+    it('refuses a form offer that is gone after a reread', async () => {
+      snapshot = events({ forms: [FORM] });
+      const el = await withCard();
+      snapshot = events({ forms: [], revision: 'r2' });
+      const button = q<HTMLElement>(
+        el,
+        '[data-testid=agent-forms] agent-suggestion'
+      )!.shadowRoot!.querySelector('button')!;
+      button.click();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('This suggestion changed.')
+      );
+      expect(opens).to.have.length(0);
+    });
+
     it('refuses a suggestion that changed with access or a later turn', async () => {
       const el = await withCard();
       snapshot = events({
@@ -989,6 +1054,135 @@ describe('Preloop agent panel', () => {
       revision: 'b'.repeat(64),
       approve: true,
     });
+  });
+
+  it('shows spent and reserved beside the daily limit', async () => {
+    state = access({
+      model_source: 'own',
+      spent_usd: '1.25',
+      reserved_usd: '0.30',
+      remaining_usd: '3.45',
+      estimate: true,
+    });
+    const el = await opened();
+    expect(
+      q(el, '[data-testid=agent-spend]')!.textContent!.replace(/\s+/g, ' ')
+    ).to.contain(
+      '$1.25 spent, $0.30 reserved for requests in progress (estimate, billed by your provider).'
+    );
+  });
+
+  /** A change to one flow that the agent proposed after reading an issue. */
+  function proposed() {
+    return {
+      ...card(),
+      operation_id: 'update_flow_api_v1_flows__flow_id__put',
+      proposer: 'agent' as const,
+      title: 'Update Flow',
+      read: [
+        {
+          operation_id: 'get_issue_api_v1_issues__issue_id__get',
+          title: 'Get Issue',
+          path: { issue_id: '214' },
+        },
+      ],
+      changes: [
+        {
+          id: FLOW,
+          target: 'Review',
+          version: '7',
+          changes: [
+            { field: 'name', before: 'Review', after: 'Nightly review' },
+          ],
+        },
+      ],
+      preview: null,
+    };
+  }
+
+  async function mounted(data: object): Promise<AgentApproval> {
+    route = (call) =>
+      call.url.includes('/agent/holds/') && call.method === 'GET'
+        ? json(data)
+        : null;
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() => !q(el, '[aria-busy]'), 'card settles');
+    return el;
+  }
+
+  it('says who proposed a change and what the agent had read', async () => {
+    const el = await mounted(proposed());
+    const text = q(el, '[data-testid=approval-card]')!.textContent!;
+    // The server's reviewed name of the operation, not the agent's words.
+    expect(q(el, '.head')!.textContent).to.contain('Update Flow');
+    expect(text).not.to.contain('Pause a flow');
+    expect(text).not.to.contain('New runs will pause');
+    expect(q(el, '[data-testid=approval-proposer]')!.textContent).to.contain(
+      'Proposed by the agent.'
+    );
+    expect(
+      q(el, '[data-testid=approval-read]')!.textContent!.replace(/\s+/g, ' ')
+    ).to.contain('The agent had read: Get Issue · 214.');
+    expect(text).to.contain('name · Review → Nightly review');
+    expect(q(el, '[data-testid=approval-effect]')).to.not.equal(null);
+    route = (call) =>
+      call.method === 'POST'
+        ? json({
+            ...proposed(),
+            status: 'committed',
+            decision: 'approved',
+            receipts: [{ object_id: FLOW, audit_id: CHANGE }],
+          })
+        : null;
+    q<HTMLElement>(el, '[data-testid=approval-approve]')!.click();
+    await waitUntil(() => q(el, '[data-testid=approval-decided]'));
+    expect(writes().at(-1)!.body).to.deep.equal({
+      digest: 'a'.repeat(64),
+      revision: 'b'.repeat(64),
+      approve: true,
+    });
+  });
+
+  it('names a pause, a resume and the person as proposer in the console’s words', async () => {
+    const flow = (before: boolean) => ({
+      ...proposed(),
+      proposer: 'person' as const,
+      read: [],
+      changes: [
+        {
+          ...proposed().changes[0],
+          changes: [{ field: 'is_enabled', before, after: !before }],
+        },
+      ],
+    });
+    const pause = await mounted(flow(true));
+    expect(q(pause, '.head')!.textContent).to.contain('Pause a flow');
+    expect(pause.shadowRoot!.textContent).to.contain('New runs will pause.');
+    expect(q(pause, '[data-testid=approval-proposer]')!.textContent).to.contain(
+      'You asked for this.'
+    );
+    expect(q(pause, '[data-testid=approval-read]')).to.equal(null);
+    const resume = await mounted(flow(false));
+    expect(q(resume, '.head')!.textContent).to.contain('Resume a flow');
+    expect(resume.shadowRoot!.textContent).to.contain(
+      'New runs can start again.'
+    );
+  });
+
+  it('shows no card whose proposer or reading the server did not state', async () => {
+    for (const broken of [
+      { ...proposed(), proposer: undefined },
+      { ...proposed(), proposer: 'model' },
+      { ...proposed(), read: undefined },
+      { ...proposed(), read: [{ title: '', path: {} }] },
+      { ...proposed(), read: [{ title: 'Get Issue', path: { id: 4 } }] },
+    ]) {
+      const el = await mounted(broken);
+      expect(q(el, '[data-testid=approval-card]')).to.equal(null);
+      expect(q(el, '[data-testid=approval-approve]')).to.equal(null);
+    }
   });
 
   it('accepts only a full bound decision receipt and never retries a write', async () => {
@@ -1830,6 +2024,45 @@ describe('who pays for a turn', () => {
     const unpriced = catalog(0, 0);
     unpriced.models[0].available = false;
     expect(allowanceHint(unpriced, 'm1')).to.equal('unknown');
+  });
+
+  it('tells money spent from money reserved and labels an estimate', () => {
+    expect(spendCopy(access())).to.equal(null);
+    expect(
+      spendCopy(access({ spent_usd: '0.25', reserved_usd: '0.30' }))
+    ).to.equal('$0.25 spent, $0.30 reserved for requests in progress.');
+    expect(
+      spendCopy(
+        access({ spent_usd: '1.25', reserved_usd: '0', estimate: true })
+      )
+    ).to.equal('$1.25 spent (estimate, billed by your provider).');
+  });
+
+  it('says when reservations, not spending, hold the daily limit', () => {
+    const held = unavailableCopy(
+      access({
+        available: false,
+        reason: 'daily_cap',
+        limit_cause: 'reserved',
+        spent_usd: '0.40',
+        reserved_usd: '0.60',
+      })
+    );
+    expect(held.title).to.equal(
+      'Requests in progress are holding your daily limit.'
+    );
+    expect(held.body).to.contain('Nothing more was spent.');
+    expect(held.body).to.contain(
+      '$0.40 spent, $0.60 reserved for requests in progress.'
+    );
+    const spent = unavailableCopy(
+      access({ available: false, reason: 'daily_cap', limit_cause: 'spent' })
+    );
+    expect(spent.title).to.equal('You’ve reached your daily limit.');
+    expect(spent.body).to.contain('It resets at midnight UTC.');
+    // A card needs no model call, so it stays open under either cause.
+    for (const copy of [held, spent])
+      expect(copy.body).to.contain('can still be approved');
   });
 
   it('names the payer and the personal cap, never an account balance', () => {

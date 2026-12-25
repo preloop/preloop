@@ -909,9 +909,20 @@ def reserve_agent_request(
                 model, payload
             )
         )
-        return agent_reservation.reserve(
-            db, row, maximum_agent_cost(model, payload, pricing)
-        )
+        maximum = maximum_agent_cost(model, payload, pricing)
+        from preloop.models.crud import flow_conversation
+        from preloop.services.agent_plans import LIMITS
+
+        # One message from the person funds a bounded number of requests,
+        # counting the one that read it. The turn stops at that number.
+        if not flow_conversation.count_turn(
+            db, row.id, row.turns, "model_requests", limit=LIMITS.model_requests
+        ):
+            raise ValueError(
+                "This turn reached its limit of model requests. "
+                "Send a new message to continue."
+            )
+        return agent_reservation.reserve(db, row, maximum)
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         message = (
             str(exc)

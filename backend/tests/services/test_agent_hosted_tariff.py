@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from preloop.models import models
-from preloop.models.crud import agent_reservation, agent_settings
+from preloop.models.crud import agent_reservation, agent_settings, flow_conversation
 from preloop.services import builtin_conversation as agent
 from preloop.services import model_gateway_budget_enforcer as budget
 from preloop.services.gateway_execution import GatewayModelSnapshot
@@ -232,12 +232,20 @@ def test_owner_reservation_and_daily_refusal(
             return_value=CHEAP,
         ) as override,
         patch.object(agent_reservation, "reserve", return_value=uuid4()) as reserve,
+        patch.object(flow_conversation, "count_turn", return_value=True) as count,
     ):
         assert budget.reserve_agent_request(db, auth, model, {}) == reserve.return_value
         lookup.assert_called_once_with(db, row.account_id, row.execution_id)
         owner.assert_called_once_with(db, row, attempt_id=attempt)
         reserve.assert_called_once_with(db, row, MAXIMUM)
         override.assert_not_called()
+        # Each request counts against the turn before any money is reserved.
+        count.assert_called_once_with(db, row.id, row.turns, "model_requests", limit=12)
+        count.return_value = False
+        with pytest.raises(BudgetDenialError, match="limit of model requests"):
+            budget.reserve_agent_request(db, auth, model, {})
+        assert reserve.call_count == 1
+        count.return_value = True
         reserve.side_effect = ValueError("daily limit")
         with pytest.raises(BudgetDenialError, match="daily limit"):
             budget.reserve_agent_request(db, auth, model, {})
@@ -385,7 +393,9 @@ def test_daily_limit_includes_outstanding_holds(
     """One unit over the remaining daily limit must refuse before any write."""
     db = Mock()
     policy = models.AgentSettings(daily_usd=Decimal("0.05"))
-    db.scalar.side_effect = [row.owner_user_id, policy, row.id, Decimal("0.0080399999")]
+    db.scalar.side_effect = [row.owner_user_id, policy, row.id]
+    # Nothing measured yet: the day is held by requests still in progress.
+    db.execute.return_value.one.return_value = (None, Decimal("0.0080399999"))
     with pytest.raises(ValueError, match="daily"):
         agent_reservation.reserve(db, row, budget.maximum_agent_cost(model, {}, CHEAP))
     db.add.assert_not_called()

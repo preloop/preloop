@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console, Preloop agent: the agent can now read what your role lets you
+  read, and ask for any change you are allowed to make. Text written by other
+  people or outside systems is labelled as outside content, secrets are masked
+  by value as well as by field name, and other people's session transcripts,
+  raw logs, exports and credentials are never sent to it. A change waits for a
+  review card that says whether you asked for it or the agent proposed it, and
+  what the agent had read. A change that needs an address, a person, an amount
+  or a credential you did not type opens as a form for you to fill in. Changes
+  reserved for a person are listed with their form and stay refused.
+- Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
+  cards, and a person at 200 changes a day. The panel shows money spent apart
+  from money reserved by requests in progress, labels amounts on your own
+  model as an estimate, and says when a request was refused because of a
+  reservation. A card can still be approved after the daily amount is used up.
+- Preloop agent: each person starts with $1.00 a day on a built-in model and
+  $5.00 a day on the account's own model until an account admin sets an
+  amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
+  person named run without a card (off by default).
+  `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
+  request.
 - Every iOS alert says `mutable-content: 1`, so the app can hide the text of
   alerts for accounts the phone is not signed in to. Behind a push proxy, the
   proxy's own server has to run this version.

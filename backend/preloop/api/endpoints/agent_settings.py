@@ -168,14 +168,15 @@ def pending(
         or hold.status not in ({"held", "committed"} if committed else {"held"})
         or hold.payload.get("agent_id") != agent.AGENT
         or not hold.payload.get("runtime_key_id")
-        or not state["available"]
+        # Confirming a card makes no model call, so a used-up daily amount
+        # leaves it open. Every other refusal closes it.
+        or state["reason"] not in {"available", "daily_cap"}
+        or "preloop_call" not in state["effective_tools"]
     ):
         raise HTTPException(404, "Request unavailable.")
-    if not (
-        hold.payload.get("operation_id") == agent_review.INVITE
-        and state["can_invite"]
-        or hold.payload.get("operation_id") == agent_review.PAUSE
-        and state["can_pause"]
+    operation = hold.payload.get("operation_id")
+    if (operation == agent_review.INVITE and not state["can_invite"]) or (
+        operation == agent_review.PAUSE and not state["can_pause"]
     ):
         raise HTTPException(403, "You cannot review this change.")
     _check_authorizer("view_owner_consent", {"current_user": user, "db": db})
@@ -211,6 +212,11 @@ def read_agent_hold(
         request_id=request_id,
         digest=hold.digest,
         expires_at=hold.expires_at,
+        # Signed with the change when it was frozen: who thought of it, the
+        # reviewed name of the operation and what the turn had read.
+        proposer=hold.payload.get("proposer", "person"),
+        title=hold.payload.get("title"),
+        read=hold.payload.get("read", []),
         **{
             key: hold.payload[key]
             for key in ("conversation_id", "changes", "workflows", "operation_id")
@@ -424,7 +430,8 @@ def conversation_activity(
     return ConversationDecisions(
         items=[
             ConversationDecision(
-                action=labels.get(row.payload.get("template", ""), "Agent change"),
+                action=labels.get(row.payload.get("template", ""))
+                or str(row.payload.get("title") or "Agent change")[:200],
                 status="expired"
                 if row.status in {"held", "ready"} and row.expires_at <= now
                 else row.status,

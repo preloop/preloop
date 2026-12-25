@@ -316,6 +316,14 @@ exchange revision hints and reread the authorized thread. Held calls, reviewed
 examples and Undo receipts come from the server. Dictation fills a draft
 that the person can edit before sending.
 
+A held card names who proposed the change and the outside content the agent
+had read, both as the server recorded them when it froze the request. Under
+the latest turn the panel also offers the forms the server recorded for a
+change the agent may not make. A form offer names a destination from the same
+fixed list, the reviewed name of the operation and the kinds of value the
+person types. It carries no value and opens through the same checked path as
+a suggestion.
+
 The panel can suggest one page or one prefilled draft under the latest
 answered turn (`src/components/agent-suggestion.ts`,
 `backend/preloop/services/agent_suggestions.py`). The server derives it from

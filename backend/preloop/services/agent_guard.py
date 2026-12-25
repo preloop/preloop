@@ -31,6 +31,29 @@ _PROTECTED = frozenset(
 )
 
 
+class FormRequiredError(ToolError):
+    """The person must make this change themselves, in a console form.
+
+    Raised instead of a plain refusal when the server can name the reason: a
+    value the person did not type, an operation reserved for a person, or an
+    object the server cannot read first. Nothing was changed.
+    """
+
+    def __init__(
+        self,
+        message: str = "Use the secure console form for this operation.",
+        withheld: tuple[str, ...] = (),
+    ) -> None:
+        """Keep the kinds of value the person has to supply.
+
+        Args:
+            message: One sentence for the caller. Never echoes a value.
+            withheld: Server-worded kinds of value left for the person.
+        """
+        super().__init__(message)
+        self.withheld = withheld
+
+
 def secret_field(key: str) -> bool:
     """Identify sensitive fields in request schemas, diffs and returned JSON."""
     return key.lower() in SENSITIVE_FIELD_NAMES or bool(_SECRET.search(key))
@@ -75,7 +98,7 @@ def validate_input(value: Any) -> None:
                 "justification",
             }
         ):
-            raise ToolError("Use the secure console form for this operation.")
+            raise FormRequiredError(withheld=("a secret, address or identity",))
 
 
 def redact(value: Any) -> Any:

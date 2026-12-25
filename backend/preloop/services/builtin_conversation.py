@@ -90,10 +90,27 @@ def human(user: models.User, authorization: str) -> str:
     return token
 
 
-def default_cap() -> Decimal | None:
-    """Use a positive installation amount only when supplied."""
+# Starting amounts per person per day until an account admin sets one: the
+# account's allowance pays for a built-in model, its own provider for its own.
+STARTING_CAP = {"built_in": Decimal("1.00"), "own": Decimal("5.00")}
+
+
+def default_cap(source: str | None = None) -> Decimal | None:
+    """Return the amount a person starts with before an admin sets one.
+
+    Args:
+        source: ``built_in`` or ``own``, who pays for the default model.
+
+    Returns:
+        The operator's ``PRELOOP_AGENT_DAILY_USD`` when it is set, and then
+        only if it is a usable positive amount. Otherwise the starting amount
+        for the model's payer, or None when there is no model.
+    """
+    configured = os.getenv("PRELOOP_AGENT_DAILY_USD")
+    if configured is None:
+        return STARTING_CAP.get(source or "")
     try:
-        cap = Decimal(os.getenv("PRELOOP_AGENT_DAILY_USD", "0"))
+        cap = Decimal(configured)
         if (
             cap.is_finite()
             and 0 < cap < 10**10
@@ -344,12 +361,20 @@ def eligibility(
         if policy and policy.flow_id
         else None
     )
-    cap = policy.daily_usd if policy else default_cap()
-    remaining = (
-        max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
-        if cap
-        else None
+    source = (
+        None if model is None else "built_in" if model.account_id is None else "own"
     )
+    cap = policy.daily_usd if policy else default_cap(source)
+    # Confirmed spend and the worst case still held by running requests.
+    spent, reserved = (
+        agent_reservation.day_totals(db, user.account_id, user.id)
+        if cap
+        else (Decimal(0), Decimal(0))
+    )
+    remaining = max(Decimal(0), cap - spent - reserved) if cap else None
+    from preloop.services.agent_plans import direct_writes_enabled
+
+    direct = direct_writes_enabled()
     tools = policy.tools if policy else list(TOOLS)
     from preloop.models.crud import tool_sets
 
@@ -468,14 +493,29 @@ def eligibility(
         # Who pays for a turn: the deployment's built-in model draws on the
         # account allowance, the account's own model on its own provider. The
         # gateway's metered reservation stays the authority on the allowance.
-        model_source=(
-            None if model is None else "built_in" if model.account_id is None else "own"
-        ),
+        model_source=source,
         # Why the built-in model replaces the account's own default, if it does.
         model_fallback_reason=fallback_reason,
         effective_tools=[name for name in effective if name in tools],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
+        # Shown apart: money that was spent, and money a running request
+        # holds at its worst case until its real cost is known.
+        spent_usd=spent if member and cap else None,
+        reserved_usd=reserved if member and cap else None,
+        # A full day that is only reserved frees up when requests finish.
+        limit_cause=(
+            None
+            if reason != "daily_cap"
+            else "reserved"
+            if reserved and spent < (cap or 0)
+            else "spent"
+        ),
+        # Preloop charges nothing for the account's own model, so its amounts
+        # are estimates at the configured price.
+        estimate=source == "own",
+        # Off: every change the agent makes waits for a review card.
+        direct_writes=direct and member and flag,
         revision=digest(
             [
                 str(user.account_id),
@@ -493,6 +533,7 @@ def eligibility(
                 frame,
                 member,
                 stopped,
+                direct,
             ]
         ),
         can_manage=can_manage,
@@ -632,8 +673,8 @@ def live_owner(
     return user
 
 
-def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
-    """Resolve unambiguous human selections once, before retrieval or inference."""
+def fixed_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
+    """Resolve the fixed patterns, which cost nothing and are tried first."""
     import re
 
     from preloop.schemas.invitation import InvitationCreate
@@ -673,3 +714,28 @@ def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
             "arguments": {"body": {"email": address}},
         }
     return {}
+
+
+def turn_intent(
+    db: Session,
+    user: models.User,
+    text: str,
+    reading: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fix the turn's grant once, before any retrieval or inference by the agent.
+
+    Args:
+        db: Session for resolving targets.
+        user: The person who sent the message.
+        text: Their message.
+        reading: What the request reader resolved from the same message,
+            already checked by the server. Used only when no fixed pattern
+            matched.
+
+    Returns:
+        The intent stored with the message. Empty grants nothing.
+    """
+    fixed = fixed_intent(db, user, text)
+    if fixed or not reading:
+        return fixed
+    return reading
