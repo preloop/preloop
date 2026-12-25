@@ -767,6 +767,7 @@ export class AuditView extends AuthedElement {
           allow: 'Allowed',
           require_approval: 'Held',
           deny: 'Blocked',
+          expired: approvalStatusLabel('expired'),
         } as Record<string, string>
       )[state] || humaniseAction(state);
     return badge(
@@ -2602,7 +2603,7 @@ export class AuditView extends AuthedElement {
       case 'approval_expired':
         return d.asked_locally
           ? 'Not answered in Preloop'
-          : 'Approval timed out';
+          : 'Approval not answered';
       case 'approval_escalated':
         return `Escalated${d.escalation_reason ? ` — ${d.escalation_reason}` : ''}`;
       case 'approval_notification_sent': {
@@ -3283,7 +3284,7 @@ export class AuditView extends AuthedElement {
 
   /**
    * Who decided a tool call's approval and how long it waited, for the
-   * row itself: "approved by Jane Doe after 1m 42s", "timed out after 5m".
+   * row itself: "approved by Jane Doe after 1m 42s", "not answered after 5m".
    * Empty when the call needed no approval or is still waiting.
    */
   private _approvalPhrase(group: AuditGroup): string {
@@ -3311,7 +3312,7 @@ export class AuditView extends AuthedElement {
     if (resolved.action === 'approval_expired') {
       return resolved.details?.asked_locally
         ? `not answered in Preloop${after}`
-        : `timed out${after}, nobody decided`;
+        : `not answered${after}`;
     }
     const who = resolved.details?.approver_id
       ? ` by ${this._getUserDisplay(resolved.details.approver_id)}`
@@ -3580,7 +3581,7 @@ export class AuditView extends AuthedElement {
         } else if (approvalResolutionSubevent.action === 'approval_expired') {
           story += approvalResolutionSubevent.details?.asked_locally
             ? 'Nobody answered in Preloop. Claude Code may have asked in its terminal. '
-            : `The approval request timed out. `;
+            : `Nobody answered the approval request in time. `;
         }
       } else {
         story += `It is currently pending approval. `;

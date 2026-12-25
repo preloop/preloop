@@ -374,6 +374,9 @@ def approval_message(
         }
     )
     ordinary = ordinary_call(request)
+    # Said without a time: the message is not edited again after the call ran.
+    on_poll = ordinary and getattr(request, "awaiting_poll", None) is True
+    runs_later = "The call runs when the agent asks again."
     if ordinary:
         blocks, headline, who, consequence, review = call_blocks(
             request, api_key_name, requester
@@ -386,6 +389,8 @@ def approval_message(
                 consequence = "Some values are shortened or not shown. Review them in full before approving."
         if status == "pending" and not frozen:
             timing.append(plain(notice or "If nobody answers, the call is refused."))
+            if on_poll and not notice:
+                timing.append(plain(runs_later))
     elif contextual:
         blocks = [{"type": "header", "text": plain(shorten(headline, 150))}]
         if shorten(headline, 150) != headline:
@@ -430,6 +435,8 @@ def approval_message(
             summary = summary.replace("Declined", "Denied", 1)
         elif recipient_voted:
             summary = summary.removeprefix("Pending · ")
+        if on_poll and status == "approved":
+            summary += f" · {runs_later}"
     if ordinary and active:
         if summary != "Pending":
             blocks.append({"type": "context", "elements": [plain(summary)]})

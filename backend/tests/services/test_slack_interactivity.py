@@ -493,6 +493,34 @@ def test_display_arguments_independently_of_condition() -> None:
     assert 'items · compared by the rule: [{"count":3,' in text
 
 
+def test_slack_says_that_a_polled_call_runs_when_its_agent_asks_again() -> None:
+    """Approved alone would read as if the call had run."""
+    from preloop.services.slack_approvals import approval_message
+
+    said = "The call runs when the agent asks again."
+    approval = models.ApprovalRequest(
+        tool_name="review_sample",
+        tool_args={"title": "example"},
+        status="pending",
+        rule_context={"mcp_execution": "poll"},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+
+    def body() -> str:
+        return str(
+            approval_message(approval, uuid4(), ["Example approver"])[0]["blocks"]
+        )
+
+    assert body().count(said) == 1
+    approval.status = "approved"
+    assert body().count(said) == 1
+    approval.status = "declined"
+    assert said not in body()
+    approval.status = "approved"
+    approval.rule_context = {"mcp_execution": "inline"}
+    assert said not in body()
+
+
 def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
     """Show the same conversion for a catalog amount referenced by a rule."""
     from preloop.services.slack_approvals import approval_message

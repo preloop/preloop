@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+from preloop.models.models import ApprovalRequest
 from preloop.services.approval_helper import require_approval
 
 pytestmark = pytest.mark.asyncio
@@ -214,6 +215,9 @@ class TestRequireApprovalSuccess:
             "read_only",
             "disabled_poll",
             "async",
+            "builtin_async",
+            "builtin_filed",
+            "builtin_inline",
             "hidden",
             "registry",
         ],
@@ -236,6 +240,7 @@ class TestRequireApprovalSuccess:
         import json
 
         inline = hold in {"disabled_poll", "sensitive", "hidden", "registry"}
+        tool_source = "builtin" if hold.startswith("builtin") else "mcp"
         caller = UserContext("member", "account_123", "Member")
         if hold in {"gateway", "read_only", "disabled_poll"}:
             caller.tool_surface = ToolSurface(
@@ -254,7 +259,10 @@ class TestRequireApprovalSuccess:
                 if hold != "hidden"
                 else []
             )
-        approval_workflow.async_approval_enabled = hold != "none"
+        approval_workflow.async_approval_enabled = hold not in {
+            "none",
+            "builtin_inline",
+        }
         snapshot = GrantDispatchSnapshot(
             "account_123", "test_tool", "fixture", "read", {"server_id": "server"}
         )
@@ -275,7 +283,9 @@ class TestRequireApprovalSuccess:
         )
 
         approval_request.status = (
-            "pending" if hold in {"async", "gateway", "read_only"} else "approved"
+            "pending"
+            if hold in {"async", "builtin_async", "gateway", "read_only"}
+            else "approved"
         )
         approval_request.approver_comment = "Looks good"
 
@@ -339,10 +349,11 @@ class TestRequireApprovalSuccess:
             dispatch.get.return_value = snapshot
             approved, error = await require_approval(
                 tool_name="test_tool",
-                tool_source="mcp",
+                tool_source=tool_source,
                 account_id="account_123",
                 arguments={"arg": "value"},
                 ctx=mock_context,
+                file_only=hold == "builtin_filed",
                 rule_context=(
                     {"source": "sensitive_data_rule", "target": "tool.args"}
                     if hold == "sensitive"
@@ -367,8 +378,23 @@ class TestRequireApprovalSuccess:
         context = mock_approval_service.create_and_notify.call_args.kwargs[
             "rule_context"
         ]
-        assert context["tool_source"] == "mcp"
+        assert context["tool_source"] == tool_source
         assert context.get("original_call_only", False) is inline
+        if tool_source == "builtin":
+            # The marker names a call that its agent has to ask for again. A
+            # filed item is no such call, and a waiting caller needs no poll.
+            asks_again = hold == "builtin_async"
+            assert context.get("mcp_execution") == ("poll" if asks_again else None)
+            for status in ("pending", "approved"):
+                held = ApprovalRequest(
+                    status=status, tool_name="test_tool", rule_context=context
+                )
+                assert held.awaiting_poll is asks_again
+            assert approved is (hold == "builtin_inline")
+            if hold != "builtin_inline":
+                filed = json.loads(error)["status"]
+                assert filed == ("pending_approval" if asks_again else "filed")
+            return
         if hold in {"gateway", "read_only"}:
             assert not approved
             assert context["tool_set_caller"] == caller.set_approval_caller()

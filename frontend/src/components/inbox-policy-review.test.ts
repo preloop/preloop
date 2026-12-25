@@ -103,7 +103,7 @@ describe('Pending rule reviews in the new Inbox', () => {
           count: 0,
           decided: 0,
           mine: 0,
-          by_kind: { failures: rows.length },
+          by_kind: { discoveries: rows.length },
         });
       if (url.pathname.endsWith('/console/inbox'))
         return Response.json({ scope: 'team', items: rows, next_cursor: null });
@@ -192,7 +192,7 @@ describe('Pending rule reviews in the new Inbox', () => {
       )
     );
     expect(view['selected'].size).to.equal(0);
-    expect(text(view)).to.include('3 waiting for you.');
+    expect(text(view)).to.include('1 waiting for you.');
     expect(text(view)).to.include('Other items · 2 of 2');
   });
 
