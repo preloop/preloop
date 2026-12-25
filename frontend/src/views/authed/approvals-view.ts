@@ -2489,7 +2489,7 @@ export class ApprovalsView extends AuthedElement {
                 ${
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
-                    ? 'Decline recorded'
+                    ? 'Denial recorded'
                     : approvalOutcomeLabel(request)
                 }
               </sl-badge>

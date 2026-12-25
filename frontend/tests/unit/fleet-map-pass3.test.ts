@@ -84,7 +84,9 @@ describe('Fleet Map pass 3', () => {
     await page.viewport(390, 900);
     const el = await mount();
     await page.getByTestId('fleet-map-filters').click();
-    expect(root(el).querySelector('[data-testid="fleet-map-fullscreen-menu"]')).toBeNull();
+    expect(
+      root(el).querySelector('[data-testid="fleet-map-fullscreen-menu"]')
+    ).toBeNull();
     await page.getByTestId('fleet-map-fullscreen').click();
     expect(el.fullscreen).toBe(true);
   });
@@ -790,7 +792,7 @@ describe('pass 3 usage and hosts', () => {
         expect(metrics.get('PRs merged')).toBe('0');
         expect(metrics.get('Review comments')).toBe('4');
         expect(metrics.get('Issues touched')).toBe('3');
-        expect(metrics.get('Approvals declined')).toBe('1');
+        expect(metrics.get('Approvals denied')).toBe('1');
       }
       expect(
         getComputedStyle(block.querySelector('dd')!).fontVariantNumeric

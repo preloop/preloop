@@ -1339,7 +1339,7 @@ export class AuditView extends AuthedElement {
                             @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
                           >
                             <option value="">Any decision</option>
-                            ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
+                            ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${approvalStatusLabel(d)}</option>`)}
                           </select></label
                         >
                         <label
@@ -3537,7 +3537,7 @@ export class AuditView extends AuthedElement {
       ? ` by ${this._getUserDisplay(resolved.details.approver_id)}`
       : '';
     const verb =
-      resolved.action === 'approval_approved' ? 'approved' : 'declined';
+      resolved.action === 'approval_approved' ? 'approved' : 'denied';
     return `${verb}${who}${after}`;
   }
 
@@ -3813,7 +3813,7 @@ export class AuditView extends AuthedElement {
               ? 'Preloop automatically approved it at timeout. '
               : `${u} approved it. `;
         } else if (approvalResolutionSubevent.action === 'approval_denied') {
-          story += `${u} declined it`;
+          story += `${u} denied it`;
           if (approvalResolutionSubevent.details?.reason) {
             story += ` — "${approvalResolutionSubevent.details.reason}"`;
           }

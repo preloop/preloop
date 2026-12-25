@@ -300,6 +300,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request nobody answered in time is called **Not answered** in the Inbox, the
   case page and the audit log, in both consoles. Before, it was "Expired" or
   "Timed out".
+- A request a person denied is called **Denied** wherever its state shows, in
+  both consoles. Before, the agent page, the activity feed, the session page and
+  the bell said "Declined".
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.

@@ -85,9 +85,9 @@ export function pendingDeclineMessage(request: ApprovalRequest): string {
     ? parseUTCDate(request.expires_at).toLocaleString()
     : null;
   const next = request.remaining_approver
-    ? `${request.remaining_approver} can still approve. It closes if they decline too${expiry ? ` or at ${expiry}` : ''}.`
+    ? `${request.remaining_approver} can still approve. It closes if they deny too${expiry ? ` or at ${expiry}` : ''}.`
     : `Other approvers can still vote${expiry ? ` until ${expiry}` : ''}.`;
-  return `Your decline is recorded. ${next}`;
+  return `Your denial is recorded. ${next}`;
 }
 
 /** True once the request reached a final state (not pending). */

@@ -573,8 +573,8 @@ function approvalResult(item: RunApprovalEvidence): string {
       : item.scope
         ? `Approved ${scope[item.scope]}`
         : 'Approved',
-    declined: item.automatic === 'ai' ? 'Declined by AI review' : 'Declined',
-    expired: 'Expired',
+    declined: item.automatic === 'ai' ? 'Denied by AI review' : 'Denied',
+    expired: 'Not answered',
     cancelled: 'Cancelled',
   };
   const wait =

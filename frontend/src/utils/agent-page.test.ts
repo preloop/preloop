@@ -113,7 +113,10 @@ describe('agent page addresses and words', () => {
       label: 'Held',
       tone: 'warn',
     });
-    expect(caseDecision(row({ status: 'declined' })).tone).to.equal('bad');
+    expect(caseDecision(row({ status: 'declined' }))).to.deep.equal({
+      label: 'Denied',
+      tone: 'bad',
+    });
     expect(caseDecision(row({ status: 'expired' })).label).to.equal(
       'Not answered'
     );

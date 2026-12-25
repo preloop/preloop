@@ -159,7 +159,7 @@ describe('ApprovalView', () => {
     );
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes(
-        'Your decline is recorded. Reviewer B can still approve.'
+        'Your denial is recorded. Reviewer B can still approve.'
       )
     );
     expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;

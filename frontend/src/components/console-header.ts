@@ -125,7 +125,10 @@ function decisionErrorMessage(
   action: 'approve' | 'decline' | 'answer'
 ): string {
   const message = error instanceof Error ? error.message.trim() : '';
-  return message || `Could not ${action} the request. Try again.`;
+  return (
+    message ||
+    `Could not ${action === 'decline' ? 'deny' : action} the request. Try again.`
+  );
 }
 
 /**
@@ -1831,7 +1834,7 @@ export class ConsoleHeader extends LitElement {
 
     const statusMap: Record<string, { title: string; emoji: string }> = {
       approval_approved: { title: 'Approved', emoji: '✅' },
-      approval_declined: { title: 'Declined', emoji: '❌' },
+      approval_declined: { title: 'Denied', emoji: '❌' },
       approval_expired: { title: 'Not answered', emoji: '⏰' },
       approval_cancelled: { title: 'Cancelled', emoji: '🚫' },
     };
@@ -2036,7 +2039,7 @@ export class ConsoleHeader extends LitElement {
           ${pending.slice(0, 10).map(
             (approval) => html`
               <!--
-                The row holds its own Approve and Decline buttons, so it
+                The row holds its own Approve and Deny buttons, so it
                 cannot be a role="link" itself (a link's children are
                 presentational, which would hide the buttons from a screen
                 reader). The tool name is the keyboard way in instead; the
@@ -2142,7 +2145,7 @@ export class ConsoleHeader extends LitElement {
         @click=${(e: Event) => this.handleDecline(approval.id, e)}
       >
         <sl-icon slot="prefix" name="x-lg"></sl-icon>
-        Decline
+        Deny
       </sl-button>
     `;
   }
