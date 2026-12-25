@@ -160,6 +160,35 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             .first()
         )
 
+    def list_for_device_token(
+        self, db: Session, *, user_id: Any, account_id: Any, device_token: str
+    ) -> List[ApiKey]:
+        """Keys issued to the device that uses this push token.
+
+        Args:
+            db: Database session.
+            user_id: Owner of the keys.
+            account_id: Account of the keys.
+            device_token: Push token named in the key's scopes.
+
+        Returns:
+            Matching keys. A phone paired twice has more than one.
+        """
+        rows = (
+            db.query(ApiKey)
+            .filter(ApiKey.user_id == user_id, ApiKey.account_id == account_id)
+            .all()
+        )
+        return [
+            row
+            for row in rows
+            if isinstance(row.scopes, list)
+            and any(
+                isinstance(scope, dict) and scope.get("device_token") == device_token
+                for scope in row.scopes
+            )
+        ]
+
     def list_by_context(
         self,
         db: Session,
