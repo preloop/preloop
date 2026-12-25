@@ -362,6 +362,13 @@ def run_outcome_expression() -> ColumnElement[str]:
     )
 
 
+def scheduled_run_expression() -> ColumnElement[bool]:
+    """Whether a schedule started the run, from its trigger payload."""
+    scheduled_at = FlowExecution.trigger_event_details["payload"]["scheduled_at"]
+    scheduled: ColumnElement[bool] = scheduled_at.astext.isnot(None)
+    return scheduled
+
+
 def failure_cause_expression() -> ColumnElement[str]:
     """SQL form of :func:`preloop.services.run_limits.cause_key`.
 
@@ -1472,14 +1479,25 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 capture = (
                     receipt.get("_completion") if isinstance(receipt, dict) else None
                 )
+                late = (
+                    isinstance(capture, dict)
+                    and capture.get("reported_after_stop") is True
+                )
                 if (
-                    isinstance(validation, dict)
-                    and validation.get("valid") is True
-                    and isinstance(capture, dict)
+                    isinstance(capture, dict)
                     and capture.get("result_captured_at")
+                    and (
+                        late
+                        or (
+                            isinstance(validation, dict)
+                            and validation.get("valid") is True
+                        )
+                    )
                 ):
                     incoming = existing
-                    if update_data.get("result_schema_validation") is None:
+                    # A verdict computed for "no result" says nothing about the
+                    # report that arrived late; that one was checked on its own.
+                    if late or update_data.get("result_schema_validation") is None:
                         update_data.pop("result_schema_validation", None)
             if isinstance(incoming, dict):
                 incoming = dict(incoming)
@@ -1780,6 +1798,102 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             commit=False,
         )
         return updated
+
+    def record_controller_failure(
+        self,
+        db: Session,
+        *,
+        execution_id: uuid.UUID,
+        error_message: str,
+        failure_category: str,
+    ) -> bool:
+        """Mark a live run FAILED before its runtime has been told to stop.
+
+        Args:
+            db: Database session; committed when the row changes.
+            execution_id: The run being stopped.
+            error_message: Why the controller stops it.
+            failure_category: The category for that reason.
+
+        Returns:
+            False when the row was already terminal and is left alone.
+        """
+        execution = (
+            db.query(models.FlowExecution)
+            .filter(models.FlowExecution.id == execution_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+        if execution is None or execution.status in self.TERMINAL_EXECUTION_STATUSES:
+            db.commit()
+            return False
+        self.update(
+            db,
+            db_obj=execution,
+            obj_in={
+                "status": "FAILED",
+                "error_message": error_message,
+                "failure_category": failure_category,
+                "end_time": datetime.now(timezone.utc),
+            },
+        )
+        db.commit()
+        return True
+
+    def attach_interrupted_result(
+        self,
+        db: Session,
+        *,
+        db_obj: FlowExecution,
+        result: dict[str, Any],
+        validation: dict[str, Any] | None = None,
+    ) -> bool:
+        """Keep the result a runner reports for a run that was already stopped.
+
+        A ceiling marks the row FAILED while the agent process is still alive,
+        so its runner always reports second. The recorded status, category and
+        message stay; only a missing result is filled in. The caller holds the
+        row lock and commits.
+
+        Args:
+            db: Database session.
+            db_obj: The locked, terminal execution.
+            result: The sanitized document from the runner.
+            validation: Result schema outcome for the document, if any.
+
+        Returns:
+            Whether the document was stored.
+        """
+        from preloop.services.flow_result_schema import has_agent_document
+
+        if (
+            db_obj.status == "SUCCEEDED"
+            or has_agent_document(db_obj.result)
+            or not has_agent_document(result)
+        ):
+            return False
+        receipt = dict(db_obj.startup_receipt or {})
+        completion = dict(receipt.get("_completion") or {})
+        completion.update(
+            result_captured_at=datetime.now(timezone.utc).isoformat(),
+            result_source="file",
+            reported_after_stop=True,
+        )
+        # A pending capture belongs to the controller, which settles it.
+        if completion.get("capture_state") != "pending":
+            completion["capture_state"] = "captured"
+        receipt["_completion"] = completion
+        self.update(
+            db,
+            db_obj=db_obj,
+            obj_in={
+                "startup_receipt": receipt,
+                "result": {**(db_obj.result or {}), **result},
+                "result_schema_validation": validation,
+            },
+        )
+        return True
 
     def set_workspace_snapshot(
         self, db: Session, *, db_obj: FlowExecution, archive: Optional[bytes]
@@ -2804,9 +2918,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         Returns:
             One entry per flagged flow: ``flow_id``, ``flow_name``,
-            ``consecutive_failures``, ``latest_execution_id`` and
-            ``latest_failure_category``.
+            ``consecutive_failures``, ``first_failed_at``,
+            ``latest_execution_id``, ``latest_failed_at``,
+            ``latest_failure_category`` and ``latest_error_message``.
         """
+        from preloop.services.flow_failure_category import FAILURE_STATUSES
+
         if not account_id:
             return []
         flows = [
@@ -2817,38 +2934,48 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             if isinstance(flow.agent_config, dict)
             and flow.agent_config.get("report_kind") == "delivery_report"
         ]
-        scheduled_at = FlowExecution.trigger_event_details["payload"][
-            "scheduled_at"
-        ].astext
-        failed = ("FAILED", "TIMEOUT", "TIMED_OUT")
         flagged: List[Dict[str, Any]] = []
         for flow in flows:
-            rows = (
-                db.query(FlowExecution)
-                .filter(
-                    FlowExecution.flow_id == flow.id,
-                    scheduled_at.isnot(None),
-                    FlowExecution.status.in_(("SUCCEEDED", *failed)),
+            scheduled = db.query(FlowExecution).filter(
+                FlowExecution.flow_id == flow.id, scheduled_run_expression()
+            )
+            succeeded_at = (
+                scheduled.filter(FlowExecution.status == "SUCCEEDED")
+                .with_entities(func.max(FlowExecution.start_time))
+                .scalar()
+            )
+            streak = scheduled.filter(FlowExecution.status.in_(FAILURE_STATUSES))
+            if succeeded_at is not None:
+                streak = streak.filter(FlowExecution.start_time > succeeded_at)
+            count, first = streak.with_entities(
+                func.count(FlowExecution.id), func.min(FlowExecution.start_time)
+            ).one()
+            if count < max(threshold, 1):
+                continue
+            latest = (
+                streak.with_entities(
+                    FlowExecution.id,
+                    FlowExecution.start_time,
+                    FlowExecution.failure_category,
+                    FlowExecution.error_message,
                 )
                 .order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
-                .limit(max(threshold, 1) * 4)
-                .all()
+                .first()
             )
-            streak: List[FlowExecution] = []
-            for row in rows:
-                if row.status not in failed:
-                    break
-                streak.append(row)
-            if len(streak) >= threshold:
-                flagged.append(
-                    {
-                        "flow_id": flow.id,
-                        "flow_name": flow.name,
-                        "consecutive_failures": len(streak),
-                        "latest_execution_id": streak[0].id,
-                        "latest_failure_category": streak[0].failure_category,
-                    }
-                )
+            if latest is None:  # Removed between the two reads.
+                continue
+            flagged.append(
+                {
+                    "flow_id": flow.id,
+                    "flow_name": flow.name,
+                    "consecutive_failures": int(count),
+                    "first_failed_at": first,
+                    "latest_execution_id": latest.id,
+                    "latest_failed_at": latest.start_time,
+                    "latest_failure_category": latest.failure_category,
+                    "latest_error_message": latest.error_message,
+                }
+            )
         return flagged
 
     def claim_report_failure_notice(

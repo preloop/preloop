@@ -223,6 +223,7 @@ def _project(
         unpriced_requests=(
             facts.get("requests", 0) - facts.get("priced", 0) if scope.costs else None
         ),
+        subscription=facts.get("subscription") if scope.costs else None,
         can_continue=row.admitted,
         control=_control(row, facts, scope),
         is_subagent=row.parent is not None,
@@ -417,6 +418,7 @@ def resolve_with_usage(
             priced=fact.get("priced", 0),
             spend=row.estimated_cost,
             currency=fact.get("currency"),
+            subscription=fact.get("subscription"),
         )
     # The collection checks plugin availability in bulk. Only the single
     # authorized case can ask the routing service about a terminal channel.

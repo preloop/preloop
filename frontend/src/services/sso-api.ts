@@ -59,6 +59,89 @@ export interface SsoMapping {
   idp_group: string;
   team_id: string | null;
   role: string | null;
+  /** True when the directory no longer has the group. Omitted without a sync. */
+  group_missing?: boolean;
+}
+
+/** Integer totals of one directory pass or preview; absent keys mean zero. */
+export type DirectoryCounts = Partial<
+  Record<
+    | 'users_read_count'
+    | 'groups_read_count'
+    | 'governed_count'
+    | 'active_count'
+    | 'unmatched_count'
+    | 'offboard_count'
+    | 'restore_count'
+    | 'role_change_count'
+    | 'group_missing_count'
+    | 'owner_skipped_count'
+    | 'seat_refused_count',
+    number
+  >
+>;
+
+/** Settings and status of a connection's directory sync. The key is never here. */
+export interface DirectorySync {
+  configured: true;
+  provider: 'google';
+  enabled: boolean;
+  mode: 'preview' | 'enforce';
+  customer_id: string | null;
+  credential_set: boolean;
+  service_account_email: string | null;
+  service_account_key_id: string | null;
+  delegated_subject: string | null;
+  interval_seconds: number;
+  stale_after_seconds: number;
+  require_mapped_group: boolean;
+  next_run_at: string | null;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error_code: string | null;
+  consecutive_failures: number;
+  last_result: DirectoryCounts;
+  hold_reason: string | null;
+  stale_applied_at: string | null;
+}
+
+export type DirectoryStatus = DirectorySync | { configured: false };
+
+export interface DirectoryUpdate {
+  enabled: boolean;
+  mode: 'preview' | 'enforce';
+  customer_id: string;
+  delegated_subject: string | null;
+  interval_seconds: number;
+  stale_after_seconds: number;
+  require_mapped_group: boolean;
+  /** Write-only JSON text of the key file; omitted to keep the saved key. */
+  service_account_key?: string;
+}
+
+export interface DirectoryCheck {
+  name: 'token' | 'read_users' | 'read_groups';
+  ok: boolean;
+  reason_code: string | null;
+}
+
+export interface DirectoryPreviewRow {
+  email: string;
+  change: 'remove' | 'restore' | 'roles' | 'unmatched' | 'owner_skipped';
+  state: 'active' | 'suspended' | 'archived' | 'deleted' | 'unmatched';
+}
+
+export interface DirectoryPreview {
+  generated_at: string | null;
+  counts: DirectoryCounts;
+  /** At most 200 rows; `rows_total` is the size of the whole plan. */
+  rows: DirectoryPreviewRow[];
+  rows_total: number;
+}
+
+export interface DirectoryGroup {
+  email: string;
+  name: string;
 }
 
 export interface ScimToken {
@@ -109,6 +192,36 @@ export async function discoverSso(email: string): Promise<string | null> {
   return localSsoUrl(body.sso_url);
 }
 
+/** An admin API refusal with safe text; `status` lets a caller tell 404 apart. */
+export class SsoApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'SsoApiError';
+  }
+}
+
+function errorMessage(status: number, path: string): string {
+  // Validation payloads may include user input; never render them or log them.
+  if (status === 422 && path === '/policy')
+    return 'Complete a fresh test sign-in with the current connection configuration, verify a domain, and try again.';
+  if (status === 403)
+    return 'Only account owners and admins can manage single sign-on.';
+  if (status === 404) return 'Single sign-on is unavailable for this account.';
+  if (status === 429) return 'Please wait before trying again.';
+  if (/^\/connections\/[^/]+\/directory(\/|$)/.test(path)) {
+    if (status === 409)
+      return 'A directory check is already running. Try again in a few minutes.';
+    if (status === 422)
+      return 'The directory settings were not accepted. Check the service account key and the customer ID.';
+    return 'The directory request failed. Try again.';
+  }
+  if (status === 409) return 'This name or verified domain is already in use.';
+  return 'The change could not be saved. Check the configuration and try again.';
+}
+
 async function request<T>(
   accountId: string,
   path: string,
@@ -128,30 +241,13 @@ async function request<T>(
           }),
     }
   );
-  if (!response.ok) {
-    if (response.status === 422 && path === '/policy')
-      throw new Error(
-        'Complete a fresh test sign-in with the current connection configuration, verify a domain, and try again.'
-      );
-    // Validation payloads may include user input; never render them or log them.
-    if (response.status === 403)
-      throw new Error(
-        'Only account owners and admins can manage single sign-on.'
-      );
-    if (response.status === 404)
-      throw new Error('Single sign-on is unavailable for this account.');
-    if (response.status === 409)
-      throw new Error('This name or verified domain is already in use.');
-    if (response.status === 429)
-      throw new Error('Please wait before trying again.');
-    throw new Error(
-      'The change could not be saved. Check the configuration and try again.'
-    );
-  }
+  if (!response.ok)
+    throw new SsoApiError(response.status, errorMessage(response.status, path));
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
 const connectionPath = (id: string) => `/connections/${encodeURIComponent(id)}`;
+const directoryPath = (id: string) => `${connectionPath(id)}/directory`;
 
 export const ssoApi = {
   testSignIn: async (account: string, id: string): Promise<string> => {
@@ -233,6 +329,46 @@ export const ssoApi = {
       account,
       `${connectionPath(connection)}/mappings/${encodeURIComponent(id)}`,
       'DELETE'
+    ),
+  /**
+   * Null when this server has no directory sync for the connection (404). A
+   * server that has it answers `configured: false` before it is set up.
+   */
+  directory: async (
+    account: string,
+    connection: string
+  ): Promise<DirectoryStatus | null> => {
+    try {
+      return await request<DirectoryStatus>(account, directoryPath(connection));
+    } catch (error) {
+      if (error instanceof SsoApiError && error.status === 404) return null;
+      throw error;
+    }
+  },
+  saveDirectory: (account: string, connection: string, body: DirectoryUpdate) =>
+    request<DirectorySync>(account, directoryPath(connection), 'PUT', body),
+  deleteDirectory: (account: string, connection: string) =>
+    request<void>(account, directoryPath(connection), 'DELETE'),
+  testDirectory: (account: string, connection: string) =>
+    request<{ checks: DirectoryCheck[] }>(
+      account,
+      `${directoryPath(connection)}/test`,
+      'POST'
+    ),
+  runDirectory: (account: string, connection: string) =>
+    request<DirectorySync>(account, `${directoryPath(connection)}/run`, 'POST'),
+  directoryPreview: (account: string, connection: string) =>
+    request<DirectoryPreview>(account, `${directoryPath(connection)}/preview`),
+  releaseDirectory: (account: string, connection: string) =>
+    request<DirectorySync>(
+      account,
+      `${directoryPath(connection)}/release`,
+      'POST'
+    ),
+  directoryGroups: (account: string, connection: string, query: string) =>
+    request<DirectoryGroup[]>(
+      account,
+      `${directoryPath(connection)}/groups?query=${encodeURIComponent(query)}`
     ),
   tokens: (account: string) => request<ScimToken[]>(account, '/scim-tokens'),
   createToken: (account: string, name: string, connectionId: string) =>

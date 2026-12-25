@@ -9,7 +9,7 @@ export const agentsRoute = {
     { label: 'Agent', sort: 'name' },
     { label: 'State', sort: 'state' },
     { label: 'Connection' },
-    { label: 'Owner and device', sort: 'owner' },
+    { label: 'Owner', sort: 'owner' },
     { label: 'Last seen', sort: 'seen' },
     { label: 'Requests', numeric: true },
     { label: 'Tokens', numeric: true },

@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270307_gateway_call_body"
-down_revision = "20270219_signed_delivery"
+down_revision = "20270306_sso_directory"
 branch_labels = None
 depends_on = None
 

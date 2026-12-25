@@ -6,11 +6,12 @@ from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import String, and_, cast, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.future import select
 
 
 from .. import models
+from ..models.security_maintenance import SecurityMaintenanceRelease
 from ..schemas.tool_configuration import ApprovalWorkflowCreate, ApprovalWorkflowUpdate
 from .base import CRUDBase
 
@@ -19,6 +20,50 @@ from preloop.route_fields import LEGACY_DEFAULT
 
 MEMBER_RULE = "member_rule"
 MEMBER_LABEL = "The member this rule applies to"
+
+
+#: A route made for one question to an owner carries this name and its own id.
+CONSENT_ROUTE = "Owner consent "
+
+
+def generated_consent_route(account_id: UUID | str) -> Any:
+    """Match a one-question route that nothing in the account uses since.
+
+    A tool, a rule, another route, a webhook, a maintenance setting, or an
+    agent, flow or member setting (kept as JSON on the account) may name it.
+    """
+    flow = models.ApprovalWorkflow
+    other = aliased(flow)
+    return and_(
+        flow.name.op("~")(f"^{CONSENT_ROUTE}[0-9a-f-]{{36}}$"),
+        flow.is_default.is_not(True),
+        *(
+            ~select(user.id).where(user.approval_workflow_id == flow.id).exists()
+            for user in (
+                models.ToolConfiguration,
+                models.ToolAccessRule,
+                models.WebhookEndpoint,
+                SecurityMaintenanceRelease,
+            )
+        ),
+        ~select(other.id)
+        .where(
+            other.account_id == account_id,
+            other.escalation_workflow_id == flow.id,
+        )
+        .exists(),
+        cast(flow.id, String).not_in(
+            select(
+                func.unnest(
+                    func.regexp_matches(
+                        cast(models.Account.meta_data, String),
+                        "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                        "g",
+                    )
+                )
+            ).where(models.Account.id == account_id)
+        ),
+    )
 
 
 def workflow_label(workflow: models.ApprovalWorkflow) -> str:
@@ -155,6 +200,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         account_id: str,
         skip: int = 0,
         limit: Optional[int] = 100,
+        *,
+        include_generated: bool = True,
     ) -> List[models.ApprovalWorkflow]:
         """Retrieve approval workflows for a specific account.
 
@@ -163,20 +210,19 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             account_id: The ID of the account.
             skip: Number of records to skip.
             limit: Maximum number of records to return; ``None`` returns all.
+            include_generated: Also return the routes made for one owner
+                question each.
 
         Returns:
             List of approval workflow objects.
         """
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.account_id == account_id,
-                self.model.workflow_type != MEMBER_RULE,
-            )
-            .offset(skip)
-            .limit(limit)
-            .all()
+        query = db.query(self.model).filter(
+            self.model.account_id == account_id,
+            self.model.workflow_type != MEMBER_RULE,
         )
+        if not include_generated:
+            query = query.filter(~generated_consent_route(account_id))
+        return query.offset(skip).limit(limit).all()
 
     def get_names_by_account(self, db: Session, account_id: str) -> Set[str]:
         """Return the names of every approval workflow in an account.

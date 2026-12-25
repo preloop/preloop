@@ -2412,6 +2412,8 @@ export interface AIModelGatewayUsageSummaryResponse {
   model_identifier: string;
   period_start: string;
   period_end: string;
+  /** What a zero stands for: covered use, or too much use to check. */
+  zero_cost?: 'covered' | 'unclear' | null;
   total_requests: number;
   successful_requests: number;
   failed_requests: number;

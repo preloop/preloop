@@ -1546,6 +1546,38 @@ describe('FlowView in the new console', () => {
     }
   });
 
+  it('reads an older page again when live updates return while the flow still loads', async () => {
+    startLive();
+    try {
+      let rows = RUNS;
+      let answer!: () => void;
+      const flow = new Promise<void>((resolve) => (answer = resolve));
+      fetch = stubApi({
+        runs: () => ({ rows, total: 1412 }),
+        flow: async () => {
+          await flow;
+          return json(FLOW);
+        },
+      });
+      const el = await mount('?page=2');
+      // The cases do not wait for the flow.
+      await waitUntil(() => el['cases']?.length === 2);
+      rows = [{ ...RUNS[0], status: 'CANCELLED' }, RUNS[1]] as typeof RUNS;
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answer();
+      await waitUntil(() => el['flowReady'], 'flow ready');
+      el['runActivity']['refresh']();
+      await waitUntil(
+        () => el['cases']![0].status === 'CANCELLED',
+        'missed update'
+      );
+    } finally {
+      endLive();
+    }
+  });
+
   it('distinguishes runs with matching prefixes and keeps source links separate', async () => {
     const rows = [
       { ...RUNS[0], id: '00000000-0000-4000-8000-000000000001' },

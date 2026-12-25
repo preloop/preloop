@@ -57,6 +57,35 @@ def test_secret_fields_and_nested_payloads_are_dropped() -> None:
     ) == {"method": "password", "reason_code": "invalid_credentials"}
 
 
+def test_directory_sync_details_keep_counts_and_known_codes_only() -> None:
+    kept = {
+        "offboard_count": 3,
+        "duration_ms": 1200,
+        "credential_changed": True,
+        "mode": "enforce",
+        "hold_reason": "mass_offboard",
+        "directory_state": "suspended",
+        "reason_code": "unreachable",
+        "changed": ["customer_id", "service_account_key"],
+    }
+    assert sanitize_auth_payload(kept) == kept
+    assert (
+        sanitize_auth_payload(
+            {
+                "offboard_count": "person@example.com",
+                "governed_count": True,
+                "credential_changed": "synthetic-key",
+                "mode": "group@example.com",
+                "hold_reason": "group@example.com",
+                "directory_state": "person@example.com",
+                "service_account_key": "synthetic-key",
+                "customer_id": "C0example",
+            }
+        )
+        == {}
+    )
+
+
 def test_unknown_identity_is_logged_without_tenant_or_raw_identifier(caplog) -> None:
     with (
         caplog.at_level(logging.INFO),

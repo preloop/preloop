@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime
 from time import monotonic
 from hashlib import sha256
 from typing import Any, AsyncIterator
@@ -34,6 +35,40 @@ class CRUDIssueLifecycle:
                 .limit(limit)
             )
         )
+
+    def published_jira_audits(
+        self,
+        db: Session,
+        *,
+        account_id: UUID | str,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[models.IssueLifecycle]:
+        """Published Jira completion audits of one account, newest first.
+
+        A row is published only after the closed ticket, the merged pull
+        request and the cited check were read again, so its evidence is the
+        checked verdict and not the raw agent result.
+
+        Args:
+            db: Session.
+            account_id: Owning account.
+            since: Earliest publication, naive UTC, or None.
+            limit: Most rows.
+
+        Returns:
+            Lifecycle rows whose ``data`` holds the verdict.
+        """
+        row = models.IssueLifecycle
+        query = select(row).where(
+            row.account_id == account_id,
+            row.kind == "merge_audit",
+            row.state == "published",
+            row.data["provider"].as_string() == "jira_bitbucket",
+        )
+        if since is not None:
+            query = query.where(row.updated_at >= since)
+        return list(db.scalars(query.order_by(row.updated_at.desc()).limit(limit)))
 
     def touch_waiting_merge_audit(
         self,

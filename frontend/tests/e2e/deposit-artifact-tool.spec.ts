@@ -123,7 +123,8 @@ test('deposit_artifact: Tools page opt in, MCP deposit, session list', async ({
 
   // 1. Discoverable on the Tools page, off by default.
   await page.goto('/console/tools');
-  await page.getByPlaceholder('Search tools or servers').fill(TOOL);
+  // The placeholder is on both the Shoelace host and its native input.
+  await page.locator('input[placeholder="Search tools or servers"]').fill(TOOL);
   const row = page.locator('tool-list-item').filter({
     has: page.locator('.tool-name').filter({ hasText: /^deposit_artifact$/ }),
   });

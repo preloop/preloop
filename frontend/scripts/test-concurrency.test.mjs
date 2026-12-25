@@ -154,6 +154,26 @@ test('browser startup or loopback transport failures qualify for a session retry
   }), 'failed');
 });
 
+test('a hung page qualifies only when that page lost a module to the network', async () => {
+  const { sessionOutcome } = await import('./ci-browser-tests.mjs');
+  const hung = {
+    id: 'hung',
+    passed: false,
+    errors: [{ message: 'Browser tests did not finish within 120000ms. You can increase this timeout.' }],
+    testResults: { suites: [], tests: [] },
+  };
+  const lost = id => id === 'hung';
+  assert.equal(sessionOutcome(hung, lost), 'retry');
+  assert.equal(sessionOutcome({ ...hung, id: 'other' }, lost), 'failed');
+  assert.equal(sessionOutcome(hung), 'failed');
+  assert.equal(sessionOutcome({
+    ...hung, errors: [...hung.errors, { message: 'AssertionError: expected 1 to equal 2' }],
+  }, lost), 'failed');
+  assert.equal(sessionOutcome({
+    ...hung, testResults: { suites: [], tests: [{ passed: false }] },
+  }, lost), 'failed');
+});
+
 test('the CI fleet-map runner enables its retry reporter under test options', () => {
   const script = `
     import assert from 'node:assert/strict';

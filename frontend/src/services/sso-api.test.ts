@@ -123,4 +123,66 @@ describe('SSO API safety', () => {
       );
     }
   });
+
+  it('reads a missing directory endpoint as absent and other refusals as errors', async () => {
+    localStorage.setItem('accessToken', 'synthetic-token');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.resolves(new Response('{}', { status: 404 }));
+    expect(await ssoApi.directory('account-a', 'a/b')).to.equal(null);
+    expect(String(fetch.firstCall.args[0])).to.equal(
+      '/api/v1/accounts/account-a/sso/connections/a%2Fb/directory'
+    );
+    fetch.resolves(new Response('{}', { status: 500 }));
+    let error: unknown;
+    try {
+      await ssoApi.directory('account-a', 'a');
+    } catch (caught) {
+      error = caught;
+    }
+    expect((error as Error).message).to.contain('directory request failed');
+  });
+
+  it('uses the directory routes and never reflects a rejected key', async () => {
+    localStorage.setItem('accessToken', 'synthetic-token');
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response('[]', { status: 200 }));
+    const base = '/api/v1/accounts/account-a/sso/connections/a/directory';
+    await ssoApi.testDirectory('account-a', 'a');
+    await ssoApi.runDirectory('account-a', 'a');
+    await ssoApi.directoryPreview('account-a', 'a');
+    await ssoApi.releaseDirectory('account-a', 'a');
+    await ssoApi.directoryGroups('account-a', 'a', 'dev & ops');
+    await ssoApi.deleteDirectory('account-a', 'a');
+    expect(
+      fetch.getCalls().map((call) => `${call.args[1]!.method} ${call.args[0]}`)
+    ).to.deep.equal([
+      `POST ${base}/test`,
+      `POST ${base}/run`,
+      `GET ${base}/preview`,
+      `POST ${base}/release`,
+      `GET ${base}/groups?query=dev%20%26%20ops`,
+      `DELETE ${base}`,
+    ]);
+    fetch.callsFake(
+      async () => new Response('"synthetic-private-key"', { status: 422 })
+    );
+    let error: unknown;
+    try {
+      await ssoApi.saveDirectory('account-a', 'a', {
+        enabled: true,
+        mode: 'preview',
+        customer_id: 'C0example',
+        delegated_subject: null,
+        interval_seconds: 900,
+        stale_after_seconds: 86400,
+        require_mapped_group: false,
+        service_account_key: 'synthetic-private-key',
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect((error as Error).message).to.contain('service account key');
+    expect((error as Error).message).not.to.contain('synthetic-private-key');
+  });
 });

@@ -1386,6 +1386,10 @@ export class FlowView extends LitElement {
       let flow: Flow;
       this.loadProblem = null;
       this.resetEdit();
+      // Listen before the first read. What changes while the flow or its lists
+      // still load would otherwise reach nobody.
+      if (!this.isEditing && check?.mode !== 'view')
+        this.connectToFlowUpdates();
       // Cases need only the flow id: read them beside the flow, not after.
       if (this.consolePage && !this.isEditing) {
         const { filter, page } = caseLocation(this._routeSearch);
@@ -1414,6 +1418,7 @@ export class FlowView extends LitElement {
         }
       } catch (error) {
         if (generation !== this.flowLoadGeneration) return;
+        this.stopFlowUpdates();
         this.loadProblem = flowLoadProblem(error);
         const noAccess = this.loadProblem === 'no-access';
         const fallback = readStatus(error)
@@ -1553,9 +1558,6 @@ export class FlowView extends LitElement {
         } finally {
           this._loadingReferenceData = false;
         }
-
-        if (generation === this.flowLoadGeneration && !this.runsRefused)
-          this.connectToFlowUpdates();
       }
     } else {
       this.isNew = true;
@@ -1638,7 +1640,7 @@ export class FlowView extends LitElement {
   /** A case page, its count and the definition can finish in any order. */
   private withholdRunHistory(): void {
     this.runsRefused = true;
-    this.unsubscribe?.();
+    this.stopFlowUpdates();
     this.casesRead?.abort();
     this.cases = this.casesTotal = null;
     this.caseFocus = this.caseReturn = undefined;
@@ -1993,6 +1995,11 @@ export class FlowView extends LitElement {
           this.renderRoot.querySelector<HTMLElement>('#cases-title')?.focus();
       });
     });
+  }
+
+  private stopFlowUpdates(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
   }
 
   private connectToFlowUpdates() {
