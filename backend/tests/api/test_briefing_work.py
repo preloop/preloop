@@ -521,6 +521,17 @@ def test_distinct_outputs(
     assert data["headline"] == 5 and data["prior"] is None
     assert data["details"]["per_output_usd"] is None
     assert data["details"]["attributed"] == 3
+    # A call that failed before it used a token does not hide the known cost.
+    empty = _seed(db_session, test_user, "paid")
+    empty.runtime_session_id = session.id
+    empty.estimated_cost, empty.total_tokens, empty.status_code = None, 0, 500
+    db_session.flush()
+    assert client.get(path).json()["details"]["attributed"] == 3
+    empty.total_tokens = 10
+    db_session.flush()
+    assert client.get(path).json()["details"]["attributed"] == 1
+    db_session.delete(empty)
+    db_session.flush()
     first = client.get(path + "?kind=pull_request&limit=1").json()
     assert first["details"]["per_output_usd"] == 1 and first["headline"] == 2
     second = client.get(

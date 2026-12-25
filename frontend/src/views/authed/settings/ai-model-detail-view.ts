@@ -1255,6 +1255,7 @@ export class AIModelDetailView extends LitElement {
         };
         // Bind period amounts to this load of the detail view.
         spend.record(this, value, value);
+        spend.explain(value);
         return snapshot;
       },
       signal
@@ -3692,6 +3693,8 @@ export class AIModelDetailView extends LitElement {
   private usageAmount(day?: UsageDay): string | ReturnType<typeof html> {
     const amount = this.detailSpend?.get(day ?? this)?.amount;
     if (this.detailSpend?.withheld) return 'Withheld';
+    const zero = this.detailSpend?.zero(day ?? this);
+    if (zero) return zero;
     return amount == null
       ? 'Unknown'
       : html`<span title=${formatUsdExact(amount)}>${formatUsd(amount)}</span>`;

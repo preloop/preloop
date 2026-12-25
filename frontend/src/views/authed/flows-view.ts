@@ -5,6 +5,7 @@ import {
   hasCurrentConsoleLogin,
   matchesConsoleReader,
 } from '../../console-session';
+import { shortName } from '../../components/console-windowed-list';
 import { pressConsoleLink } from '../../console-transition';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
@@ -2873,7 +2874,7 @@ export class FlowsView extends LitElement {
     const cards = this.phone ? this.phoneCards : this.currentView === 'cards';
     const columns = this.pagedColumns();
     const widths: Record<string, string> = {
-      flow: 'minmax(0, 2fr)',
+      flow: 'minmax(0, 2.4fr)',
       trigger: 'minmax(0, 1fr)',
       status: '6rem',
       last_run: 'minmax(0, 1.4fr)',
@@ -3256,7 +3257,7 @@ export class FlowsView extends LitElement {
                   @click=${(event: MouseEvent) => paged.rememberRow(row.id, event)}
                   @pointerenter=${paged.warmRow}
                   @focus=${paged.warmRow}
-                  >${row.name}</a
+                  >${shortName(row.name)}</a
                 >
                 <div class="sub">${row.presetLabel}</div>
                 ${modelHealthMarker(row.source)}

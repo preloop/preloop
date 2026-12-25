@@ -18280,31 +18280,51 @@ paths:
       - Tools
       summary: List Approval Routes
       description: "List all approval routes for the current user's account.\n\nThe\
-        \ endpoint returns every approval route without pagination. The\n``X-Total-Count``\
-        \ header carries how many.\n\nArgs:\n    response: Receives the ``X-Total-Count``\
-        \ header.\n    account: Current user's account (from dependency)\n    current_user:\
-        \ Authenticated user.\n    db: Database session\n\nReturns:\n    List of approval\
+        \ endpoint returns every approval route without pagination, and marks the\n\
+        ones Preloop made to ask an owner one question as ``generated``. The\n``X-Total-Count``\
+        \ header carries how many it returns.\n\nArgs:\n    response: Receives the\
+        \ ``X-Total-Count`` header.\n    account: Current user's account (from dependency)\n\
+        \    current_user: Authenticated user.\n    db: Database session\n    include_generated:\
+        \ False leaves out the generated routes.\n\nReturns:\n    List of approval\
         \ routes"
       operationId: list_approval_workflows_api_v1_approval_workflows_get
+      deprecated: true
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: include_generated
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Pass false to leave out the routes Preloop made for one owner
+            question each, which nothing uses since.
+          default: true
+          title: Include Generated
+        description: Pass false to leave out the routes Preloop made for one owner
+          question each, which nothing uses since.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/ApprovalWorkflowResponse'
-                type: array
                 title: List Approval Routes Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      deprecated: true
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
     post:
       tags:
@@ -18316,12 +18336,15 @@ paths:
         \    HTTPException: If a route with the same name already exists or creation\
         \ fails"
       operationId: create_approval_workflow_api_v1_approval_workflows_post
+      deprecated: true
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ApprovalWorkflowCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -18341,9 +18364,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      deprecated: true
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/approval-routes:
     get:
@@ -18351,30 +18371,50 @@ paths:
       - Approval routes
       summary: List Approval Routes
       description: "List all approval routes for the current user's account.\n\nThe\
-        \ endpoint returns every approval route without pagination. The\n``X-Total-Count``\
-        \ header carries how many.\n\nArgs:\n    response: Receives the ``X-Total-Count``\
-        \ header.\n    account: Current user's account (from dependency)\n    current_user:\
-        \ Authenticated user.\n    db: Database session\n\nReturns:\n    List of approval\
+        \ endpoint returns every approval route without pagination, and marks the\n\
+        ones Preloop made to ask an owner one question as ``generated``. The\n``X-Total-Count``\
+        \ header carries how many it returns.\n\nArgs:\n    response: Receives the\
+        \ ``X-Total-Count`` header.\n    account: Current user's account (from dependency)\n\
+        \    current_user: Authenticated user.\n    db: Database session\n    include_generated:\
+        \ False leaves out the generated routes.\n\nReturns:\n    List of approval\
         \ routes"
       operationId: list_approval_routes_api_v1_approval_routes_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: include_generated
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Pass false to leave out the routes Preloop made for one owner
+            question each, which nothing uses since.
+          default: true
+          title: Include Generated
+        description: Pass false to leave out the routes Preloop made for one owner
+          question each, which nothing uses since.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/ApprovalWorkflowResponse'
-                type: array
                 title: List Approval Routes Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
     post:
       tags:
@@ -18386,12 +18426,14 @@ paths:
         \    HTTPException: If a route with the same name already exists or creation\
         \ fails"
       operationId: create_approval_route_api_v1_approval_routes_post
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ApprovalWorkflowCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -18411,8 +18453,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/approval-workflows/{workflow_id}:
     get:
@@ -19168,7 +19208,9 @@ paths:
 
         ``grouped`` shows the identical rules of several tools as one row, and
 
-        ``copies_of`` lists them for one such row.'
+        ``copies_of`` lists them for one such row. ``defaults`` false leaves out
+
+        the routes set on a tool without any rule and counts them, true lists them.'
       operationId: rule_index_api_v1_console_rules_index_get
       security:
       - bearerAuth: []
@@ -19272,6 +19314,14 @@ paths:
             format: uuid
           - type: 'null'
           title: Copies Of
+      - name: defaults
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Defaults
       responses:
         '200':
           description: Successful Response
@@ -19301,6 +19351,11 @@ paths:
       summary: Rule Directory
       description: 'Page the destination, native catalog or tool selector without
         private data.
+
+
+        Routes made for one owner question each are left out and counted.
+
+        ``generated`` lists those instead. One asked for by id always answers.
 
 
         ``states`` and ``sources`` are comma-separated alternatives kept from
@@ -19400,6 +19455,13 @@ paths:
           maxLength: 4096
           default: ''
           title: Sources
+      - name: generated
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Generated
       responses:
         '200':
           description: Successful Response
@@ -56330,6 +56392,16 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
+          description: 'What a zero in these amounts stands for: use a subscription
+            covered, or too many requests to check. Null for a real zero.'
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -61708,6 +61780,10 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         can_continue:
           type: boolean
           title: Can Continue
@@ -64559,6 +64635,13 @@ components:
           - type: string
           - type: 'null'
           title: Account Id
+        generated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Generated
+          description: True for a route Preloop made to ask an owner one question,
+            which nothing uses since. Null when the answer did not check.
         webhook_secret:
           anyOf:
           - type: string
@@ -76549,6 +76632,14 @@ components:
           - type: number
           - type: 'null'
           title: Prior Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -76700,6 +76791,14 @@ components:
           - type: number
           - type: 'null'
           title: Known Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -109522,6 +109621,10 @@ components:
           type: integer
           title: Unpriced Requests
           default: 0
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         metered:
           type: boolean
           title: Metered
@@ -110206,6 +110309,10 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         can_continue:
           type: boolean
           title: Can Continue
@@ -111287,6 +111394,28 @@ components:
         ``chunk_index`` names the piece of it, so a console or a CLI can open the
 
         session at that turn rather than at the top.'
+    SessionSubscription:
+      properties:
+        request_count:
+          type: integer
+          title: Request Count
+        covered_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Covered Requests
+          description: Those with a list price. Null while it is not counted.
+        api_equivalent_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Api Equivalent Cost
+          description: What those would cost at list price, in USD. Not a bill.
+      type: object
+      required:
+      - request_count
+      title: SessionSubscription
+      description: Requests a subscription paid for. They add nothing to the estimate.
     SessionViewFilters:
       properties:
         version:
@@ -112534,6 +112663,7 @@ components:
           - Partial
           - Unpriced
           - Free
+          - Covered
           title: State
         requests:
           type: integer
@@ -112544,6 +112674,11 @@ components:
         free:
           type: integer
           title: Free
+        covered:
+          type: integer
+          title: Covered
+          description: Requests a subscription paid for.
+          default: 0
         ranked:
           type: boolean
           title: Ranked
@@ -112910,6 +113045,8 @@ components:
         unpriced_requests:
           type: integer
           title: Unpriced Requests
+        volume:
+          $ref: '#/components/schemas/SpendVolume'
         last_observed:
           anyOf:
           - type: string
@@ -112938,6 +113075,28 @@ components:
       - unpriced_requests
       title: SpendSeriesResponse
       description: Cumulative priced spend over the window against a matching limit.
+    SpendVolume:
+      properties:
+        requests:
+          type: integer
+          title: Requests
+          default: 0
+        tokens:
+          type: integer
+          title: Tokens
+          default: 0
+        subscription_requests:
+          type: integer
+          title: Subscription Requests
+          default: 0
+        subscription_tokens:
+          type: integer
+          title: Subscription Tokens
+          default: 0
+      type: object
+      title: SpendVolume
+      description: Requests and tokens of the window, and the part a subscription
+        covers.
     SpendWindow:
       properties:
         range:

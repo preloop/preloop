@@ -10,6 +10,7 @@ from sqlalchemy import and_, false, func, or_, select, true
 
 from preloop.models import models
 from preloop.models.crud import overview_pulse as pulse
+from preloop.models.crud.api_usage import missing_price_condition
 from preloop.models.crud.briefing_traffic import model_scope, priced
 from preloop.models.crud.console_briefing import Read, Result, StalePageError, digest
 from preloop.models.crud.spend_visibility import ordinary_usage
@@ -300,10 +301,12 @@ def _attribute(read: Read, out: Outputs) -> None:
             u.flow_execution_id.is_(None) if prefix == "session:" else true(),
         )
         for uid, total in read.db.execute(
-            select(column, func.sum(u.estimated_cost))
+            select(column, func.sum(u.estimated_cost).filter(priced()))
             .where(selection, ordinary_usage(read.account, selection))
             .group_by(column)
-            .having(func.bool_and(priced()))
+            # The Agents page's rule: a call that failed before it used a token
+            # costs nothing and does not hide what the rest cost.
+            .having(~func.coalesce(func.bool_or(missing_price_condition()), False))
         ):
             producer = prefix + str(uid)
             if total is not None:

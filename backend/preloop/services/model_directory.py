@@ -4,13 +4,14 @@ from collections import Counter, defaultdict
 from datetime import datetime
 import hashlib
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.api_usage import zero_cost
 from preloop.schemas.ai_model import AIModelAliasFailure
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.schemas.resource_share import SharedResourceRead
@@ -66,6 +67,9 @@ class DirectoryRow(BaseModel):
     cost: float | None = None
     # The priced part of a cost that is not fully known. Never the total.
     known_cost: float | None = None
+    # Why the cost is zero although there were requests: a subscription covered
+    # them, or there were too many to check. None: a real zero, or not zero.
+    zero_cost: Literal["covered", "unclear"] | None = None
     cost_withheld: bool = False
     last_request: datetime | None = None
     last_failure: datetime | None = None
@@ -100,6 +104,7 @@ class DirectoryCount(BaseModel):
     cost: float | None
     known_cost: float | None = None
     prior_cost: float | None
+    zero_cost: Literal["covered", "unclear"] | None = None
     cost_withheld: bool
 
 
@@ -123,6 +128,15 @@ def _digest(*parts: Any) -> str:
     return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()[:32]
 
 
+def is_zero_cost(usage: dict[str, Any]) -> bool:
+    """Match a total of exactly zero over at least one request."""
+    return (
+        bool(usage.get("request_count"))
+        and not usage.get("unpriced_request_count")
+        and usage.get("estimated_cost") == 0
+    )
+
+
 def registration(
     model: models.AIModel,
     *,
@@ -130,8 +144,13 @@ def registration(
     rate: AIModelPricingResponse,
     usage: dict[str, Any] | None,
     sessions: int | None,
+    covered: bool | None = False,
 ) -> DirectoryRow:
-    """Describe routing and observed usage without exposing a credential or URL."""
+    """Describe routing and observed usage without exposing a credential or URL.
+
+    ``covered`` answers for a zero cost only: whether a subscription paid, or
+    None when that could not be checked for every request.
+    """
     owned = model.account_id is not None
     ownership = "Account" if owned else "Built-in"
     provider = provider_label(model.provider_name)
@@ -208,6 +227,7 @@ def registration(
         and (requests or rate.source != "none")
         else None,
         known_cost=facts.get("priced_cost", 0) if usage is not None else None,
+        zero_cost=zero_cost(covered) if is_zero_cost(facts) else None,
         last_request=facts.get("last_request_at"),
         last_failure=facts.get("last_failure_at"),
         verified=verified,
@@ -300,7 +320,7 @@ def directory(
     """Apply the same scoped predicate to counts, groups and stable continuations."""
     if not can_view_cost:
         for row in rows:
-            row.cost = row.known_cost = None
+            row.cost = row.known_cost = row.zero_cost = None
             row.cost_withheld = True
     query = q.casefold().strip()
     selected = [
@@ -325,6 +345,8 @@ def directory(
     visible = _groups(selected) if group else selected
     if count_only:
         measured = [r for r in selected if r.requests is not None]
+        reasons = {r.zero_cost for r in measured}
+        spent = any(r.cost or r.known_cost for r in measured)
         return DirectoryCount(
             matched=len(visible),
             total=len({r.connection for r in rows}) if group else len(rows),
@@ -345,6 +367,13 @@ def directory(
             else None,
             prior_cost=prior_cost
             if can_view_cost and len(rows) == len(selected)
+            else None,
+            zero_cost=None
+            if spent
+            else "covered"
+            if "covered" in reasons
+            else "unclear"
+            if "unclear" in reasons
             else None,
             cost_withheld=not can_view_cost,
         )

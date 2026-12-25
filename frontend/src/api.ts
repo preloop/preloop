@@ -9546,11 +9546,14 @@ export function normalizePolicyRollback(
 }
 
 // Approval Routes API
+/** The routes people made, without the ones made for one owner question. */
+export const APPROVAL_ROUTES_PATH = '/approval-routes?include_generated=false';
+
 export async function getApprovalWorkflows(
   cache?: RequestCache,
   signal?: AbortSignal
 ): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+  const response = await fetchWithAuth(REST_API_PREFIX + APPROVAL_ROUTES_PATH, {
     cache,
     signal,
   });

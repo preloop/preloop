@@ -66,6 +66,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console: one wording for what use cost, on Agents, Sessions, Spend and
+  Home. Use that a subscription covers says **Covered by subscription** with its
+  value at list price where there is one, instead of $0.00. **Spend** also shows
+  requests and tokens on its first page.
+- New console: names in the agent, session, flow and device lists use the free
+  width and wrap. A very long name loses its middle, not its end.
+- New console, **Rules**: your own rules come first, by server. Tools that only
+  have an approval route are one counted line that opens. Each row says what a
+  call really gets: a route alone does not hold a native tool, and a tool that
+  is off is refused.
+- **Approval routes**: routes that Preloop makes to ask an owner one question are
+  one counted line, and no longer appear where you choose a route. One that a
+  tool, a rule, another route or an agent uses stays an ordinary route.
+  `GET /approval-routes` still returns all of them, marks these with `generated`,
+  and leaves them out with `include_generated=false`.
+- **Models**: use that a subscription covered no longer reads "$0.00".
+- Home says what its flow and model counts leave out. The cost per output is
+  known again when one call failed before it used a token, and Classic no longer
+  says "No budget set" when it could not read the budgets.
 - `preloop update`: adding missing approval hooks or Claude Code's own prompts
   no longer runs a complete onboarding. The agent keeps its key, model and MCP
   servers. OpenCode, Pi and DeepSeek still go through onboarding.
@@ -240,24 +259,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the authenticator app or the account sign-in policy cannot be loaded, the page
   says so and offers **Try again**. Before, one failed request hid the card until
   the page was opened again.
-- Landing page: the Inter typeface it was designed in now reaches every
-  visitor. The page named Inter but no font file was served, so most people
-  saw their system font (Arial on Windows, with no light weight for the
-  headline). Inter is self-hosted as woff2, with no font CDN.
-- Landing page: a feature screenshot opens enlarged again. The dialog behind
-  it was never loaded, so the full-size picture was added under the footer
-  where nobody saw it. The enlarged picture can now be zoomed and moved
-  around, which makes a console page readable on a phone, and each screenshot
-  shows an **Enlarge** label on hover, on keyboard focus and on touch screens.
-- Public footer: links are in named, left-aligned groups (Product, Company,
-  Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
-- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
-  the authenticator app or the account sign-in policy cannot be loaded, the page
-  says so and offers **Try again**. Before, one failed request hid the card until
-  the page was opened again.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.

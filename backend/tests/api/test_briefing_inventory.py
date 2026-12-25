@@ -380,6 +380,12 @@ def test_agent_session_totals_and_latest_visible_model(
     # The priced part stays, as on the Agents page, with what it leaves out.
     assert summary["spend"] == 2
     assert summary["unpriced"] == 1
+    assert summary["covered"] == 0
+    # A subscription's requests are counted, so their zero is not a price.
+    receipts[1].cost_source, receipts[1].estimated_cost = "subscription", 0
+    db_session.flush()
+    (summary,) = client.get(url).json()["items"]
+    assert (summary["spend"], summary["covered"]) == (0, 1)
 
 
 def test_agent_state_matches_the_agents_page(

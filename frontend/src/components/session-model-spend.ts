@@ -6,11 +6,8 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { getAccountRuntimeSessionDetail } from '../api';
 import consoleStyles from '../styles/console-styles.css?inline';
-import {
-  formatCost,
-  sessionCost,
-  sessionCostWithheld,
-} from '../utils/session-observer';
+import { costLabel } from '../utils/cost-label';
+import { sessionCost, sessionCostWithheld } from '../utils/session-observer';
 
 type ModelRow = Awaited<
   ReturnType<typeof getAccountRuntimeSessionDetail>
@@ -108,20 +105,25 @@ export class SessionModelSpend extends LitElement {
   }
 
   private row(model: ModelRow): unknown {
-    const cost = sessionCost(model);
-    const amount = sessionCostWithheld(model)
+    const covered = model.subscription_request_count;
+    const { text, note, title } = costLabel({
+      amount: sessionCost(model),
+      requests: model.request_count,
+      // Older servers count neither: their zero may hide a missing price.
+      unpriced:
+        model.unpriced_request_count ?? (model.estimated_cost ? 0 : null),
+      covered: covered ? { request_count: covered } : null,
+    });
+    const withheld = sessionCostWithheld(model);
+    const amount = withheld
       ? 'Cost hidden'
-      : cost === null
-        ? 'No known price'
-        : 'Est. ' + formatCost(cost);
-    const partly = cost !== null && model.unpriced_request_count;
+      : [text, note].filter(Boolean).join(', ');
     return html`<li>
       <span
         >${model.model_alias || model.provider_name || 'Unknown model'}</span
       >
-      <span class="meta"
-        >${amount}${partly ? ' or more' : ''} ·
-        ${model.request_count.toLocaleString()}
+      <span class="meta" title=${withheld ? '' : title}
+        >${amount} · ${model.request_count.toLocaleString()}
         ${model.request_count === 1 ? 'request' : 'requests'}</span
       >
     </li>`;

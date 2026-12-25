@@ -90,6 +90,7 @@ class SessionUsageTotals:
     priced: int
     spend: Optional[float]
     currency: Optional[str]
+    subscription: Optional[dict[str, Any]] = None
 
 
 def _uuid(value: Any) -> Optional[uuid.UUID]:
@@ -769,6 +770,7 @@ class CRUDWorkCase:
             Totals; zero requests when nothing was metered.
         """
         from ..models.api_usage import ApiUsage
+        from .session_collection import subscription_facts, subscription_values
 
         session_uuid = _uuid(runtime_session_id) if runtime_session_id else None
         execution_uuid = _uuid(execution_id) if execution_id else None
@@ -779,10 +781,16 @@ class CRUDWorkCase:
             names.append(ApiUsage.flow_execution_id == execution_uuid)
         if not names:
             return SessionUsageTotals(0, 0, None, None)
-        requests, priced, spend, currency = (
+        requests, priced, covered, spend, currency = (
             db.query(
                 func.count(ApiUsage.id),
-                func.count(ApiUsage.estimated_cost),
+                func.count(ApiUsage.id).filter(
+                    or_(
+                        ApiUsage.estimated_cost.is_not(None),
+                        ApiUsage.cost_source == "subscription",
+                    )
+                ),
+                func.count(ApiUsage.id).filter(ApiUsage.cost_source == "subscription"),
                 func.sum(ApiUsage.estimated_cost),
                 func.max(ApiUsage.currency),
             )
@@ -794,6 +802,14 @@ class CRUDWorkCase:
             int(priced or 0),
             float(spend) if spend is not None else None,
             currency,
+            subscription_facts(
+                int(covered or 0),
+                subscription_values(db, account_id, [session_uuid]).get(
+                    str(session_uuid)
+                )
+                if covered and session_uuid is not None and execution_uuid is None
+                else None,
+            ),
         )
 
     def agent_owner(self, db: Session, *, account_id: Any, agent_id: Any) -> Any:
