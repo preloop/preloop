@@ -64,6 +64,7 @@ from preloop.config import settings
 from preloop.services.model_context_limits import resolve_model_context_limits
 from preloop.utils.sentry_filters import gateway_upstream_call
 from preloop.models.crud import (
+    crud_account_milestone,
     crud_ai_model,
     crud_user,
     crud_api_key,
@@ -5373,6 +5374,7 @@ class OpenAIGatewayService:
                 account_id=self.auth_context.account_id,
                 alias=str(requested_model),
             )
+            self._record_first_call_failure(404, "model_not_found", recorded=False)
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=404,
@@ -12793,6 +12795,36 @@ class OpenAIGatewayService:
                 exc, context="model credential health recording"
             )
 
+    def _record_first_call_failure(
+        self, status_code: int, error_class: Optional[str], *, recorded: bool = True
+    ) -> None:
+        """Note when the account's first model call failed, never fatally.
+
+        A client that hung up (499) did not see a failure. Only the HTTP path,
+        which owns a short bookkeeping session, records it.
+
+        Args:
+            status_code: HTTP status the agent received.
+            error_class: The gateway's class for the failure.
+            recorded: The call has a usage row (``last_usage_id``). A call for
+                an unknown model has none.
+        """
+        if status_code < 400 or status_code == 499 or not self._owns_db_session:
+            return
+        usage_id = getattr(self, "last_usage_id", None) if recorded else None
+        try:
+            crud_account_milestone.record_first_call_failed(
+                self.db,
+                account_id=self.auth_context.account_id,
+                status_code=status_code,
+                error_class=error_class,
+                usage_id=uuid.UUID(str(usage_id)) if usage_id else None,
+            )
+        except Exception as exc:  # noqa: BLE001 - never break recording
+            self._rollback_activity_recording(
+                exc, context="first call failure recording"
+            )
+
     def _record_gateway_request_inner(
         self,
         *,
@@ -13294,6 +13326,8 @@ class OpenAIGatewayService:
             error_class=error_class,
             error_detail=error_detail,
         )
+        if internal_purpose is None:
+            self._record_first_call_failure(status_code, error_class)
 
         late_execution_id = runtime_context.get("flow_execution_id")
         if late_execution_id:

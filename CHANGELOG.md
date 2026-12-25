@@ -63,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: a scheduled Delivery Report that fails raises one Inbox item,
   from the first failure until a scheduled run succeeds. It counts the failures
   in a row and says why the latest one failed.
+- The account milestone table gets a `first_call_failed` row when the very first
+  model call of an account through the gateway fails. It holds the status code
+  and the error class, no content, so an operator can count accounts that never
+  got a first answer.
 
 ### Changed
 
