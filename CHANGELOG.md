@@ -209,6 +209,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers were noticed when the agent hung up.
 - **Ask agents why** in a rule draft no longer changes the whole account at once.
   It asks for a confirmation first.
+- A request nobody answered in time is called **Not answered** in the Inbox, the
+  case page and the audit log, in both consoles. Before, it was "Expired" or
+  "Timed out".
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.

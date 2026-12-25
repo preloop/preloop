@@ -974,7 +974,7 @@ describe('inbox-decision', () => {
       row({ status: 'expired' }, { state: 'decided', eligible: false })
     );
     expect(el.shadowRoot!.querySelector('sl-badge')!.textContent).to.contain(
-      'Expired'
+      'Not answered'
     );
   });
 
@@ -1003,7 +1003,7 @@ describe('inbox-decision', () => {
     const now = Date.parse('2026-01-01T00:00:00Z');
     expect(timeLeft('2026-01-01T00:03:30Z', now)).to.equal('4 min left');
     expect(timeLeft('2026-01-01T03:00:00Z', now)).to.equal('3 h left');
-    expect(timeLeft('2025-12-31T23:00:00Z', now)).to.equal('Expired');
+    expect(timeLeft('2025-12-31T23:00:00Z', now)).to.equal('Not answered');
     const evidence = base.evidence as never;
     expect(ruleFromCallHref(evidence)).to.equal(
       '/console/rule-editor?from_approval=req-1'
