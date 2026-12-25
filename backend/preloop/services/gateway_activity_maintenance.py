@@ -58,7 +58,7 @@ from preloop.models import models
 from preloop.models.crud import crud_audit_log
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.models.crud.gateway_call_body import crud_gateway_call_body
-from preloop.models.crud.history_policy import lock_account_for_retention
+from preloop.models.crud.history_policy import lock_accounts_for_expiry
 from preloop.models.crud.runtime_session_activity import crud_runtime_session_activity
 from preloop.services.gateway_activity_body import (
     payload_bytes,
@@ -72,6 +72,8 @@ logger = logging.getLogger(__name__)
 # row is not worth visiting: a slim or stripped row of a typical call is
 # under this, and a row this small costs little whatever it holds.
 _MIN_STORED_BYTES = 2048
+#: Batches per account and pass that bring expired content forward.
+_EXPIRE_EARLY_BATCHES = 50
 
 # Resume in memory between hourly passes. On restart a worker repeats
 # bounded windows. Revisit skipped rows (including released holds) daily
@@ -411,17 +413,22 @@ def expire_call_bodies(
     """
     if not dry_run:
         for account in crud_runtime_session_activity.maintenance_accounts(db):
-            crud_gateway_call_body.expire_early(
-                db, account=account, now=now, limit=batch_size
-            )
-            db.commit()
+            for _ in range(_EXPIRE_EARLY_BATCHES):
+                moved = crud_gateway_call_body.expire_early(
+                    db, account=account, now=now, limit=batch_size
+                )
+                db.commit()
+                if not moved:
+                    break
     for month in crud_gateway_call_body.due_months(db, now=now):
         if dry_run:
             counts = crud_gateway_call_body.month_counts(db, month)
             result.expired_calls += sum(counts.values())
             continue
         try:
-            emptied = _empty_month(db, month, now=now, result=result)
+            emptied = _empty_month(
+                db, month, now=now, batch_size=batch_size, result=result
+            )
         except OperationalError:
             db.rollback()
             emptied = False
@@ -439,7 +446,12 @@ def expire_call_bodies(
 
 
 def _empty_month(
-    db: Session, month: date, *, now: datetime, result: CallBodyResult
+    db: Session,
+    month: date,
+    *,
+    now: datetime,
+    batch_size: int,
+    result: CallBodyResult,
 ) -> bool:
     """Remove one due month after moving out what has to stay.
 
@@ -461,19 +473,25 @@ def _empty_month(
         if account is None:
             continue
         seen[account_id] = windows(account)
-        result.kept_calls += crud.keep_unexpired(
-            db, account=account, month=month, now=now
-        )
-        db.commit()
+        # In batches, each with its own commit: a pass that is cut short
+        # leaves less for the next one.
+        while moved := crud.keep_unexpired(
+            db, account=account, month=month, now=now, limit=batch_size
+        ):
+            db.commit()
+            result.kept_calls += moved
     counts = crud.month_counts(db, month)
     # Placing a hold and changing retention take the same account lock, so
-    # from here on neither can happen until the month is gone.
+    # from here on neither can happen until the month is gone. New calls of
+    # these accounts are not held up.
+    crud.limit_lock_wait(db)
+    accounts = lock_accounts_for_expiry(db, list(counts))
     for account_id in counts:
-        account = lock_account_for_retention(db, account_id=account_id)
+        account = accounts.get(account_id)
         if (
             account is None
             or seen.get(account_id) != windows(account)
-            or crud.keep_held(db, account_id=account_id, month=month)
+            or crud.has_held(db, account_id=account_id, month=month)
         ):
             db.rollback()
             return False

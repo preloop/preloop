@@ -98,6 +98,11 @@ class GatewayCallBody(Base):
         ),
         Index("ix_gateway_call_body_tools", "tools_context_id"),
         Index("ix_gateway_call_body_system", "system_context_id"),
+        Index(
+            "ix_gateway_call_body_prompt",
+            "prompt_sha256",
+            postgresql_where=text("prompt_sha256 IS NOT NULL"),
+        ),
         {"postgresql_partition_by": "RANGE (expires_month)"},
     )
 
@@ -138,6 +143,14 @@ class GatewayCallBody(Base):
     system_context_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("gateway_request_context.id"), nullable=True
     )
+    #: Identifies the user prompt stored in this row. NULL when another row has
+    #: it, and after a rewrite, so later calls store the prompt again.
+    prompt_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    #: The row that has the user prompt, when this one only has an excerpt. Not
+    #: a foreign key: that row can expire first.
+    prompt_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
     has_request: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
@@ -175,6 +188,7 @@ def _measure_rewritten_body(
     state = inspect(target).attrs
     if state.body.history.has_changes() or state.preview.history.has_changes():
         target.content_bytes = json_bytes(target.body) + json_bytes(target.preview)
+        target.prompt_sha256 = None
 
 
 @event.listens_for(GatewayRequestContext, "before_update")

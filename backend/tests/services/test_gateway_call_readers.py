@@ -21,7 +21,7 @@ from preloop.services.context_analysis import (
     load_session_gateway_events,
 )
 from preloop.services.gateway_activity_body import BODY_KEYS, payload_bytes
-from preloop.services.gateway_call_body import PREVIEW_MAX_BYTES, last_user_excerpt
+from preloop.services.gateway_call_body import PREVIEW_MAX_BYTES
 from preloop.services.openai_gateway import OpenAIGatewayService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 
@@ -353,13 +353,8 @@ def test_session_pages(
             for name, event in (("old", old), ("new", new))
         ]
         assert _same(details[1]) == _same(details[0])
-    newest = pages["new"][0]["payload"]
-    assert all(
-        message["role"] != "user"
-        for message in newest["conversation_preview"]["messages"]
-    )
-    assert last_user_excerpt(newest).startswith("Fix the login page.")
-    assert newest["conversation_preview"]["metadata"]["last_user_position"] == 1
+        # Every call opens with its prompt, wherever that is stored.
+        assert [m["position"] for m in shown if m["role"] == "user"] == [1]
 
 
 def test_flow_run_reads(

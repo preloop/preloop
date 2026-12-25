@@ -145,7 +145,7 @@ def include_name(name: str | None, kind: str, _parents: Any) -> bool:
     Partitions come and go with the calendar and belong to their parent table.
     """
     return kind != "table" or not re.fullmatch(
-        r"gateway_call_body_(keep|\d{6})", name or ""
+        r"gateway_call_body_(keep|other|\d{6})", name or ""
     )
 
 

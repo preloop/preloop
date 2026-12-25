@@ -85,6 +85,8 @@ def upgrade() -> None:
             sa.ForeignKey("gateway_request_context.id"),
             nullable=True,
         ),
+        sa.Column("prompt_sha256", sa.String(64), nullable=True),
+        sa.Column("prompt_id", sa.UUID(), nullable=True),
         *(
             sa.Column(
                 name, sa.Boolean(), nullable=False, server_default=sa.text("false")
@@ -119,6 +121,12 @@ def upgrade() -> None:
         ("ix_gateway_call_body_system", ["system_context_id"]),
     ):
         op.create_index(name, "gateway_call_body", columns)
+    op.create_index(
+        "ix_gateway_call_body_prompt",
+        "gateway_call_body",
+        ["prompt_sha256"],
+        postgresql_where=sa.text("prompt_sha256 IS NOT NULL"),
+    )
     # A PostgreSQL built without lz4 keeps its default compression. Set before
     # the partitions exist: they copy the setting from the parent.
     op.execute(
@@ -130,8 +138,14 @@ def upgrade() -> None:
         )
         + " END IF; END $$"
     )
+    # Content without an end date has a partition of its own. The default one
+    # stays almost empty: attaching a new month scans it under a lock.
     op.execute(
-        "CREATE TABLE gateway_call_body_keep PARTITION OF gateway_call_body DEFAULT"
+        "CREATE TABLE gateway_call_body_keep PARTITION OF gateway_call_body "
+        "FOR VALUES FROM ('9999-12-01') TO (MAXVALUE)"
+    )
+    op.execute(
+        "CREATE TABLE gateway_call_body_other PARTITION OF gateway_call_body DEFAULT"
     )
     op.execute(
         f"""

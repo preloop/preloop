@@ -637,12 +637,16 @@ class _Pass:
             }
             if any(result.changed for result in results.values()):
                 changed.add(body.id)
-            if dry_run or body.id not in changed:
+            if dry_run:
                 continue
             for attr, result in results.items():
                 if result.changed:
                     setattr(body, attr, result.value)
-            crud_gateway_call_body.refresh_preview(self.db, body)
+            # Also when an earlier batch rewrote the context this call shares.
+            if crud_gateway_call_body.refresh_preview(
+                self.db, body, rewritten=body.id in changed
+            ):
+                changed.add(body.id)
         return changed
 
     # -- session_search_document ---------------------------------------------

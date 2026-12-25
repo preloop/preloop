@@ -109,13 +109,14 @@ def _output_rows(
             | models.RuntimeSessionActivity.runtime_session_id.in_(session_ids),
             ("summary", "metadata_", "server_name", "tool_name"),
         ),
-        (body, own_bodies, ("body", "preview")),
+        # Before the bodies, whose previews are derived from it again.
         (
             context,
             context.id.in_(select(body.tools_context_id).where(own_bodies))
             | context.id.in_(select(body.system_context_id).where(own_bodies)),
             ("body",),
         ),
+        (body, own_bodies, ("body", "preview")),
         (
             models.SessionSearchDocument,
             models.SessionSearchDocument.runtime_session_id.in_(session_ids),
@@ -224,11 +225,17 @@ def redact_stored_execution_credentials(
                         counts["fields_changed"] += 1
                         if apply:
                             setattr(row, field, after_value)
+                if (
+                    apply
+                    and isinstance(row, models.GatewayCallBody)
+                    and crud_gateway_call_body.refresh_preview(
+                        db, row, rewritten=changed
+                    )
+                ):
+                    changed = True
                 if changed:
                     changed_execution = True
                     counts[row.__tablename__ + "_rows_changed"] += 1
-                    if apply and isinstance(row, models.GatewayCallBody):
-                        crud_gateway_call_body.refresh_preview(db, row)
                     if apply and isinstance(row, models.SessionSearchDocument):
                         row.content_hash = hashlib.sha256(
                             row.content.encode()

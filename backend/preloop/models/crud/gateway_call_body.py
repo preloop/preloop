@@ -43,8 +43,6 @@ _CONTEXT_GRACE = timedelta(days=7)
 #: Partition changes lock tables that every request uses. Give up quickly
 #: instead of queueing those requests; the next hourly pass tries again.
 _LOCK_TIMEOUT = "500ms"
-#: Earlier calls searched for the prompt behind a call.
-_PROMPT_LOOKBACK = 500
 
 Body = models.GatewayCallBody
 Context = models.GatewayRequestContext
@@ -125,6 +123,7 @@ class CRUDGatewayCallBody:
         """
         from preloop.services.gateway_call_body import (
             BODY_REF_KEY,
+            call_prompt,
             has_content,
             split_gateway_call,
         )
@@ -132,17 +131,33 @@ class CRUDGatewayCallBody:
         usage_id = _uuid(payload.get("api_usage_id")) if has_content(payload) else None
         if usage_id is None or account_id is None:
             return payload
-        call = split_gateway_call(payload)
-        contexts = {
-            kind: self._context_id(db, account_id=account_id, kind=kind, body=value)
-            for kind, value in call.contexts.items()
-        }
         month = self.expires_month(
             db,
             account_id=account_id,
             occurred_at=occurred_at,
             flow=flow_execution_id is not None,
         )
+        prompt = call_prompt(payload)
+        prompt_id = None
+        if prompt is not None and prompt.replayed:
+            prompt_id = db.execute(
+                select(Body.id)
+                .where(
+                    Body.prompt_sha256 == prompt.sha256,
+                    Body.runtime_session_id == runtime_session_id
+                    if flow_execution_id is None
+                    else Body.flow_execution_id == flow_execution_id,
+                    # Looks at three partitions, not all. A prompt from longer
+                    # ago is stored again.
+                    Body.expires_month.in_([month, add_months(month, -1), KEEP_MONTH]),
+                )
+                .limit(1)
+            ).scalar()
+        call = split_gateway_call(payload, keep_prompt=prompt_id is None)
+        contexts = {
+            kind: self._context_id(db, account_id=account_id, kind=kind, body=value)
+            for kind, value in call.contexts.items()
+        }
         db.execute(
             insert(Body)
             .values(
@@ -156,6 +171,8 @@ class CRUDGatewayCallBody:
                 preview=call.preview,
                 tools_context_id=contexts.get("tools"),
                 system_context_id=contexts.get("system"),
+                prompt_sha256=prompt.sha256 if prompt and not prompt_id else None,
+                prompt_id=prompt_id,
                 has_request=call.has_request,
                 has_tools=call.has_tools,
                 has_system=call.has_system,
@@ -309,7 +326,7 @@ class CRUDGatewayCallBody:
         if not ids:
             return list(payloads)
         with_body, with_preview = "body" in parts, "preview" in parts
-        columns: list[Any] = [Body.id, Body.runtime_session_id, Body.flow_execution_id]
+        columns: list[Any] = [Body.id, Body.prompt_id]
         if with_preview:
             columns.append(Body.preview)
         if with_body:
@@ -358,8 +375,8 @@ class CRUDGatewayCallBody:
                 if with_body
                 else (),
             )
-        if with_body and with_preview:
-            self._restore_prompts(db, result, ids, rows)
+        if with_preview:
+            self._restore_prompts(db, result, ids, rows, with_body=with_body)
         return result
 
     def hydrate_rows(
@@ -384,86 +401,42 @@ class CRUDGatewayCallBody:
         payloads: list[Any],
         ids: dict[int, uuid.UUID],
         rows: dict[uuid.UUID, Any],
+        *,
+        with_body: bool,
     ) -> None:
-        """Give each call the user prompt that an earlier call stored.
-
-        The prompt is usually in the same batch. Otherwise the calls before
-        this one are searched, newest first, up to a fixed number.
-        """
+        """Give each call the user prompt that an earlier call stored."""
         from preloop.services.gateway_call_body import (
-            missing_user_position,
+            join_gateway_call,
             restore_user_message,
             user_message_at,
         )
 
-        found: dict[tuple[Any, int], list[dict[str, Any]]] = {}
-        missing: dict[int, tuple[Any, int]] = {}
-        for index, usage_id in ids.items():
-            row = rows.get(usage_id)
-            if row is None:
-                continue
-            owner = row.runtime_session_id or row.flow_execution_id
-            if (position := missing_user_position(payloads[index])) is not None:
-                missing[index] = (owner, position)
-        for index, usage_id in ids.items():
-            row = rows.get(usage_id)
-            owner = row and (row.runtime_session_id or row.flow_execution_id)
-            for key in set(missing.values()):
-                if key[0] == owner and (
-                    message := user_message_at(payloads[index], key[1])
-                ):
-                    found.setdefault(key, []).append(message)
-        for index, key in missing.items():
-            if any(
-                restore_user_message(payloads[index], m) for m in found.get(key, [])
+        missing = {
+            index: rows[usage_id].prompt_id
+            for index, usage_id in ids.items()
+            if usage_id in rows and rows[usage_id].prompt_id is not None
+        }
+        if not missing:
+            return
+        sources = {usage_id: payloads[index] for index, usage_id in ids.items()}
+        columns = [Body.id, Body.preview, *([Body.body] if with_body else [])]
+        elsewhere = set(missing.values()) - set(sources)
+        if elsewhere:
+            for row in db.execute(select(*columns).where(Body.id.in_(elsewhere))):
+                sources[row.id] = join_gateway_call(
+                    {}, preview=row.preview, body=row.body if with_body else None
+                )
+        for index, prompt_id in missing.items():
+            preview = payloads[index].get("conversation_preview")
+            position = ((preview or {}).get("metadata") or {}).get("last_user_position")
+            if not isinstance(position, int) or user_message_at(
+                payloads[index], position
             ):
                 continue
-            message = self._earlier_prompt(db, ids[index], key[1])
-            if message and restore_user_message(payloads[index], message):
-                found.setdefault(key, []).append(message)
-
-    def _earlier_prompt(
-        self, db: Session, usage_id: uuid.UUID, position: int
-    ) -> Optional[dict[str, Any]]:
-        from preloop.services.gateway_call_body import (
-            join_gateway_call,
-            user_message_at,
-        )
-
-        call = db.execute(
-            select(
-                Body.occurred_at, Body.runtime_session_id, Body.flow_execution_id
-            ).where(Body.id == usage_id)
-        ).first()
-        if call is None:
-            return None
-        owner = (
-            Body.runtime_session_id == call.runtime_session_id
-            if call.runtime_session_id is not None
-            else Body.flow_execution_id == call.flow_execution_id
-        )
-        recent = (
-            select(Body.id, Body.occurred_at)
-            .where(owner, Body.occurred_at <= call.occurred_at, Body.id != usage_id)
-            .order_by(Body.occurred_at.desc())
-            .limit(_PROMPT_LOOKBACK)
-            .subquery()
-        )
-        row = db.execute(
-            select(Body.preview, Body.body)
-            .join(recent, recent.c.id == Body.id)
-            .where(
-                Body.preview["conversation_preview"]["messages"].contains(
-                    [{"position": position, "role": "user"}]
-                )
-            )
-            .order_by(recent.c.occurred_at.desc())
-            .limit(1)
-        ).first()
-        if row is None:
-            return None
-        payload = join_gateway_call({}, preview=row.preview, body=row.body)
-        return user_message_at(payload, position)
+            # The row is gone when its retention ended first. The excerpt stays.
+            message = user_message_at(sources.get(prompt_id), position)
+            if message is not None:
+                restore_user_message(payloads[index], message)
 
     # -- retention ----------------------------------------------------------
 
@@ -546,7 +519,7 @@ class CRUDGatewayCallBody:
             )
             db.execute(
                 text(
-                    "WITH moved AS (DELETE FROM gateway_call_body_keep "
+                    "WITH moved AS (DELETE FROM gateway_call_body_other "
                     "WHERE expires_month = :month RETURNING *) "
                     f"INSERT INTO {name} SELECT * FROM moved"
                 ),
@@ -561,6 +534,11 @@ class CRUDGatewayCallBody:
             db.commit()
             added.append(month)
         return added
+
+    @staticmethod
+    def limit_lock_wait(db: Session) -> None:
+        """Give up on a lock after a moment, for the rest of the transaction."""
+        db.execute(text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
 
     def due_months(self, db: Session, *, now: datetime) -> list[date]:
         """Return the months whose partitions hold only expired content."""
@@ -577,41 +555,45 @@ class CRUDGatewayCallBody:
         )
         return {account_id: int(count) for account_id, count in rows}
 
-    def keep_held(self, db: Session, *, account_id: Any, month: date) -> int:
-        """Move an account's held rows from a due partition to the default one.
-
-        Returns:
-            Rows moved. The caller commits.
-        """
-        return self._restamp(
-            db,
-            [
-                Body.account_id == account_id,
-                Body.expires_month == month,
-                self.held_filter(account_id),
-            ],
-            KEEP_MONTH,
+    def has_held(self, db: Session, *, account_id: Any, month: date) -> bool:
+        """Tell whether a due partition still has held rows of an account."""
+        return bool(
+            db.execute(
+                select(
+                    select(Body.id)
+                    .where(
+                        Body.account_id == account_id,
+                        Body.expires_month == month,
+                        self.held_filter(account_id),
+                    )
+                    .exists()
+                )
+            ).scalar()
         )
 
     def keep_unexpired(
-        self, db: Session, *, account: Any, month: date, now: datetime
+        self, db: Session, *, account: Any, month: date, now: datetime, limit: int
     ) -> int:
         """Move an account's rows out of a due partition if they must stay.
 
-        Rows of held sessions and executions go to the default partition.
+        Rows of held sessions and executions go to the partition without an
+        end date.
         Rows whose retention was extended since they were written go to the
         month it ends now.
 
         Returns:
-            Rows moved. The caller commits.
+            Rows moved, at most about ``limit`` per reason. The caller commits
+            and calls again until it is 0.
         """
         rows = (Body.account_id == account.id, Body.expires_month == month)
-        moved = self.keep_held(db, account_id=account.id, month=month)
+        moved = self._restamp(
+            db, [*rows, self.held_filter(account.id)], KEEP_MONTH, limit=limit
+        )
         current = month_of(now)
         for flow, owned in self._owners():
             days = self.window_days(db, account=account, flow=flow)
             if days is None:
-                moved += self._restamp(db, [*rows, owned], KEEP_MONTH)
+                moved += self._restamp(db, [*rows, owned], KEEP_MONTH, limit=limit)
                 continue
             ends = cast(
                 func.date_trunc(
@@ -624,6 +606,7 @@ class CRUDGatewayCallBody:
                 db,
                 [*rows, owned, ends >= current],
                 func.least(ends, add_months(current, MONTHS_AHEAD)),
+                limit=limit,
             )
         return moved
 
@@ -684,7 +667,15 @@ class CRUDGatewayCallBody:
         )
 
     @staticmethod
-    def _restamp(db: Session, filters: list[Any], month: Any) -> int:
+    def _restamp(
+        db: Session, filters: list[Any], month: Any, *, limit: Optional[int] = None
+    ) -> int:
+        """Move the matching rows to another partition, content and all."""
+        if limit is not None:
+            filters = [
+                Body.id.in_(select(Body.id).where(*filters).limit(limit)),
+                *filters,
+            ]
         result = db.execute(
             update(Body)
             .where(*filters)
@@ -726,16 +717,29 @@ class CRUDGatewayCallBody:
         )
         return int(typed_cast(Any, result).rowcount or 0)
 
-    def refresh_preview(self, db: Session, row: Any) -> None:
+    def refresh_preview(self, db: Session, row: Any, *, rewritten: bool) -> bool:
         """Derive a row's preview again after its body was rewritten.
 
         The preview holds shortened copies of the body. A value cut in half
-        there would escape a rewrite that looks for the whole value.
+        there would escape a rewrite that looks for the whole value. Rewrite
+        the shared context first: the preview has a copy of that too.
+
+        Args:
+            db: Database session. Flushed. The caller commits.
+            row: The call, locked or owned by the caller.
+            rewritten: Whether the row itself changed. If not, the preview is
+                only derived again when its shared context was ever rewritten.
+
+        Returns:
+            True when the preview changed.
         """
         from preloop.services.gateway_call_body import rebuilt_preview
 
+        if row.preview is None:
+            return False
+        db.flush()
         contexts = db.execute(
-            select(Context.body).where(
+            select(Context.body, Context.sha256).where(
                 Context.id.in_(
                     [
                         value
@@ -744,9 +748,17 @@ class CRUDGatewayCallBody:
                     ]
                 )
             )
-        ).scalars()
-        if row.preview is not None:
-            row.preview = rebuilt_preview(row.preview, row.body, list(contexts))
+        ).all()
+        # A rewritten context has no hash.
+        if not rewritten and all(context.sha256 for context in contexts):
+            return False
+        preview = rebuilt_preview(
+            row.preview, row.body, [context.body for context in contexts]
+        )
+        if preview == row.preview:
+            return False
+        row.preview = preview
+        return True
 
     def context_ids(self, db: Session, *filters: Any) -> set[uuid.UUID]:
         """Return the shared context the selected calls refer to."""

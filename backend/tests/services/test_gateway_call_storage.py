@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,7 @@ from preloop.models.crud import (
     crud_gateway_call_body,
     crud_runtime_session_activity,
 )
+from preloop.models.crud import execution_credentials as inventory
 from preloop.models.crud import gateway_call_body as storage
 from preloop.models.crud.execution_credential_maintenance import (
     redact_stored_execution_credentials,
@@ -188,6 +190,72 @@ def test_deleting_the_session_or_run_deletes_its_content(
     assert not db_session.query(Body).count()
 
 
+def _payloads(
+    db: Session, rows: list[models.RuntimeSessionActivity], *parts: Any
+) -> list[Any]:
+    return crud_gateway_call_body.hydrate(
+        db, [row.metadata_ for row in rows], parts or ("preview", "body")
+    )
+
+
+def _prompts(payload: Any) -> list[str]:
+    return [
+        message["text"]
+        for message in payload["conversation_preview"]["messages"]
+        if message["role"] == "user"
+    ]
+
+
+@pytest.mark.parametrize("prompt", ["Fix it. " * 700, "x" * 5000])
+@pytest.mark.parametrize("before", ["nothing", "old rows", "another session"])
+def test_a_prompt_is_stored_unless_an_earlier_call_has_it(
+    db_session: Session, test_user: models.User, prompt: str, before: str
+) -> None:
+    """A resumed session, or one that spans the upgrade, keeps its prompt."""
+    calls = conversation(4, prompt=prompt)
+    session = runtime_session(db_session, test_user.account_id)
+    if before == "old rows":
+        record_session(db_session, session, calls[:1], legacy=True)
+    elif before == "another session":
+        other = runtime_session(db_session, test_user.account_id)
+        record_session(db_session, other, calls[:1])
+
+    rows = record_session(db_session, session, calls[1:])
+
+    for payload in _payloads(db_session, rows):
+        assert _prompts(payload) == [prompt.strip()]
+        assert "earlier_prompt" not in payload
+    for payload in _payloads(db_session, rows, "preview"):
+        (shown,) = _prompts(payload)
+        assert shown.startswith(prompt[:500]) and len(shown) <= 2000
+    bodies = [db_session.get(Body, (_usage_id(r), _month(r))) for r in rows]
+    assert [("earlier_prompt" in b.body, b.prompt_id) for b in bodies] == [
+        (True, None),
+        (False, bodies[0].id),
+        (False, bodies[0].id),
+    ]
+
+
+def _usage_id(row: models.RuntimeSessionActivity) -> Any:
+    return uuid.UUID(row.metadata_["body_ref"]["api_usage_id"])
+
+
+def _month(row: models.RuntimeSessionActivity) -> date:
+    return date.fromisoformat(row.metadata_["body_ref"]["expires_month"])
+
+
+def test_excerpt_remains_when_the_prompt_expired(
+    db_session: Session, test_user: models.User
+) -> None:
+    session = runtime_session(db_session, test_user.account_id)
+    rows = record_session(db_session, session, conversation(2))
+    db_session.query(Body).filter_by(id=_usage_id(rows[0])).delete()
+    payload = _payloads(db_session, rows[1:])[0]
+    assert not _prompts(payload)
+    metadata = payload["conversation_preview"]["metadata"]
+    assert metadata["last_user_excerpt"].startswith("Fix the login page.")
+
+
 # -- the rewriters ----------------------------------------------------------
 
 
@@ -354,6 +422,85 @@ def test_retention_purge_of_run_logs(
 # -- hourly maintenance -----------------------------------------------------
 
 
+@pytest.mark.parametrize("offset", [0, 970])
+def test_credential_in_a_shared_prompt_leaves_the_preview(
+    db_session: Session, test_user: models.User, offset: int
+) -> None:
+    """The preview is derived again after the shared context was masked."""
+    token = "flow_" + "c" * 43
+    execution = flow_execution(db_session, test_user.account_id)
+    request, response = conversation(1)[0]
+    request = {
+        "model": "example",
+        "system": "s" * offset + f" {token} " + "t" * 6000,
+        "messages": [{"role": "user", "content": "Go."}],
+    }
+    usage = usage_row(db_session, test_user.account_id, flow_execution_id=execution.id)
+    crud_flow_execution_log.append_log(
+        db_session,
+        str(execution.id),
+        {
+            "type": "model_gateway_call",
+            "payload": gateway_payload(usage.id, request, response),
+        },
+    )
+    assert "flow_c" in str(db_session.query(Body).one().preview)
+    execution.credential_fingerprints = inventory.issued_fingerprints(
+        {token}, protected=inventory.protection_enabled(db_session)
+    )
+    db_session.flush()
+
+    redact_stored_execution_credentials(
+        db_session,
+        account_id=test_user.account_id,
+        execution_ids=[execution.id],
+        apply=True,
+    )
+    assert "flow_c" not in _stored_text(db_session)
+
+
+def test_redaction_reaches_previews_in_later_batches(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Sessions share a prompt whose value the preview cuts in half."""
+    config = SensitiveDataConfig.model_validate(
+        {
+            "rules": [
+                {
+                    "id": "redact-email",
+                    "on": ["tool.args"],
+                    "types": ["email"],
+                    "action": "redact",
+                }
+            ]
+        }
+    )
+    request, response = conversation(1)[0]
+    request = {
+        "model": "example",
+        "system": "s" * 970 + " jane.doe@example.com " + "t" * 6000,
+        "messages": [{"role": "user", "content": "Go."}],
+    }
+    for _ in range(3):
+        session = runtime_session(db_session, test_user.account_id)
+        record_session(db_session, session, [(request, response)])
+    assert "jane" in str(db_session.query(Body).first().preview)
+    assert "jane.doe@example.com" not in str(db_session.query(Body).first().preview)
+    db_session.commit()
+    options = dict(
+        account_id=test_user.account_id,
+        stores=[STORE_ACTIVITY],
+        config=config,
+        dry_run=False,
+        batch_size=1,
+    )
+    report = apply_to_stored_rows(db_session, **options)
+    assert report.stores[STORE_ACTIVITY].changed == 3
+    assert "jane" not in _stored_text(db_session)
+    again = apply_to_stored_rows(db_session, **options)
+    assert again.stores[STORE_ACTIVITY].changed == 0
+
+
 def test_expired_month_is_dropped(
     db_session: Session, test_user: models.User, window: dict[str, Any]
 ) -> None:
@@ -454,6 +601,33 @@ def test_hold_placed_during_the_pass_wins(
     assert db_session.query(Body).count() == 1
 
 
+def test_kept_rows_move_in_batches_and_calls_are_not_held_up(
+    db_session: Session, test_user: models.User, window: dict[str, Any]
+) -> None:
+    kept = runtime_session(db_session, test_user.account_id, held=True)
+    record_session(db_session, kept, conversation(5))
+    gone = runtime_session(db_session, test_user.account_id)
+    record_session(db_session, gone, conversation(1))
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, sql: str, *_rest: Any) -> None:
+        statements.append(sql)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        result = _maintain(db_session, batch_size=2)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert (result.kept_calls, result.expired_calls) == (5, 1)
+    moves = [sql for sql in statements if sql.startswith("UPDATE gateway_call_body")]
+    assert len(moves) >= 3 and all("LIMIT" in sql for sql in moves)
+    # An insert that refers to the account does not wait for this lock.
+    locks = [sql for sql in statements if "FROM account" in sql and "FOR " in sql]
+    assert locks and all("FOR NO KEY UPDATE" in sql for sql in locks)
+
+
 def test_busy_tables_postpone_the_pass(
     db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -501,7 +675,7 @@ def test_new_partition_takes_over_waiting_rows(
             text("SELECT tableoid::regclass::text FROM gateway_call_body")
         ).scalar_one()
 
-    assert table() == "gateway_call_body_keep"
+    assert table() == "gateway_call_body_other"
     then = datetime(month.year, month.month, 1, tzinfo=UTC)
     added = crud_gateway_call_body.add_partitions(
         db_session, now=then - timedelta(days=700)

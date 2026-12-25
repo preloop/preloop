@@ -32,6 +32,9 @@ from preloop.services.gateway_activity_body import (
 
 #: Key on a facts row that points at the stored body.
 BODY_REF_KEY = "body_ref"
+#: Key in a stored body for a user prompt from before the messages the call
+#: added, kept because no earlier call has it.
+PROMPT_KEY = "earlier_prompt"
 PREVIEW_KEYS = ("conversation_preview", "tools", "tool_activity")
 #: Request fields moved to the shared context, by context kind.
 CONTEXT_KEYS: dict[str, tuple[str, ...]] = {
@@ -95,12 +98,43 @@ def has_content(payload: Any) -> bool:
     return isinstance(payload, dict) and any(key in payload for key in BODY_KEYS)
 
 
-def split_gateway_call(payload: Mapping[str, Any]) -> StoredCall:
+@dataclass(frozen=True)
+class CallPrompt:
+    """The last user message of a call's request."""
+
+    message: dict[str, Any]
+    #: True when the call only sent it again, before the messages it added.
+    replayed: bool
+
+    @property
+    def sha256(self) -> str:
+        """Return what identifies the prompt within its session or run."""
+        value = [self.message["position"], self.message["text"]]
+        return hashlib.sha256(json.dumps(value).encode("utf-8")).hexdigest()
+
+
+def call_prompt(payload: Mapping[str, Any]) -> Optional[CallPrompt]:
+    """Return the user prompt behind a slim payload, if it has one."""
+    preview = payload.get("conversation_preview")
+    if not isinstance(preview, dict) or not isinstance(preview.get("messages"), list):
+        return None
+    messages, start = _positioned(payload)
+    message = _last_user(messages)
+    if message is None:
+        return None
+    return CallPrompt(message, replayed=message["position"] < start)
+
+
+def split_gateway_call(
+    payload: Mapping[str, Any], *, keep_prompt: bool = False
+) -> StoredCall:
     """Separate one slim gateway payload into its stored parts.
 
     Args:
         payload: A ``model_gateway_call`` payload, already reduced to what the
             call added and already masked. Not modified.
+        keep_prompt: Store a replayed user prompt again, because no earlier
+            call has it.
 
     Returns:
         The parts. ``facts`` holds none of the content keys.
@@ -111,6 +145,9 @@ def split_gateway_call(payload: Mapping[str, Any]) -> StoredCall:
         for key in ("request", "response", "messages")
         if key in payload
     }
+    prompt = call_prompt(payload) if keep_prompt else None
+    if prompt is not None and prompt.replayed:
+        body[PROMPT_KEY] = prompt.message
     contexts: dict[str, dict[str, Any]] = {}
     request = body.get("request")
     roles: set[str] = set()
@@ -129,7 +166,7 @@ def split_gateway_call(payload: Mapping[str, Any]) -> StoredCall:
     return StoredCall(
         facts=facts,
         body=body,
-        preview=_capped_preview(payload),
+        preview=_capped_preview(payload, keep_prompt=keep_prompt),
         contexts=contexts,
         has_request=bool(fields) and not fields.get("omitted_for_size"),
         has_tools=any(key in fields for key in CONTEXT_KEYS["tools"]),
@@ -163,8 +200,9 @@ def join_gateway_call(
         if isinstance(result.get("request"), dict):
             for context in contexts:
                 result["request"].update(copy.deepcopy(dict(context)))
+        prompt = result.pop(PROMPT_KEY, None)
         if preview is not None:
-            _undo_preview_caps(result)
+            _undo_preview_caps(result, prompt=prompt)
     return result
 
 
@@ -178,8 +216,9 @@ def rebuilt_preview(
     if isinstance(payload.get("request"), dict):
         for context in contexts:
             payload["request"].update(copy.deepcopy(dict(context)))
-    _undo_preview_caps(payload, same_text=False)
-    return _capped_preview(payload)
+    prompt = payload.pop(PROMPT_KEY, None)
+    _undo_preview_caps(payload, same_text=False, prompt=prompt)
+    return _capped_preview(payload, keep_prompt=prompt is not None)
 
 
 def last_user_excerpt(payload: Any) -> Optional[str]:
@@ -202,37 +241,21 @@ def user_message_at(payload: Any, position: int) -> Optional[dict[str, Any]]:
     return None
 
 
-def missing_user_position(payload: Any) -> Optional[int]:
-    """Return the position of a prompt this payload only has an excerpt of."""
-    if last_user_excerpt(payload) is None:
-        return None
-    position = payload["conversation_preview"]["metadata"].get("last_user_position")
-    if not isinstance(position, int) or user_message_at(payload, position):
-        return None
-    return position
-
-
-def restore_user_message(payload: dict[str, Any], message: Mapping[str, Any]) -> bool:
+def restore_user_message(payload: dict[str, Any], message: Mapping[str, Any]) -> None:
     """Put the prompt behind a call back in front of its messages.
 
     Args:
-        payload: A payload from :func:`join_gateway_call`, changed in place.
-        message: The candidate from an earlier call of the same session.
-
-    Returns:
-        False when ``message`` is not the prompt the payload has an excerpt of.
+        payload: A payload from :func:`join_gateway_call` that only has an
+            excerpt of the prompt, changed in place.
+        message: The prompt, from the call that stored it.
     """
-    excerpt = last_user_excerpt(payload)
-    if excerpt is None or _excerpt(str(message.get("text") or "")) != excerpt:
-        return False
     preview = payload["conversation_preview"]
     preview["messages"] = [dict(message), *preview["messages"]]
     metadata = preview["metadata"]
-    del metadata["last_user_excerpt"]
+    metadata.pop("last_user_excerpt", None)
     metadata["history_window_elided_count"] = max(
         0, int(metadata.get("history_window_elided_count") or 0) - 1
     )
-    return True
 
 
 # -- writing ----------------------------------------------------------------
@@ -312,23 +335,26 @@ def _rebuilt_messages(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _without_replayed_prompt(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Drop the last user prompt when an earlier call already stored it."""
-    preview: dict[str, Any] = payload["conversation_preview"]
-    if not isinstance(preview, dict) or not isinstance(preview.get("messages"), list):
-        return preview
+def _positioned(payload: Mapping[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """Return the preview messages with positions, and where the call's own start."""
     messages = [
         {**message, "position": message.get("position", index)}
-        for index, message in enumerate(preview["messages"])
-        if isinstance(message, dict)
+        for index, message in enumerate(_messages(payload))
     ]
-    metadata = dict(preview.get("metadata") or {})
+    metadata = payload["conversation_preview"].get("metadata") or {}
     start = metadata.get("history_window_start") or 0
-    marker = payload.get(COMPACTION_KEY)
     rebuilt = _rebuilt_messages(payload)
-    if start and rebuilt and "delta_messages_elided" not in (marker or {}):
+    if (
+        start
+        and rebuilt
+        and "delta_messages_elided" not in (payload.get(COMPACTION_KEY) or {})
+    ):
         start = max(start, rebuilt[0]["position"])
-    last_user = next(
+    return messages, start
+
+
+def _last_user(messages: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    return next(
         (
             message
             for message in reversed(messages)
@@ -339,10 +365,24 @@ def _without_replayed_prompt(payload: Mapping[str, Any]) -> dict[str, Any]:
         ),
         None,
     )
+
+
+def _without_replayed_prompt(
+    payload: Mapping[str, Any], *, keep_prompt: bool
+) -> dict[str, Any]:
+    """Drop the last user prompt when an earlier call already stored it."""
+    preview: dict[str, Any] = payload["conversation_preview"]
+    if not isinstance(preview, dict) or not isinstance(preview.get("messages"), list):
+        return preview
+    metadata = dict(preview.get("metadata") or {})
+    messages, start = _positioned(payload)
+    last_user = _last_user(messages)
     kept = [
         message
         for message in messages
-        if message["position"] >= start or message.get("source") == "response"
+        if message["position"] >= start
+        or message.get("source") == "response"
+        or (keep_prompt and message is last_user)
     ]
     if last_user is not None:
         metadata["last_user_position"] = last_user["position"]
@@ -492,10 +532,14 @@ def _shorten_preview(
     return result
 
 
-def _capped_preview(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _capped_preview(
+    payload: Mapping[str, Any], *, keep_prompt: bool = False
+) -> dict[str, Any]:
     preview = {key: payload[key] for key in PREVIEW_KEYS if key in payload}
     if "conversation_preview" in preview:
-        preview["conversation_preview"] = _without_replayed_prompt(payload)
+        preview["conversation_preview"] = _without_replayed_prompt(
+            payload, keep_prompt=keep_prompt
+        )
     # A missing list tells the console to look for tools in the request, which
     # list pages never return.
     if not isinstance(preview.get("tools"), list):
@@ -527,13 +571,19 @@ def _starts_alike(cut_text: str, full: Any) -> bool:
     return isinstance(full, str) and full.startswith(head)
 
 
-def _undo_preview_caps(payload: dict[str, Any], *, same_text: bool = True) -> None:
+def _undo_preview_caps(
+    payload: dict[str, Any],
+    *,
+    same_text: bool = True,
+    prompt: Optional[dict[str, Any]] = None,
+) -> None:
     """Replace shortened preview texts with the ones the body still has.
 
     Args:
         payload: Preview and body in one payload, changed in place.
         same_text: Only take a text the shortened one was cut from. False
             after the body was rewritten.
+        prompt: The user prompt that the body keeps beside its request.
     """
     conversation = payload.get("conversation_preview")
     metadata = conversation.get("metadata") if isinstance(conversation, dict) else None
@@ -549,7 +599,7 @@ def _undo_preview_caps(payload: dict[str, Any], *, same_text: bool = True) -> No
         elided or any(_is_cut(m.get("text")) for m in _messages(payload))
     ):
         conversation["messages"] = _restored_messages(
-            payload, all_messages=bool(elided), same_text=same_text
+            payload, all_messages=bool(elided), same_text=same_text, prompt=prompt
         )
         metadata["has_truncated_content"] = any(
             message.get("truncated") for message in conversation["messages"]
@@ -593,12 +643,16 @@ def _undo_preview_caps(payload: dict[str, Any], *, same_text: bool = True) -> No
 
 
 def _restored_messages(
-    payload: Mapping[str, Any], *, all_messages: bool, same_text: bool
+    payload: Mapping[str, Any],
+    *,
+    all_messages: bool,
+    same_text: bool,
+    prompt: Optional[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     stored = _messages(payload)
     full = {
         (message["position"], message.get("role")): message
-        for message in _rebuilt_messages(payload)
+        for message in [*([prompt] if prompt else []), *_rebuilt_messages(payload)]
     }
     result = []
     for message in stored:

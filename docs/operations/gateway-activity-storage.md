@@ -18,6 +18,9 @@ The conversation content of the call is stored once, in its own table.
 | `gateway_call_body` | One row per call: `body` (the request and response, see below) and `preview` (the shortened form that lists show) |
 | `gateway_request_context` | Tool definitions and system prompts, once per distinct value per account. Agents send the same ones with every call |
 
+A call that only sends the last user prompt again refers to the row that has
+it. If that row expires first, the call keeps the first 300 characters.
+
 Lists read only `preview`. It holds at most 2,000 characters per message and
 8 KB per call; a longer text keeps its start and end around a
 `[... truncated 12345 chars ...]` marker. The console reads the full text
