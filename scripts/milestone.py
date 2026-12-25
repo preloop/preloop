@@ -33,10 +33,21 @@ def current_milestone(api: GitHub) -> dict[str, Any] | None:
     return min(candidates)[2] if candidates else None
 
 
-def eligible(item: dict[str, Any], target_version: tuple[int, ...]) -> bool:
-    """Check the item's live closure reason and milestone."""
+def eligible(
+    item: dict[str, Any],
+    target_version: tuple[int, ...],
+    since: datetime | None,
+    until: datetime | None,
+) -> bool:
+    """Check the item's closure reason, sweep window and milestone."""
     if item["state"] != "closed":
         return False
+    if since is not None:
+        if not item.get("closed_at"):
+            return False
+        closed_at = timestamp(item["closed_at"])
+        if closed_at < since or (until is not None and closed_at > until):
+            return False
     if "pull_request" in item:
         if not item["pull_request"].get("merged_at"):
             return False
@@ -79,6 +90,7 @@ def stamp(
     *,
     dry_run: bool,
     since: datetime | None = None,
+    until: datetime | None = None,
     number: int | None = None,
 ) -> None:
     """Stamp a single event item or eligible closures across the sweep window."""
@@ -104,17 +116,13 @@ def stamp(
         items = api.pages(f"issues?{query}")
     count = 0
     for item in items:
-        if since is not None and (
-            not item.get("closed_at") or timestamp(item["closed_at"]) < since
-        ):
-            continue
-        if not eligible(item, target_version):
+        if not eligible(item, target_version, since, until):
             continue
         path = f"issues/{item['number']}"
         if number is None and not dry_run:
             # A user or another run may have updated the item during pagination.
             item = api.request(path)
-            if not eligible(item, target_version):
+            if not eligible(item, target_version, since, until):
                 continue
         if not dry_run:
             api.request(path, {"milestone": target["number"]}, method="PATCH")
@@ -162,9 +170,10 @@ def finish_release(api: GitHub, tag: str) -> None:
 
     previous = previous_final_tag(tag)
     since = since_time(api, previous) if previous else EPOCH
+    until = since_time(api, tag)
     if target is None:
         target = api.request("milestones", {"title": title}, method="POST")
-    stamp(api, target, since=since, dry_run=False)
+    stamp(api, target, since=since, until=until, dry_run=False)
     api.request(f"milestones/{target['number']}", {"state": "closed"}, method="PATCH")
     print(f"Closed milestone {title}.")
 

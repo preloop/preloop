@@ -16,6 +16,8 @@ import milestone  # noqa: E402
 from ci_control import GitHub  # noqa: E402
 
 SINCE = datetime(2026, 1, 2, tzinfo=timezone.utc)
+UNTIL = "2026-01-03T00:00:00Z"
+AFTER_RELEASE = "2026-01-03T00:00:01Z"
 CURRENT = {"title": "1.2.0", "number": 2, "state": "open"}
 LATER = {"title": "1.10.0", "number": 3, "state": "open"}
 SHIPPED = {"title": "1.0.0", "number": 1, "state": "closed"}
@@ -41,6 +43,7 @@ class Forge(GitHub):
         super().__init__("example/project")
         self.milestones = [LATER, BACKLOG, CURRENT, SHIPPED]
         self.items: list[dict[str, Any]] = []
+        self.live_items: dict[int, dict[str, Any]] = {}
         self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def request(
@@ -55,11 +58,18 @@ class Forge(GitHub):
         if method == "PATCH":
             return None
         if path.startswith("issues/"):
-            return next(row for row in self.items if row["number"] == int(path[7:]))
+            number = int(path[7:])
+            if number in self.live_items:
+                return self.live_items[number]
+            return next(row for row in self.items if row["number"] == number)
         if path == "git/ref/tags/v1.0.0":
             return {"object": {"type": "tag", "sha": "abc"}}
         if path == "git/tags/abc":
             return {"tagger": {"date": SINCE.isoformat()}}
+        if path in ("git/ref/tags/v1.1.0", "git/ref/tags/v1.2.0"):
+            return {"object": {"type": "tag", "sha": "def"}}
+        if path == "git/tags/def":
+            return {"tagger": {"date": UNTIL}}
 
         endpoint = urlsplit(path)
         query = parse_qs(endpoint.query)
@@ -142,7 +152,7 @@ def test_sweep_paginates_and_dry_run_prints_candidates(
 
 
 def test_release_creates_sweeps_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Use the previous final tag and close only after stamping succeeds."""
+    """Stamp the window between final tags and recheck when an issue closed."""
 
     def git(
         command: list[str], *, check: bool, capture_output: bool, text: bool
@@ -155,9 +165,16 @@ def test_release_creates_sweeps_and_closes(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(milestone.subprocess, "run", git)
     api = Forge()
-    api.items = [closed_item(1)]
+    api.items = [
+        closed_item(1, closed_at=UNTIL),
+        closed_item(2, closed_at=AFTER_RELEASE),
+        closed_item(3, closed_at=UNTIL),
+    ]
+    api.live_items[3] = closed_item(3, closed_at=AFTER_RELEASE)
     milestone.finish_release(api, "v1.1.0")
     assert ("GET", "git/ref/tags/v1.0.0", None) in api.requests
+    assert ("GET", "issues/2", None) not in api.requests
+    assert ("GET", "issues/3", None) in api.requests
     assert [row for row in api.requests if row[0] != "GET"] == [
         ("POST", "milestones", {"title": "1.1.0"}),
         ("PATCH", "issues/1", {"milestone": 5}),
