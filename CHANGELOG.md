@@ -1015,6 +1015,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approval, not a question, in the API, the console, chat and push. The API
   sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in
   `called_name`.
+- An `input_schema` argument is an answer form only when Preloop's own `ask_user`
+  or `request_approval` sends it. On any other call it is shown as an argument,
+  and the call can be approved from a row, from an alert and at timeout.
+- `preloop answer` refuses a request that is not a question. Any text used to
+  approve the call.
 - Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
   and `/wp-admin` instead of the console single-page app.
 

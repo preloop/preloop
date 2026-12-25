@@ -148,6 +148,14 @@ describe('approvalActions', () => {
       expect(requestNeedsForm(makeRequest())).to.be.false;
     });
 
+    it('is not one because the call has an input_schema argument', () => {
+      const call = makeRequest({
+        tool_args: { input_schema: { properties: { a: { type: 'string' } } } },
+      });
+      expect(requestNeedsForm(call)).to.be.false;
+      expect(actionIds(approvalActions(call, ctx))).to.include('approve');
+    });
+
     it('offers no Approve button, because a row cannot fill a form', () => {
       expect(actionIds(approvalActions(withForm, ctx))).to.deep.equal([
         'deny',

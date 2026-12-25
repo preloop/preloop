@@ -62,6 +62,10 @@ decide on less than the tool receives.
   `rule_context["tool_source"]`. Clients get such a call as `agent/ask_user` or
   `mcp/ask_user`, with the real name in `called_name`: the phone apps take the
   bare name for a question.
+- `input_schema` and `items` describe an answer form only when Preloop's own
+  `ask_user` or `request_approval` sends them (`is_asking_tool()`). On any other
+  call they are arguments, are shown as such, and do not change how the call is
+  decided.
 
 Two names of one object that are the same name in another encoding (`é` as one
 character or as two) are refused in the same places, at any depth. The iOS app

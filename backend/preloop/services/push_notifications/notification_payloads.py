@@ -15,7 +15,7 @@ from preloop.services.push_notifications.whole_call import (
     SUMMARY_NOTE,
     shows_whole_call,
 )
-from preloop.utils.approval_origin import shown_tool_name
+from preloop.utils.approval_origin import is_asking_tool, shown_tool_name
 from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
 from preloop.utils.visible_text import visible_text
 
@@ -328,7 +328,12 @@ class NotificationPayloadBuilder:
             else []
         )
         allow_free_text = bool(args.get("allow_free_text", True))
-        schema = args.get("input_schema")
+        # On any other call these are arguments of the tool.
+        schema = (
+            args.get("input_schema")
+            if is_asking_tool(tool_name, args, rule_context)
+            else None
+        )
         has_answer_form = isinstance(schema, dict) and isinstance(
             schema.get("properties"), dict
         )

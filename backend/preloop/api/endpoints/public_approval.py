@@ -226,7 +226,7 @@ def _to_public_request(
             "rule_name": review.rule,
             "explanation": review.reason,
         }
-    schema, items = question_form(question_args)
+    schema, items = question_form(approval_request) if is_question else (None, [])
     options = question_args.get("options")
     return ApprovalRequestPublic(
         id=str(approval_request.id),
@@ -507,7 +507,7 @@ async def _decide_with_token(
                 # answer with no author and can fail closed on it.
                 try:
                     answer, summary = prepare_answer(
-                        approval_request.tool_args, decision.answer, author=None
+                        approval_request, decision.answer, author=None
                     )
                 except AnswerValidationError as invalid:
                     raise HTTPException(

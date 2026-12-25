@@ -78,14 +78,12 @@ export function isApprovalQuestion(request: ApprovalRequest): boolean {
  * Such a request cannot be decided from a row or in bulk: the decision is the
  * filled-in form, and one shared comment cannot fill four different forms.
  * The row links to the page that can, and the server refuses the shortcut.
+ * Only the server says so: an `input_schema` in `tool_args` can be an argument
+ * of the call itself.
  */
 export function requestNeedsForm(request: ApprovalRequest): boolean {
   if (request.has_answer_form === true) return true;
-  const schema = request.question_schema;
-  return (
-    Boolean(schema && Object.keys(schema.properties ?? {}).length > 0) ||
-    Boolean(request.tool_args?.input_schema?.properties)
-  );
+  return Object.keys(request.question_schema?.properties ?? {}).length > 0;
 }
 
 /** Pending, unexpired and not a question: the requests a person can decide. */

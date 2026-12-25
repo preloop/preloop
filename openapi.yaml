@@ -65041,7 +65041,9 @@ components:
 
             applies. Present on questions AND on approvals whose decision needs
 
-            structured input (request_approval also accepts input_schema).'
+            structured input (request_approval also accepts input_schema). Never
+
+            on a call of another tool, whose input_schema is its own argument.'
           readOnly: true
         has_answer_form:
           type: boolean

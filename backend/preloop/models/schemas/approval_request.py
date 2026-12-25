@@ -17,7 +17,11 @@ from pydantic import (
 
 from preloop.models.schemas.external_approval import ExternalApprovalResult
 from preloop.route_fields import RouteFields
-from preloop.utils.approval_origin import is_own_tool, shown_tool_name
+from preloop.utils.approval_origin import (
+    is_asking_tool,
+    is_own_tool,
+    shown_tool_name,
+)
 
 # `Notification via {channel} to {recipients} ({status})` as stored for the
 # authenticated console timeline. Recipients may be emails or usernames.
@@ -318,6 +322,9 @@ def approval_question_context(
 ) -> Dict[str, Any]:
     """Describe the question or form carried by an approval request.
 
+    On a call of any other tool, arguments named ``question``, ``options``,
+    ``items`` or ``input_schema`` are the tool's own.
+
     Args:
         tool_name: The request's builtin or tool name.
         tool_args: Its display-safe arguments, with the server's stamps.
@@ -326,7 +333,12 @@ def approval_question_context(
     Returns:
         The question fields shared by the read API and realtime messages.
     """
-    args = tool_args if isinstance(tool_args, dict) else {}
+    args = (
+        tool_args
+        if isinstance(tool_args, dict)
+        and is_asking_tool(tool_name, tool_args, rule_context)
+        else {}
+    )
     schema = args.get("input_schema")
     if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
         schema = None
@@ -564,7 +576,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
         None means there is no form and the legacy options + free-text path
         applies. Present on questions AND on approvals whose decision needs
-        structured input (request_approval also accepts input_schema).
+        structured input (request_approval also accepts input_schema). Never
+        on a call of another tool, whose input_schema is its own argument.
         """
         return self._question_context["question_schema"]
 

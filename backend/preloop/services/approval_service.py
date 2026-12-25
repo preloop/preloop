@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from preloop.utils.approval_origin import (
+    is_asking_tool,
     recorded_tool_source,
     shown_tool_name,
     with_tool_source,
@@ -1182,7 +1183,10 @@ class ApprovalService:
         auto_at_timeout = (
             can_approve_on_timeout(timeout_workflow, tool_name, timeout)
             and not is_question_tool(tool_name, tool_args, rule_context)
-            and not (tool_args or {}).get("input_schema")
+            and not (
+                tool_args.get("input_schema")
+                and is_asking_tool(tool_name, tool_args, rule_context)
+            )
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
             and not asked_locally_on_expiry(rule_context)

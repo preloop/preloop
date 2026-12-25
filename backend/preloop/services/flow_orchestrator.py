@@ -7673,7 +7673,7 @@ class FlowExecutionOrchestrator:
         claimed_id = follow_up_gate_request_id(result)
         chosen = None
         for request in requests:
-            schema, items = question_form(getattr(request, "tool_args", None))
+            schema, items = question_form(request)
             if claimed_id and str(getattr(request, "id", "")) == claimed_id:
                 chosen = (request, schema, items)
                 break

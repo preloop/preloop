@@ -98,6 +98,23 @@ def is_own_tool(tool_args: Any, rule_context: Any) -> bool:
     return not any(marker in args for marker in FOREIGN_CALL_MARKERS)
 
 
+def is_asking_tool(tool_name: Any, tool_args: Any, rule_context: Any) -> bool:
+    """Tell whether a request came from Preloop's ``ask_user`` or ``request_approval``.
+
+    Only these two take rows and an answer form from the agent. On any other
+    call ``input_schema`` and ``items`` are arguments of the tool.
+
+    Args:
+        tool_name: The request's tool name.
+        tool_args: Its stored arguments, with the server's stamps.
+        rule_context: Its stored rule context.
+
+    Returns:
+        True when the arguments can describe a form for the approver.
+    """
+    return tool_name in ASKING_TOOLS and is_own_tool(tool_args, rule_context)
+
+
 def with_tool_source(
     tool_name: str, rule_context: Optional[dict[str, Any]]
 ) -> Optional[dict[str, Any]]:
