@@ -1681,6 +1681,7 @@ async def _run_native_hook(
     account_meta: dict[str, Any] | None = None,
     managed_agent_id: uuid.UUID | None = None,
     use_real_scoped_loader: bool = False,
+    call_id: str | None = None,
 ) -> tuple[tuple[Any, ...], list[dict[str, Any]], AsyncMock]:
     """Run a native permission check through the real evaluator.
 
@@ -1762,6 +1763,7 @@ async def _run_native_hook(
                 ),
             ),
             evaluation_phase=evaluation_phase,
+            call_id=call_id,
         )
     return result, audit_calls, service
 
@@ -1974,6 +1976,22 @@ async def test_native_hook_plain_allow_still_records_one_allow_row() -> None:
     row = _stored_policy_row(calls[0])
     assert row["action"] == "policy_allow"
     assert row["status"] == "allow"
+
+
+@pytest.mark.asyncio
+async def test_native_decision_names_the_agent_that_asked() -> None:
+    """An enrolled agent's key has no person, so the row must name the agent."""
+    agent_id = uuid.uuid4()
+    _, calls, _ = await _run_native_hook(
+        tool_config=_bash_config(workflow_id=None),
+        managed_agent_id=agent_id,
+        call_id="call-1",
+    )
+
+    details = _stored_policy_row(calls[0])["details"]
+    assert details["managed_agent_id"] == str(agent_id)
+    assert details["call_id"] == "call-1"
+    assert details["managed_agent_name"] == _permission_kwargs()["managed_agent_name"]
 
 
 @pytest.mark.asyncio

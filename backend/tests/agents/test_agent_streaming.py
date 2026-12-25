@@ -83,6 +83,26 @@ class TestDockerLogStreaming:
         mock_docker.containers.get.assert_called_once_with("container-123")
 
     @pytest.mark.asyncio
+    async def test_the_server_log_never_holds_the_text_of_a_run(
+        self, container_executor, mock_docker, caplog
+    ):
+        """Lines are masked on their way out, so none may be logged before."""
+        container = AsyncMock()
+
+        async def stream(*args, **kwargs):
+            yield b"password is hunter2-example\n"
+
+        container.log = stream
+        mock_docker.containers.get = AsyncMock(return_value=container)
+        # The adapter's logger has its own level, so set it on that one.
+        with caplog.at_level("DEBUG", logger=container_executor.logger.name):
+            lines = [line async for line in container_executor.stream_logs("c" * 12)]
+
+        assert len(lines) == 1
+        assert "total lines: 1" in caplog.text
+        assert "hunter2-example" not in caplog.text
+
+    @pytest.mark.asyncio
     async def test_stream_docker_logs_empty_lines_filtered(
         self, container_executor, mock_docker
     ):

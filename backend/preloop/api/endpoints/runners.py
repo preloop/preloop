@@ -1038,6 +1038,7 @@ async def persist_runner_logs(
         if scope is None:
             return
         account_id, flow_id = scope
+        sent_at = datetime.now(timezone.utc).isoformat()
         for _, entry in entries:
             await _publish_flow_update(
                 str(execution_id),
@@ -1047,6 +1048,8 @@ async def persist_runner_logs(
                     "flow_id": str(flow_id),
                     "type": "agent_log_line",
                     "log_id": entry["_persistence_id"],
+                    # Without a time the page sorts the line above all others.
+                    "timestamp": sent_at,
                     "payload": entry["payload"],
                     # Committed above; the log persister must not store it again.
                     PERSISTED_FLAG: True,

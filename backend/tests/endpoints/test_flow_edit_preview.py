@@ -187,6 +187,33 @@ def test_secret_values_never_leave_the_server() -> None:
     assert by_field["custom_commands"].after == HIDDEN
 
 
+@pytest.mark.parametrize(
+    "replacement", [None, "synthetic-new-signing-secret-0123456789"]
+)
+def test_signing_secret_change_is_reported_without_its_value(
+    client: TestClient,
+    db_session: Session,
+    flow: models.Flow,
+    replacement: str | None,
+) -> None:
+    """Rotating or clearing the delivery signing key never reveals it (#1415)."""
+    stored = "synthetic-old-signing-secret-0123456789"
+    flow.webhook_config = {**(flow.webhook_config or {}), "signing_secret": stored}
+    db_session.flush()
+
+    response = _preview(
+        client, flow, {"webhook_config": {"signing_secret": replacement}}
+    )
+
+    assert response.status_code == 200, response.text
+    assert "signing-secret-0123456789" not in response.text
+    changes = {c["field"]: c for c in response.json()["changes"]}
+    assert changes["webhook_config.signing_secret"]["before"] == HIDDEN
+    assert changes["webhook_config.signing_secret"]["after"] == (
+        HIDDEN if replacement else None
+    )
+
+
 def test_an_omitted_secret_is_kept_by_the_server_and_not_reported() -> None:
     class Stored:
         webhook_config = {"webhook_secret": "kept", "mode": "a"}

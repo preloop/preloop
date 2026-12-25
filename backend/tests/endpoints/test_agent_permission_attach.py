@@ -179,6 +179,8 @@ async def test_durable_hook_check_uses_the_agents_session_end_to_end(
     assert row.metadata_["origin"] == "native_hook"
     assert set(row.metadata_["arguments_summary"]) == {"command"}
     assert "super-secret-value" not in str(row.metadata_)
+    # The audit row of the rule decision is written with the same id.
+    assert row.metadata_["call_id"] == captured["call_id"]
 
     with hook_agent["factory"]() as db:
         assert db.get(models.RuntimeSession, session_id).cwd == "/work/alpha"
