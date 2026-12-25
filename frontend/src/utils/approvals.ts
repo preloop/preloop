@@ -276,6 +276,10 @@ export function approvalDecisionCause(request: ApprovalRequest): {
       label: 'Native approvals off',
       decider: 'the native tool approvals setting (Off)',
     },
+    claude_code_prompts_auto: {
+      label: 'Approved automatically',
+      decider: "the setting for Claude Code's own prompts",
+    },
     bypass: { label: 'Time-boxed bypass', decider: 'a time-boxed bypass' },
     flow_approval_policy: {
       label: 'Rule',

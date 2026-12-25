@@ -1545,3 +1545,46 @@ def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
         )
     assert response.json()["native_hook_released"] is True
     assert response.json()["reason_code"] == "claude_code_prompts_terminal"
+
+
+@pytest.mark.parametrize("supported", [True, False])
+@pytest.mark.parametrize("execution", [None, "not-a-known-run"])
+def test_an_answer_without_a_person_is_named_for_the_hook(
+    client: TestClient, supported: bool, execution: str | None
+) -> None:
+    """The hook acts on a field, and the service learns what the hook reads."""
+    from preloop.services.agent_permission_service import (
+        CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
+        PermissionDecision,
+    )
+
+    answered = PermissionDecision(("allow", "Allowed by your rule", None, False))
+    answered.prompt_answered_by = "rule"
+    released = ("release", CLAUDE_CODE_PROMPTS_OLD_CLI_REASON, None, False)
+    body = {
+        "source": "claude_code",
+        "tool_name": "Bash",
+        "tool_input": {"command": "rm -rf build/*"},
+        "hook_event_name": "PermissionRequest",
+    }
+    if supported:
+        body["accepts_prompt_answers"] = True
+    if execution:
+        body["flow_execution_id"] = execution
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(return_value=answered if supported else released),
+    ) as decide:
+        response = _post_permission_check(
+            client, _issue_opencode_runtime_token(client), body
+        )
+    assert response.status_code == 200, response.text
+    assert decide.await_args.kwargs["accepts_prompt_answers"] is supported
+    assert decide.await_args.kwargs["runs_in_flow"] is bool(execution)
+    data = response.json()
+    if supported:
+        assert data["prompt_answered_by"] == "rule"
+        return
+    assert "prompt_answered_by" not in data
+    assert data["native_hook_released"] is True
+    assert data["reason_code"] == "claude_code_prompts_old_cli"

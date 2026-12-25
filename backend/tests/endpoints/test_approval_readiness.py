@@ -131,6 +131,8 @@ def test_agent_mode_overrides_account_default(
         (None, "terminal", ("terminal", "account")),
         ("ask", "terminal", ("ask", "agent")),
         ("terminal", "ask", ("terminal", "agent")),
+        (None, "rules", ("rules", "account")),
+        ("auto", "ask", ("auto", "agent")),
     ],
 )
 def test_claude_code_prompts_say_what_decides(
