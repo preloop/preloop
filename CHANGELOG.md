@@ -229,6 +229,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every tool with its schema. Search runs on the server, and a failed load says
   so and can be retried. `GET /tools/summary` accepts `limit`, `offset`, `q` and
   `source`.
+- Hosted Codex reviews on a self-managed install now default to the reviewer
+  image that includes the PDF tools (`pdfinfo`, `pdftotext`, `pdftoppm`), the
+  same image Preloop Cloud has used since 16 December. Expect one image pull of
+  about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
+  guide gains a section on changed PDFs, and both guides name the current image.
 
 ### Fixed
 
@@ -259,8 +264,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flow or retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
   with **Details** to open it. A running run has one **Stop**.
+- Landing page: the Inter typeface it was designed in now reaches every
+  visitor. The page named Inter but no font file was served, so most people
+  saw their system font (Arial on Windows, with no light weight for the
+  headline). Inter is self-hosted as woff2, with no font CDN.
+- Landing page: a feature screenshot opens enlarged again. The dialog behind
+  it was never loaded, so the full-size picture was added under the footer
+  where nobody saw it. The enlarged picture can now be zoomed and moved
+  around, which makes a console page readable on a phone, and each screenshot
+  shows an **Enlarge** label on hover, on keyboard focus and on touch screens.
+- Public footer: links are in named, left-aligned groups (Product, Company,
+  Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - The `Signup` analytics goal also fires after a signup with an OAuth provider. It
   only fired on the email form.
+- Pages no longer slow down every few seconds on busy accounts. Summing up agent
+  activity failed when there was a lot of it, and the same heavy work was repeated
+  each time. The same limit could stop a large import of provider costs.
+- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
+  the authenticator app or the account sign-in policy cannot be loaded, the page
+  says so and offers **Try again**. Before, one failed request hid the card until
+  the page was opened again.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
