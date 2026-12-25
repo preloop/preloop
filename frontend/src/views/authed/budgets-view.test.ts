@@ -278,6 +278,61 @@ describe('Budget periods and delivery', () => {
     expect(writes.length).to.equal(2);
   });
 
+  it('keeps the typed values and can save after somebody else changed or removed the budget', async () => {
+    const el = await mount();
+    let stored: Record<string, unknown> | null = {
+      ...budget,
+      version: '2',
+      hard_limit_usd: 61,
+      soft_limit_usd: null,
+    };
+    const inner = window.fetch;
+    fetchStub.restore();
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/budget/page'))
+          return json({ items: stored ? [stored] : [], nextCursor: null });
+        if (url.pathname.endsWith('/budget/review')) {
+          const body = JSON.parse(String(init?.body));
+          if (body.policy_id && body.version !== stored?.version)
+            return json({ detail: 'Review the change again.' }, 409);
+        }
+        return inner(input, init);
+      });
+    el.openEditor({ ...budget, notification_user_ids: ['self'] } as never);
+    await el.updateComplete;
+    input(el, '55');
+    await el.updateComplete;
+    const press = async (): Promise<string> => {
+      primary(el).click();
+      await waitUntil(() => !(el as unknown as { busy: boolean }).busy);
+      await el.updateComplete;
+      return el.shadowRoot!.querySelector('sl-dialog')!.textContent!;
+    };
+    const scrolled = sinon.spy(Element.prototype, 'scrollIntoView');
+    expect(await press()).to.contain('It now has a limit of $61');
+    // The footer hides the end of this form on a phone.
+    expect(
+      scrolled.thisValues.some((node: Element) =>
+        node.textContent?.includes('It now has a limit of $61')
+      )
+    ).to.equal(true);
+    scrolled.restore();
+    expect(
+      el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
+        .value
+    ).to.equal('55');
+    expect(await press()).to.contain('Refuse new priced calls');
+    expect(writes.at(-1)).to.include({ version: '2', hard_limit_usd: 55 });
+
+    stored = null;
+    expect(await press()).to.contain('Somebody else removed this budget');
+    await press();
+    expect(writes.at(-1)!.policy_id).to.equal(undefined);
+    expect(writes.at(-1)!.hard_limit_usd).to.equal(55);
+  });
   it('pages model aliases and subjects, and cancels an unconfirmed launch', async () => {
     const el = await mount();
     const root = el.shadowRoot!;

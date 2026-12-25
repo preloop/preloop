@@ -7,7 +7,7 @@ export interface SetMember {
 }
 
 export interface SetRule extends SetMember {
-  preset?: 'code_writes' | 'code_no_delete' | null;
+  preset?: 'code_writes' | 'code_no_delete' | 'treat_as_read' | null;
   decision: 'allow' | 'deny' | 'require_approval';
 }
 

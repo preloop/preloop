@@ -295,7 +295,7 @@ OPTIONS = {
             "context_truncated_suspected no_confirmation agent_no_progress "
             "publication_missing publication_failed result_schema_invalid "
             "result_selection_failed review_binding_mismatch review_not_inspected "
-            "review_degenerate setup_failed verification_failed "
+            "review_degenerate review_not_posted setup_failed verification_failed "
             "verification_blocked repository_access tool_error agent_error "
             "model_stream_idle approval_denied approval_timeout "
             "approval_unavailable hook_binding_invalid resume_failed "

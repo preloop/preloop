@@ -193,11 +193,38 @@ async def test_transport_failure_is_failed_and_sets_last_error(
         monkeypatch, user_context, raises=ConnectionError("connection refused")
     )
 
+    contact = MagicMock()
+    monkeypatch.setattr(
+        "preloop.services.dynamic_fastmcp.crud_mcp_server.record_unreachable", contact
+    )
+
     result = await mcp.call_tool("safe_tool", {"ok": "yes"})
 
     assert result.is_error is True
     assert _audit_kwargs(audit_service)["result"] == "failed"
-    assert "connection refused" in server_row.last_error
+    assert "connection refused" in contact.call_args.kwargs["reason"]
+
+
+@pytest.mark.parametrize("failing", [True, False])
+async def test_an_answer_clears_an_earlier_failure_once(
+    monkeypatch, user_context, failing
+):
+    """protects=a server that answers again stops reading as unreachable
+    without a rescan; fails_when=the failure stays, or a healthy server costs a
+    write per call; no_claim=servers nobody calls."""
+    upstream = [types.TextContent(type="text", text="ok")]
+    mcp, _, _, server_row = _setup(monkeypatch, user_context, upstream=upstream)
+    if failing:
+        server_row.last_error = "unavailable since 2026-01-01T00:00:00Z: refused"
+    answered = MagicMock()
+    monkeypatch.setattr(
+        "preloop.services.dynamic_fastmcp.crud_mcp_server.record_answer", answered
+    )
+
+    result = await mcp.call_tool("safe_tool", {"ok": "yes"})
+
+    assert not result.is_error
+    assert answered.call_count == int(failing)
 
 
 async def test_declined_at_approval_is_declined_and_not_forwarded(

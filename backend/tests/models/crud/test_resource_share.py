@@ -559,9 +559,11 @@ def test_shared_gateway_alias_prices_and_usage_stay_with_consumer(
             db_session, ModelGatewayAuthContext(token="synthetic", user=child_user)
         )
         with pytest.raises(
-            ModelGatewayAPIError, match="model no longer shared with this account"
-        ):
+            ModelGatewayAPIError, match="no longer shared with this account"
+        ) as error:
             fresh._resolve_requested_model("openai/example-model", provider="openai")
+        assert error.value.status_code == 404
+        assert error.value.code == "model_not_found"
     finally:
         register_visibility_provider(None)
 

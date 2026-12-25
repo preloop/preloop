@@ -77,12 +77,22 @@ export function pinsFitBeside(width: number): boolean {
 /**
  * Whether an unqualified Home visit opens Map. Only a bare `/console`, only
  * when the person chose Map and the server still allows it (it masks the
- * choice until Map is eligible and while a source stays readable).
+ * choice until Map is eligible and while a source stays readable). A link
+ * that names the Map tab always opens Map, with its filters.
  */
 export function homeTabTarget(
   homeTab: 'briefing' | 'map' | null,
   location: Pick<Location, 'pathname' | 'search' | 'hash'>
 ): string | null {
+  const params = new URLSearchParams(location.search);
+  if (
+    params.get('tab') === 'map' &&
+    location.pathname.replace(/\/$/, '') === '/console'
+  ) {
+    params.delete('tab');
+    const rest = params.toString();
+    return '/console/map' + (rest ? '?' + rest : '') + location.hash;
+  }
   return homeTab === 'map' &&
     location.pathname.replace(/\/$/, '') === '/console' &&
     !location.search &&

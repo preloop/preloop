@@ -324,16 +324,15 @@ async def overview_shell(
 ) -> StreamingResponse:
     """Read the Overview shell in parallel without cross-user caching.
 
-    The update status is an instance-admin read; other users would get a
-    403 on every refresh, so it is only in their manifest when they can read
-    it. Usage nudges exist only with the billing plugin.
+    The update and licence states are instance-admin reads; other users would
+    get a 403 on every refresh, so they are only in the manifest of people who
+    can read them. Usage nudges exist only with the billing plugin.
     """
     installed = get_plugin_manager().get_enabled_features()["features"]
     paths = [
         "features",
         "auth/users/me",
-        *(["version/status"] if current_user.is_superuser else []),
-        "licence/status",
+        *(["version/status", "licence/status"] if current_user.is_superuser else []),
         *(["billing/nudges"] if installed.get("billing") is True else []),
         "approval-bypasses/status",
         "account/kill-switch/status",

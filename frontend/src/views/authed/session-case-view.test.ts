@@ -890,6 +890,85 @@ describe('session-case-view', () => {
     await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
   });
 
+  it('gives the conversation the room of the header on a phone, not beside it', async () => {
+    const el = await mount();
+    const frame = shadow(el, 'work-case') as HTMLElement & {
+      condensed: boolean;
+    };
+    const wheel = () =>
+      shadow(el, '.reader')!.dispatchEvent(new WheelEvent('wheel'));
+    wheel();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    // A pressed button must not move before the click lands.
+    shadow(el, '[data-testid="open-requests"]')!.focus();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+    wheel();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(true);
+    frame.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+  });
+
+  it('folds the subagents away with the header on a phone', async () => {
+    summary = () =>
+      json(row({ subagents: { total: 2, running: 1, finished: 1 } }));
+    const el = await mount();
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    const list = shadow(el, '[data-testid="case-subagents"]')!;
+    const move = (target: Element) =>
+      target.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, composed: true })
+      );
+    // Scrolling the list itself keeps it open.
+    move(list);
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).not.to.equal('none');
+    move(shadow(el, 'session-live-transcript')!);
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).to.equal('none');
+    shadow(el, 'work-case')!.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).not.to.equal('none');
+  });
+
+  for (const mode of ['optimize', 'replay'] as const)
+    it(`shows the whole header and the subagents in ${mode} after a folded Live`, async () => {
+      summary = () =>
+        json(row({ subagents: { total: 2, running: 1, finished: 1 } }));
+      const el = await mount();
+      await setViewport({ width: 390, height: 844 });
+      await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+      const folded = () => ({
+        header: (frame(el) as HTMLElement & { condensed: boolean }).condensed,
+        subagents:
+          getComputedStyle(shadow(el, '[data-testid="case-subagents"]')!)
+            .display === 'none',
+      });
+      const show = async (next: string) => {
+        frame(el)!.dispatchEvent(
+          new CustomEvent('case-tab', { detail: { tab: next } })
+        );
+        await el.updateComplete;
+      };
+      shadow(el, 'session-live-transcript')!.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, composed: true })
+      );
+      await el.updateComplete;
+      expect(folded()).to.deep.equal({ header: true, subagents: true });
+      await show(mode);
+      expect(el['query'].mode).to.equal(mode);
+      expect(folded()).to.deep.equal({ header: false, subagents: false });
+      // Back in Live, "Details" is there to open both again.
+      await show('live');
+      expect(folded()).to.deep.equal({ header: true, subagents: true });
+    });
+
   it('follows Live with the turn window and mounts requests on intent', async () => {
     const el = await mount();
     await waitUntil(() => !!shadow(el, 'session-live-transcript'));

@@ -1,4 +1,5 @@
 import { hostedPlace, runsOnThisInstallation } from './run-location';
+import { isUuid } from './records-format';
 import { consoleHref } from '../console-route-aliases';
 import { html, nothing, TemplateResult } from 'lit';
 
@@ -386,8 +387,9 @@ export function executionRunner(
     return {
       kind: runner.kind,
       id: runner.id ?? null,
-      name: runner.name || fallback,
-      pool: runner.pool ?? null,
+      name: runner.name && !isUuid(runner.name) ? runner.name : fallback,
+      // A run pinned to one runner stores that runner's id as its pool.
+      pool: runner.pool && !isUuid(runner.pool) ? runner.pool : null,
     };
   }
   return { kind: 'unknown', id: null, name: 'Not recorded', pool: null };

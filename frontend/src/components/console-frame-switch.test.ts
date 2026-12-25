@@ -18,6 +18,8 @@ describe('console-frame-switch', () => {
   let fail: boolean;
   let writes: number;
   let impersonating: boolean;
+  let work: { conversations: number; changes: number } | null;
+  let checks: number;
   const start = location.href;
 
   beforeEach(async () => {
@@ -25,8 +27,14 @@ describe('console-frame-switch', () => {
     fail = false;
     writes = 0;
     impersonating = false;
+    work = { conversations: 1, changes: 2 };
+    checks = 0;
     localStorage.setItem('accessToken', 'synthetic');
     sinon.stub(window, 'fetch').callsFake(async (url, options) => {
+      if (String(url).endsWith('/console/me/agent-work')) {
+        checks++;
+        return new Response(JSON.stringify(work), { status: work ? 200 : 500 });
+      }
       if (!String(url).endsWith('/console/me')) return new Response('[]');
       if (options?.method === 'PATCH') {
         writes++;
@@ -168,12 +176,12 @@ describe('console-frame-switch', () => {
     }
   });
 
-  it('explains the consequence before switching back and sends nothing on Cancel', async () => {
+  it('says what ends before switching back and sends nothing on Stay in New', async () => {
     const item = await fixture<ConsoleFrameSwitch>(
       html`<console-frame-switch></console-frame-switch>`
     );
     await turnOn(item);
-    expect(item.shadowRoot!.textContent).to.contain('Stops your agent work.');
+    expect(item.shadowRoot!.textContent).to.contain('Asks if work is open.');
     const before = writes;
     item.click();
     item.click();
@@ -181,10 +189,13 @@ describe('console-frame-switch', () => {
     const root = document.querySelector('confirm-dialog')!.shadowRoot!;
     expect(dialog()!.getAttribute('role')).to.equal('alertdialog');
     const text = root.textContent!;
-    expect(text).to.contain('Switch back to Classic?');
-    expect(text).to.contain('all your accounts');
-    expect(text).to.contain('pending changes are cancelled');
-    expect(text).to.contain('Your history stays.');
+    expect(text).to.contain('Switch to Classic?');
+    expect(text).to.contain(
+      '1 open conversation and 2 changes that are not applied yet.'
+    );
+    expect(text).to.contain('Switch and end it');
+    expect(text).to.contain('Stay in New');
+    expect(checks).to.equal(1);
     await waitUntil(
       () => root.activeElement === root.querySelector('sl-button.cancel')
     );
@@ -193,6 +204,52 @@ describe('console-frame-switch', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(writes).to.equal(before);
     expect(isNewConsole()).to.be.true;
+  });
+
+  it('switches without a question when nothing is running', async () => {
+    work = { conversations: 0, changes: 0 };
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    const before = writes;
+    item.click();
+    item.click();
+    await waitUntil(() => !isNewConsole());
+    expect(dialog()?.open ?? false).to.be.false;
+    expect(checks).to.equal(1);
+    expect(writes).to.equal(before + 1);
+  });
+
+  it('names only the kind of work that is running', async () => {
+    work = { conversations: 2, changes: 0 };
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    item.click();
+    await waitUntil(() => dialog()?.open);
+    const text =
+      document.querySelector('confirm-dialog')!.shadowRoot!.textContent!;
+    expect(text).to.contain('Preloop agent: 2 open conversations.');
+    await answer(false);
+  });
+
+  it('asks when the server cannot say what is running', async () => {
+    work = null;
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    const before = writes;
+    item.click();
+    await waitUntil(() => dialog()?.open);
+    expect(
+      document.querySelector('confirm-dialog')!.shadowRoot!.textContent
+    ).to.contain('We could not check');
+    expect(writes).to.equal(before);
+    await answer(true);
+    await waitUntil(() => !isNewConsole());
   });
 
   it('treats Escape as Cancel', async () => {
@@ -307,6 +364,7 @@ describe('console-frame-switch', () => {
     item.click();
     await waitUntil(() => !isNewConsole());
     expect(dialog()?.open ?? false).to.be.false;
+    expect(checks).to.equal(0);
     expect(writes).to.equal(0);
   });
 

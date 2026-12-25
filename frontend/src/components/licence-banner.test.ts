@@ -6,13 +6,14 @@
  * and only grace can be dismissed.
  */
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { invalidateApiCaches } from '../api';
+import { invalidateApiCaches, invalidateUserProfileCache } from '../api';
 import './licence-banner.ts';
 import type { LicenceBanner, LicenceStatus } from './licence-banner.ts';
 
 const original = window.fetch;
 let seen: string[] = [];
 let edition = 'enterprise';
+let admin = true;
 
 function serve(status: number, body?: Partial<LicenceStatus>): void {
   invalidateApiCaches();
@@ -22,6 +23,15 @@ function serve(status: number, body?: Partial<LicenceStatus>): void {
       new URL(String(input), location.origin).pathname === '/api/v1/features'
     ) {
       return new Response(JSON.stringify({ edition, features: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (
+      new URL(String(input), location.origin).pathname ===
+      '/api/v1/auth/users/me'
+    ) {
+      return new Response(JSON.stringify({ id: 'u', is_superuser: admin }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -53,6 +63,8 @@ describe('licence-banner', () => {
   beforeEach(() => {
     seen = [];
     edition = 'enterprise';
+    admin = true;
+    invalidateUserProfileCache();
     localStorage.setItem('accessToken', 'test-token');
     localStorage.removeItem('licenceBannerDismissed');
   });
@@ -74,6 +86,7 @@ describe('licence-banner', () => {
   it('reads the Enterprise licence status endpoint', async () => {
     serve(404);
     await mount();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(
       seen.map((url) => new URL(url, location.origin).pathname)
     ).to.include('/api/v1/licence/status');
@@ -93,6 +106,16 @@ describe('licence-banner', () => {
       expect(el.shadowRoot!.querySelector('.banner')).to.equal(null);
     });
   }
+
+  it('does not ask for a refusal when the person does not run the server', async () => {
+    admin = false;
+    serve(403);
+    await mount();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const paths = seen.map((url) => new URL(url, location.origin).pathname);
+    expect(paths).to.include('/api/v1/auth/users/me');
+    expect(paths).to.not.include('/api/v1/licence/status');
+  });
 
   it('asks once per session after a 404', async () => {
     serve(404);

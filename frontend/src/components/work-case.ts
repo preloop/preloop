@@ -10,6 +10,7 @@
  * the data arrives, and never covers content with a spinner. Page bodies own
  * their data: this element renders what it is given.
  */
+import { agentMarkdownCss } from '../utils/markdown';
 import { pageCrumb } from './page-crumb';
 import { pageFrameStyles } from '../styles/page-frame';
 import {
@@ -85,7 +86,7 @@ export class WorkCase extends LitElement {
   @property() chip = '';
   @property() chipTone: ChipTone = '';
   @property({ attribute: false }) facts: string[] = [];
-  /** Why it failed. On a phone the chain that says so is a screen lower. */
+  /** Why it failed or stopped. The chain that says so is further down. */
   @property() cause = '';
   /** What the state means for the person, under the heading at every width. */
   @property() note = '';
@@ -118,6 +119,11 @@ export class WorkCase extends LitElement {
    */
   @property({ type: Boolean, reflect: true }) compact = false;
   /**
+   * On a phone, one line for the header while the person reads or writes
+   * below it. "Details" asks the host for the whole header again.
+   */
+  @property({ type: Boolean, reflect: true }) condensed = false;
+  /**
    * Where the page actions sit. A decision follows the call on a phone, and
    * at every width when it needs a form, so the two are read in order.
    */
@@ -145,6 +151,8 @@ export class WorkCase extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     reducedMotionStyles,
+    // The Result step of a run draws the agent's report in this root.
+    unsafeCSS(agentMarkdownCss),
     css`
       :host {
         display: block;
@@ -191,6 +199,59 @@ export class WorkCase extends LitElement {
           min-height: 44px;
         }
       }
+      .details-toggle {
+        display: none;
+      }
+      @media (max-width: 767px) {
+        :host([condensed]) .page-crumb.page-crumb,
+        :host([condensed]) .page-head .actions.actions,
+        :host([condensed]) .page-head .title-toggle.title-toggle,
+        :host([condensed]) .facts > span,
+        :host([condensed]) .page-head .cause.cause {
+          display: none;
+        }
+        :host([condensed]) .page-top {
+          margin-bottom: var(--sl-spacing-x-small);
+        }
+        :host([condensed]) .page-head.page-head {
+          grid-template-columns: minmax(0, 1fr) auto auto;
+          align-items: center;
+          gap: 8px;
+        }
+        :host([condensed]) .page-head.page-head > * > * {
+          grid-row: 1;
+          grid-column: auto;
+        }
+        :host([condensed]) .page-head > div > h1 {
+          font-size: var(--console-text-body);
+        }
+        :host([condensed]) h1 .title-text {
+          display: block;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        :host([condensed]) .page-tabs.page-tabs {
+          margin-top: 0;
+        }
+        :host([condensed]) .details-toggle {
+          display: inline-flex;
+          align-items: center;
+          flex-shrink: 0;
+          min-height: 44px;
+          padding: 0 4px;
+          background: none;
+          border: none;
+          color: var(--console-link-color);
+          font: inherit;
+          font-size: var(--console-text-meta);
+          cursor: pointer;
+        }
+        :host([condensed]) .details-toggle:focus-visible {
+          outline: 2px solid var(--sl-color-primary-600);
+          outline-offset: -2px;
+        }
+      }
       .no-access-link {
         color: var(--console-link-color);
       }
@@ -203,7 +264,17 @@ export class WorkCase extends LitElement {
         font-size: var(--console-text-meta);
       }
       .cause {
-        display: none;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 4;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        max-width: 90ch;
+        margin: var(--sl-spacing-x-small) 0 0;
+        font-size: var(--console-text-body);
+      }
+      .cause.bad {
+        color: var(--sl-color-danger-700);
       }
       .note {
         margin: var(--sl-spacing-x-small) 0 0;
@@ -412,15 +483,6 @@ export class WorkCase extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        .cause {
-          display: -webkit-box;
-          -webkit-box-orient: vertical;
-          -webkit-line-clamp: 4;
-          overflow: hidden;
-          overflow-wrap: anywhere;
-          margin: var(--sl-spacing-x-small) 0 0;
-          font-size: var(--console-text-body);
-        }
         /* One column, so the bar's place is the end of the whole case. It is
            in the flow there: at the end of the page it covers nothing. */
         .pins {
@@ -715,6 +777,15 @@ export class WorkCase extends LitElement {
     </nav>`;
   }
 
+  /** The button goes with the line it opens, so focus moves to the title. */
+  private expand = async (): Promise<void> => {
+    this.dispatchEvent(
+      new CustomEvent('case-expand', { bubbles: true, composed: true })
+    );
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('#case-title')?.focus();
+  };
+
   render(): TemplateResult {
     const crumb =
       this.crumb && !this.compact
@@ -810,7 +881,20 @@ export class WorkCase extends LitElement {
               }
               ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
             </div>
-            ${this.cause ? html`<p class="cause page-below" data-testid="case-cause">${this.cause}</p>` : nothing}
+            ${
+              this.condensed
+                ? html`<button
+                    type="button"
+                    class="details-toggle"
+                    aria-expanded="false"
+                    data-testid="case-expand"
+                    @click=${this.expand}
+                  >
+                    Details
+                  </button>`
+                : nothing
+            }
+            ${this.cause ? html`<p class="cause page-below ${this.chipTone}" data-testid="case-cause">${this.cause}</p>` : nothing}
             ${this.note ? html`<p class="note page-below" role="status" data-testid="case-note">${this.note}</p>` : nothing}
           </div>
           ${below ? nothing : actions}

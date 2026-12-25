@@ -1020,7 +1020,9 @@ describe('Onboard agents (new console)', () => {
       checkAgain();
       await waitUntil(
         () => text(root).includes('session has ended'),
-        'signed out'
+        'signed out',
+        // The renewal is tried three times, over about two seconds.
+        { timeout: 4000 }
       );
       await new Promise((r) => setTimeout(r, 30));
       expect(unhandled).to.deep.equal([]);
@@ -1333,7 +1335,12 @@ describe('Onboard agents (new console)', () => {
       const { root } = await mountAt(`${base}&decision=${KEY}`);
       await waitUntil(() => text(root).includes('Decision not confirmed'));
       pressRail(root);
-      await waitUntil(() => text(root).includes('session has ended'));
+      // The renewal is tried three times, over about two seconds.
+      await waitUntil(
+        () => text(root).includes('session has ended'),
+        'signed out',
+        { timeout: 4000 }
+      );
       expect(alerts(root)).to.have.length(1);
       expect(alerts(root)[0]).not.to.contain('could not be confirmed');
       expect(text(root)).not.to.contain('You cannot start discovery');
@@ -1349,7 +1356,11 @@ describe('Onboard agents (new console)', () => {
       const { el, root } = await mountAt(`${base}&decision=${KEY}`);
       await waitUntil(() => text(root).includes('Decision not confirmed'));
       pressRail(root);
-      await waitUntil(() => text(root).includes('session has ended'));
+      await waitUntil(
+        () => text(root).includes('session has ended'),
+        'signed out',
+        { timeout: 4000 }
+      );
       const before = api.stub.callCount;
       el.address = `${base}&decision=${KEY2}`;
       await el.updateComplete;

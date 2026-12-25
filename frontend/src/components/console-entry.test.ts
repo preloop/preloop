@@ -662,7 +662,7 @@ describe('console entry with the prerendered landing page', () => {
         expired ? location.pathname === '/login' : panel()
       );
       expectSignOuts(0, +expired);
-      expect(refresh.callCount).to.equal(expired ? 1 : 2);
+      expect(refresh.callCount).to.equal(expired ? 1 : 3);
       expect(read.callCount).to.equal(1);
     });
   }

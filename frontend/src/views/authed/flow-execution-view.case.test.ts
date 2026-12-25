@@ -402,7 +402,10 @@ describe('FlowExecutionView in the new console', () => {
     const { frame } = await mount();
     const root = frame.shadowRoot!;
     expect(text(root)).to.include('Request snapshot');
-    expect(text(root)).to.include('Rule evidence unavailable');
+    // The second call has no rule on record, so only the first has a row.
+    expect(
+      root.querySelectorAll('[data-step="rules"] .run-check')
+    ).to.have.length(1);
     expect(text(root)).to.include('Pending decision');
     expect(text(root)).to.include('Call held for approval');
     expect(text(root)).to.include('Hook allowed the call');
@@ -429,10 +432,12 @@ describe('FlowExecutionView in the new console', () => {
         reason === 'refused role' ? ['view_flows'] : null
       );
       const { frame } = await mount();
-      expect(text(frame.shadowRoot)).to.include('Rule evidence unavailable');
-      expect(text(frame.shadowRoot)).to.include(
-        'Approval evidence unavailable'
-      );
+      expect(
+        frame.shadowRoot!.querySelector(
+          '[data-step="rules"], [data-step="approval"]'
+        )
+      ).to.not.exist;
+      expect(text(frame.shadowRoot)).not.to.include('evidence unavailable');
       expect(text(frame.shadowRoot)).not.to.include('post_review');
       expect(frame.shadowRoot!.querySelector('a[href*="/approvals/"]')).not.to
         .exist;
@@ -467,8 +472,8 @@ describe('FlowExecutionView in the new console', () => {
         finish(
           refresh === 'empty' ? json(runCase({ evidence: [] })) : json({}, 500)
         );
-        await waitUntil(() =>
-          text(frame.shadowRoot).includes('Approval evidence unavailable')
+        await waitUntil(
+          () => !frame.shadowRoot!.querySelector('[data-step="approval"]')
         );
         expect(frame.shadowRoot!.activeElement).to.equal(flow);
         expect(frame.shadowRoot!.querySelector('a[href*="/approvals/"]')).not.to
@@ -500,16 +505,18 @@ describe('FlowExecutionView in the new console', () => {
     );
     view.executionId = 'exec-2';
     const current = () => view.shadowRoot!.querySelector('work-case')!;
-    await waitUntil(() =>
-      text(current()?.shadowRoot).includes('Approval evidence unavailable')
+    await waitUntil(
+      () =>
+        current()?.shadowRoot?.querySelector('[data-step="calls"]') &&
+        view['execution']?.id === 'exec-2' &&
+        !current().loading
     );
     finish(json(linkedCase()));
     await pending;
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await view.updateComplete;
-    expect(text(current().shadowRoot)).to.include(
-      'Approval evidence unavailable'
-    );
+    expect(current().shadowRoot!.querySelector('[data-step="approval"]')).to.not
+      .exist;
     expect(text(current().shadowRoot)).not.to.include('post_review');
     expect(current().loading).to.be.false;
   });
@@ -595,27 +602,80 @@ describe('FlowExecutionView in the new console', () => {
     ).to.equal(null);
   });
 
-  it('says in the label what the closed details hold', async () => {
+  it('lists the sessions beside the calls, outside the closed details', async () => {
     stubFetch(execution(), runCase());
-    const { view } = await mount();
+    const { view, frame } = await mount();
+    const list = frame.shadowRoot!.querySelector(
+      '[data-step="calls"] run-investigation'
+    );
+    expect(list).to.have.property('executionId', 'exec-1');
     const details = view.shadowRoot!.querySelector('.case-run-details')!;
-    const send = (id: string) =>
-      details.querySelector('summary')!.dispatchEvent(
-        new CustomEvent('run-sessions', {
-          bubbles: true,
-          detail: { id, count: 2, more: false },
-        })
-      );
-    send('another-run');
-    await view.updateComplete;
+    expect(details.querySelector('run-investigation')).to.not.exist;
     expect(text(details.querySelector('summary'))).to.equal(
       'Run details: usage, records'
     );
-    send('exec-1');
-    await view.updateComplete;
-    expect(text(details.querySelector('summary'))).to.equal(
-      'Run details: usage, 2 sessions, records'
+  });
+
+  it('offers no session list to a person who may not see sessions', async () => {
+    stubFetch(execution(), runCase(), undefined, ['view_flows']);
+    const { frame } = await mount();
+    expect(frame.shadowRoot!.querySelector('run-investigation')).to.not.exist;
+  });
+
+  it('shows the last message of an event log as Markdown, without its markup', async () => {
+    const message =
+      '**Two** differences\n\n| Item | Count |\n| --- | --- |\n| lamp | 2 |\n\n' +
+      '<img src=x onerror=alert(1)>\n\n[bad](javascript:alert(1)) ![pixel](https://example.com/p.png)';
+    const log = [
+      { type: 'turn.started' },
+      {
+        type: 'item.completed',
+        item: { type: 'command_execution', aggregated_output: 'noise' },
+      },
+      {
+        type: 'item.completed',
+        item: { type: 'agent_message', text: message },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    stubFetch(
+      execution({ result: null, model_output_summary: log }),
+      runCase()
     );
+    const { view, frame } = await mount();
+    const answer = frame.shadowRoot!.querySelector(
+      '[data-testid="run-answer"]'
+    )!;
+    expect(text(answer.querySelector('strong'))).to.equal('Two');
+    expect(answer.querySelectorAll('td')).to.have.length(2);
+    expect(text(answer)).not.to.include('noise');
+    expect(answer.querySelector('img, script, [onerror]')).to.not.exist;
+    expect(answer.querySelector('a[href^="javascript"]')).to.not.exist;
+    view['selectCaseTab']('output');
+    await view.updateComplete;
+    const root = view.shadowRoot!;
+    expect(root.querySelector('[data-testid="reported"] strong')).to.exist;
+    // The record itself stays readable in full below.
+    expect(
+      root.querySelector('[data-testid="output-summary"]')!.textContent
+    ).to.include('command_execution');
+  });
+
+  it('says so when a log holds no final message', async () => {
+    stubFetch(
+      execution({
+        result: null,
+        model_output_summary: '{"type":"turn.started"}',
+      }),
+      runCase()
+    );
+    const { frame } = await mount();
+    const result = text(
+      frame.shadowRoot!.querySelector('[data-step="result"]')
+    );
+    expect(result).to.include('It recorded no final message.');
+    expect(result).not.to.include('turn.started');
   });
 
   it('opens the timeline and details without a recovery request or any write', async () => {
@@ -810,7 +870,8 @@ describe('FlowExecutionView in the new console', () => {
     const { view, frame } = await mount();
     expect(frame.error).to.equal('Case details could not load.');
     expect(text(view.shadowRoot)).not.to.include('Fix and run again');
-    expect(text(frame.shadowRoot)).to.include('Approval evidence unavailable');
+    expect(frame.shadowRoot!.querySelector('[data-step="approval"]')).to.not
+      .exist;
   });
 
   it('requires a receipt as well as a verified flag before claiming a review', async () => {
@@ -880,8 +941,6 @@ describe('FlowExecutionView in the new console', () => {
     expect(frame.steps.map((step) => step.label)).to.deep.equal([
       'Triggered by',
       'Flow',
-      'Rules evaluated',
-      'Approval',
       'Calls',
       'Result',
       'Cost',
@@ -1267,6 +1326,22 @@ describe('FlowExecutionView in the new console', () => {
     expect(new URL(location.href).searchParams.get('tab')).to.equal(
       'transcript'
     );
+  });
+
+  it('offers one way to stop a run, in the header', async () => {
+    stubFetch(
+      execution({ status: 'RUNNING', end_time: null }),
+      runCase({ status: 'RUNNING', can_stop: true, can_retry: false })
+    );
+    const { view } = await mount();
+    const menu = view.shadowRoot!.querySelector(
+      '.case-more resource-actions'
+    ) as HTMLElement & { actions: { id: string }[] };
+    expect(text(view.shadowRoot!.querySelector('[slot=actions]'))).to.include(
+      'Stop'
+    );
+    expect(menu.actions.map((a) => a.id)).to.include('view-flow');
+    expect(menu.actions.map((a) => a.id)).not.to.include('cancel');
   });
 
   it('keeps Stop out of the menu when the selected case denies it', async () => {

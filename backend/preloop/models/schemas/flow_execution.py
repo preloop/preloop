@@ -298,6 +298,8 @@ class FlowExecutionBase(BaseModel):
             "review_binding_mismatch (a read-only review "
             "result names another revision than the admitted one), "
             "review_degenerate (a review has no usable narrative), "
+            "review_not_posted (the review ran but was not found on the pull "
+            "request), "
             "review_not_inspected (no command read the bound change), "
             "setup_failed, repository_access (git refused the "
             "repository credential), "

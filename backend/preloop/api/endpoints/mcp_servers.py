@@ -82,6 +82,7 @@ from preloop.models.schemas.mcp_server import (
     merge_auth_config,
 )
 from preloop.models.crud.mcp_server import (
+    unreachable_since,
     ConnectionReviewRequiredError,
     MCPServerAuthConfigError,
 )
@@ -1834,6 +1835,14 @@ async def scan_mcp_server(
 
         tools = await scan_mcp_server_tools(server_id, db, user=current_user)
 
+        if unreachable_since(server.last_error)[0]:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    f"{server.name} still cannot be reached. Its tools stay "
+                    "listed and work again as soon as it answers."
+                ),
+            )
         if server.status == "error":
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,

@@ -2133,12 +2133,23 @@ def enable_review(
         }
         for tool in (preset.allowed_mcp_tools or [])
     ]
-    name = f"PR review · {project.name[:100]} · {project.id}"
-    if crud_flow.get_by_name_and_account(
-        db, name=name, account_id=current_user.account_id
-    ):
-        # The reservation below, not the name, decides overlap.
-        name = f"{name} · {str(body.request_id)[:8]}"
+    # The name titles every run, so it says the repository, never its id. The
+    # path tells two repositories of one name apart. The reservation below,
+    # not the name, decides overlap.
+    label = f"PR review · {project.name[:100]}"
+    names = [label]
+    if project.slug and project.slug != project.name:
+        names.append(f"PR review · {project.slug[:150]}")
+    name = next(
+        (
+            candidate
+            for candidate in names
+            if not crud_flow.get_by_name_and_account(
+                db, name=candidate, account_id=current_user.account_id
+            )
+        ),
+        f"{names[-1]} · {str(body.request_id)[:8]}",
+    )
     flow_in = schemas.FlowCreate(
         name=name,
         source_preset_id=preset.id,

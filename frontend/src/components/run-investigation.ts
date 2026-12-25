@@ -7,6 +7,8 @@ import {
   getAccountRuntimeSessions,
   getUserProfile,
 } from '../api';
+import { isNewConsole } from '../utils/console-preferences';
+import { formatRelativeTime } from '../utils/date';
 import { hasPermission, type UserPermissions } from '../permissions';
 import type { RuntimeSessionModelUsage, RuntimeSessionSummary } from '../types';
 import {
@@ -225,17 +227,6 @@ export class RunInvestigation extends LitElement {
         if (generation !== this.generation) return;
         if (pinned) this.rows = [pinned, ...matches];
       }
-      // The run page names this count while its details are still closed.
-      this.dispatchEvent(
-        new CustomEvent('run-sessions', {
-          bubbles: true,
-          detail: {
-            id: this.executionId,
-            count: this.offset + this.rows.length,
-            more: this.more,
-          },
-        })
-      );
       await this.updateComplete;
       this.restoreLink();
     } catch {
@@ -424,13 +415,13 @@ export class RunInvestigation extends LitElement {
             : html`<a
                 @click=${this.rememberLink}
                 href=${runtimeSessionPathRedirect(row.id, sessionParams.toString())}
-                >${row.title || row.alias || 'Session'}<small
-                  >${row.id}</small
+                >${row.title || row.alias || (isNewConsole() ? 'Untitled session' : 'Session')}<small
+                  >${isNewConsole() ? (row.started_at ? 'started ' + formatRelativeTime(row.started_at) : nothing) : row.id}</small
                 ></a
               >`
         }
       </div>
-      ${row.agent_id && hasPermission(this.permissions, 'view_agents') ? html`<a @click=${this.rememberLink} href=${'/console/agents/' + encodeURIComponent(row.agent_id)}>Agent · ${row.agent_name || row.agent_id}</a>` : nothing}
+      ${row.agent_id && hasPermission(this.permissions, 'view_agents') ? html`<a @click=${this.rememberLink} href=${'/console/agents/' + encodeURIComponent(row.agent_id)}>Agent · ${row.agent_name || (isNewConsole() ? 'name not recorded' : row.agent_id)}</a>` : nothing}
       ${
         row.supervision_state && !this.session
           ? html`<details

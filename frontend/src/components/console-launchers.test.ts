@@ -1242,6 +1242,63 @@ describe('console-find-dialog', () => {
 });
 
 describe('account name search', () => {
+  it('lists pull requests and runs in the order of the server', async () => {
+    const at = '2026-01-02T10:00:00';
+    localStorage.setItem('accessToken', 'local-fixture');
+    const stub = sinon.stub(window, 'fetch').resolves(
+      Response.json([
+        {
+          kind: 'pull_request',
+          id: 'new',
+          label: 'example/shop #12',
+          detail: 'Fold sign-ins',
+          at,
+          runs: 'example/shop #12',
+        },
+        ...['new', 'a-old'].map((id) => ({
+          kind: 'run',
+          id,
+          label: 'example/shop #12 · Updated',
+          detail: 'Reviewer',
+          at,
+          state: 'SUCCEEDED',
+        })),
+      ])
+    );
+    try {
+      const rows = await searchNames(
+        'scope',
+        ['run', 'pull_request'],
+        'fold sign-ins',
+        new AbortController().signal
+      );
+      expect(stub.calledOnce).to.be.true;
+      expect(rows.map((r) => r.href)).to.eql([
+        '/console/runs?group=all&range=all&q=example%2Fshop+%2312',
+        '/console/runs/new',
+        '/console/runs/a-old',
+      ]);
+      expect(rows[0].detail).to.match(
+        /^Pull request · Fold sign-ins · last run Jan 2/
+      );
+      expect(rows[1].detail).to.match(/^Run · Reviewer · Succeeded · Jan 2/);
+      // The server matched the title, which the row of a run does not show.
+      const groups = (query: string) =>
+        findGroups(query, [], [], rows).map(
+          ({ label, results }) => label + ':' + results.map((r) => r.id)
+        );
+      expect(groups('Fold  sign-ins')).to.eql([
+        'Pull requests:pull_request:new',
+        'Runs:run:new,run:a-old',
+      ]);
+      // Rows of an earlier search do not answer other words.
+      expect(groups('something else')).to.eql([]);
+    } finally {
+      stub.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
   it('posts scoped words privately and constructs only authorized object destinations', async () => {
     const kinds = ['agent', 'person', 'server', 'flow', 'model'] as const;
     const stub = sinon

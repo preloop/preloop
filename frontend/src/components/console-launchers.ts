@@ -8,6 +8,8 @@ import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { Router, warmDestination } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
+import { parseUTCDate } from '../utils/date';
+import { executionStatusLabel } from '../utils/execution-presentation';
 import { legacyConsolePath } from '../console-route-aliases';
 import {
   resolveAction,
@@ -106,6 +108,10 @@ export type FindResult = {
   phrases?: readonly string[];
   /** Other authorized names, e.g. a person's username. */
   aliases?: readonly string[];
+  /** The words the server matched on more than this row shows. */
+  matched?: string;
+  /** Position among the server's results, newest first. */
+  order?: number;
   /** Configured Help links open without navigating the console. */
   open?: () => void;
   /** A short quote from a documentation page. */
@@ -163,6 +169,7 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
       row,
       rank: Math.min(
         rankFindLabel(query, row.label, row.phrases),
+        row.matched && row.matched === normalizeFindText(query) ? 3 : NO_MATCH,
         ...(row.aliases ?? []).map((name) =>
           Math.max(1, rankFindLabel(query, name))
         )
@@ -172,6 +179,7 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
     .sort(
       (a, b) =>
         a.rank - b.rank ||
+        (a.row.order ?? 0) - (b.row.order ?? 0) ||
         a.row.label.localeCompare(b.row.label) ||
         a.row.id.localeCompare(b.row.id)
     )
@@ -742,6 +750,8 @@ const objectRoutes = {
   server: ['Server', 'hdd-stack', '/console/tools?server='],
   model: ['Model', 'cpu', '/console/models/'],
   person: ['Person', 'person', '/console/people/'],
+  run: ['Run', 'play', '/console/runs/'],
+  pull_request: ['Pull request', 'git', '/console/runs?'],
 } as const;
 export type SearchKind = keyof typeof objectRoutes;
 
@@ -750,6 +760,23 @@ interface NameMatch {
   id: string;
   label: string;
   detail: string;
+  /** Runs and pull requests: the start and status of the (newest) run. */
+  at?: string;
+  state?: string;
+  /** Pull requests: the words that list its runs in Runs. */
+  runs?: string;
+}
+
+function startedAt(value?: string): string {
+  const date = parseUTCDate(value ?? '');
+  return Number.isFinite(date.valueOf())
+    ? date.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : '';
 }
 
 /** Never put typed text into request URLs, history, or destination links. */
@@ -771,8 +798,35 @@ export async function searchNames(
   const rows: NameMatch[] = await response.json();
   return rows
     .filter((row) => kinds.includes(row.kind))
-    .map((row) => {
+    .map((row, order) => {
       const [type, icon, path] = objectRoutes[row.kind];
+      if (row.kind === 'run' || row.kind === 'pull_request')
+        return {
+          kind: 'object',
+          id: row.kind + ':' + row.id,
+          group: type + 's',
+          label: row.label,
+          detail: [
+            type,
+            row.detail,
+            row.state && executionStatusLabel(row.state),
+            (row.kind === 'run' ? '' : 'last run ') + startedAt(row.at),
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          icon,
+          href:
+            row.kind === 'run'
+              ? path + encodeURIComponent(row.id)
+              : path +
+                new URLSearchParams({
+                  group: 'all',
+                  range: 'all',
+                  q: row.runs ?? '',
+                }),
+          matched: normalizeFindText(query),
+          order,
+        };
       const fact =
         row.kind === 'agent' ? agentKindLabel(row.detail) : row.detail;
       return {

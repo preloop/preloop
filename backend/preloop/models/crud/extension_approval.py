@@ -221,6 +221,49 @@ class CRUDExtensionApproval:
             db, account_id=approval.account_id, keys=[key]
         ).get(key, [])
 
+    def current_contents(
+        self,
+        db: Session,
+        *,
+        approval: models.ExtensionApproval,
+        hashes: builtins.list[str],
+    ) -> builtins.list[dict[str, Any]]:
+        """Say which version each hash is and how many devices run it.
+
+        A hash alone tells a person nothing they can check. Counts devices,
+        not agent profiles, and names one device when it is the only one.
+        """
+        model = models.DiscoveredExtension
+        rows = db.execute(
+            select(
+                model.content_hash,
+                func.array_agg(func.distinct(model.version)),
+                func.count(func.distinct(model.workstation_fingerprint)),
+                func.min(model.workstation_fingerprint),
+                func.max(model.last_seen_at),
+            )
+            .where(
+                model.account_id == approval.account_id,
+                model.agent_kind == approval.agent_kind,
+                model.extension_kind == approval.extension_kind,
+                model.extension_id == approval.extension_id,
+                model.present.is_(True),
+                model.content_hash.in_(hashes),
+            )
+            .group_by(model.content_hash)
+            .order_by(func.max(model.last_seen_at).desc(), model.content_hash)
+        )
+        return [
+            {
+                "content_hash": content_hash,
+                "versions": sorted(v for v in versions if v),
+                "device_count": devices,
+                "device": device[:12] if devices == 1 else None,
+                "last_seen_at": seen,
+            }
+            for content_hash, versions, devices, device, seen in rows
+        ]
+
     def current_hashes_for(
         self,
         db: Session,
