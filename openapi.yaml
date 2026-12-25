@@ -58360,6 +58360,8 @@ components:
           - type: string
             enum:
             - ask
+            - rules
+            - auto
             - terminal
           - type: 'null'
           title: Claude Code Prompts
@@ -60821,6 +60823,13 @@ components:
           title: Extension Content Kind
           description: Kind of the definition the hook resolved and hashed. A skill
             and a command can share a name; only this kind's pins are compared.
+        accepts_prompt_answers:
+          type: boolean
+          title: Accepts Prompt Answers
+          description: The hook reads prompt_answered_by, so a setting may answer
+            Claude Code's own prompt without a person. Without it such a call is left
+            to the terminal prompt.
+          default: false
         evaluation_phase:
           type: string
           enum:
@@ -60886,6 +60895,19 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
           - type: 'null'
+        prompt_answered_by:
+          anyOf:
+          - type: string
+            enum:
+            - rule
+            - ai_review
+            - auto_approve
+          - type: 'null'
+          title: Prompt Answered By
+          description: 'Set when the claude_code_prompts setting answered Claude Code''s
+            own prompt without a person: ''rule'' (an allow rule a person wrote),
+            ''ai_review'' (the approval route''s AI approved) or ''auto_approve''.
+            The hook passes on such an allow only when this is set.'
         timed_out:
           type: boolean
           title: Timed Out
@@ -63483,11 +63505,14 @@ components:
           - type: string
             enum:
             - ask
+            - rules
+            - auto
             - terminal
           - type: 'null'
           title: Claude Code Prompts
-          description: 'Where prompts Claude Code raises itself are answered: by a
-            person in Preloop, or in the terminal. Independent of enforced. Null where
+          description: 'How prompts Claude Code raises itself are answered: ask (a
+            person in Preloop), rules (allow rules and AI review first, then a person),
+            auto (approved at once), or terminal. Independent of enforced. Null where
             it is not evaluated, as for one request.'
         claude_code_prompts_source:
           anyOf:
@@ -113873,14 +113898,20 @@ components:
           - type: string
             enum:
             - ask
+            - rules
+            - auto
             - terminal
           - type: 'null'
           title: Claude Code Prompts
-          description: 'Where prompts Claude Code raises itself are answered, when
-            its PermissionRequest hook is installed: "ask" asks a person in Preloop,
-            "terminal" leaves them in the terminal. Independent of native_tool_approvals.
-            None inherits the account default. An update that omits the field keeps
-            the stored value.'
+          description: 'How prompts Claude Code raises itself are answered, when its
+            PermissionRequest hook is installed: "ask" asks a person in Preloop; "rules"
+            lets an allow rule a person wrote, or an AI review that approves, answer
+            them and asks a person about the rest; "auto" approves them at once, recorded
+            as auto_approved_reason=''claude_code_prompts_auto''; "terminal" leaves
+            them in the terminal. Deny rules and rules that require approval apply
+            in every mode. Flow runs treat "rules" and "auto" as "ask". Independent
+            of native_tool_approvals. None inherits the account default. An update
+            that omits the field keeps the stored value.'
         approval_route_id:
           anyOf: *id047
           title: Approval route id

@@ -4,6 +4,7 @@ import {
   type LocalPromptFacts,
 } from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
+import { claudePromptSettingLink } from '../utils/claude-prompts';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
@@ -95,6 +96,8 @@ export interface ApprovalEvidence {
   high_risk?: boolean;
   /** Claude Code asked the same question in its terminal. */
   asked_locally_on_expiry?: boolean;
+  /** The agent whose own prompt this is; set only for such a prompt. */
+  prompt_agent_id?: string | null;
   local_run?: ApprovalRuleContext['local_run'];
 }
 
@@ -225,6 +228,16 @@ export function decidedLine(row: InboxRow): string {
   return parts.filter(Boolean).join(' · ');
 }
 
+/** An approval nobody gave has its own state on every decided row. */
+export function decidedState(
+  status: string,
+  evidence: { auto_approved_reason?: string | null } | null | undefined
+): string {
+  return status === 'approved' && evidence?.auto_approved_reason
+    ? 'auto_approved'
+    : status;
+}
+
 /** One literal chip per decision state; the chip check reads each variant. */
 export function decisionChip(
   status: string,
@@ -233,12 +246,13 @@ export function decisionChip(
   didNotRun = false,
   awaitingPoll = false
 ): unknown {
-  // Amber: the person said yes and nothing happened.
-  if (didNotRun && status === 'approved')
+  const approved = status === 'approved' || status === 'auto_approved';
+  // Amber: the call was approved and nothing happened.
+  if (didNotRun && approved)
     return html`<sl-badge class="chip" variant="warning" pill
       >${DID_NOT_RUN}</sl-badge
     >`;
-  if (awaitingPoll && status === 'approved')
+  if (awaitingPoll && approved)
     return html`<sl-badge class="chip" variant="warning" pill
       >${NOT_RUN_YET_LABEL}</sl-badge
     >`;
@@ -255,6 +269,10 @@ export function decisionChip(
     case 'approved':
       return html`<sl-badge class="chip" variant="success" pill
         >Approved</sl-badge
+      >`;
+    case 'auto_approved':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Auto-approved</sl-badge
       >`;
     case 'declined':
       return html`<sl-badge class="chip" variant="danger" pill
@@ -976,9 +994,11 @@ export class InboxDecision extends LitElement {
     const denying = 'Deny stops it and tells the agent.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
-      ? evidence.timeout_decision === 'approve'
-        ? ` With no answer in ${left}, it is approved.`
-        : ` With no answer in ${left}, it expires and does not run.`
+      ? evidence.asked_locally_on_expiry
+        ? ` With no answer in ${left}, Claude Code asks in its terminal.`
+        : evidence.timeout_decision === 'approve'
+          ? ` With no answer in ${left}, it is approved.`
+          : ` With no answer in ${left}, it expires and does not run.`
       : '';
     return `${approving} ${denying}${fallback}`;
   }
@@ -1136,7 +1156,7 @@ export class InboxDecision extends LitElement {
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence, evidence.did_not_run, evidence.awaiting_poll)}
+      ${decisionChip(status === 'pending' ? 'waiting' : decidedState(status, evidence), row.kind === 'questions', evidence, evidence.did_not_run, evidence.awaiting_poll)}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when
@@ -1377,6 +1397,7 @@ export class InboxDecision extends LitElement {
                     ${this.closed ? nothing : this.renderReason(evidence)}
                     <div class="actions">${this.renderActions(evidence)}</div>`
       }
+      ${this.closed || !evidence.prompt_agent_id ? nothing : html`<p class="consequence" data-prompt-line>${claudePromptSettingLink(evidence.prompt_agent_id, currentConsoleSession()?.permissions)}</p>`}
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}
     `;
   }
