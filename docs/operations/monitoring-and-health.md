@@ -56,10 +56,11 @@ The endpoint returns HTTP 200 even when `status` is `unhealthy`. Alert on the
 
 ### Database size and growth
 
-At midnight UTC a sync worker reads physical sizes from the PostgreSQL
-catalog and keeps 400 days of observations in `database_size_sample`.
-The scheduler refreshes its gauges from the latest two rows every five
-minutes, including after a restart. Once per new observation it
+Every five minutes the scheduler refreshes its gauges from the latest two
+rows and asks a sync worker to check for today's UTC snapshot. If it is
+missing, the worker reads physical sizes from the PostgreSQL catalog and
+records the actual sample time, even after a restart later in the day.
+The worker keeps 400 days of observations in `database_size_sample`. Once per new observation it
 logs a `Database size:` line with the total, the growth per day and the five
 largest tables. With [OTLP export](../guide/observability-otlp.md) on, it also
 exports these gauges for the 30 largest tables:
@@ -75,14 +76,20 @@ exports these gauges for the 30 largest tables:
 | `preloop.database.gateway.calls` | none | Gateway usage rows on the preceding UTC day |
 | `preloop.database.gateway.bytes_per_call` | none | Net change in allocated bytes per gateway call |
 
-Growth uses consecutive UTC dates and actual elapsed time. Table growth
+Growth uses the actual time between the two latest observations, even
+when a sample was late or an entire day was missed. Table growth
 requires the relation in both top 30 lists. The per-call gauge subtracts
 yesterday's sum of `pg_total_relation_size` from today's across all
 `CALL_TABLES` in the gateway size budget, including partitions and tables
 outside the top 30. It divides by the preceding UTC day's count of
 `model_gateway` usage records, including failures. A separate indexed
-query counts those records after the catalog sample commits. Missing days,
-missing counts and zero calls leave the ratio absent.
+query counts those records after the catalog sample commits. Each tick
+retries missing counts for samples dated today or the six preceding UTC
+dates, using the day before each sample for its count.
+
+The ratio is published only for adjacent UTC dates with both snapshots
+taken within 30 minutes of midnight UTC (00:00 through 00:30 inclusive).
+A missing or zero call count also leaves the ratio absent.
 
 This is net physical growth and can be negative. It includes indexes, other
 writers and dead tuples. It cannot separate bloat, page reuse, cleanup or

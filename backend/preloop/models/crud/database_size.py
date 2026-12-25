@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
@@ -190,17 +190,27 @@ def record_daily_storage(db: Session) -> None:
     take_snapshot(db, now)
     db.commit()
 
-    # A redelivery can finish an interrupted count. Only one worker counts
-    # a given day, even after the snapshot transaction releases its lock.
+    # Commit each count independently so an older timeout cannot undo today's.
     sample = models.DatabaseSizeSample
-    row = db.scalar(
+    missing = (
         select(sample)
-        .where(sample.day == now.date(), sample.gateway_calls.is_(None))
+        .where(
+            sample.day.between(now.date() - timedelta(days=6), now.date()),
+            sample.gateway_calls.is_(None),
+        )
+        .order_by(sample.day.desc())
+        .limit(1)
         .with_for_update(skip_locked=True)
     )
-    if row is not None:
-        row.gateway_calls = gateway_calls_for_day(db, now)
+    while (row := db.scalar(missing)) is not None:
+        row.gateway_calls = gateway_calls_for_day(db, row.taken_at)
         db.commit()
+
+
+def _near_midnight(row: models.DatabaseSizeSample) -> bool:
+    """Check the delay from the start of the sample's UTC date."""
+    midnight = datetime.combine(row.day, time.min, tzinfo=UTC)
+    return timedelta(0) <= row.taken_at - midnight <= timedelta(minutes=30)
 
 
 def read_history(db: Session) -> list[tuple[datetime, DatabaseSize]]:
@@ -208,16 +218,21 @@ def read_history(db: Session) -> list[tuple[datetime, DatabaseSize]]:
     history: list[tuple[datetime, DatabaseSize]] = []
     previous = None
     for row in reversed(latest_snapshots(db)):
-        if previous and row.day - previous.day != timedelta(days=1):
-            history.clear()
-            previous = None
+        baseline = None
+        if (
+            previous is not None
+            and row.day - previous.day == timedelta(days=1)
+            and _near_midnight(previous)
+            and _near_midnight(row)
+        ):
+            baseline = previous.budget_bytes
         size = DatabaseSize(
             total_bytes=row.total_bytes,
             relations=tuple(RelationSize(**item) for item in row.relations),
             budget_bytes=row.budget_bytes,
             gateway_calls=row.gateway_calls,
             bytes_per_call=daily_ratio(
-                previous.budget_bytes if previous else None,
+                baseline,
                 row.budget_bytes,
                 row.gateway_calls,
             ),

@@ -72,16 +72,24 @@ def test_growth_is_per_day_and_leaves_out_unknown_tables() -> None:
     assert sampler.growth_per_day() == (1_200.0, {"calls": 600.0})
 
 
-def test_growth_uses_the_last_day_only(db_session: Session) -> None:
-    """A missing day breaks the series, including after a restart."""
+def test_growth_spans_a_gap_but_daily_ratio_requires_adjacent_dates(
+    db_session: Session,
+) -> None:
+    """Use elapsed time for growth even after a day without a sample."""
     from preloop.models.crud.database_size import read_history, take_snapshot
 
     sampler = DatabaseSizeSampler()
-    take_snapshot(db_session, NOW)
+    first = take_snapshot(db_session, NOW)
+    assert first
     second = take_snapshot(db_session, NOW + timedelta(days=2))
     assert second is not None
+    second.total_bytes = first.total_bytes + 800
+    second.gateway_calls = 2
+    db_session.flush()
     sampler.restore(read_history(db_session))
-    assert sampler.growth_per_day() == (None, {})
+    assert sampler.growth_per_day()[0] == 400
+    latest = sampler.latest()
+    assert latest and latest.bytes_per_call is None
     third = take_snapshot(db_session, NOW + timedelta(days=3))
     assert third is not None
     third.total_bytes = second.total_bytes + 500
@@ -231,3 +239,60 @@ def test_retry_enriches_existing_snapshot(
     sizes.record_daily_storage(db_session)
     assert original.gateway_calls == 3
     assert count.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("first_delay", "second_delay", "ratio"),
+    [(1800, 1800, 40), (1801, 0, None), (0, 43200, None)],
+)
+def test_late_samples_keep_growth(
+    db_session: Session, first_delay: int, second_delay: int, ratio: int | None
+) -> None:
+    """Only near-midnight snapshots represent a full UTC day of calls."""
+    from preloop.models.crud import database_size as sizes
+
+    first = NOW + timedelta(seconds=first_delay)
+    second = NOW + timedelta(days=1, seconds=second_delay)
+    before = sizes.take_snapshot(db_session, first)
+    after = sizes.take_snapshot(db_session, second)
+    assert before and after
+    after.total_bytes = before.total_bytes + 500
+    after.budget_bytes = before.budget_bytes + 80
+    after.gateway_calls = 2
+    db_session.flush()
+    sampler = DatabaseSizeSampler()
+    sampler.restore(sizes.read_history(db_session))
+    assert sampler.timestamp() == second.timestamp()
+    assert sampler.growth_per_day()[0] == pytest.approx(
+        500 * timedelta(days=1).total_seconds() / (second - first).total_seconds()
+    )
+    latest = sampler.latest()
+    assert latest and latest.bytes_per_call == ratio
+
+
+def test_retry_missing_counts_across_rollover(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry seven observation dates, preserving completed counts and gaps."""
+    from preloop.models.crud import database_size as sizes
+
+    today = datetime.now(UTC)
+    rows = {
+        age: sizes.take_snapshot(db_session, today - timedelta(days=age))
+        for age in (7, 6, 3, 1)
+    }
+    completed = rows[3]
+    assert completed
+    completed.gateway_calls = 0
+    count = MagicMock(side_effect=lambda db, when: (today.date() - when.date()).days)
+    monkeypatch.setattr(sizes, "gateway_calls_for_day", count)
+    sizes.record_daily_storage(db_session)
+    sizes.record_daily_storage(db_session)
+    assert {age: row.gateway_calls for age, row in rows.items() if row} == {
+        7: None,
+        6: 6,
+        3: 0,
+        1: 1,
+    }
+    assert sizes.latest_snapshots(db_session)[0].gateway_calls == 0
+    assert count.call_count == 3

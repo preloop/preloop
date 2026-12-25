@@ -417,20 +417,9 @@ async def run_scheduler_async(
 
     async def _refresh_database_gauges() -> None:
         await asyncio.to_thread(refresh_database_gauges)
-
-    async def _publish_database_size_sample() -> None:
         await event_bus_service.publish_task("sample_database_size")
 
     if db_monitoring_enabled():
-        scheduler.add_job(
-            _publish_database_size_sample,
-            trigger=CronTrigger(hour=0, minute=0, timezone="UTC"),
-            id="database_size_sample",
-            name="Sample Database Size",
-            replace_existing=True,
-            max_instances=1,
-            misfire_grace_time=600,
-        )
         scheduler.add_job(
             _refresh_database_gauges,
             trigger=IntervalTrigger(seconds=int(REFRESH_INTERVAL.total_seconds())),
