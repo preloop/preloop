@@ -1116,15 +1116,22 @@ class SessionRuleRow(BaseModel):
     server_name: Optional[str] = None
     rule_name: Optional[str] = None
     status: str
+    #: Still undecided, but the agent has gone and the call cannot run.
+    agent_gone: bool = False
     requested_at: Optional[datetime] = None
     href: str
 
 
 class SessionRules(BaseModel):
-    """Rules evaluated in the session: the held calls and how they ended."""
+    """Rules evaluated in the session: the held calls and how they ended.
+
+    ``pending`` counts the calls an agent waits for, ``agent_gone`` the
+    undecided calls whose agent has gone.
+    """
 
     total: int = 0
     pending: int = 0
+    agent_gone: int = 0
     approved: int = 0
     declined: int = 0
     other: int = 0
@@ -1317,12 +1324,15 @@ def read_session_case(
     may_approvals = _may(db, current_user, "view_approvals")
     rules = SessionRules(
         total=sum(counts.values()),
-        pending=counts.get("pending", 0),
+        pending=counts.get("pending", 0) - held.agent_gone,
+        agent_gone=held.agent_gone,
         approved=counts.get("approved", 0),
         declined=counts.get("declined", 0) + counts.get("denied", 0),
         can_open=may_approvals,
     )
-    rules.other = rules.total - rules.pending - rules.approved - rules.declined
+    rules.other = (
+        rules.total - rules.pending - rules.agent_gone - rules.approved - rules.declined
+    )
     if may_approvals:
         for item in held.rows:
             context = item.rule_context if isinstance(item.rule_context, dict) else {}
@@ -1334,6 +1344,9 @@ def read_session_case(
                     server_name=item.server_name,
                     rule_name=str(rule_name)[:120] if rule_name else None,
                     status=str(item.status),
+                    agent_gone=item.status == "pending"
+                    and item.item_kind is None
+                    and bool(context.get("caller_stopped_at")),
                     requested_at=_aware(item.requested_at),
                     href=f"/console/approvals/{item.id}",
                 )

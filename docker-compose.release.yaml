@@ -121,6 +121,20 @@ services:
       OTLP_DEPLOYMENT_ENVIRONMENT: ${OTLP_DEPLOYMENT_ENVIRONMENT:-}
     ports:
       - "8000:8000"
+    # `docker compose ps` says "starting" until sign-in works. The import and
+    # the first request take minutes on a small machine.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=5)",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 600s
     command: python -m preloop.server
 
   gateway:

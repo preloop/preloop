@@ -307,6 +307,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/codex-cli/',
     headings: [
       'Onboard, verify, roll back',
+      'Newer models',
       'Choose a ChatGPT subscription seat',
       'Agent Control sidecar',
     ],
@@ -322,6 +323,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Installation',
       'Configuration',
       'Connect to Preloop',
+      'Newer models',
       'Usage',
       'Basic Usage',
       'Differences from Other Clients',
@@ -634,6 +636,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Scope Resolution Order',
       'What Can Be Scoped',
+      'New model releases and blocked models',
       'Overriding policies per flow',
       'Allowed MCP Tools versus governance',
       'Restricting a tool by its arguments',
@@ -998,7 +1001,11 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     title: 'Connect your upstream account',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/member-connections/',
-    headings: ['Personal provider sign-in', 'Why a call was refused'],
+    headings: [
+      'Personal provider sign-in',
+      'If the provider does not send you back',
+      'Why a call was refused',
+    ],
     excerpt:
       'In the New UI, open Tools → Servers and choose a server’s Connections tab. To review all your sign-ins, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
   },
@@ -1547,6 +1554,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Preloop compared with Preloop Cloud and Preloop Enterprise',
       'Console Surfaces',
       'Budget Enforcement',
+      'Alert on estimated usage',
       'Related',
     ],
     excerpt:
@@ -1578,7 +1586,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Export the CSV from Cursor',
       'Import with the CLI',
       'Re-importing is safe',
-      'Imported spend never touches your budgets',
+      'Imported spend never touches your metered budgets',
       'Doing it from the API',
       'Normalized events',
       'CSV upload',
@@ -3248,6 +3256,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Turn on SSO (Preloop Enterprise)',
       'Configure a connection in the console',
+      'Session length',
+      'Directory sync',
       'Sign-in page',
       'SCIM provisioning',
       'Related',
@@ -3278,6 +3288,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Unattended installs',
       '2. Connect the CLI to your instance',
       'Email (SMTP)',
+      'Run flows',
       'Manage the stack',
       'Next steps',
     ],
@@ -3460,6 +3471,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Check the health endpoints',
       'Ping',
       'Health',
+      'Database size and growth',
       'Plugin health',
       'Kubernetes probes in the Helm chart',
       'Set the log level and format',

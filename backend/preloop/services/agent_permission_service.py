@@ -520,6 +520,46 @@ def parse_mcp_tool_name(tool_name: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+#: Reason on the timeline row of a call that Preloop's firewall decides.
+FIREWALL_DECIDES_REASON = "Preloop's tool firewall decides this call"
+
+
+def names_preloop_server(tool_name: str) -> bool:
+    """Whether a hook reported the tool under Preloop's own server label."""
+    from preloop.services.builtin_tool_optimizer import PRELOOP_MCP_SERVERS
+
+    route = parse_mcp_tool_name(tool_name)
+    return route is not None and route[0] in PRELOOP_MCP_SERVERS
+
+
+def _served_by_firewall(db: Any, account_id: str, tool_name: str) -> bool:
+    """Whether Preloop itself serves this tool to the account.
+
+    A server label is chosen on the agent's machine, so the label alone proves
+    nothing. The tool must also be one that Preloop offers under that name.
+
+    Args:
+        db: Synchronous database session.
+        account_id: Account that owns the calling agent.
+        tool_name: Tool name as the hook reported it.
+
+    Returns:
+        True when the call reaches Preloop's own tool firewall.
+    """
+    from preloop.models.crud import crud_mcp_server, crud_mcp_tool
+    from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+
+    route = parse_mcp_tool_name(tool_name)
+    if route is None or not names_preloop_server(tool_name):
+        return False
+    if route[1] in BUILTIN_TOOL_ANNOTATIONS:
+        return True
+    servers = crud_mcp_server.get_active_visible_by_account(db, account_id=account_id)
+    return route[1] in crud_mcp_tool.get_tool_names_by_server_ids(
+        db, [server.id for server in servers]
+    )
+
+
 async def resolve_tool_config(
     db: Any, account_id: str, tool_name: str, workflow_id: uuid.UUID
 ) -> Any:
@@ -1140,6 +1180,18 @@ async def request_agent_permission(
                 db, account_id, managed_agent_id, flow_id=flow_id
             )
         )
+        if (
+            approvals_off
+            and matched_require is None
+            and not flow_policy_label
+            and names_preloop_server(tool_name)
+            and await db.run_sync(
+                lambda sync_db: _served_by_firewall(sync_db, account_id, tool_name)
+            )
+        ):
+            # The firewall applies the tool's own rules and may ask a person. An
+            # auto-approval recorded here would contradict that decision.
+            return ("allow", FIREWALL_DECIDES_REASON, None, False)
         if approvals_off:
             logger.info(
                 "Native tool approvals are disabled for managed agent %s / flow %s "

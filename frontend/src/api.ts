@@ -23,6 +23,7 @@ import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
 import { historyUnavailableError } from './utils/history-window';
 import { rememberSessionEnd } from './services/session-end-notice';
+import { memberLimitMessage } from './services/plan-limit';
 import type {
   ApprovalBypass,
   ApprovalBypassMode,
@@ -34,6 +35,7 @@ import type {
   SearchIssuesResponse,
   ApiKey,
   Project,
+  RepositoryBinding,
   Organization,
   Issue,
   IssueListItem,
@@ -2036,6 +2038,52 @@ export async function dismissAttentionItem(
     throw Object.assign(new Error('Failed to dismiss item'), {
       status: response.status,
     });
+  }
+  return response.json();
+}
+
+/** Where an answer to a supervised worker was sent. */
+export interface WorkerAnswerReceipt {
+  item_id: string;
+  delivered_to: {
+    kind: 'worker' | 'parent';
+    session_id: string;
+    name: string | null;
+  };
+  /** A note only when no managed agent can take a prompt for the session. */
+  delivery: 'prompt' | 'note';
+  /** The prompt waits for the running turn or for a reconnect. */
+  queued: boolean;
+  /** Why it is queued, or why it is a note. */
+  reason: string | null;
+  state: string;
+}
+
+/** Answer the question a worker declared, naming the exact declaration. */
+export async function answerWorkerQuestion(
+  spawnId: string,
+  outcomeId: string,
+  answer: string
+): Promise<WorkerAnswerReceipt> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/console/inbox/workers/${encodeURIComponent(spawnId)}/answer`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer, outcome_id: outcomeId }),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail: unknown = body?.detail;
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : (detail as { message?: unknown } | null)?.message;
+    throw Object.assign(
+      new Error(typeof message === 'string' ? message : 'Answer not sent.'),
+      { status: response.status }
+    );
   }
   return response.json();
 }
@@ -5249,18 +5297,22 @@ export class ApiError extends Error {
   readonly code?: string;
   /** The refusal body as sent, for the few callers that need a field. */
   readonly detail?: Record<string, unknown>;
+  /** False when no Preloop answer came back, such as a proxy's error page. */
+  readonly answered: boolean;
 
   constructor(
     message: string,
     status: number,
     code?: string,
-    detail?: Record<string, unknown>
+    detail?: Record<string, unknown>,
+    answered = true
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.answered = answered;
   }
 }
 
@@ -5278,9 +5330,11 @@ export async function post(url: string, body: any) {
     let errorMessage = `HTTP error! status: ${response.status}`;
     let code: string | undefined;
     let detail: Record<string, unknown> | undefined;
+    let answered = false;
     try {
       const errorData = await response.json();
       if (errorData.detail) {
+        answered = true;
         errorMessage = extractErrorMessage(errorData, errorMessage);
         if (errorData.detail && typeof errorData.detail === 'object') {
           detail = errorData.detail as Record<string, unknown>;
@@ -5292,7 +5346,7 @@ export async function post(url: string, body: any) {
     } catch (e) {
       // If JSON parsing fails, use the default error message
     }
-    throw new ApiError(errorMessage, response.status, code, detail);
+    throw new ApiError(errorMessage, response.status, code, detail, answered);
   }
   return response.json();
 }
@@ -6845,6 +6899,28 @@ export async function getFlowRepositoryProject(id: string): Promise<Project> {
     REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
   );
   if (!response.ok) throw new Error('Failed to fetch repository project');
+  return response.json();
+}
+
+/** Change only a project's repository binding. Other settings stay as saved. */
+export async function saveRepositoryBinding(
+  projectId: string,
+  repositoryBindings: RepositoryBinding[]
+): Promise<Project> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/projects/${encodeURIComponent(projectId)}/repository-binding`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repository_bindings: repositoryBindings }),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      trackerErrorDetail(body, 'Could not save the repository. Try again.')
+    );
+  }
   return response.json();
 }
 
@@ -10029,7 +10105,13 @@ export async function createUser(
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errorData, 'Failed to create user'));
+    const limit =
+      response.status === 402 && memberLimitMessage(errorData?.detail);
+    throw new ApiError(
+      limit || extractErrorMessage(errorData, 'Failed to create user'),
+      response.status,
+      errorData?.detail?.code
+    );
   }
   return response.json();
 }
@@ -10543,7 +10625,13 @@ export async function getFeatures(): Promise<FeaturesResponse> {
       const response =
         overview ?? (await fetchPublic(REST_API_PREFIX + '/features'));
       if (!response.ok) {
-        throw new ApiError('Failed to fetch features', response.status);
+        throw new ApiError(
+          'Failed to fetch features',
+          response.status,
+          undefined,
+          undefined,
+          false
+        );
       }
       const data = (await response.json()) as FeaturesResponse;
       if (epoch === featuresEpoch) {
@@ -11289,6 +11377,12 @@ export async function generatePolicyFromAudit(options?: {
   );
 }
 
+/**
+ * What a budget counts. `api_equivalent_estimate` is all usage at API prices,
+ * subscription usage included: an estimate, never a bill, and alert-only.
+ */
+export type BudgetBasis = 'metered' | 'api_equivalent_estimate';
+
 export interface BudgetPolicy {
   crossing?: string | null;
   id: string;
@@ -11307,11 +11401,16 @@ export interface BudgetPolicy {
   // month for monthly, ...), computed server-side from the period-aligned
   // budget spend buckets. Optional for backward compatibility.
   current_spend_usd?: number | null;
+  /** Absent on servers that only know metered budgets. */
+  basis?: BudgetBasis;
+  /** ESTIMATE, not a bill. Set only for `api_equivalent_estimate`. */
+  current_estimate_usd?: number | null;
   period_start?: string | null;
   period_end?: string | null;
 }
 
 export interface BudgetPolicyCreate {
+  basis?: BudgetBasis;
   subject_type: string;
   subject_id: string | null;
   model_alias: string | null;
@@ -11327,9 +11426,12 @@ export interface BudgetPolicyCreate {
 
 export async function getBudgetPolicies(
   subject_type?: string,
-  subject_id?: string
+  subject_id?: string,
+  basis?: BudgetBasis | 'all'
 ): Promise<BudgetPolicy[]> {
   const params = new URLSearchParams();
+  // Without it the server lists metered budgets only.
+  if (basis) params.append('basis', basis);
   if (subject_type) params.append('subject_type', subject_type);
   if (subject_id) params.append('subject_id', subject_id);
   const q = params.toString();

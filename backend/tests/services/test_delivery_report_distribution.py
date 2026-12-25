@@ -1225,6 +1225,9 @@ def test_subgroup_report_scope_and_project_override(
         crud_flow_execution, "latest_with_result", lambda *args, **kwargs: None
     )
     monkeypatch.setattr(dr, "load_merge_audits", lambda *args, **kwargs: {"audits": []})
+    monkeypatch.setattr(
+        crud_delivery_report_policy, "jira_verdict_projects", lambda *args, **kwargs: {}
+    )
     report = dr.deterministic_report(
         None,
         flow=SimpleNamespace(id=uuid.uuid4(), account_id=uuid.uuid4()),

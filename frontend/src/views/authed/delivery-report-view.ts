@@ -33,6 +33,7 @@ import {
   type Criterion,
   type DeliveryReportDetail,
   type FollowUp,
+  type JiraVerdicts,
   type ProposalDecision,
   type ReopenRequest,
   type ShippedChange,
@@ -72,6 +73,34 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 /** Why a proposal action is disabled on a server that cannot act on it. */
 export const ACTIONS_UNAVAILABLE =
   'Not available: acting on proposals from the report is not supported by this server.';
+
+/** Whether closed Jira tickets carry verdicts, and where to switch them on. */
+function jiraVerdictLines(verdicts?: JiraVerdicts | null): unknown {
+  const on = verdicts?.enabled ?? [];
+  const off = verdicts?.not_enabled ?? [];
+  const url = verdicts?.docs_url;
+  return html`${
+    on.length
+      ? html`<p class="meta" data-testid="jira-verdicts">
+          Jira verdicts (${on.join(', ')}): ${verdicts?.audited ?? 0} of
+          ${verdicts?.closed ?? 0} closed tickets have an audit verdict.
+        </p>`
+      : nothing
+  }${
+    off.length
+      ? html`<p class="meta" data-testid="jira-verdicts-off">
+          Jira verdicts not enabled for ${off.join(', ')}.
+          ${
+            url && isSafeSubjectUrl(url)
+              ? html`<a href=${url} target="_blank" rel="noopener noreferrer"
+                  >Set up Jira verdicts</a
+                >`
+              : nothing
+          }
+        </p>`
+      : nothing
+  }`;
+}
 
 /** The decision's label in place of the buttons once a proposal is decided. */
 export function decisionLabel(decision: ProposalDecision): string {
@@ -359,6 +388,10 @@ export class DeliveryReportView extends LitElement {
         color: var(--console-meta-color);
         text-transform: uppercase;
         letter-spacing: 0.04em;
+      }
+      section > p.meta {
+        margin: 0;
+        padding: 0 16px 10px;
       }
       ul.rows {
         list-style: none;
@@ -1295,6 +1328,7 @@ export class DeliveryReportView extends LitElement {
     );
     return html`<section id="closed-issues" data-testid="closed-issues">
       <h2>Closed issues ${this.chip('neutral', String(closed.length))}</h2>
+      ${jiraVerdictLines(detail.report.jira_verdicts)}
       ${
         closed.length === 0
           ? html`<div class="empty">No issues closed in this period.</div>`
@@ -2320,6 +2354,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
             ? html`<h2>Coverage</h2>
                 ${denominators(d.report.summary).map((r) => html`<div title=${r.title}>${r.label} · ${r.part} of ${r.total}</div>`)}
                 ${d.closed ? html`<div>Closed issue verdicts · ${verdictCounts(d.report.summary).map((v, i) => html`${i ? ' · ' : ''}${verdictChip(v.verdict).label} ${v.count}`)}</div>` : nothing}
+                ${jiraVerdictLines(d.report.jira_verdicts)}
                 ${d.report.summary?.assessments_skipped_for_budget ? html`<p>Some checks were skipped for budget.</p>` : nothing}
                 <details>
                   <summary>More</summary>

@@ -268,7 +268,16 @@ def test_rows_carry_agent_cwd_tool_and_approval_labels(
     )
     db_session.add_all([workflow, tool])
     db_session.flush()
-    for status in ("pending", "pending", "approved"):
+    gone = {"caller_stopped_at": "2026-01-01T00:00:00+00:00"}
+    for status, rule_context, item_kind in (
+        ("pending", None, None),
+        ("pending", {"rule_name": "Example"}, None),
+        ("approved", None, None),
+        # The agent has gone, so this call holds nothing up any more.
+        ("pending", gone, None),
+        # The agent still collects the answer to this question later.
+        ("pending", gone, "decide"),
+    ):
         db_session.add(
             models.ApprovalRequest(
                 account_id=account_id,
@@ -278,6 +287,8 @@ def test_rows_carry_agent_cwd_tool_and_approval_labels(
                 tool_name="Bash",
                 tool_args={},
                 status=status,
+                rule_context=rule_context,
+                item_kind=item_kind,
             )
         )
     db_session.flush()
@@ -292,7 +303,7 @@ def test_rows_carry_agent_cwd_tool_and_approval_labels(
     assert first["agent_kind"] == "claude_code"
     assert first["cwd"] == "/work/alpha"
     assert first["tool_call_count"] == 3
-    assert first["pending_approval_count"] == 2
+    assert first["pending_approval_count"] == 3
 
     second = rows[str(reported.id)]
     assert second["tool_call_count"] == 9

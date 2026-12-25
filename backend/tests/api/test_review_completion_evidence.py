@@ -138,6 +138,7 @@ async def test_captured_result_survives_later_failure(
     body = response.json()
     assert body["result"] == document
     assert body["status"] == status
+    assert body["partial"] is False
     assert body["completion"]["result_valid"] is True
     assert body["completion"]["result_captured"] == {
         "captured": True,
@@ -754,3 +755,23 @@ def test_deferred_account_callback_keeps_publication_projection(
     )
     assert delivery.endpoint_id == endpoint.id
     assert delivery.payload["data"]["platform_review"] == publication
+
+
+def test_a_stopped_run_gives_ci_its_last_result_as_partial(
+    db_session: Session, ci_resources: tuple[Any, ...], client: TestClient
+) -> None:
+    """CI must not take the work of a stopped run for its final answer."""
+    from preloop.services.flow_execution_limits import mark_execution_budget_exceeded
+
+    _, _, token, _, execution = owned_run(db_session, ci_resources)
+    mark_execution_budget_exceeded(db_session, execution, "turn ceiling reached")
+    assert crud.crud_flow_execution.attach_interrupted_result(
+        db_session, db_obj=execution, result={"review": "Two of five files read"}
+    )
+    response = client.get(
+        f"/api/v1/flows/executions/{execution.id}/result",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["result"] == {"review": "Two of five files read"}
+    assert response.json()["partial"] is True

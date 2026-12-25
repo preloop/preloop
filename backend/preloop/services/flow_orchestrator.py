@@ -234,6 +234,9 @@ WEBHOOK_PAYLOAD_MAX_BYTES = 16384
 # Retries of a failed park resume that still count as that resume.
 _MAX_PARK_RESUME_RETRY_HOPS = 5
 
+# How often a park checks whether its stopped runtime has exited.
+PARK_CHECKPOINT_POLL_SECONDS = 1.0
+
 # Log lines the post-execution block prints once it has started publishing.
 # ``PRELOOP_EVIDENCE committed`` is deliberately absent: the evidence upload
 # runs from an EXIT trap, so it also prints on a pre-push transient failure.
@@ -2950,14 +2953,26 @@ class FlowExecutionOrchestrator:
                 return resolved_prompt.replace("{{conversation.message}}", message)
             return resolved_prompt + ("\n\n" + message if message else "")
 
+        # A run with a turn or token ceiling is told so, before the
+        # confirmation instruction that has to stay last.
+        from preloop.services.flow_execution_limits import (
+            execution_budget_note,
+            resolve_execution_limits,
+        )
+
+        native_result = getattr(self, "_native_result_effective", False) is True
+        resolved_prompt = resolved_prompt + execution_budget_note(
+            resolve_execution_limits(getattr(self.flow, "agent_config", None)),
+            result_file=not native_result,
+        )
+
         # Append the success-confirmation instruction so the agent can signal
         # completion. MUST stay at the very END of the prompt (recency): after
         # multi-million-token runs the model is far more likely to honor the
         # last instruction it saw (see execution ff1294e1 — work done, marker
         # forgotten). Nothing may be appended after this.
         resolved_prompt = resolved_prompt + _success_instruction_for_prompt(
-            resolved_prompt,
-            native_result=getattr(self, "_native_result_effective", False) is True,
+            resolved_prompt, native_result=native_result
         )
 
         logger.info("Prompt resolution complete")
@@ -5094,6 +5109,7 @@ class FlowExecutionOrchestrator:
             # platform from a recorded decision. The parked row names this
             # execution as its resume, which a trigger payload cannot forge.
             execution_context["checkpoint_resume_authorized"] = True
+            execution_context["platform_park_resume"] = True
         cold_handoff = bool(native and native.get("cold_handoff_authorized"))
         if cold_handoff:
             execution_context["published_branch_handoff_authorized"] = True
@@ -5919,6 +5935,8 @@ class FlowExecutionOrchestrator:
                 )
                 else checkpoint_context(self.db, execution_context)
             )
+            if execution_context.get("park_checkpoint_missing") is True:
+                self._state_missing_park_checkpoint(execution_context)
             from preloop.services.flow_conversations import runtime_environment
 
             execution_context["conversation_env"] = runtime_environment(
@@ -6185,6 +6203,34 @@ class FlowExecutionOrchestrator:
             inspection=inspection,
         )
         return outcome["integrity"]["status"] == review_integrity.STATUS_VERIFIED
+
+    def _record_stop_before_exit(
+        self, agent_executor: Any, error_message: str, category: str
+    ) -> None:
+        """Write why the controller stops a run before its runner reports exit.
+
+        A runner answers a halt with ``STOPPED`` plus the agent's document. If
+        that arrived on a live row it would become the outcome, and the reason
+        for the stop would be lost. A native-result review may still be
+        accepted after a loop, so its row stays open.
+
+        Args:
+            agent_executor: The executor of this run.
+            error_message: Why the run is being stopped.
+            category: The failure category for that reason.
+        """
+        if (
+            getattr(agent_executor, "reports_result_on_exit", False) is not True
+            or getattr(self, "_native_result_effective", False) is True
+            or getattr(self, "execution_log", None) is None
+        ):
+            return
+        crud_flow_execution.record_controller_failure(
+            self.db,
+            execution_id=self.execution_log.id,
+            error_message=error_message,
+            failure_category=category,
+        )
 
     def _usable_native_review(self, document: Any) -> bool:
         """Allow a completed native review to survive a subsequent tool loop."""
@@ -9919,6 +9965,87 @@ class FlowExecutionOrchestrator:
                 return False
         return False
 
+    def _park_checkpoint_stamp(self) -> Optional[tuple[uuid.UUID, datetime]]:
+        """Read which workspace checkpoint this run has, holding no transaction.
+
+        Returns:
+            The newest checkpoint's id and last write, or None.
+        """
+        from preloop.models.crud import flow_artifact
+
+        try:
+            return flow_artifact.checkpoint_stamp(
+                self.db,
+                account_id=self.flow.account_id,
+                execution_id=self.execution_log.id,
+            )
+        except Exception:
+            self.db.rollback()
+            logger.warning("Could not read the checkpoint of a parking execution")
+            return None
+        finally:
+            self._end_read_transaction()
+
+    async def _await_park_checkpoint(
+        self,
+        agent_executor: Any,
+        session_reference: str,
+        before: Optional[tuple[uuid.UUID, datetime]],
+        grace_seconds: float,
+    ) -> bool:
+        """Hold the park open until the stopped runtime has exited.
+
+        A new checkpoint alone does not end the wait: a periodic capture may
+        have been uploading when the stop arrived, and the final one, which has
+        the newer files, commits after it. The runtime exits after both.
+
+        Args:
+            agent_executor: Executor that was asked to stop the runtime.
+            session_reference: Container id or Job name.
+            before: The checkpoint seen before the runtime was stopped.
+            grace_seconds: How long the runtime may still take to exit.
+
+        Returns:
+            True when the runtime committed a checkpoint after the stop.
+        """
+        deadline = time.monotonic() + grace_seconds
+        while time.monotonic() < deadline:
+            try:
+                if await agent_executor.is_stopped(session_reference):
+                    break
+            except Exception as error:
+                logger.debug(
+                    "Could not check whether parked execution %s exited: %s",
+                    self.execution_log.id,
+                    type(error).__name__,
+                )
+            await asyncio.sleep(PARK_CHECKPOINT_POLL_SECONDS)
+        current = self._park_checkpoint_stamp()
+        if current is not None and current != before:
+            return True
+        logger.warning(
+            "Execution %s parked without a final checkpoint (earlier one: %s)",
+            self.execution_log.id,
+            before is not None,
+        )
+        return False
+
+    def _state_missing_park_checkpoint(self, execution_context: Dict[str, Any]) -> None:
+        """Tell the agent and the run log that a resume has a fresh checkout.
+
+        Args:
+            execution_context: Launch context; its prompt is extended in place.
+        """
+        from preloop.services.approval_park import CHECKPOINT_MISSING_NOTE
+
+        prompt = str(execution_context.get("prompt") or "")
+        execution_context["prompt"] = f"{prompt}\n\n{CHECKPOINT_MISSING_NOTE}"
+        logger.warning(
+            "Resuming execution %s without a workspace checkpoint",
+            self.execution_log.id,
+        )
+        self.execution_logger.log_milestone("resumed_without_checkpoint", {})
+
     async def _park_if_requested(
         self, agent_executor: Any, session_reference: str, elapsed: float
     ) -> Optional[Dict[str, Any]]:
@@ -9983,11 +10110,20 @@ class FlowExecutionOrchestrator:
         result_artifact = await self._capture_result_artifact(
             agent_executor, session_reference
         )
+        # A runtime with direct uploads saves its own workspace as it exits, and
+        # the server refuses that upload once the row says it is waiting.
+        grace = getattr(agent_executor, "park_checkpoint_grace_seconds", None)
+        saves_itself = isinstance(grace, (int, float))
+        before = self._park_checkpoint_stamp() if saves_itself else None
         try:
             await agent_executor.stop(session_reference)
         except Exception:
             logger.warning(
                 "Could not stop the runtime for parked execution %s", execution_id
+            )
+        if saves_itself:
+            await self._await_park_checkpoint(
+                agent_executor, session_reference, before, float(grace)
             )
         await self._publish_update(
             "execution_parked",
@@ -10368,6 +10504,9 @@ class FlowExecutionOrchestrator:
                             "elapsed": elapsed,
                             **loop_detection,
                         },
+                    )
+                    self._record_stop_before_exit(
+                        agent_executor, error_message, FAILURE_CATEGORY_AGENT_TOOL_LOOP
                     )
                     await agent_executor.stop(session_reference)
                     artifact = await self._capture_result_artifact(

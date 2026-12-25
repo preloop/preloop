@@ -50,6 +50,8 @@ from sqlalchemy.orm import Session
 
 from preloop.cra.evidence_pack import canonical_manifest_json
 from preloop.models.crud import crud_audit_log
+from preloop.models.crud.budget import budget_basis
+from preloop.models.models.access_values import BUDGET_BASIS_ESTIMATE
 from preloop.models.models.ai_model import AIModel
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.audit_log import AuditLog
@@ -504,7 +506,11 @@ def _budget_label(policy: BudgetPolicy) -> str:
     if policy.soft_limit_usd:
         limits.append(f"soft ${policy.soft_limit_usd:g}")
     scope = f"/{policy.model_alias}" if policy.model_alias else ""
-    return f"budget:{period}{scope} {' '.join(limits)}".strip()
+    # An estimate only alerts, so the register must not read it as a control
+    # on spend.
+    estimate = budget_basis(policy.subject_type) == BUDGET_BASIS_ESTIMATE
+    kind = "estimated-usage-alert" if estimate else "budget"
+    return f"{kind}:{period}{scope} {' '.join(limits)}".strip()
 
 
 def _config_change_index(db: Session, account_id: Any) -> dict[tuple[str, str], Any]:

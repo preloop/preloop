@@ -79,6 +79,32 @@ The browser starts a new authorization with fresh state, cookie and PKCE.
 User denials, scope errors and provider pages that never return to the
 callback do not trigger this retry.
 
+### When the provider forgets the registered client
+
+A provider can drop a dynamically registered client. It then refuses token
+refreshes with `invalid_client`, and its authorization page shows an error
+without returning the browser, so Preloop never hears about it.
+
+- A refused refresh stores a fixed code in `sign_in_error`, for example
+  `refresh_invalid_client` or `refresh_invalid_grant`. Provider text is not kept.
+- The server's connection records whether its client came from dynamic
+  registration (`dcr`) or was entered by an administrator (`manual`). When the
+  provider answers `invalid_client` for a `dcr` client, the next sign-in on that
+  server registers again before leaving for the provider. One worker holds a
+  45 second claim; concurrent sign-ins wait for its client.
+- A client ID entered by an administrator is never replaced. Servers connected
+  before this record existed have an unknown origin and are not replaced
+  automatically either.
+- **Register again** (`POST /api/v1/mcp-servers/{id}/oauth/register-client`)
+  lets an administrator replace a client of `dcr` or unknown origin, for
+  providers that only show an error page.
+
+The new client is stored encrypted next to the saved one and applies to every
+new sign-in. Existing grants keep refreshing with the client they were issued
+to. The administrator's next completed sign-in makes the new client the saved
+one. Each record names the server URL and client, so it stops applying when an
+administrator changes either.
+
 Preloop keeps an automatically selected document URL with the grant for
 refresh. A reconnect or a new member sign-in selects the client again.
 Existing saved `client_id` values remain pinned because older grants did
@@ -113,11 +139,29 @@ identity, the user's authentication generation, server configuration version,
 issuer, redirect URI, and encrypted PKCE/context. An HttpOnly, SameSite=Lax cookie
 binds the callback to the initiating browser (Secure on HTTPS). CRUD locks the
 server and consumes the transaction once, before token exchange, on any worker.
-Expired transactions are removed on subsequent setup/completion; the indexed
-CRUD `cleanup` operation can also be invoked by maintenance. Expiration is
-always enforced even before physical cleanup. Deletion, disconnect, or a
+Expired transactions are removed when another sign-in starts and by a pass that
+API processes run every minute. Expiration is always enforced even before
+physical cleanup. Deletion, disconnect, or a
 configuration replacement invalidates obsolete state. Credential completion
 compares the version again so an in-flight exchange cannot undo replacement.
+
+Signing in again on a working connection does not interrupt it. The attempt gets
+its own identifier, and the grant in use keeps serving and refreshing until the
+new one is stored. An abandoned, expired or refused attempt leaves it unchanged.
+
+## Audit
+
+| Action | Written when |
+| --- | --- |
+| `mcp_sign_in_started` | The browser is sent to the provider |
+| `mcp_sign_in_returned` | The provider's answer passes the state and browser checks |
+| `mcp_sign_in_failed` | A step fails, with a fixed `stage` and `reason` |
+| `mcp_sign_in_expired` | Ten minutes pass without an answer |
+| `mcp_client_registered` | A replacement client is saved (`automatic` or by an administrator) |
+
+Rows name the person, the server and whether the connection belongs to a
+`member`, a `service` or the `server`. They never contain a URL, code, state,
+token, client ID or provider text. Expired attempts are also logged as warnings.
 
 ## Storage and refresh
 

@@ -61,6 +61,22 @@ RULE_SCOPES = ("self", "subaccounts", "self_and_subaccounts")
 BUDGET_SUBJECT_SUBACCOUNT = "subaccount"
 BUDGET_SUBJECT_SUBACCOUNTS_TOTAL = "subaccounts_total"
 BUDGET_SUBJECT_TEAM = "team"
+
+# Alert-only budgets on the API-equivalent estimate have subject types of their
+# own, for policies and for rollup rows. Whatever reads metered budgets selects
+# ``user`` or ``team`` and so never sees an estimate: the two are different
+# numbers, and only a metered budget may refuse a call. The API shows the plain
+# subject next to ``basis``. ``team_estimate`` has no rollup of its own: it is
+# the sum over the team's current members.
+BUDGET_SUBJECT_USER_ESTIMATE = "user_estimate"
+BUDGET_SUBJECT_TEAM_ESTIMATE = "team_estimate"
+ESTIMATE_BUDGET_SUBJECTS = {
+    "user": BUDGET_SUBJECT_USER_ESTIMATE,
+    BUDGET_SUBJECT_TEAM: BUDGET_SUBJECT_TEAM_ESTIMATE,
+}
+BUDGET_BASIS_METERED = "metered"
+BUDGET_BASIS_ESTIMATE = "api_equivalent_estimate"
+
 RESERVED_BUDGET_SUBJECTS = (
     BUDGET_SUBJECT_SUBACCOUNT,
     BUDGET_SUBJECT_SUBACCOUNTS_TOTAL,

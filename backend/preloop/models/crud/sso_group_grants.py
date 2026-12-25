@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.models.enterprise_sso import SSO_GRANT_SOURCES
 
 from .permission import crud_role, crud_team_role
 
@@ -178,7 +179,7 @@ def reconcile_grants(
         select(models.User).where(models.User.id == membership_id).with_for_update()
     ).scalar_one_or_none()
     if (
-        source not in {"oidc", "saml", "scim"}
+        source not in SSO_GRANT_SOURCES
         or connection is None
         or connection.account_id != account_id
         or member is None

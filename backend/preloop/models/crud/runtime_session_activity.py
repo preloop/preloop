@@ -3193,6 +3193,58 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .all()
         )
 
+    def session_of_hooked_call(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        managed_agent_id: Any,
+        tool_names: Sequence[str],
+        call_digests: Sequence[str],
+        since: datetime,
+    ) -> Optional[UUID]:
+        """Return the session whose permission hook just reported this call.
+
+        An agent's hook reports a call, with its session, moments before the
+        call reaches Preloop's firewall. A durable credential carries no
+        session, so the matching row is what names it.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the agent.
+            managed_agent_id: Authenticated agent that made the call.
+            tool_names: Names under which the hook may have reported the tool.
+            call_digests: Accepted keyed digests of the call's exact arguments.
+            since: Oldest report to consider.
+
+        Returns:
+            The session id, or None when no session or several sessions match.
+        """
+        rows = (
+            db.query(self.model.runtime_session_id)
+            # Recently active sessions first: activity is indexed per session.
+            .join(RuntimeSession, RuntimeSession.id == self.model.runtime_session_id)
+            .filter(
+                RuntimeSession.account_id == account_id,
+                # This column stores UTC without an offset.
+                RuntimeSession.last_activity_at
+                >= since.astimezone(timezone.utc).replace(tzinfo=None),
+                RuntimeSession.ended_at.is_(None),
+                self.model.account_id == account_id,
+                self.model.timestamp >= since,
+                self.model.activity_type == "tool_call",
+                self.model.tool_name.in_(tool_names),
+                self.model.metadata_["origin"].astext == "native_hook",
+                self.model.metadata_["call_digest"].astext.in_(call_digests),
+                self.model.metadata_["managed_agent_id"].astext
+                == str(managed_agent_id),
+            )
+            .distinct()
+            .limit(2)
+            .all()
+        )
+        return rows[0][0] if len(rows) == 1 else None
+
     def get_tool_call_stats_for_api_keys(
         self,
         db: Session,
