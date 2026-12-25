@@ -47,7 +47,7 @@ import { resetInboxStats } from '../../components/inbox-summary';
 import '../../components/spend-outlier-settings-dialog.ts';
 import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
-import { heldCallNews, NOT_RUN_YET } from '../../utils/approvals';
+import { heldCallNews, settledText } from '../../utils/approvals';
 import {
   decidedLine,
   decidedState,
@@ -1767,7 +1767,7 @@ export class InboxView extends LitElement {
     const { pager } = this;
     if (!pager || !this.isConnected || this.cache?.disposed) return;
     if (this.filters.state === 'decided' && pager.ready) {
-      await this.lookForNewer(pager);
+      await this.activity.run(() => this.renewHistory(pager));
       return;
     }
     const revision = (): string =>
@@ -1796,19 +1796,23 @@ export class InboxView extends LitElement {
 
   /**
    * History is read, not worked off: a new decision never pushes the rows
-   * down. It is counted, and shown when the person asks for it.
+   * down. It is counted, and shown when the person asks for it. The rows on
+   * show learn in their place what has become of them since.
    */
-  private async lookForNewer(pager: ConsolePager<InboxRow>): Promise<void> {
-    const { cache, filters } = this;
-    try {
-      const { items } = await readInboxPage(filters, null, CONSOLE_PAGE_SIZE);
-      if (pager !== this.pager || cache?.disposed || !this.isConnected) return;
-      const known = new Set(pager.rows.map((row) => row.id));
-      const first = items.findIndex((row) => known.has(row.id));
-      this.newer = first < 0 ? items.length : first;
-    } catch {
-      // The next event looks again.
-    }
+  private async renewHistory(pager: ConsolePager<InboxRow>): Promise<void> {
+    const newer = await pager.renew();
+    // After a failed read the next event looks again.
+    if (newer === undefined || pager !== this.pager || !this.isConnected)
+      return;
+    this.newer = newer;
+    this.redrawOpened();
+  }
+
+  /** An opened row keeps its object, so it does not notice new facts. */
+  private redrawOpened(): void {
+    this.renderRoot
+      .querySelectorAll<InboxDecision>('article inbox-decision')
+      .forEach((decision) => decision.requestUpdate());
   }
 
   private async showNewer(): Promise<void> {
@@ -2110,27 +2114,21 @@ export class InboxView extends LitElement {
   @state() private decided: ResultLine[] = [];
 
   /**
-   * A held call was handed back to its agent, or has run. The Decided list
-   * is not read again by itself, so the row on screen takes the news.
+   * A held call was handed back to its agent, left by it, or has run. The
+   * row on screen takes the news at once, before any list is read again.
    */
   private onHeldCall(message: unknown): void {
     const news = heldCallNews(message);
     if (!news) return;
-    const { id, awaitingPoll, ended } = news;
+    const { id, evidence } = news;
     const shown = this.pager?.patch(id, (row) => {
-      row.evidence = { ...row.evidence, awaiting_poll: awaitingPoll };
+      if (row.kind === 'approvals')
+        row.evidence = { ...row.evidence, ...evidence };
     });
-    if (shown)
-      this.renderRoot
-        .querySelectorAll<InboxDecision>(
-          `article[data-id="${CSS.escape(id)}"] inbox-decision`
-        )
-        .forEach((decision) => decision.requestUpdate());
-    if (ended && this.decided.some((line) => line.id === id))
+    if (shown) this.redrawOpened();
+    if (this.decided.some((line) => line.id === id))
       this.decided = this.decided.map((line) =>
-        line.id === id
-          ? { ...line, text: line.text.replace(NOT_RUN_YET, ended) }
-          : line
+        line.id === id ? { ...line, text: settledText(line.text, news) } : line
       );
   }
 

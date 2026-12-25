@@ -39,7 +39,11 @@ import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import { Router } from '../router';
-import { NOT_RUN_YET, NOT_RUN_YET_LABEL } from '../utils/approvals';
+import {
+  DID_NOT_RUN,
+  NOT_RUN_YET,
+  NOT_RUN_YET_LABEL,
+} from '../utils/approvals';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
@@ -160,7 +164,7 @@ export function decidedText(
   if (recorded === 'pending')
     return `Your ${approved ? 'approval' : 'denial'} of ${inboxToolLabel(evidence)} is recorded. Waiting on others.`;
   if (approved && didNotRun)
-    return `Approved ${inboxToolLabel(evidence)}, did not run. The agent had stopped waiting.`;
+    return `Approved ${inboxToolLabel(evidence)}${DID_NOT_RUN}`;
   if (approved && awaitingPoll)
     return `Approved ${inboxToolLabel(evidence)}. ${NOT_RUN_YET}`;
   return `${approved ? 'Approved' : 'Denied'} ${inboxToolLabel(evidence)}.`;
@@ -170,7 +174,7 @@ export function decidedText(
 export const STOPPED_WAITING =
   'The agent stopped waiting, so this call will not run';
 
-const DID_NOT_RUN = 'Approved, did not run';
+const DID_NOT_RUN_LABEL = 'Approved, did not run';
 
 const RUNS_LATER = 'Runs when the agent asks again';
 
@@ -266,7 +270,7 @@ export function decisionChip(
   // Amber: the call was approved and nothing happened.
   if (didNotRun && approved)
     return html`<sl-badge class="chip" variant="warning" pill
-      >${DID_NOT_RUN}</sl-badge
+      >${DID_NOT_RUN_LABEL}</sl-badge
     >`;
   if (awaitingPoll && approved)
     return html`<sl-badge class="chip" variant="warning" pill
