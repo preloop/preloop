@@ -38,7 +38,7 @@ from preloop.schemas import run_groups as rg
 from preloop.schemas import work_selection as ws
 from preloop.services import console_groups, runner_impact, work_selection
 from preloop.services.execution_visibility import mask_execution_usage
-from preloop.services.flow_failure_category import failure_category_label
+from preloop.services.run_limits import cause_key, cause_label
 from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
@@ -171,7 +171,7 @@ def _group_label(by: str, row: RunGroupRow) -> str:
         return row.latest_flow_name or "Flow"
     if by == "outcome":
         return row.key.capitalize()
-    return failure_category_label(row.key)
+    return cause_label(row.key)
 
 
 @flow_router.get("/runs/groups", response_model=rg.RunGroupPage)
@@ -262,14 +262,18 @@ def _outcome_of(status: str) -> str:
 def _run_member(row: Any, may_execute: bool) -> rg.RunGroupMember:
     """Expose the same batched facts as a case, without session credentials."""
     outcome = _outcome_of(row.status)
-    cause = (row.failure_category or "unknown") if outcome == "failed" else "none"
+    cause = (
+        cause_key(row.failure_category, row.error_message) or "unknown"
+        if outcome == "failed"
+        else "none"
+    )
     runner = rg.ExecutionRunnerSummary.model_validate(row.runner)
     return rg.RunGroupMember.model_validate(
         {
             **vars(row),
             "flow_name": row.flow.name,
             "outcome": outcome,
-            "cause_label": failure_category_label(cause),
+            "cause_label": cause_label(cause),
             "subject": row.trigger_subject,
             "subject_url": _http_url(row.trigger_subject_url),
             "trigger_subject_ci_url": _http_url(row.trigger_subject_ci_url),

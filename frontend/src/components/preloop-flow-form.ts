@@ -42,6 +42,7 @@ import {
   type FlowExecutionTriggerConfig,
   type FlowExecutionTriggerStatus,
 } from '../api';
+import { LIMIT_FIELDS } from '../utils/run-limit';
 import type {
   Flow,
   GitCloneConfig,
@@ -1415,6 +1416,7 @@ export class PreloopFlowForm extends LitElement {
     );
     this.addEventListener('github-oauth-failed', this.handleGithubOauthFailed);
     await this.loadReferenceData();
+    if (this.isConnected) await this.openLinkedSetting();
   }
 
   disconnectedCallback() {
@@ -2849,6 +2851,17 @@ export class PreloopFlowForm extends LitElement {
 
   private async failField(selector: string, message: string): Promise<void> {
     this.formError = message;
+    await this.showField(selector);
+  }
+
+  /** A link to one limit opens the form there: ?setting=max_iterations. */
+  private async openLinkedSetting(): Promise<void> {
+    const setting = new URLSearchParams(location.search).get('setting') ?? '';
+    if (!this.flow?.id || !(setting in LIMIT_FIELDS)) return;
+    await this.showField(`[data-field="${setting}"], [name="${setting}"]`);
+  }
+
+  private async showField(selector: string): Promise<void> {
     await this.updateComplete;
     const field = this.renderRoot.querySelector<HTMLElement>(selector);
     if (!field) {
@@ -3004,6 +3017,19 @@ export class PreloopFlowForm extends LitElement {
       );
       return;
     }
+    const maxTokens = this.flow.max_total_tokens ?? null;
+    if (
+      maxTokens !== null &&
+      (!Number.isInteger(maxTokens) ||
+        maxTokens < 1 ||
+        maxTokens > 2_000_000_000)
+    ) {
+      await this.failField(
+        '[data-field="max_total_tokens"]',
+        'Maximum tokens per run must be a whole number of at least 1, or blank for no limit.'
+      );
+      return;
+    }
     const timeoutSeconds = this.flow.timeout_seconds ?? null;
     if (
       timeoutSeconds !== null &&
@@ -3127,6 +3153,9 @@ export class PreloopFlowForm extends LitElement {
         // stored value alone.
         ...('max_iterations' in this.flow
           ? { max_iterations: this.flow.max_iterations ?? null }
+          : {}),
+        ...('max_total_tokens' in this.flow
+          ? { max_total_tokens: this.flow.max_total_tokens ?? null }
           : {}),
         ...('max_budget' in this.flow
           ? { max_budget: this.flow.max_budget ?? null }
@@ -5458,6 +5487,7 @@ export class PreloopFlowForm extends LitElement {
       git_clone_config: preset.git_clone_config,
       timeout_seconds: preset.timeout_seconds,
       max_iterations: preset.max_iterations,
+      max_total_tokens: preset.max_total_tokens,
       max_budget: preset.max_budget,
       custom_commands: preset.custom_commands,
       is_enabled: false,
@@ -7968,8 +7998,8 @@ export class PreloopFlowForm extends LitElement {
 
       <sl-details
         data-advanced="limits"
-        summary=${`Advanced limits: ${this.flow.max_budget == null ? 'no spend limit' : '$' + this.flow.max_budget + ' per run'}, ${this.flow.max_iterations == null ? 'no model-call limit' : this.flow.max_iterations + ' model calls'}`}
-        .open=${Boolean(this.flow.timeout_seconds != null || this.flow.approval_window_seconds != null || this.flow.max_budget != null || this.flow.max_iterations != null)}
+        summary=${`Advanced limits: ${this.flow.max_budget == null ? 'no spend limit' : '$' + this.flow.max_budget + ' per run'}, ${this.flow.max_iterations == null ? 'no model-call limit' : this.flow.max_iterations + ' model calls'}${this.flow.max_total_tokens == null ? '' : ', ' + this.flow.max_total_tokens.toLocaleString('en-US') + ' tokens'}`}
+        .open=${Boolean(this.flow.timeout_seconds != null || this.flow.approval_window_seconds != null || this.flow.max_budget != null || this.flow.max_iterations != null || this.flow.max_total_tokens != null)}
       >
         <sl-card>
           <div slot="header" class="card-header-title">
@@ -8064,6 +8094,23 @@ export class PreloopFlowForm extends LitElement {
               }
               @sl-input=${(e: Event) =>
                 this.handleInputChange('max_iterations', e)}
+            ></sl-input>
+
+            <sl-input
+              type="number"
+              label="Maximum tokens per run"
+              data-field="max_total_tokens"
+              min="1"
+              step="1"
+              placeholder="No limit"
+              help-text="The run stops when its input and output tokens reach this number. Cached input counts. Leave blank for no limit."
+              .value=${
+                this.flow.max_total_tokens == null
+                  ? ''
+                  : String(this.flow.max_total_tokens)
+              }
+              @sl-input=${(e: Event) =>
+                this.handleInputChange('max_total_tokens', e)}
             ></sl-input>
           </div>
         </sl-card>

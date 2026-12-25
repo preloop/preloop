@@ -25,6 +25,7 @@ import type { PinDescriptor } from '../console-pins';
 import { LOCATION_CHANGED, normalizePath, router } from '../router';
 import { isReportLink } from '../weekly-report-routes';
 import { hasPermission } from '../permissions';
+import { isCapabilityOff } from '../capabilities';
 
 export const revealableEntries = [
   'agents',
@@ -296,7 +297,12 @@ async function readFrame(): Promise<ConsoleFrame> {
   return { profile, profileDenied, features, accountName: '', label };
 }
 
-/** Resolve the new frame's label on direct entry or an in-place opt-in. */
+/**
+ * Resolve the new frame's label on direct entry or an in-place opt-in.
+ *
+ * `memberships` is null when there is nothing to choose from, and undefined
+ * when the read failed: the shell then asks again instead of saying "none".
+ */
 export async function readFrameAccount(
   accountId: string,
   multiAccount: boolean,
@@ -311,11 +317,13 @@ export async function readFrameAccount(
     const [rows, control] = await Promise.all([
       import('../hierarchy-api')
         .then((api) => api.getMemberships())
-        .catch(() => []),
+        .catch((error: unknown) => (isCapabilityOff(error) ? [] : undefined)),
       import('../views/authed/hierarchy/account-switcher').catch(() => null),
     ]);
-    memberships =
-      control && rows.some((row) => row.account_id === accountId) ? rows : null;
+    if (rows && control)
+      memberships = rows.some((row) => row.account_id === accountId)
+        ? rows
+        : null;
   }
   const details = memberships ? null : await account;
   const memberName = memberships?.find(

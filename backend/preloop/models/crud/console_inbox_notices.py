@@ -139,6 +139,7 @@ def policy_entries(
                 priority=PRIORITY["failures"],
                 deadline=None,
                 requested=last,
+                count=rule.count,
                 revision=str(rule.last_hit_id),
                 eligible=True,
                 title=rule.rule_description or rule.rule_id,
@@ -313,6 +314,8 @@ def model_failure_entries(
                 requested=datetime.fromisoformat(
                     min(group["first_at"] for group in groups)
                 ),
+                latest=datetime.fromisoformat(last),
+                count=count,
                 revision=f"{count}:{last}",
                 eligible=True,
                 title=f"Requests to {key} failed",
@@ -523,6 +526,11 @@ def agent_entries(
                 requested=_aware(
                     session.activity if session else agent.last_seen_at, now
                 ),
+                # A later call that worked does not make the failure newer.
+                latest=_aware(session.last_failed_at, now)
+                if failed and session is not None and session.last_failed_at
+                else None,
+                count=failed,
                 revision=fingerprint,
                 eligible=True,
                 title=agent.display_name or aid,

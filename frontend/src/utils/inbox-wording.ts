@@ -80,6 +80,12 @@ export interface FailureCaller {
 export type FailureCause =
   | 'model_not_allowed'
   | 'budget'
+  | 'limit_turns'
+  | 'limit_tokens'
+  | 'limit_spend'
+  | 'limit_hosted'
+  | 'limit_unpriced'
+  | 'limit_unknown'
   | 'credential'
   | 'quota'
   | 'rate_limited'
@@ -150,7 +156,19 @@ export function causeText(group: FailureGroup, model: string): string {
     case 'model_not_allowed':
       return `${model} is not on the list of models ${caller} may use, so Preloop refused the requests.`;
     case 'budget':
-      return 'A spending limit was reached, so Preloop refused the requests.';
+      return 'A budget was reached, so Preloop refused the requests.';
+    case 'limit_turns':
+      return `${caller} reached its limit of model calls per run, so Preloop refused the requests. The limit is a setting of the flow.`;
+    case 'limit_tokens':
+      return `${caller} reached its limit of tokens per run, so Preloop refused the requests. The limit is a setting of the flow.`;
+    case 'limit_spend':
+      return `${caller} reached its spend limit per run, so Preloop refused the requests. The limit is a setting of the flow.`;
+    case 'limit_hosted':
+      return 'The limit for hosted models was reached, so Preloop refused the requests. Use your own key, or wait until the limit resets.';
+    case 'limit_unpriced':
+      return `A budget applies, but ${model} has no price, so Preloop refused the requests. Set a price for it.`;
+    case 'limit_unknown':
+      return 'A limit was reached, so Preloop refused the requests. Which limit was not recorded.';
     case 'credential':
       return `${provider} did not accept the key saved for this model.`;
     case 'quota':

@@ -1,3 +1,9 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -1502,6 +1508,42 @@ describe('FlowView in the new console', () => {
     expect(text(q(el, '[data-testid="cases-count"]'))).to.equal('1–2 of 1,412');
     expect(el.shadowRoot!.querySelectorAll('.case-row')).to.have.length(2);
     expect(q(el, '.case-link')!.getAttribute('href')).to.contain('run-2');
+  });
+
+  it('corrects an older page of cases in place after live updates were away', async () => {
+    startLive();
+    try {
+      let rows = RUNS;
+      fetch = stubApi({ runs: () => ({ rows, total: 1412 }) });
+      const el = await mount('?page=2');
+      await waitUntil(() => el['cases']?.length === 2);
+      const [first, second] = RUNS;
+      // A new run moved the page by one. The rows in view must not move.
+      rows = [
+        { ...first, id: 'run-new' },
+        { ...first, status: 'CANCELLED' },
+      ] as typeof RUNS;
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      el['runActivity']['refresh']();
+      await waitUntil(() => el['cases']![0].status === 'CANCELLED');
+      expect(el['cases']!.map((run: { id: string }) => run.id)).to.deep.equal([
+        first.id,
+        second.id,
+      ]);
+      // Every later gap counts as well.
+      for (const status of ['FAILED', 'SUCCEEDED']) {
+        rows = [{ ...first, status }, second] as typeof RUNS;
+        dropLive();
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        el['runActivity']['refresh']();
+        await waitUntil(() => el['cases']![0].status === status, status);
+      }
+    } finally {
+      endLive();
+    }
   });
 
   it('distinguishes runs with matching prefixes and keeps source links separate', async () => {

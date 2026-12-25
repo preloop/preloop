@@ -256,9 +256,12 @@ describe('ConsolePager', () => {
       return page;
     };
 
-    it('lets a first read finish instead of starting it again', async () => {
+    it('lets a first read finish, then reads what changed meanwhile', async () => {
       const first = Promise.withResolvers<CursorPage<Row>>();
       const page = sinon.stub().returns(first.promise);
+      page
+        .onSecondCall()
+        .resolves({ items: [{ id: 'a', state: 'new' }], nextCursor: null });
       const count = sinon.stub().resolves({ matched: 1, total: 1 });
       const pager = new ConsolePager<Row>(
         cache,
@@ -271,10 +274,67 @@ describe('ConsolePager', () => {
       const signal: AbortSignal = page.firstCall.args[2];
       const live = pager.revalidate();
       expect(signal.aborted).to.be.false;
+      expect(page.calledOnce).to.be.true;
       first.resolve({ items: [{ id: 'a' }], nextCursor: null });
       await Promise.all([read, live]);
-      expect(page.calledOnce).to.be.true;
-      expect(pager.rows).to.have.length(1);
+      expect(page.calledTwice).to.be.true;
+      expect(pager.rows.map((row) => row.state)).to.deep.equal(['new']);
+    });
+
+    it('re-reads after Load more, whichever of the two came first', async () => {
+      const slow = Promise.withResolvers<CursorPage<Row>>();
+      let state = 'one';
+      let hold = true;
+      const page = sinon.spy(async (cursor: string | null) => {
+        if (!cursor) return { items: [{ id: 'a', state }], nextCursor: 'next' };
+        if (hold) return slow.promise;
+        return { items: [{ id: 'b', state }], nextCursor: null };
+      });
+      const count = sinon.stub().resolves({ matched: 2, total: 2 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      const more = pager.loadMore();
+      state = 'two';
+      const live = pager.revalidate();
+      hold = false;
+      slow.resolve({ items: [{ id: 'b', state: 'one' }], nextCursor: null });
+      await Promise.all([more, live]);
+      expect(pager.rows.map((row) => row.state)).to.deep.equal(['two', 'two']);
+
+      await pager.refresh();
+      state = 'three';
+      const passive = pager.revalidate();
+      await pager.retry();
+      await passive;
+      expect(pager.rows.map((row) => row.state)).to.deep.equal([
+        'three',
+        'three',
+      ]);
+    });
+
+    it('reads again every time it is asked', async () => {
+      let state = 'one';
+      const page = sinon.spy(async () => ({
+        items: [{ id: 'a', state }],
+        nextCursor: null,
+      }));
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      for (state of ['two', 'three', 'four']) {
+        await pager.revalidate();
+        expect(pager.rows.map((row) => row.state)).to.deep.equal([state]);
+      }
     });
 
     it('re-reads the rows without the count, and the count when asked', async () => {

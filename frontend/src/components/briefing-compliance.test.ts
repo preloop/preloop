@@ -178,7 +178,7 @@ describe('Home Compliance body', () => {
   it('maps every target to a permitted destination', () => {
     const r = { since: at, until: '2026-12-17T00:00:00Z' };
     expect(checkTarget(check('not-onboarded', 1), r).href).to.equal(
-      '/console/agents#not-yet-governed'
+      '/console/agents?state=discovered'
     );
     expect(checkTarget(check('outside-runner', 1), r).href).to.equal(
       '/console/flows/runners'

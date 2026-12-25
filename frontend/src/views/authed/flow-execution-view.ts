@@ -179,6 +179,7 @@ import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '../../components/run-repair';
+import type { RunLimit } from '../../utils/run-limit';
 import {
   BILLING_NOT_RECORDED,
   billingAttribution,
@@ -221,6 +222,8 @@ interface FlowExecution {
   flow_id: string;
   /** Set on the detail row, so the title paints before the flow loads. */
   flow_name?: string | null;
+  /** Which limit stopped a failed run, when one did. */
+  stop_limit?: RunLimit | null;
   status: string;
   start_time: string;
   end_time?: string;
@@ -3576,6 +3579,8 @@ export class FlowExecutionView extends LitElement {
         'model_config',
         'model_stream_idle',
       ].includes(category) ||
+        // The refusal names the limit; an earlier failed call does not.
+        execution.stop_limit ||
         (category === 'model_transient' &&
           message.startsWith('Execution timed out after ')))
     ) {
@@ -6728,6 +6733,7 @@ ${execution.resolved_input_prompt}</pre>
       .flowId=${execution.flow_id}
       .errorLine=${errorLine}
       .failureCategory=${execution.failure_category ?? ''}
+      .limit=${execution.stop_limit ?? null}
       .canEditFlows=${this.canEditFlows}
       .canEditRules=${this.canEditRules}
       .canViewCost=${this.showCost}

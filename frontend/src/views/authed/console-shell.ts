@@ -398,7 +398,9 @@ export class ConsoleShell extends LitElement {
   private _profile: UserProfile | null = null;
   /** The account's name for the new top bar (a single membership). */
   @state() private _accountName = '';
+  /** Null: nothing to choose from. Undefined: not known yet. */
   private _memberships?: Membership[] | null;
+  private _membershipRetry?: number;
   private _identityVersion = 0;
   private _permissionCheck = 0;
   @state() private _finishRevision?: (
@@ -541,22 +543,16 @@ export class ConsoleShell extends LitElement {
           display: grid;
         }
       }
-      /* From 768 px one button hides and shows the sidebar or the rail. It
-         stands over the corner both share with the top bar, so it does not
-         move. Its centre is the middle of the 64 px rail and of the bar. */
-      .frame-new {
-        position: relative;
-      }
+      /* From 768 px one button hides and shows the sidebar or the rail. It is
+         the bar's first item, so it moves with the bar and the page. Its lines,
+         not its hover square, start on the bar's 24 px inset. */
       .frame-nav-toggle {
         display: none;
-        position: absolute;
-        z-index: 1;
-        top: 28px;
-        left: 32px;
-        transform: translate(-50%, -50%);
+        position: relative;
         place-items: center;
         width: 32px;
         height: 32px;
+        margin-left: -10px;
         padding: 0;
         background: none;
         border: 0;
@@ -592,11 +588,6 @@ export class ConsoleShell extends LitElement {
         .frame-nav-toggle {
           display: grid;
         }
-        .frame-new.nav-hidden {
-          --console-bar-start: 64px;
-          /* Without it the page may use the whole window. */
-          --console-page-width: 100vw;
-        }
         .frame-new.nav-moving {
           --console-nav-motion: var(--console-motion-duration);
         }
@@ -605,6 +596,11 @@ export class ConsoleShell extends LitElement {
         .frame-nav-toggle {
           width: 44px;
           height: 44px;
+          margin-left: -16px;
+        }
+        .frame-nav-toggle .count {
+          top: 3px;
+          left: 23px;
         }
       }
       .frame-new .main-view .main-content {
@@ -752,8 +748,6 @@ export class ConsoleShell extends LitElement {
       .main-content > ::slotted(*) {
         width: 100%;
         max-width: var(--console-page-max-width);
-        transition: max-width var(--console-nav-motion, 0ms)
-          var(--console-motion-easing, ease-out);
       }
 
       .main-content.full-bleed > ::slotted(*) {
@@ -1348,6 +1342,7 @@ export class ConsoleShell extends LitElement {
       if (!current()) return;
       this._accountName = account.accountName;
       this._memberships = account.memberships;
+      this._retryMemberships();
     });
     this._startPlanChoiceCheck(profile);
     this._featuresLoaded = this._permissionsLoaded = true;
@@ -1873,6 +1868,7 @@ export class ConsoleShell extends LitElement {
           return;
         this._memberships = memberships;
         this._accountName = accountName;
+        this._retryMemberships();
       });
     }
     void loadNavigation()
@@ -2984,6 +2980,7 @@ export class ConsoleShell extends LitElement {
 
   disconnectedCallback() {
     window.clearTimeout(this._navMotion);
+    window.clearTimeout(this._membershipRetry);
     this._navMoving = false;
     closeOverviewShell();
     this._warmer.leave();
@@ -3166,7 +3163,6 @@ export class ConsoleShell extends LitElement {
         class=${classMap({
           'console-container': true,
           'frame-new': this._newFrame,
-          'nav-hidden': this._newFrame && this._navHidden,
           'nav-moving': this._newFrame && this._navMoving,
         })}
         ?hidden=${this._profileUnavailable}
@@ -3669,7 +3665,7 @@ export class ConsoleShell extends LitElement {
                       this._newFrame &&
                       (!hasCapability(this.features, 'multi_account') ||
                         !!this._labelPending ||
-                        this._memberships === null)
+                        !this._memberships)
                         ? html`<div
                             class="frame-account"
                             slot="account-switcher"
@@ -3693,9 +3689,7 @@ export class ConsoleShell extends LitElement {
                             .context=${this._accountContext()}
                           ></account-switcher>`
                         : hasCapability(this.features, 'multi_account') &&
-                            (!this._newFrame ||
-                              (!this._labelPending &&
-                                this._memberships !== null))
+                            !this._newFrame
                           ? html`<capability-extension
                               slot="account-switcher"
                               name="account-switcher"
@@ -3811,33 +3805,34 @@ export class ConsoleShell extends LitElement {
       this._profileUnavailable ||
       router.location?.route.component === 'not-found-view' ||
       this._deniedPermissionForPath(path);
-    return html`${this._renderNavigationToggle()}<console-navigation
-        id="console-frame-nav"
-        ?collapsed=${this._navHidden}
-        .tree=${loading ? [] : navigationTree(access)}
-        .foot=${loading ? [] : navigationFoot(access)}
-        .path=${path}
-        .search=${this._currentSearch}
-        .owner=${denied ? null : navOwner(path, this._currentSearch)}
-        .canStart=${access.can(['manage_account'])}
-        .waiting=${this._newFrameBadge}
-        .partial=${this._partialInbox}
-        ?open=${this._drawerOpen}
-        ?loading=${loading}
-        .warm=${this._warmLink}
-        account=${this._accountName}
-        @console-nav-open=${this._openDrawer}
-        @console-nav-close=${this._closeDrawer}
-      ></console-navigation>`;
+    return html`<console-navigation
+      id="console-frame-nav"
+      ?collapsed=${this._navHidden}
+      .tree=${loading ? [] : navigationTree(access)}
+      .foot=${loading ? [] : navigationFoot(access)}
+      .path=${path}
+      .search=${this._currentSearch}
+      .owner=${denied ? null : navOwner(path, this._currentSearch)}
+      .canStart=${access.can(['manage_account'])}
+      .waiting=${this._newFrameBadge}
+      .partial=${this._partialInbox}
+      ?open=${this._drawerOpen}
+      ?loading=${loading}
+      .warm=${this._warmLink}
+      account=${this._accountName}
+      @console-nav-open=${this._openDrawer}
+      @console-nav-close=${this._closeDrawer}
+    ></console-navigation>`;
   }
 
-  /** The one button for the sidebar or the rail; not shown on a phone. */
+  /** The bar's first item, for the sidebar or the rail; not on a phone. */
   private _renderNavigationToggle(): TemplateResult {
     const hidden = this._navHidden;
     const waiting = hidden ? this._newFrameBadge : 0;
     const more = this._partialInbox ? 'at least ' : '';
     return html`<button
       class="frame-nav-toggle"
+      slot="nav-toggle"
       type="button"
       aria-controls="console-frame-nav"
       aria-expanded=${hidden ? 'false' : 'true'}
@@ -3846,7 +3841,6 @@ export class ConsoleShell extends LitElement {
         (waiting ? `, ${more}${waiting} waiting in Inbox` : '')
       }
       title=${hidden ? 'Show navigation' : 'Hide navigation'}
-      ?inert=${this._drawerOpen}
       @click=${this._toggleNavigation}
     >
       <sl-icon name="list" aria-hidden="true"></sl-icon>
@@ -3858,6 +3852,40 @@ export class ConsoleShell extends LitElement {
           : nothing
       }
     </button>`;
+  }
+
+  /**
+   * A failed read of the accounts is not "no other account". Keep the plain
+   * name and ask again, slower each time, until the menu can show.
+   */
+  private _retryMemberships(attempt = 0): void {
+    window.clearTimeout(this._membershipRetry);
+    const profile = this._profile;
+    const cache = currentConsoleSession()?.cache;
+    if (
+      this._memberships !== undefined ||
+      !profile ||
+      !this._newFrame ||
+      !hasCapability(this.features, 'multi_account')
+    )
+      return;
+    const current = () =>
+      this.isConnected &&
+      this._profile === profile &&
+      currentConsoleSession()?.cache === cache;
+    this._membershipRetry = window.setTimeout(
+      () => {
+        if (!current()) return;
+        void readFrameAccount(profile.account_id, true).then((account) => {
+          if (!current()) return;
+          this._memberships = account.memberships;
+          if (account.memberships) this._accountName = account.accountName;
+          this.requestUpdate();
+          this._retryMemberships(attempt + 1);
+        });
+      },
+      Math.min(500 * 3 ** attempt, 60_000)
+    );
   }
 
   /**
@@ -3883,8 +3911,8 @@ export class ConsoleShell extends LitElement {
   }
 
   /**
-   * The new top bar's own pieces, slotted into today's header: the phone
-   * Menu, Find (plain results) and Add (existing forms).
+   * The new top bar's own pieces, slotted into today's header: the button
+   * for the navigation, the phone Menu, Find (plain results) and Add (existing forms).
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
@@ -3893,7 +3921,7 @@ export class ConsoleShell extends LitElement {
     const sessions = this._findSessions;
     const mapAvailable = navigation?.children.home?.includes('map') ?? false;
     const planAvailable = navigation?.children.home?.includes('plan') ?? false;
-    return html`<button
+    return html`${this._renderNavigationToggle()}<button
         class="frame-menu"
         slot="nav-toggle"
         type="button"

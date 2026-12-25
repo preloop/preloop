@@ -148,7 +148,7 @@ OPTIONS = {
         "sort": "live started last_activity cost requests",
     },
     "agents": {
-        "state": "active suspended decommissioned discovered ignored",
+        "state": "active suspended decommissioned discovered onboarded ignored",
         "kinds": AGENTS,
         "source": "cli desktop_agent manual discovered managed discovery runtime_plugin "
         "mcp_config api mdm cli_managed_config",
@@ -301,7 +301,9 @@ OPTIONS = {
             "approval_unavailable hook_binding_invalid resume_failed "
             "gateway_bypassed timeout cancelled unknown agent_tool_loop flow_config "
             "runner_unavailable ci_authorization agent_reported_failure "
-            "orchestrator_error execution_error model_policy precheck_failed none "
+            "orchestrator_error execution_error model_policy precheck_failed "
+            "limit_turns limit_tokens limit_spend limit_budget limit_hosted "
+            "limit_unpriced limit_unknown provider_rate_limit none "
         ),
         "status": "* waiting running succeeded failed cancelled skipped",
         "exact_status": "RUNNING PENDING WAITING_FOR_HUMAN SUCCEEDED FAILED "
@@ -323,7 +325,7 @@ OPTIONS = {
         "sort": "amount name",
     },
     "gateway": {
-        "range": "24h 7d 30d 90d",
+        "range": "24h 7d 30d 90d 1y",
         "result": "allowed failed rate_limited unpriced",
     },
     "budgets": {

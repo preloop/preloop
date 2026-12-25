@@ -43,6 +43,8 @@ export class CursorChain<T extends { id?: string; key?: string }> {
   private readonly lifetime = new AbortController();
   private generation = 0;
   private moreFailed = false;
+  private inflight?: Promise<void>;
+  private waiting?: Promise<void>;
   savedAt?: number;
 
   constructor(
@@ -77,8 +79,32 @@ export class CursorChain<T extends { id?: string; key?: string }> {
     this.next = null;
   }
 
+  /**
+   * Read the loaded pages again because something changed elsewhere. A read
+   * under way may be older than the change, so this one follows it.
+   */
+  revalidate(): Promise<void> {
+    return (this.waiting ??= (async () => {
+      // Wait at least once: clearing `waiting` before it is set would keep it
+      // for good, and nothing would be read after the first time.
+      do await this.inflight;
+      while (this.loading && !this.lifetime.signal.aborted);
+      this.waiting = undefined;
+      await this.load(this.pages || 1);
+    })());
+  }
+
+  private track(run: Promise<void>): Promise<void> {
+    this.inflight = run;
+    return run;
+  }
+
   /** Paint any cached chain, then refresh `pages` pages from the start. */
-  async load(pages = 1): Promise<void> {
+  load(pages = 1): Promise<void> {
+    return this.track(this.readPages(pages));
+  }
+
+  private async readPages(pages: number): Promise<void> {
     if (this.cache.disposed || this.lifetime.signal.aborted) return;
     const generation = ++this.generation;
     if (!this.ready) {
@@ -133,14 +159,19 @@ export class CursorChain<T extends { id?: string; key?: string }> {
   }
 
   /** Follow the next cursor; earlier rows never move. */
-  async more(): Promise<void> {
-    if (this.loading || this.next === null || this.cache.disposed) return;
+  more(): Promise<void> {
+    if (this.loading || this.next === null || this.cache.disposed)
+      return Promise.resolve();
+    return this.track(this.readMore(this.next));
+  }
+
+  private async readMore(next: string): Promise<void> {
     const generation = this.generation;
     this.loading = true;
     this.failed = false;
     this.changed();
     try {
-      const page = await this.fetch(this.next);
+      const page = await this.fetch(next);
       if (generation !== this.generation) return;
       const known = new Set(this.rows.map(identity));
       this.rows = [

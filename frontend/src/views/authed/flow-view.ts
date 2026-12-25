@@ -1055,11 +1055,13 @@ export class FlowView extends LitElement {
   // A case refusal wins over a definition read completing in the same load.
   private runsRefused = false;
   private casesRead?: AbortController;
+  /** Live updates were away, so an older page can be out of date too. */
+  private casesMissed = false;
   private readonly runActivity = new ActivityRefresh(() => {
     const generation = this.flowLoadGeneration;
     void this.runActivity.run(() =>
       Promise.all([
-        this.consolePage && this.casesPage === 0
+        this.consolePage && (this.casesPage === 0 || this.casesMissed)
           ? this.readCases(generation, true)
           : undefined,
         this.loadExecutionConversations(generation),
@@ -1674,6 +1676,7 @@ export class FlowView extends LitElement {
   private async readCases(generation: number, passive = false): Promise<void> {
     const flowId = this.flowId;
     if (!flowId || this.runsRefused) return;
+    this.casesMissed = false;
     this.casesRead?.abort();
     const controller = (this.casesRead = new AbortController());
     this.casesFailed = false;
@@ -1742,10 +1745,14 @@ export class FlowView extends LitElement {
             controller.signal
           )
         : { hit: undefined, refresh: load(controller.signal) };
-      if (read.hit) show(read.hit.value.rows);
+      if (read.hit && !passive) show(read.hit.value.rows);
       const page = await read.refresh;
       if (stale()) return;
-      show(page.rows);
+      if (passive && skip && this.cases) {
+        // Newer runs push rows to the next page. Correct those in view only.
+        const now = new Map(page.rows.map((row) => [row.id, row]));
+        show(this.cases.map((row) => now.get(row.id) ?? row));
+      } else show(page.rows);
       await counted;
     } catch (error) {
       if (stale()) return;
@@ -2053,7 +2060,9 @@ export class FlowView extends LitElement {
       }
     );
     const unlisten = onLiveReturn(() => {
-      if (!this.runsRefused) this.runActivity.prompt();
+      if (this.runsRefused) return;
+      this.casesMissed = true;
+      this.runActivity.prompt();
     });
     this.unsubscribe = () => {
       unsubscribe();
@@ -5746,6 +5755,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       'notifications',
       'custom_commands',
       'max_iterations',
+      'max_total_tokens',
       'max_budget',
       'is_preset',
       'is_enabled',

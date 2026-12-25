@@ -1201,7 +1201,7 @@ class TestPostWebhookNotification:
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Mattermost uses the same attachment shape as Slack."""
+        """Mattermost has no link buttons, so the attachment title opens the case."""
         sample_approval_workflow.approval_type = "mattermost"
         captured = self._queue(monkeypatch)
 
@@ -1210,7 +1210,10 @@ class TestPostWebhookNotification:
         )
 
         assert result is True
-        assert "attachments" in captured["payload"]
+        (attachment,) = captured["payload"]["attachments"]
+        assert "actions" not in attachment
+        assert attachment["title"] == "Review this request"
+        assert str(sample_approval_request.id) in attachment["title_link"]
 
     async def test_post_webhook_teams_success(
         self,

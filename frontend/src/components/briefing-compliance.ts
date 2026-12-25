@@ -35,7 +35,7 @@ export function checkTarget(
 ): { href?: string; action?: 'configure-limits' } {
   switch (item.target) {
     case 'agents':
-      return { href: '/console/agents#not-yet-governed' };
+      return { href: '/console/agents?state=discovered' };
     case 'runners':
       return { href: '/console/flows/runners' };
     case 'extensions':

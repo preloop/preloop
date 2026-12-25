@@ -595,6 +595,163 @@ describe('Runners grouped behind the personal switch', () => {
     ).to.equal(false);
   });
 
+  describe('after live updates were away', () => {
+    beforeEach(startLive);
+    afterEach(endLive);
+
+    it('reads the groups, the open group and the count again', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      await openBuilds(root);
+      dropLive();
+      route(/\/runners\/count$/, () =>
+        json({ matched: 247, total: 247, pools: 7 })
+      );
+      route(/\/runners\/groups$/, () =>
+        json({ items: [group('builds', 59, 1)], next_cursor: null })
+      );
+      route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+        json({
+          items: [{ ...member(0), record: { ...record(0), name: 'Renamed' } }],
+          next_cursor: null,
+        })
+      );
+      returnLive();
+      await waitUntil(
+        () => root.querySelectorAll('.member.runner').length === 1
+      );
+      expect(root.querySelector('.member.runner')!.textContent).to.contain(
+        'Renamed'
+      );
+      await waitUntil(() => root.querySelectorAll('.group').length === 1);
+      await waitUntil(() =>
+        root.querySelector('.count')!.textContent!.includes('247')
+      );
+      expect(
+        calls.some(({ url }) => /\/v1\/runners$/.test(url.pathname)),
+        'the flat list is not shown here'
+      ).to.equal(false);
+    });
+
+    it('runs after a group read that is still under way', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      const slow = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+        reads++
+          ? json({ items: [member(0), member(2)], next_cursor: null })
+          : slow.promise
+      );
+      root.querySelector<HTMLButtonElement>('.group .toggle')!.click();
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await waitUntil(
+        () =>
+          calls.filter(({ url }) => url.pathname.endsWith('/runners/groups'))
+            .length === 2
+      );
+      expect(reads, 'no second read beside the first').to.equal(1);
+      slow.resolve(json({ items: [member(0)], next_cursor: null }));
+      await waitUntil(
+        () => root.querySelectorAll('.member.runner').length === 2
+      );
+      expect(reads).to.equal(2);
+    });
+
+    it('reads again after every gap', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      await openBuilds(root);
+      const names = () =>
+        [...root.querySelectorAll('.group .name')].map(
+          (node) => node.textContent
+        );
+      for (const round of [1, 2, 3]) {
+        route(/\/runners\/groups$/, () =>
+          json({
+            items: [group('builds', 59, 1), group(`new-${round}`, 1, 1)],
+            next_cursor: null,
+          })
+        );
+        route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+          json({
+            items: [
+              {
+                ...member(0),
+                record: { ...record(0), name: `Renamed ${round}` },
+              },
+            ],
+            next_cursor: null,
+          })
+        );
+        dropLive();
+        returnLive();
+        await waitUntil(
+          () => names().includes(`new-${round}`),
+          `groups after gap ${round}`
+        );
+        await waitUntil(
+          () => root.textContent!.includes(`Renamed ${round}`),
+          `the open group after gap ${round}`
+        );
+      }
+    });
+
+    it('reads once more when a gap ends during the read for another', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      const slow = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/runners\/groups$/, () =>
+        ++reads === 1
+          ? slow.promise
+          : json({ items: [group('newest', 1, 1)], next_cursor: null })
+      );
+      dropLive();
+      returnLive();
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads, 'no second read beside the first').to.equal(1);
+      slow.resolve(json({ items: [group('older', 1, 1)], next_cursor: null }));
+      await waitUntil(() => root.textContent!.includes('newest'));
+      expect(reads).to.equal(2);
+    });
+
+    it('reads the Classic table again after every gap', async () => {
+      let rows = [record(0)];
+      route(/\/v1\/runners$/, () => json(rows));
+      const view = await mount(false);
+      await waitUntil(() => view['runners'].length === 1);
+      for (const name of ['first', 'second', 'third']) {
+        rows = [{ ...record(0), name }];
+        dropLive();
+        returnLive();
+        await waitUntil(() => view['runners'][0].name === name, name);
+      }
+    });
+
+    it('waits for the first load of the Classic table', async () => {
+      const first = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/v1\/runners$/, () =>
+        reads++ ? json([record(0), record(2)]) : first.promise
+      );
+      const view = await mount(false);
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads).to.equal(1);
+      first.resolve(json([record(0)]));
+      await waitUntil(() => view['runners'].length === 2);
+      expect(reads).to.equal(2);
+    });
+  });
+
   it('explains no access', async () => {
     const view = await mount(true, []);
     await waitUntil(() =>
@@ -633,7 +790,16 @@ describe('Runners grouped behind the personal switch', () => {
       route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
         json({
           items: [
-            { ...member(0), name: 'Runner 0 after the gap', status: 'offline' },
+            {
+              ...member(0),
+              name: 'Runner 0 after the gap',
+              status: 'offline',
+              record: {
+                ...record(0),
+                name: 'Runner 0 after the gap',
+                status: 'offline',
+              },
+            },
             ...Array.from({ length: 49 }, (_, i) => member(i + 1)),
           ],
           next_cursor: '50',

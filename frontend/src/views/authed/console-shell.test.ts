@@ -929,6 +929,72 @@ describe('ConsoleShell', () => {
     });
   }
 
+  it('shows the account menu after the first read of the accounts fails', async () => {
+    const previous = location.href;
+    history.replaceState(history.state, '', '/console/start');
+    resetConsolePreferencesForTest();
+    fetchStub.withArgs('/api/v1/console/me').callsFake(async () =>
+      Response.json({
+        scope: 'test',
+        revision: '1',
+        new_console: true,
+        revealed: [],
+        sections: {},
+      })
+    );
+    fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+      Response.json({
+        scope: 'test',
+        permission_revision: 'p1',
+        children: {},
+        exists: {},
+        sections: [],
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/features')
+      .callsFake(async () =>
+        Response.json({ plugins: [], features: { multi_account: true } })
+      );
+    const accounts = fetchStub.withArgs('/api/v1/me/memberships');
+    accounts.callsFake(async () =>
+      accounts.callCount < 2
+        ? Response.json({}, { status: 500 })
+        : Response.json([
+            {
+              account_id: membership.account_id,
+              account_name: 'Parent account',
+            },
+            {
+              account_id: 'child',
+              account_name: 'Child account',
+              parent_account_id: membership.account_id,
+            },
+          ])
+    );
+    try {
+      const el = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('[data-testid=frame-account]'));
+      expect(root.querySelector('account-switcher')).to.equal(null);
+      await waitUntil(
+        () =>
+          root
+            .querySelector('account-switcher')
+            ?.shadowRoot?.querySelector('[data-testid=account-trigger]')
+            ?.textContent?.includes('Parent account'),
+        'the menu never came back',
+        { timeout: 5000 }
+      );
+      expect(root.querySelector('[data-testid=frame-account]')).to.equal(null);
+    } finally {
+      history.replaceState(history.state, '', previous);
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('has sidebar menu with Overview and Tools links', async () => {
     const el = (await fixture(
       html`<console-shell></console-shell>`

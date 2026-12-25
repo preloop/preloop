@@ -385,7 +385,7 @@ export class OutcomeRailView extends LitElement {
         <div class="head">
           <h2>Your plan</h2>
           <span class="summary" role="status">${title} is verified.</span>
-          ${rail.target ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
+          ${rail.target?.name ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
           ${last?.href && !this.heading ? html`<a href=${last.href}>Open result</a>` : nothing}
           <button class="link" @click=${this.dismiss}>Dismiss</button>
         </div>

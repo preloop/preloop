@@ -294,7 +294,7 @@ function rowMeta(row: InboxRow): unknown {
   if (left) return html`<span class="when">${left}</span>`;
   // A failure group is as fresh as its newest failure.
   const newest = (row.evidence as { newest_at?: string }).newest_at;
-  const at = newest ?? row.requested_at;
+  const at = newest ?? row.latest_at ?? row.requested_at;
   return at
     ? html`<time class="when" datetime=${at} title=${formatLocalDateTime(at)}
         >${formatRelativeTime(at)}</time

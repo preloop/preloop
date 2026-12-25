@@ -1,3 +1,4 @@
+import { failedRunsHref } from '../utils/failure-category';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -321,6 +322,8 @@ export class InboxNeedsYou extends LitElement {
   private decided = new Set<string>();
   /** A decision made here is on its way; the row stays until it lands. */
   private deciding = false;
+  /** Live updates were away while a decision was being sent. */
+  private missed = false;
   /** The next read may fill the space a decision made here gave back. */
   private fill = false;
   private focusSettled?: string;
@@ -362,7 +365,7 @@ export class InboxNeedsYou extends LitElement {
     this.focusLatest = false;
     this.pending = undefined;
     this.decided.clear();
-    this.deciding = this.fill = false;
+    this.deciding = this.missed = this.fill = false;
     this.focusSettled = undefined;
     this.policyHeight = undefined;
     this.policyId = undefined;
@@ -901,11 +904,7 @@ export class InboxNeedsYou extends LitElement {
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     // The count alone cannot say that one request replaced another.
-    this.unwatch = onLiveReturn(() => {
-      if (this.deciding || !this.cache || this.cache.disposed) return;
-      this.cache.expire('console.home.inbox');
-      void this.load(true);
-    });
+    this.unwatch = onLiveReturn(this.catchUp);
     this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
     this.sizes = this.cache?.disposed ? undefined : savedSizes(this.cache);
     this.observer = new ResizeObserver(() => {
@@ -1048,7 +1047,15 @@ export class InboxNeedsYou extends LitElement {
 
   private onRefused(): void {
     this.deciding = false;
+    if (this.missed) this.catchUp();
   }
+
+  private readonly catchUp = (): void => {
+    this.missed = this.deciding;
+    if (this.missed || !this.cache || this.cache.disposed) return;
+    this.cache.expire('console.home.inbox');
+    void this.load(true);
+  };
 
   /**
    * One line takes the place of a card this person decided, and what waits
@@ -1075,6 +1082,7 @@ export class InboxNeedsYou extends LitElement {
     // The kept height was for the card. It must not stay behind empty.
     this.place = undefined;
     this.overflowing = false;
+    if (this.missed) this.catchUp();
   }
 
   // Use only sizes for the first paint. The ordered page supplies actual rows.
@@ -1450,12 +1458,14 @@ export class InboxNeedsYou extends LitElement {
 
   /** Time left before a deadline, or how long the item has waited. */
   private when(row: InboxRow): unknown {
+    // The text of a grouped notice says when it last happened. So does this.
+    const at = row.latest_at ?? row.requested_at;
     const requests = row.evidence.requests;
     if (row.evidence.price_gap && typeof requests === 'number') {
       const fact = `${requests.toLocaleString()} unpriced ${requests === 1 ? 'request' : 'requests'}`;
       return html`<time
-        datetime=${row.requested_at ?? ''}
-        title=${row.requested_at ? formatLocalDateTime(row.requested_at) : ''}
+        datetime=${at ?? ''}
+        title=${at ? formatLocalDateTime(at) : ''}
         >${fact}</time
       >`;
     }
@@ -1475,11 +1485,9 @@ export class InboxNeedsYou extends LitElement {
       >`;
     }
     if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
-    if (!row.requested_at) return nothing;
-    return html`<time
-      datetime=${row.requested_at}
-      title=${formatLocalDateTime(row.requested_at)}
-      >${formatRelativeTime(row.requested_at)}</time
+    if (!at) return nothing;
+    return html`<time datetime=${at} title=${formatLocalDateTime(at)}
+      >${formatRelativeTime(at)}</time
     >`;
   }
 
@@ -1842,7 +1850,13 @@ export class InboxNeedsYou extends LitElement {
     });
     const flows = new Map<
       string,
-      { name: string; causes: string[]; runs: number }
+      {
+        name: string;
+        causes: string[];
+        keys: string[];
+        runs: number;
+        latest?: string;
+      }
     >();
     const budgets: InboxRow[] = [];
     for (const row of rows) {
@@ -1852,9 +1866,14 @@ export class InboxNeedsYou extends LitElement {
         const entry = flows.get(id) ?? {
           name: String(flow),
           causes: [],
+          keys: [],
+          latest: row.evidence.builtin
+            ? `/console/runs/${encodeURIComponent(String(row.evidence.execution_id))}`
+            : undefined,
           runs: 0,
         };
         entry.causes.push(row.detail.toLowerCase());
+        entry.keys.push(String(row.evidence.cause ?? ''));
         entry.runs += Number(row.evidence.count) || 0;
         flows.set(id, entry);
       } else if (row.kind === 'limits' && policy_id && !test) budgets.push(row);
@@ -1873,7 +1892,7 @@ export class InboxNeedsYou extends LitElement {
               .map(
                 ([id, flow], i) =>
                   html`${i ? ', ' : ''}<a
-                      href=${`/console/runs?group=cause&status=failed&range=7d&flow_id=${encodeURIComponent(id)}`}
+                      href=${flow.latest ?? failedRunsHref(id, flow.keys.length === 1 ? flow.keys[0] : '')}
                       >${flow.name}</a
                     >
                     (${flow.causes.slice(0, 2).join(', ')})`

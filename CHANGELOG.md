@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
+  buttons that decide in place, with the request laid out in fields. The
+  Mattermost server needs outbound HTTPS to your Preloop address.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run
@@ -88,8 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: every page opens with the same frame. The title, the sentence
   under it, the tabs and the first control stand in one place on every list, and
   in one place on every detail page. Detail pages start with a breadcrumb.
-- New console: a button at the top left hides and shows the navigation from
-  768 px up, so a page can use the full width. The choice is kept in this
+- New console: a button at the start of the top bar hides and shows the
+  navigation from 768 px up. The page stays centred. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
 - New console: a person's page and **Delivery** no longer jump while they load.
 - New console: people who may not read the audit log no longer see **Audit log**
@@ -177,6 +180,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
+- Approval pushes are sent for immediate delivery. Ordinary requests used the
+  power-saving priority, so a sleeping phone could hold them back. On Android the
+  app now builds the notification, which lets it offer Approve and Decline.
+  Pushes stop at the request's deadline.
+- Emails, pushes, chat posts and escalations read the request again right before
+  sending, and are skipped once it is decided or expired.
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.
@@ -184,6 +193,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says "Timed out" and "The call did not run". It says "Not answered in
   Preloop", or "Allowed in the terminal" once Claude Code reports that the call
   ran. Inbox, case page and audit log agree. The second needs an updated CLI.
+- Agent hooks: a permission check that the server answers with "busy, ask again"
+  (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
+  time limit. Before, one busy answer denied the tool call. A check that stays
+  unanswered still denies, and no other error is repeated. Needs the new CLI.
+- Access rules: reading an account's subjects and resources no longer loads every
+  session of the account or the whole context of every API key, so it stays quick
+  for accounts with a long history. Rule outcomes are unchanged.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
@@ -194,9 +210,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bar says when live updates have been away for more than a few seconds.
 - Home offers a request that arrives while others already wait. Before, only the
   count changed.
+- New console, a live session: the message box no longer covers the newest turn.
+  The conversation ends above it at every window size, also while the box grows or
+  a phone keyboard is open. **Approve** on a held request stays in view above it.
+  The end of the **Requests** view stays above it too.
+- New console: after a gap in live updates, grouped Runners and Flows, the Home
+  requests card, an approval and older pages of a case are read again, also when a
+  load was under way.
 - Budgets: when the account settings refuse a change, the entries stay in the
   form with the reason. Before, the whole page was replaced and they were lost.
 - Models > Providers: the **Filters** button on a phone counts **Without a price**.
+- A run that stopped at a limit names the limit: turns, tokens, time, the run's
+  own spending limit, a budget, or the provider's rate limit. Home, Inbox and
+  the run page link to the setting that stopped it, and **Fix and run again**
+  offers that same limit. When the limit was not recorded, the text says so. A
+  model an agent may not use is no longer called a budget block. The flow form
+  and API also take a token limit per run (`max_total_tokens`).
+- **Spend** grouped by agent counts agents only. Flow runs are one row with a link to
+  spend by flow, and the rows still add up to the total.
+- Inbox and Home show failures and limits that still happen before old, quiet
+  ones, with one age on each item.
+- **Onboard**, **Open failed runs** and the other links on Home open the same
+  rows and period the number counted, with the runs already on show.
+  **Spend > Gateway** can show **1 year** for this.
+- Home activity says how each held call ended (approved, denied or still
+  waiting) instead of calling all of them blocked. A call approved after its
+  caller gave up is no longer counted as an error.
+- The account menu no longer goes missing after Home loads.
+- **Your plan** counts the steps an account has already done, also when it has
+  several servers or flows and none was chosen for the plan.
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.

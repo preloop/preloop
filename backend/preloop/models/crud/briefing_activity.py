@@ -25,6 +25,8 @@ from preloop.models.crud.briefing_traffic import (
     ERRORS,
     model_scope,
     priced,
+    UNDECIDED_CALL,
+    decided_status,
     tool_buckets,
     tool_status,
 )
@@ -133,6 +135,42 @@ def _refusing_sets(read: Read, rows: list[Any]) -> dict[str, str]:
                 log.details["reason_code"].astext == "tool_set_denied",
                 name.is_not(None),
             )
+        )
+    }
+
+
+def _denials(read: Read, rows: list[Any]) -> dict[str, str]:
+    """Say why each refused model request was refused.
+
+    Args:
+        read: The scoped reader.
+        rows: Rows already selected for this reader.
+
+    Returns:
+        ``model_not_allowed`` or a limit key, by event id.
+    """
+    from preloop.services.run_limits import denied_by
+
+    log = models.AuditLog
+    ids = [
+        UUID(row.id)
+        for row in rows
+        if row.kind == "audit"
+        and row.subject == "model_gateway_request"
+        and row.status == "budget_denied"
+    ]
+    if not ids:
+        return {}
+    return {
+        str(row.id): denied_by(
+            {"error_type": row.error_type, "error_detail": row.error_detail}
+        )
+        for row in read.db.execute(
+            select(
+                log.id,
+                log.details["error_type"].astext.label("error_type"),
+                log.details["error_detail"].astext.label("error_detail"),
+            ).where(log.account_id == read.account, log.id.in_(ids))
         )
     }
 
@@ -313,7 +351,9 @@ def _events(
                 and_(log.action == "permission_check", log.status == "denied"),
                 NOT_PERMITTED,
             ),
-            else_=log.status if personal else tool_status(read, w),
+            else_=decided_status(
+                read, w, log.status if personal else tool_status(read, w)
+            ),
         )
     )
     event = select(
@@ -448,7 +488,8 @@ def _events(
     return union_all(*sources).subquery()
 
 
-ApprovalLinks = dict[tuple[str, str], tuple[str, str]]
+#: Request id, tool and state now, by explicit id or by correlation.
+ApprovalLinks = dict[tuple[str, str], tuple[str, str, str]]
 
 
 def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
@@ -473,27 +514,28 @@ def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
             approval.requested_at < read.window.until,
         )
         if keys:
-            for uid, name in read.db.execute(
-                select(approval.id, approval.tool_name).where(
-                    *allowed, approval.id.cast(String).in_(keys)
-                )
+            for uid, name, state in read.db.execute(
+                select(
+                    approval.id, approval.tool_name, approval.status.cast(String)
+                ).where(*allowed, approval.id.cast(String).in_(keys))
             ):
-                approvals["id", str(uid)] = str(uid), name
+                approvals["id", str(uid)] = str(uid), name, state
         if cids:
             # One correlation may span several requests. A match is useful
             # only if unambiguous. Return at most one row per preview key.
-            for cid, uid, name in read.db.execute(
+            for cid, uid, name, state in read.db.execute(
                 select(
                     approval.correlation_id,
                     func.min(approval.id.cast(String)),
                     func.min(approval.tool_name),
+                    func.min(approval.status.cast(String)),
                 )
                 .where(*allowed, approval.correlation_id.in_(cids))
                 .group_by(approval.correlation_id)
                 .having(func.count() == 1)
             ):
                 if cid:
-                    approvals["call", cid] = uid, name
+                    approvals["call", cid] = uid, name, state
     runs = {r.execution for r in rows if r.execution}
     if "flows" in read.rights and runs:
         executions = {
@@ -655,10 +697,22 @@ MAX_ROUTINE = 5
 WAITING_STATES = (pulse.HELD_STATUS, "pending", "held")
 
 
+def _state(row: Any, approval: tuple[str, str, str] | None) -> str | None:
+    """Return the state of an event now: a request that waits is not denied."""
+    if (
+        approval
+        and row.kind == "tool"
+        and row.status in (*UNDECIDED_CALL, pulse.HELD_STATUS)
+    ):
+        return approval[2]
+    return row.status
+
+
 def _digest(
     rows: list[Any],
     item: Callable[[Any], dict[str, Any]],
-    request: Callable[[Any], str | None],
+    request: Callable[[Any], tuple[str, str, str] | None],
+    denials: dict[str, str],
 ) -> dict[str, Any]:
     """Put what failed, was refused or waits first, and fold the rest by caller.
 
@@ -668,27 +722,38 @@ def _digest(
     Args:
         rows: The newest events already read for the list, newest first.
         item: Builds the list entry of one row.
-        request: The tool of the approval request a row belongs to, if any.
+        request: The approval request a row belongs to, if any. Several
+            records of one request count once.
+        denials: Why each refused model request was refused, by event id.
 
     Returns:
         ``exceptions`` as list entries with their number, how many ``more``
         kinds exist, the ``events`` read, and one ``routine`` line per caller.
     """
     unusual: dict[Any, tuple[Any, Counter[str], list[str]]] = {}
+    requests: dict[Any, set[str]] = {}
     routine: dict[Any, tuple[Any, Counter[str]]] = {}
     for row in rows:
         who = row.actor or row.caller
-        bad = row.status in ERROR_STATES or row.subject == "policy_deny"
-        if bad or row.status in WAITING_STATES:
+        asked = request(row)
+        status = _state(row, asked)
+        bad = status in ERROR_STATES or row.subject == "policy_deny"
+        if bad or status in WAITING_STATES:
             rule = row.kind == "audit" and row.subject in POLICY_ACTIONS
-            asked = request(row)
             key = (
-                ("request", asked, bad)
+                ("request", asked[1], bad)
                 if asked
-                else (who, row.object_name if rule else row.subject, bad)
+                else (
+                    who,
+                    row.object_name if rule else row.subject,
+                    bad,
+                    denials.get(row.id),
+                )
             )
             first, counts, ids = unusual.setdefault(key, (row, Counter(), []))
             counts[row.subject if row.kind == "audit" else row.kind] += 1
+            if asked:
+                requests.setdefault(key, set()).add(asked[0])
             if len(ids) < 50 and row.kind == first.kind:
                 ids.append(row.id)
         else:
@@ -700,15 +765,21 @@ def _digest(
                 if row.subject == "policy_allow"
                 else "other"
             ] += 1
-    shown = list(unusual.values())[:MAX_EXCEPTIONS]
+    shown = list(unusual.items())[:MAX_EXCEPTIONS]
     lines = sorted(
         routine.values(),
         key=lambda line: -max(line[1]["calls"], line[1]["allowed"], line[1]["other"]),
     )
     return {
         "exceptions": [
-            {**item(row), "count": max(counts.values()), "ids": ids}
-            for row, counts, ids in shown
+            {
+                **item(row),
+                "count": len(requests[key])
+                if key in requests
+                else max(counts.values()),
+                "ids": ids,
+            }
+            for key, (row, counts, ids) in shown
         ],
         "more": len(unusual) - len(shown),
         "events": len(rows),
@@ -801,6 +872,7 @@ def activity(
             )
         }
     refused_by = _refusing_sets(read, rows[:MAX_EVENTS])
+    denials = _denials(read, rows[:MAX_EVENTS])
 
     def context(row: Any) -> tuple[Any, str | None, str | None]:
         approval = approvals.get(
@@ -819,7 +891,7 @@ def activity(
             "id": row.id,
             "kind": row.kind,
             "at": pulse.aware(row.at),
-            "status": row.status,
+            "status": _state(row, approval),
             "subject": row.subject,
             "count": 1,
             "ids": [row.id],
@@ -832,6 +904,7 @@ def activity(
             "actor_name": callers.get(row.caller) if not row.actor else None,
             "object_name": target,
             **({"tool_set": refused} if refused else {}),
+            **({"denied_by": denials[row.id]} if row.id in denials else {}),
             **(
                 {"estimated_cost": costs.get(row.id)}
                 if row.kind == "run" and "cost" in read.rights
@@ -844,14 +917,18 @@ def activity(
 
     if read.anchor is None and kind is None and mode == "all":
         result.details["digest"] = _digest(
-            rows[:MAX_EVENTS], item, lambda row: (context(row)[0] or (None, None))[1]
+            rows[:MAX_EVENTS],
+            item,
+            lambda row: context(row)[0],
+            denials,
         )
     previous = None
     last = None
     for row in rows[:MAX_EVENTS]:
         approval, run, refused = context(row)
         aid = approval[0] if approval else None
-        fold = (row.subject, row.actor, row.caller, row.status, aid, run, refused)
+        state = _state(row, approval)
+        fold = (row.subject, row.actor, row.caller, state, aid, run, refused)
         if row.kind == "tool" and previous == fold:
             entry = result.items[-1]
             entry["count"] += 1

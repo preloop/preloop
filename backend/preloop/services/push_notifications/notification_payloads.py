@@ -14,6 +14,12 @@ APNS_MAX_PAYLOAD_BYTES = 4096
 PUSH_PAYLOAD_BUDGET_BYTES = 3584
 
 
+# The apps offer Approve and Decline on every other approval category. Here
+# the notification leaves something out, so they only open the request. Older
+# apps do not know the category and show no actions.
+REVIEW_CATEGORY = "REVIEW_APPROVAL"
+
+
 def compact_runner_flow(runner_flow: Dict[str, Any]) -> Dict[str, Any]:
     """Keep only the runner flow facts a notification card renders.
 
@@ -60,6 +66,8 @@ def payload_size(payload: Dict[str, Any]) -> int:
 
 _MIN_TEXT = 20
 _FALLBACK_BODY = "Open Preloop to decide."
+# The longest ask the server writes (approval_summary.SUMMARY_MAX_CHARS).
+_ASK_LIMIT = 400
 
 
 def _set_custom(payload: Dict[str, Any], key: str, value: Any) -> None:
@@ -197,6 +205,7 @@ class NotificationPayloadBuilder:
         excerpt: Optional[Excerpt] = None,
         escalated: bool = False,
         include_caller_in_title: bool = False,
+        review_required: bool = False,
     ) -> Dict[str, Any]:
         """Build payload for new approval request.
 
@@ -225,6 +234,8 @@ class NotificationPayloadBuilder:
             excerpt: Held-content excerpt for an eligible device.
             escalated: Whether the original approval window elapsed.
             include_caller_in_title: Use the title for transports without subtitles.
+            review_required: Some values are withheld or shortened, so the
+                request must be opened before it is approved.
 
         Returns:
             APNs payload dictionary.
@@ -248,6 +259,7 @@ class NotificationPayloadBuilder:
             bool(external_url)
             or has_answer_form
             or (is_question and (has_question_items or len(question_options) > 4))
+            or (review_required and not is_question)
         )
 
         # Customize alert based on priority
@@ -284,7 +296,7 @@ class NotificationPayloadBuilder:
                 category = f"QUESTION_{len(question_options)}_OPTIONS"
             else:
                 category = "QUESTION_REQUEST"
-        elif not has_answer_form and risk_level == "low":
+        elif risk_level == "low":
             category = "LOW_RISK_APPROVAL"
 
         # Format tool name nicely
@@ -300,7 +312,7 @@ class NotificationPayloadBuilder:
             if money:
                 # Put the amount first when the supplied summary omitted it,
                 # so the lock screen keeps it when truncating a long ask.
-                visible_ask = (ask_text or "")[:217]
+                visible_ask = (ask_text or "")[: _ASK_LIMIT - 3]
                 amounts = [phrase for _, phrase in money if phrase not in visible_ask]
                 ask_text = "\n".join(amounts + ([ask_text] if ask_text else []))
         asker = (agent_name or "").strip() or None
@@ -308,10 +320,13 @@ class NotificationPayloadBuilder:
         # tool alone, which is what every notification said before.
         subtitle_text = f"{tool_display} · {asker}" if asker else tool_display
 
+        # A decision taken in the notification must rest on the whole ask.
+        clipped = False
         if ask_text:
             # Summary is the primary ask; tool name stays as subtitle context.
             subtitle = subtitle_text
-            body = ask_text if len(ask_text) <= 220 else ask_text[:217] + "..."
+            clipped = len(ask_text) > _ASK_LIMIT
+            body = ask_text[: _ASK_LIMIT - 3] + "..." if clipped else ask_text
         else:
             subtitle = subtitle_text
             # Build body with tool args for context
@@ -324,14 +339,19 @@ class NotificationPayloadBuilder:
                 total_len = 0
                 for key, value in tool_args.items():
                     # Skip internal/long args
-                    if key.startswith("_") or key in ["content", "body", "message"]:
+                    if key.startswith("_"):
+                        continue
+                    if key in ["content", "body", "message"]:
+                        clipped = True
                         continue
                     # Format value (truncate if too long)
                     val_str = str(value)
                     if len(val_str) > 50:
                         val_str = val_str[:47] + "..."
+                        clipped = True
                     arg_str = f"{key}: {val_str}"
                     if total_len + len(arg_str) > 150:
+                        clipped = True
                         break
                     arg_strs.append(arg_str)
                     total_len += len(arg_str) + 2
@@ -377,6 +397,10 @@ class NotificationPayloadBuilder:
         origin_text = approval_origin_text(args, runtime_session_id)
         if origin_text:
             subtitle = f"{subtitle} · {origin_text}"
+
+        if not is_question and (requires_open or clipped):
+            requires_open = True
+            category = REVIEW_CATEGORY
 
         # Custom data for app routing (used by both iOS and Android)
         custom_data = {
@@ -449,7 +473,15 @@ class NotificationPayloadBuilder:
             },
         }
 
-        return _fit_payload(payload, PUSH_PAYLOAD_BUDGET_BYTES)
+        fitted = _fit_payload(payload, PUSH_PAYLOAD_BUDGET_BYTES)
+        if (
+            not is_question
+            and not external_url
+            and fitted["aps"]["alert"]["body"] != body
+        ):
+            _set_custom(fitted, "requires_open", True)
+            fitted["aps"]["category"] = REVIEW_CATEGORY
+        return fitted
 
     @staticmethod
     def request_expiring_soon(

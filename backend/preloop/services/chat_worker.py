@@ -202,7 +202,19 @@ async def _personal_approval_due(
         address = row.payload.get("delivery_address", {})
         end_read_transaction(db)
         card = presentation.get("card")
-        update = {}
+        update: dict[str, Any] = {}
+        edited_text = text
+        if mattermost_card := presentation.get("mattermost"):
+            from preloop.services.mattermost_approvals import closed_attachments
+
+            edited_text = mattermost_card["text"]
+            update["attachments"] = closed_attachments(
+                mattermost_card,
+                status,
+                final[:1].upper() + final[1:]
+                if status != "pending"
+                else "Your response was recorded. Waiting for other approvers.",
+            )
         if card and connection.provider == "teams":
             from copy import deepcopy
 
@@ -222,7 +234,7 @@ async def _personal_approval_due(
             update["card"] = card
         try:
             await edit_private_reply(
-                config, address, row.provider_message_id, text, **update
+                config, address, row.provider_message_id, edited_text, **update
             )
         except ChatProviderRetryError:
             raise
@@ -426,6 +438,11 @@ async def process_one(db: Session, app: Any) -> bool:
             if row.payload.get("slack_decision"):
                 await decide(db, connection, config, row, app)
                 return True
+        if row.payload.get("mattermost_decision"):
+            from preloop.services import mattermost_approvals
+
+            await mattermost_approvals.decide(db, connection, config, row, app)
+            return True
         if row.reply is None:
             presentation: dict[str, Any] = {}
             if row.payload.get("link_digest") or text.startswith("/link "):
@@ -591,6 +608,22 @@ async def process_one(db: Session, app: Any) -> bool:
                             "chat_recipient_context", ""
                         )
                         requester = None
+                        if connection.provider == "mattermost":
+                            from preloop.models.crud import crud_approval_request
+                            from preloop.services import mattermost_approvals
+
+                            card = mattermost_approvals.prepare(
+                                db,
+                                crud_approval_request.get(
+                                    db, id=request_id, account_id=str(user.account_id)
+                                ),
+                                user,
+                                recipients=row.payload.get(
+                                    "chat_recipient_context", ""
+                                ),
+                            )
+                            if card:
+                                presentation["mattermost"] = card
                         if ", signed in as " in (
                             approval_data.get("managed_agent_name") or ""
                         ):
@@ -611,6 +644,8 @@ async def process_one(db: Session, app: Any) -> bool:
                             requester=requester,
                             presentation=presentation,
                         )
+                        if card := presentation.get("mattermost"):
+                            reply = card["text"]
                     elif text.startswith("/"):
                         # Commit intent before the POST. A crash is observable.
                         permission = (
@@ -774,6 +809,12 @@ async def process_one(db: Session, app: Any) -> bool:
             }
         if card := row.payload.get("approval_presentation", {}).get("card"):
             delivery_state["card"] = card
+        if card := row.payload.get("approval_presentation", {}).get("mattermost"):
+            from preloop.services.mattermost_approvals import live_attachments
+
+            delivery_state["attachments"] = live_attachments(
+                provider_config(connection), connection.id, row.id, card
+            )
         address: dict[str, str] = {}
         if row.payload.get("personal_approval"):
             if not await _personal_approval_due(db, connection, row, app):

@@ -102,6 +102,12 @@ class SpendGroupCount(BaseModel):
 
     dimension: SpendDimension
     count: int
+    named: int = Field(
+        description=(
+            "Groups that are a person, agent, flow or model: ``count`` "
+            "without the rows for unassigned usage and for flow runs."
+        )
+    )
 
 
 class SpendWorkUnit(BaseModel):

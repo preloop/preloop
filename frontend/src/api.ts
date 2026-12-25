@@ -641,6 +641,11 @@ export interface AuthFetchOptions extends RequestInit {
    * asks again, so it adds no retries to the load.
    */
   poll?: boolean;
+  /**
+   * A read whose question travels in a POST body. It changes nothing, so the
+   * reads already in the air stay valid.
+   */
+  readOnly?: boolean;
 }
 
 /**
@@ -786,7 +791,7 @@ export async function fetchWithAuth(
   options: AuthFetchOptions = {}
 ): Promise<Response> {
   const method = (options.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') {
+  if (method !== 'GET' && method !== 'HEAD' && !options.readOnly) {
     // A write makes every read already in the air a read of the past: a
     // caller that asks again after this must get a request of its own, not
     // join one that started before the change.
@@ -901,8 +906,9 @@ async function performFetchWithAuth(
     isCurrent,
     verifySession,
     retryAuth = true,
-    outlivesPage: _outlivesPage,
+    outlivesPage,
     poll,
+    readOnly: _readOnly,
     ...options
   } = requested;
   const passive = isPassive === true;
@@ -947,7 +953,11 @@ async function performFetchWithAuth(
     options.cache !== 'no-store'
       ? readOverviewInput(url, accessToken)
       : null;
-  const overviewResponse = overviewRead ? await overviewRead : null;
+  // A canceled Overview load ends that page's reads. The frame still needs
+  // its answer, so it asks the network instead.
+  const overviewResponse = overviewRead
+    ? await (outlivesPage ? overviewRead.catch(() => null) : overviewRead)
+    : null;
   let response = overviewResponse ?? (await fetch(url, options));
   if (
     !poll &&

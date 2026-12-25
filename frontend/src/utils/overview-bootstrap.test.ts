@@ -5,6 +5,8 @@ import {
   getFlowExecutionsPage,
   getPolicyNoticeSummary,
 } from '../api';
+import { getMemberships } from '../hierarchy-api';
+import { querySessions } from '../session-reader-api';
 import { loadPolicyNoticeData } from './attention-policy';
 import {
   beginOverviewLoad,
@@ -374,5 +376,64 @@ describe('Overview response stream', () => {
     expect(
       (window.fetch as sinon.SinonStub).firstCall.args[1].signal.aborted
     ).to.equal(true);
+  });
+});
+
+describe('The account menu while Home loads', () => {
+  const start = location.href;
+  const members = '/api/v1/me/memberships';
+  let fetch: sinon.SinonStub;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'tenant-a');
+    history.replaceState(null, '', '/console');
+    fetch = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/overview/shell'))
+        return new Response(
+          new ReadableStream({
+            // The manifest names the read, and its answer never comes.
+            start: (stream) =>
+              stream.enqueue(
+                new TextEncoder().encode(
+                  JSON.stringify({ paths: [members] }) + '\n'
+                )
+              ),
+          })
+        );
+      if (url.includes('/sessions/query'))
+        return Response.json({ items: [], next_cursor: null });
+      return Response.json([{ account_id: 'a', account_name: 'Parent' }]);
+    });
+    beginOverviewShell();
+  });
+  afterEach(() => {
+    closeOverviewShell();
+    history.replaceState(null, '', start);
+    localStorage.removeItem('accessToken');
+    sinon.restore();
+  });
+  const asked = () => fetch.args.filter(([url]) => url === members).length;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('does not cancel reads for a question sent as POST', async () => {
+    let done = false;
+    const rows = getMemberships().finally(() => (done = true));
+    await settle();
+    await querySessions({ limit: 1 });
+    await settle();
+    // Still joined to the load that is in the air.
+    expect(done).to.equal(false);
+    expect(asked()).to.equal(0);
+    closeOverviewShell();
+    await rows;
+  });
+
+  it('asks the network when a write cancels the load it had joined', async () => {
+    const rows = getMemberships();
+    await settle();
+    invalidateOverviewLoads();
+    expect((await rows)[0].account_name).to.equal('Parent');
+    expect(asked()).to.equal(1);
   });
 });

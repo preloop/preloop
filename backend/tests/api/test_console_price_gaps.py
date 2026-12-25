@@ -1523,8 +1523,8 @@ def test_inbox_cursor_after_long_price_id(
 ) -> None:
     """A full Unicode alias at a page boundary must leave a usable cursor."""
     alias = "🚀" * 255
-    unpriced(db_session, test_user, alias)
-    unpriced(db_session, test_user, LONG, at=DAY + timedelta(seconds=1))
+    unpriced(db_session, test_user, alias, at=DAY + timedelta(hours=1))
+    unpriced(db_session, test_user, LONG)
     params = {"kind": "limits", "limit": "1"}
     first = client.get(INBOX, params=params).json()
     assert first["items"][0]["id"] == f"price:{alias}"

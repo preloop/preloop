@@ -1,3 +1,9 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
@@ -1394,5 +1400,53 @@ describe('Grouped Flows and retirement on the new console', () => {
       exclude_ids: [],
     });
     expect(fetchStub.called).to.equal(true);
+  });
+
+  it('reads its groups again after live updates were away', async () => {
+    startLive();
+    try {
+      localStorage.setItem('preloop.console.flows.group', 'preset');
+      const view = await mount();
+      await waitUntil(() =>
+        groups(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      const root = groupRoot(view);
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() => root.textContent!.includes('Example flow 1'));
+      const { paged } = view as unknown as {
+        paged: { revalidate(): Promise<void> };
+      };
+      const count = (end: string) =>
+        reads.filter((url) => url.pathname.endsWith(end)).length;
+      const before = count('/flows/groups');
+      // An ordinary message costs no read of the groups.
+      await paged.revalidate();
+      expect(count('/flows/groups')).to.equal(before);
+      unavailable = true;
+      members = [member(1, { name: 'Renamed flow' })];
+      flowTotal = 429;
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await paged.revalidate();
+      await groups(view)!.updateComplete;
+      expect(root.querySelector('.group .right')!.textContent).to.contain(
+        '2 flows'
+      );
+      expect(root.textContent).to.contain('Renamed flow');
+      await waitUntil(() => groups(view)!['total'] === 429);
+      // Every later gap counts as well.
+      for (const name of ['Second name', 'Third name']) {
+        members = [member(1, { name })];
+        dropLive();
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        // The page itself waits a few seconds between two such reads.
+        await paged.revalidate();
+        await waitUntil(() => root.textContent!.includes(name), name);
+      }
+    } finally {
+      endLive();
+    }
   });
 });

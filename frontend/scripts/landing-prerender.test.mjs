@@ -126,6 +126,19 @@ test('the landing prerender carries every new piece of text as crawlable markup'
   assert.match(html, /data-bullets="\[&quot;First bullet&quot;/);
 });
 
+test('every FAQ stays in the crawlable markup, with its topic when it has one', async () => {
+  const html = await landingHtml({
+    faqs: [
+      { q: 'What is it?', a: 'A control plane.', group: 'Cost & budgets' },
+      { q: 'Is it open source?', a: 'Yes.' },
+    ],
+  });
+  assert.match(html, /slot="faq-0"[^>]*data-group="Cost &amp; budgets"/);
+  assert.match(html, /<h3>What is it\?<\/h3>\s*<p>A control plane\.<\/p>/);
+  assert.match(html, /<h3>Is it open source\?<\/h3>/);
+  assert.equal(html.match(/data-group=/g).length, 1);
+});
+
 test('the self-hosted landing still prerenders nothing', async () => {
   const config = brand({ hero: { title: 'Hero', eyebrow: 'Eyebrow' } });
   config.edition = 'selfhosted';

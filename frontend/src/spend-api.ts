@@ -333,21 +333,28 @@ export function getSpendGroups(
   );
 }
 
+export interface SpendGroupCount {
+  /** Rows of the table. */
+  count: number;
+  /** Those that are a person, agent, flow or model. */
+  named: number;
+}
+
 export async function countSpendGroups(
   query: GroupQuery,
   signal?: AbortSignal
-): Promise<number> {
+): Promise<SpendGroupCount> {
   const params = new URLSearchParams({ dimension: query.dimension });
   selection(params, query);
   if (query.search) params.set('search', query.search);
-  const body = await read<{ count: number }>(
+  const body = await read<{ count: number; named?: number }>(
     '/cost/spend/groups/count',
     params,
     signal
   );
   if (!Number.isSafeInteger(body?.count) || body.count < 0)
     throw new SpendReadError('Could not load the count.', 502);
-  return body.count;
+  return { count: body.count, named: body.named ?? body.count };
 }
 
 export function getSpendWork(

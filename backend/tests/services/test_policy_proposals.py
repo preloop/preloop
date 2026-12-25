@@ -1508,7 +1508,10 @@ def test_review_effect_and_feedback(
     from preloop.models.crud import crud_approval_workflow
     from tests.api.test_effective_access import _server
     from tests.api.test_console_inbox import workflow
+    from tests.api.test_console_rules import _grant
 
+    # Rerouting to the reviewer needs a reviewer who may decide approvals.
+    _grant(db_session, policy_reviewer, "view_approvals", "decide_approvals")
     vars(test_user)["_auth_session_digest"] = "console"
     route = workflow(db_session, test_user, users=[test_user.id])
     db_session.commit()

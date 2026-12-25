@@ -718,6 +718,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
             ['suspended', 'Paused'],
             ['decommissioned', 'Decommissioned'],
             ['discovered', 'Discovered'],
+            ['onboarded', 'Onboarded, not managed'],
             ['ignored', 'Ignored'],
           ])}
           <sl-button

@@ -544,12 +544,40 @@ class CRUDResourceShare:
 
         Existing sessions keep their binding; new targeting requires a live receipt.
         """
+        context = key.context_data or {}
+        return self.bound_agent_for(
+            db,
+            account_id=key.account_id,
+            agent_id=context.get("managed_agent_id"),
+            owner_id=context.get("shared_agent_owner_account_id"),
+            session_id=context.get("runtime_session_id"),
+        )
+
+    def bound_agent_for(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        agent_id: Any,
+        owner_id: Any,
+        session_id: Any,
+    ) -> Any:
+        """Resolve a runtime binding from the three key context fields it uses.
+
+        For callers that read many keys and should not load each whole context.
+
+        Args:
+            db: Open session.
+            account_id: Account of the key.
+            agent_id: The key context's ``managed_agent_id``.
+            owner_id: The key context's ``shared_agent_owner_account_id``.
+            session_id: The key context's ``runtime_session_id``.
+
+        Returns:
+            The shared agent the key is bound to, or None.
+        """
         if not sharing_enabled():
             return None
-        context = key.context_data or {}
-        agent_id = context.get("managed_agent_id")
-        owner_id = context.get("shared_agent_owner_account_id")
-        session_id = context.get("runtime_session_id")
         if not agent_id or not owner_id or not session_id:
             return None
         agent = db.get(models.ManagedAgent, _id(agent_id))
@@ -558,7 +586,7 @@ class CRUDResourceShare:
             agent is None
             or runtime is None
             or str(agent.account_id) != str(owner_id)
-            or str(runtime.account_id) != str(key.account_id)
+            or str(runtime.account_id) != str(account_id)
         ):
             return None
         return agent
