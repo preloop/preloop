@@ -866,6 +866,9 @@ def test_a_hosted_thread_adds_up_the_list_price_of_its_runs(
     assert [row["subscription"] for row in rows] == [
         {"request_count": 2, "covered_requests": 2, "api_equivalent_cost": 3.5}
     ]
+    # The page of the thread names the same price as its row.
+    case = client.get(f"/api/v1/cases/session/thread-{thread.id}").json()
+    assert case["cost"]["subscription"] == rows[0]["subscription"]
 
 
 def test_find_session_names_only_before_limit(
