@@ -163,6 +163,12 @@ def test_target_is_a_ticket_and_never_our_own_comment() -> None:
     assert refusal.refusal_comment_target(ours) is None
     github = {"source": "github", "payload": {"issue": {"number": 42}}}
     assert refusal.refusal_comment_target(github) == "42"
+    on_pull_request = {"number": 5, "pull_request": {"url": "https://example.com/5"}}
+    github_comment = {
+        "source": "github",
+        "payload": {"issue": on_pull_request, "comment": {"body": "please retry"}},
+    }
+    assert refusal.refusal_comment_target(github_comment) is None
     for key in ("pull_request", "merge_request"):
         payload = {key: {"number": 5, "iid": 5}}
         assert refusal.refusal_comment_target({"payload": payload}) is None

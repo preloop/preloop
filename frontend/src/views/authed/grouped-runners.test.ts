@@ -10,6 +10,7 @@ import {
   returnLive,
   startLive,
 } from '../../test-helpers/live-gap';
+import { resetRunLocation } from '../../utils/run-location';
 import type { RunnerImpactDialog } from '../../components/runner-impact-dialog';
 import type { RunnersView } from './runners-view';
 import './runners-view';
@@ -196,6 +197,7 @@ describe('Runners grouped behind the personal switch', () => {
     cache.dispose();
     localStorage.clear();
     invalidateApiCaches();
+    resetRunLocation();
     history.replaceState(history.state, '', location.pathname);
   });
 
@@ -225,6 +227,34 @@ describe('Runners grouped behind the personal switch', () => {
     [...root.querySelectorAll<HTMLButtonElement>('button')].find(
       (node) => node.textContent!.trim() === text
     );
+
+  for (const [edition, shown] of [
+    ['cloud', true],
+    ['oss', false],
+  ] as const)
+    it(`${shown ? 'shows' : 'hides'} hosted minutes on the ${edition} edition`, async () => {
+      route(/\/account\/details$/, () =>
+        json({ hosted_minutes_remaining: 412 })
+      );
+      // The edition can arrive after the page has rendered.
+      let answer = () => {};
+      const waiting = new Promise<void>((resolve) => (answer = resolve));
+      route(/\/features$/, async () => {
+        await waiting;
+        return json({ edition, features: {} });
+      });
+      const root = await ready(await mount(true));
+      await waitUntil(() => root.querySelector('.hosted-row'));
+      answer();
+      if (shown) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(root.textContent).to.contain('412 hosted minutes left');
+      } else {
+        await waitUntil(() => !root.querySelector('.hosted-row'));
+        expect(root.textContent).to.not.contain('Preloop hosted');
+        expect(root.textContent).to.not.contain('minutes');
+      }
+    });
 
   const openBuilds = async (root: ShadowRoot) => {
     root.querySelector<HTMLButtonElement>('.group .toggle')!.click();

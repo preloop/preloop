@@ -216,6 +216,10 @@ def refusal_comment_target(trigger: Any) -> Optional[str]:
         return None
     if payload.get("object_kind") == "merge_request":
         return None
+    # GitHub reports a comment on a pull request as one on an issue.
+    issue = payload.get("issue")
+    if isinstance(issue, dict) and issue.get("pull_request"):
+        return None
     if REFUSAL_LEAD in json.dumps(
         [payload.get("comment"), payload.get("object_attributes")], default=str
     ):

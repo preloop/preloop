@@ -3,6 +3,7 @@ import '../../components/runner-compliance';
 import { hasPermission, type UserPermissions } from '../../permissions';
 import { onLiveReturn } from '../../utils/live-return';
 import { resolveAccountPoolLabel } from '../../utils/runner-pool';
+import { RunLocation } from '../../controllers/run-location';
 import { runsOnThisInstallation } from '../../utils/run-location';
 import {
   hostExecRunnerChoices,
@@ -120,6 +121,8 @@ export class RunnersView extends LitElement {
 
   @state()
   protected hostedMinutesLeft: number | null = null;
+
+  protected readonly runLocation = new RunLocation(this);
 
   @state()
   protected savingDefault = false;
@@ -676,7 +679,7 @@ export class RunnersView extends LitElement {
   }
 
   /** Minutes left on the hosted runner, which only Preloop Cloud has. */
-  private get hostedBalance(): number | null {
+  protected get hostedBalance(): number | null {
     return runsOnThisInstallation() ? null : this.hostedMinutesLeft;
   }
 
