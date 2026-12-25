@@ -231,6 +231,34 @@ async def test_a_finished_run_shows_the_same_lines(
 
 
 @pytest.mark.asyncio
+async def test_lines_of_one_microsecond_keep_their_order(
+    client: TestClient,
+    db_session: Session,
+    running: models.FlowExecution,
+    live: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runtime counts nanoseconds and storage does not. Bursts share both."""
+    second = "2026-09-01T12:00:05"
+    # 12 lines a nanosecond apart, then 12 with one and the same stamp.
+    stamps = [f"{second}.0000010{n:02}Z" for n in range(12)]
+    stamps += [f"{second}.000001050Z"] * 12
+    # A runtime leaves out trailing zeros.
+    stamps += [f"{second}.0000011Z", f"{second}.00000111Z"]
+    text = [f"line {n}" for n in range(len(stamps))]
+    raw = [f"{stamp} {line}" for stamp, line in zip(stamps, text, strict=False)]
+    monkeypatch.setattr(f"{__name__}.RAW", raw)
+    frames = await live()
+    assert [frame["payload"]["line"] for frame in frames] == text
+    assert len({frame["log_id"] for frame in frames}) == len(text)
+    store(db_session, frames)
+    running.status = "SUCCEEDED"
+    db_session.commit()
+    logs = read(client, running)["logs"]
+    assert [log["payload"]["message"] for log in logs] == text
+
+
+@pytest.mark.asyncio
 async def test_final_reads_of_the_container_add_only_missing_lines(
     db_session: Session,
     running: models.FlowExecution,
