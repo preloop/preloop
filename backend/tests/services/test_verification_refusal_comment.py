@@ -71,7 +71,7 @@ def _format(
 
 
 def test_trailing_whitespace_is_explained_without_quoting_the_change() -> None:
-    """The rehearsal case: git diff --check found trailing whitespace."""
+    """git diff --check found trailing whitespace."""
     output = f"src/{PLANTED}.py:3: trailing whitespace.\n+{PLANTED}  "
     text = _format(_result("git-diff-check", output_excerpt=output))
     assert text == (

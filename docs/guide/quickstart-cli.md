@@ -70,7 +70,7 @@ If this is your first time, choose **`s`** (sign up) at the prompt. The CLI open
 If you already have an account, choose **`Y`** (default) and the same flow runs from `/login` instead.
 
 !!! tip "SSH and headless hosts"
-    On a headless host the CLI uses the copy/paste flow. Force it with `preloop login --headless` or `preloop signup --headless` to skip the loopback callback. Choose **Authorize CLI** in the browser, copy the one-time code, and paste it at **Authorization code:** in the waiting terminal. Wait for **Successfully authenticated!**, then close the browser tab. This flow stays on the code page instead of redirecting to Agents.
+    On a headless host the CLI uses the copy/paste flow. Force it with `preloop login --headless` or `preloop signup --headless` to skip the loopback callback. Choose **Allow** (**Authorize CLI** in the Classic console) in the browser, copy the one-time code, and paste it at **Authorization code:** in the waiting terminal. Wait for **Successfully authenticated!**, then close the browser tab. This flow stays on the code page instead of redirecting to Agents.
 
     The terminal has no input timeout, but the code expires five minutes after approval. If you close the tab before copying the code, reopen the URL printed in the terminal and approve again.
 
