@@ -47,11 +47,11 @@ def _message(requested: str, aliases: list[str], permitted: set[str]) -> str:
     service = OpenAIGatewayService(MagicMock(), MagicMock())
     rows = [(MagicMock(alias=alias), alias) for alias in aliases]
     with (
-        patch.object(service, "_subject_model_allowlists", return_value=[]),
+        patch.object(service, "_subject_model_policies", return_value=[]),
         patch.object(
             service,
-            "_allowlists_permit",
-            lambda model, _lists: model.alias in permitted,
+            "_policies_permit",
+            lambda model, _policies: model.alias in permitted,
         ),
     ):
         return service._unknown_model_message(requested, rows)

@@ -78,6 +78,8 @@ class UpstreamErrorDetail:
             ``<Provider>Exception`` marker, or ``None`` when absent.
         error_type: Provider-native error class, when supplied in the body.
         code: Provider-native error code, when supplied in the body.
+        full_message: ``message`` before the gateway library's own additions
+            were removed, scrubbed and capped the same way. For operators.
     """
 
     message: str
@@ -85,6 +87,7 @@ class UpstreamErrorDetail:
     provider_name: Optional[str] = None
     error_type: Optional[str] = None
     code: Optional[str] = None
+    full_message: str = ""
 
 
 def _parse_embedded_json(text: str) -> Optional[dict[str, Any]]:
@@ -164,11 +167,11 @@ def extract_upstream_error_detail(raw_message: str) -> UpstreamErrorDetail:
         if isinstance(inner, str) and inner.strip():
             message = inner.strip()
 
-    message = (
-        scrub_secrets(plain_upstream_message(message)) or "Gateway upstream error"
-    )[:_MAX_SURFACED_MESSAGE_CHARS]
+    full_message = scrub_secrets(message) or "Gateway upstream error"
+    message = scrub_secrets(plain_upstream_message(message)) or full_message
     return UpstreamErrorDetail(
-        message=message,
+        message=message[:_MAX_SURFACED_MESSAGE_CHARS],
+        full_message=full_message[:_MAX_SURFACED_MESSAGE_CHARS],
         provider_detail=_compact_hint(provider_name, body),
         provider_name=provider_name,
         error_type=scrub_secrets(error_type)[:80]
@@ -415,6 +418,14 @@ class ModelGatewayAPIError(Exception):
     # A model rule's reason and the models the caller can use instead.
     reason: Optional[str] = None
     allowed_models: Optional[tuple[str, ...]] = None
+    # The same message with everything the upstream sent, for the usage and
+    # audit rows. ``message`` leaves out what an agent's user cannot act on.
+    full_message: Optional[str] = None
+
+    @property
+    def recorded_message(self) -> str:
+        """The text for the usage and audit rows, never for the client."""
+        return self.full_message or self.message
 
     def __post_init__(self) -> None:
         super().__init__(self.message)

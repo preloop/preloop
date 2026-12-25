@@ -2871,7 +2871,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="chat_completions",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3061,7 +3061,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="responses",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3186,7 +3186,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="embeddings",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3411,7 +3411,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="anthropic_messages",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3753,7 +3753,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="anthropic_messages_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -4059,7 +4059,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="anthropic_messages_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -4252,7 +4252,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="chat_completions_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -4432,7 +4432,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="chat_completions_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -4600,7 +4600,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="responses_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -5080,7 +5080,7 @@ class OpenAIGatewayService:
                         },
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -5268,7 +5268,7 @@ class OpenAIGatewayService:
             response_payload=None,
             upstream_response=None,
             endpoint_kind=endpoint_kind,
-            error_detail=error.message,
+            error_detail=error.recorded_message,
             request_payload=request_payload,
         )
 
@@ -5704,13 +5704,13 @@ class OpenAIGatewayService:
             The message for the 404.
         """
         name = requested_model[:120]
-        allowlists = self._subject_model_allowlists()
+        policies = self._subject_model_policies()
         nearest = nearest_model_aliases(
             requested_model,
             [
                 alias
                 for ai_model, alias in gateway_enabled_models
-                if self._allowlists_permit(ai_model, allowlists)
+                if self._policies_permit(ai_model, policies)
             ],
         )
         if not nearest:
@@ -7857,7 +7857,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -8110,7 +8110,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="chat_completions_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -9048,7 +9048,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="anthropic_messages_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -9302,7 +9302,7 @@ class OpenAIGatewayService:
             status_code = 502
         # Scrub before surfacing: upstream blobs can echo URLs and keys.
         message = (
-            extract_upstream_error_detail(body_text or "").message
+            extract_upstream_error_detail(body_text or "").full_message
             or "OpenAI Responses upstream error"
         )
         error_type: Optional[str] = None
@@ -9698,7 +9698,7 @@ class OpenAIGatewayService:
                         upstream_response={"usage": state["usage"]},
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                         accumulated_output_text=_accumulated_text(),
@@ -11261,7 +11261,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind=endpoint_kind,
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 request_payload=payload,
             )
@@ -12070,6 +12070,9 @@ class OpenAIGatewayService:
             provider=provider,
             status_code=status_code,
             message=message,
+            full_message=message.replace(
+                surfaced_message, upstream_detail.full_message, 1
+            ),
             error_type=str(error_type) if error_type is not None else None,
             code=str(code) if code is not None else None,
             error_class=classified.error_class if classified is not None else None,
@@ -12823,7 +12826,7 @@ class OpenAIGatewayService:
                     upstream_response=None,
                     endpoint_kind=endpoint_kind,
                     budget_result=budget_result,
-                    error_detail=exc.message,
+                    error_detail=exc.recorded_message,
                     error_class="content_policy_unavailable",
                     request_payload=payload,
                 )
@@ -14221,7 +14224,7 @@ class OpenAIGatewayService:
                 upstream_response=response_dict,
                 endpoint_kind="chat_completions",
                 budget_result=budget_result,
-                error_detail=error.message if error is not None else None,
+                error_detail=error.recorded_message if error is not None else None,
                 error_class=error.error_class if error is not None else None,
                 request_payload={"messages": messages, **payload},
                 internal_purpose=summary_job.USAGE_PURPOSE,
@@ -14394,7 +14397,7 @@ class OpenAIGatewayService:
             response_payload=None,
             upstream_response=None,
             endpoint_kind=endpoint_kind,
-            error_detail=error.message,
+            error_detail=error.recorded_message,
             error_class=kill_switch_service.KILL_SWITCH_ERROR_CLASS,
             request_payload=request_payload,
         )
