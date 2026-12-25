@@ -54523,6 +54523,73 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/runtime-sessions/settings/summaries:
+    get:
+      tags:
+      - Runtime Sessions
+      summary: Read this account's session summary setting
+      description: 'Return whether summaries are on and why they stopped if they did.
+
+
+        An account that never changed it reads ``enabled = true`` with its
+
+        default model.'
+      operationId: read_session_summary_setting_api_v1_runtime_sessions_settings_summaries_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSummarySettingResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Runtime Sessions
+      summary: Turn session summaries on or off, or choose their model
+      description: 'Change the setting. Summaries already written stay.
+
+
+        Turning summaries on resets the count of failures. Choosing a model does
+
+        not turn them on.'
+      operationId: update_session_summary_setting_api_v1_runtime_sessions_settings_summaries_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionSummarySettingUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSummarySettingResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/users/me:
     get:
       tags:
@@ -111096,6 +111163,17 @@ components:
           - type: string
           - type: 'null'
           title: Summary
+        summaries_off_since:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Summaries Off Since
+        summaries_off_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summaries Off Reason
         run_status:
           anyOf:
           - type: string
@@ -112350,6 +112428,141 @@ components:
       - request_count
       title: SessionSubscription
       description: Requests a subscription paid for. They add nothing to the estimate.
+    SessionSummaryModelOption:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+      type: object
+      required:
+      - id
+      - name
+      title: SessionSummaryModelOption
+      description: A model that can write this account's summaries.
+    SessionSummarySettingResponse:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          description: Whether session summaries are on.
+        off_since:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Off Since
+          description: When summaries were turned off; null while they are on.
+        auto_disabled:
+          type: boolean
+          title: Auto Disabled
+          description: True when repeated failures switched summaries off.
+          default: false
+        off_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Off Reason
+          description: Why summaries are off, in plain words.
+        last_failure_model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Failure Model
+          description: Model of the last failed attempt since it was turned on.
+        failure_threshold:
+          type: integer
+          title: Failure Threshold
+          description: Failed attempts in a row that switch summaries off.
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+          description: The chosen model; null uses the account's default model.
+        model_state:
+          type: string
+          enum:
+          - default
+          - chosen
+          - deleted
+          - unavailable
+          title: Model State
+          description: 'default: no model was chosen. chosen: the chosen model writes
+            summaries. deleted, unavailable: it cannot, so the account''s default
+            model does.'
+        chosen_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chosen Model Name
+          description: Name of the chosen model, also after it was deleted.
+        effective_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Effective Model Name
+          description: Model that writes summaries now; null when none can.
+        default_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Default Model Name
+          description: The account's default model.
+        model_help:
+          type: string
+          title: Model Help
+          description: How the choice relates to agents' model lists.
+          default: Summaries use the model chosen here, whatever models an agent is
+            allowed to use.
+        can_edit:
+          type: boolean
+          title: Can Edit
+          description: Whether the caller may change this setting.
+          default: false
+        models:
+          items:
+            $ref: '#/components/schemas/SessionSummaryModelOption'
+          type: array
+          title: Models
+          description: Models to choose from. Empty for callers who cannot change
+            it.
+      type: object
+      required:
+      - enabled
+      - failure_threshold
+      - model_state
+      title: SessionSummarySettingResponse
+      description: Whether summaries are on, which model writes them, and what stopped
+        them.
+    SessionSummarySettingUpdate:
+      properties:
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+          description: Turn summaries on or off. On resets the count of failures.
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+          description: Model that writes summaries. Null is the account's default.
+      additionalProperties: false
+      type: object
+      title: SessionSummarySettingUpdate
+      description: What to change. Absent fields are left alone.
     SessionViewFilters:
       properties:
         version:

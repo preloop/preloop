@@ -12,6 +12,7 @@ from preloop.models.crud import (
 from preloop.models.models.api_usage import ApiUsage
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.openai_gateway import OpenAIGatewayService
+from preloop.services.session_summary_queue import get_session_summary_queue
 
 
 def _make_session(db_session, account_id):
@@ -538,6 +539,7 @@ def test_plain_key_session_lists_requests_as_api_key(client, db_session, test_us
                 "messages": [{"role": "user", "content": "Hello"}],
             }
         )
+        get_session_summary_queue().drain()
     db_session.commit()
 
     usage = (

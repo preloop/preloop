@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from functools import wraps
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import chain
 from uuid import uuid4
 from typing import (
@@ -73,6 +73,7 @@ from preloop.models.crud import (
     crud_managed_agent_ai_model_binding,
     crud_runtime_session,
     crud_runtime_session_activity,
+    crud_session_summary_setting,
 )
 from preloop.models.crud.api_usage import consistent_total_tokens
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
@@ -300,6 +301,7 @@ from preloop.services.model_content_policy import (
 )
 from preloop.services import operator_notes
 from preloop.services import runtime_session_summary as summary_job
+from preloop.services.session_summary_queue import get_session_summary_queue
 from preloop.services.secret_service import (
     ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
     CredentialRefreshError,
@@ -1528,6 +1530,44 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
     return scoped
 
 
+@dataclass(frozen=True)
+class _RuntimeSessionSummaryJob:
+    """One due summary, detached from the request that made it due.
+
+    It holds the engine, scalar snapshots and trimmed excerpts: no session,
+    ORM row or body of the request survives in the queue.
+    """
+
+    bind: Any
+    auth_context: ModelGatewayAuthContext
+    upstream_backend: Any
+    budget_enforcer: Any
+    gateway_attribution: Dict[str, Any]
+    runtime_session_id: Any
+    flow_id: Any
+    flow_execution_id: Any
+    latest_request: Optional[Dict[str, Any]]
+    latest_response: Optional[Dict[str, Any]]
+    observed_at: datetime
+
+    def __call__(self) -> None:
+        """Make the attempt with a service and sessions of the worker's own."""
+        with Session(bind=self.bind) as binding:
+            service = OpenAIGatewayService(
+                binding,
+                self.auth_context,
+                upstream_backend=self.upstream_backend,
+                budget_enforcer=self.budget_enforcer,
+                skip_runtime_session_resolution=True,
+                owns_db_session=True,
+            )
+        service.gateway_attribution = self.gateway_attribution or None
+        try:
+            service._run_runtime_session_summary(self)
+        finally:
+            service._close_owned_db()
+
+
 class OpenAIGatewayService:
     """Service for Preloop's OpenAI-compatible gateway."""
 
@@ -1552,6 +1592,9 @@ class OpenAIGatewayService:
     # Upstream response headers relayed to Anthropic clients (see
     # ``_stash_forwardable_response_headers``).
     upstream_response_headers: Optional[Dict[str, str]] = None
+    # ``time.monotonic()`` by which an optional summary call must have ended,
+    # retries included. None for client traffic.
+    _call_deadline: Optional[float] = None
 
     def __init__(
         self,
@@ -10462,6 +10505,11 @@ class OpenAIGatewayService:
                     attempt,
                     retry_after_seconds=_upstream_retry_after_hint_seconds(exc),
                 )
+                remaining = self._remaining_call_seconds()
+                if remaining is not None and delay >= remaining:
+                    # No time left for another try inside the limit.
+                    self._last_upstream_retry_count += attempt
+                    break
                 log_retry = logger.warning if purpose == "gateway" else logger.info
                 log_retry(
                     f"Retrying {purpose} upstream call after transient failure "
@@ -10484,6 +10532,47 @@ class OpenAIGatewayService:
             purpose=purpose,
             request_id=getattr(self, "_gateway_request_id", None),
         ) from last_exc
+
+    def _remaining_call_seconds(self) -> Optional[float]:
+        """Seconds left for an optional call, or None when it has no limit."""
+        if self._call_deadline is None:
+            return None
+        return max(0.001, self._call_deadline - time.monotonic())
+
+    def _within_deadline(
+        self,
+        call: Callable[[Optional[float]], Any],
+        provider: GatewayProvider,
+    ) -> Any:
+        """Run one provider call inside this service's deadline, if it has one.
+
+        Args:
+            call: Provider I/O that uses no database session. It receives the
+                seconds left, or None without a deadline.
+            provider: Gateway provider used to shape the timeout error.
+
+        Returns:
+            What ``call`` returned.
+
+        Raises:
+            ModelGatewayAPIError: 504 when the deadline passed first.
+        """
+        remaining = self._remaining_call_seconds()
+        if remaining is None:
+            return call(None)
+        try:
+            return summary_job.call_within(lambda: call(remaining), remaining)
+        except Exception as exc:
+            # The client's own timeout can fire just before the deadline.
+            if self._remaining_call_seconds() > 0.1:
+                raise
+            raise ModelGatewayAPIError(
+                provider=provider,
+                status_code=504,
+                message="The summary model did not answer in time",
+                code=summary_job.TIMEOUT_CODE,
+                error_class=ERROR_CLASS_NETWORK,
+            ) from exc
 
     def _call_litellm(
         self,
@@ -10574,7 +10663,7 @@ class OpenAIGatewayService:
             total_seconds = (
                 runner_model_flow_budget(self.db, self.auth_context)
                 if purpose == "gateway"
-                else None
+                else self._remaining_call_seconds()
             )
             self.release_db_for_wait(ai_model)
             started = getattr(self, "_request_perf_start", None)
@@ -10589,13 +10678,16 @@ class OpenAIGatewayService:
                 # to dispatch (see runner_model_proxy.RunnerModelStream).
                 self._runner_timings = {"gateway_dispatch_ms": dispatch_ms, **timings}
 
-            return runner_completion(
-                ai_model,
-                body,
-                stream=stream,
-                total_seconds=total_seconds,
-                on_timings=record_runner_timings,
-            )
+            def _runner_call(_remaining: Optional[float]) -> Any:
+                return runner_completion(
+                    ai_model,
+                    body,
+                    stream=stream,
+                    total_seconds=total_seconds,
+                    on_timings=record_runner_timings,
+                )
+
+            return self._within_deadline(_runner_call, provider)
         kwargs = self._build_completion_kwargs(
             ai_model,
             messages=messages,
@@ -10624,7 +10716,13 @@ class OpenAIGatewayService:
                     self._observe_openrouter_stream,
                     dispatches,
                 )
-            return self.upstream_backend.completion(**call_kwargs)
+
+            def _call(remaining: Optional[float]) -> Any:
+                if remaining is not None:
+                    call_kwargs["timeout"] = remaining
+                return self.upstream_backend.completion(**call_kwargs)
+
+            return self._within_deadline(_call, provider)
 
         def _invoke() -> Any:
             self._reserve_agent_retry(ai_model, payload)
@@ -13916,35 +14014,11 @@ class OpenAIGatewayService:
                             response_payload=response_payload,
                             observed_at=observed_at,
                         )
-                    emit_account_event(
-                        build_account_event(
-                            account_id=str(self.auth_context.account_id),
-                            topic=ACCOUNT_TOPIC_RUNTIME_SESSIONS,
-                            event_type="runtime_session_updated",
-                            payload={
-                                "runtime_session_id": str(runtime_session.id),
-                                "session_source_type": runtime_session.session_source_type,
-                                "session_source_id": runtime_session.session_source_id,
-                                "session_reference": runtime_session.session_reference,
-                                "runtime_principal_type": runtime_session.runtime_principal_type,
-                                "runtime_principal_id": runtime_session.runtime_principal_id,
-                                "runtime_principal_name": runtime_session.runtime_principal_name,
-                                "last_activity_at": runtime_session.last_activity_at.isoformat()
-                                if runtime_session.last_activity_at
-                                else None,
-                                "last_request_at": observed_at.isoformat(),
-                                "ended_at": runtime_session.ended_at.isoformat()
-                                if runtime_session.ended_at
-                                else None,
-                            },
-                            runtime_session_id=str(runtime_session.id),
-                            execution_id=str(usage_row.flow_execution_id)
-                            if usage_row.flow_execution_id
-                            else None,
-                            flow_id=str(usage_row.flow_id)
-                            if usage_row.flow_id
-                            else None,
-                        )
+                    self._emit_runtime_session_updated(
+                        runtime_session,
+                        observed_at=observed_at,
+                        flow_id=usage_row.flow_id,
+                        flow_execution_id=usage_row.flow_execution_id,
                     )
 
             managed_agent = None
@@ -14004,13 +14078,17 @@ class OpenAIGatewayService:
         response_payload: Optional[Dict[str, Any]],
         observed_at: datetime,
     ) -> None:
-        """Attempt an optional summary at successful call counts 1, 10, 20, ...
+        """Queue an optional summary at successful call counts 1, 10, 20, ...
+
+        This runs while the agent's own call is recorded, before a
+        non-streaming response is returned. It only decides and queues; the
+        summary model is called by a worker of ``session_summary_queue``.
 
         Persisted usage counts bound failed/empty initial summaries across
         service instances as well as successful refreshes. Concurrent records
         may observe the same boundary; this is cadence, not an in-flight lock.
         """
-        # Decide before looking up the default model or reading prior messages.
+        # Decide before reading anything about the session or the account.
         context = getattr(
             getattr(self.auth_context, "api_key", None), "context_data", None
         )
@@ -14026,12 +14104,6 @@ class OpenAIGatewayService:
         status_code = getattr(usage, "status_code", None)
         if not isinstance(status_code, int) or not 200 <= status_code < 300:
             return
-        if not self._runtime_session_summary_columns_available():
-            return
-        summary_state = self._runtime_session_summary_state(runtime_session.id)
-        if summary_state is None:
-            return
-        existing_summary = summary_state.get("summary")
         request_count = crud_api_usage.count_successful_gateway_calls_for_session(
             self.db,
             account_id=self.auth_context.account_id,
@@ -14044,79 +14116,200 @@ class OpenAIGatewayService:
             and request_count % _RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS != 0
         ):
             return
-
-        default_model = crud_ai_model.get_default_active_model(
-            self.db,
-            account_id=self.auth_context.account_id,
-        )
-        if default_model is None:
-            self._record_runtime_session_summary_outcome(
-                runtime_session,
-                summary=None,
-                failure_reason=summary_job.REASON_NO_DEFAULT_MODEL,
+        try:
+            if not crud_session_summary_setting.is_enabled(
+                self.db, account_id=self.auth_context.account_id
+            ):
+                return
+        except SQLAlchemyError:
+            # A replica can serve before the migration of its release ran.
+            self.db.rollback()
+            logger.warning("Session summary setting could not be read; skipping")
+            return
+        # The excerpts are trimmed here, so the queue never holds a body.
+        get_session_summary_queue().submit(
+            _RuntimeSessionSummaryJob(
+                bind=self._db_bind if self._owns_db_session else self.db.get_bind(),
+                auth_context=self.auth_context.snapshot(),
+                upstream_backend=self.upstream_backend,
+                budget_enforcer=self.budget_enforcer,
+                gateway_attribution=dict(self.gateway_attribution or {}),
+                runtime_session_id=runtime_session.id,
+                flow_id=getattr(usage, "flow_id", None),
+                flow_execution_id=getattr(usage, "flow_execution_id", None),
+                latest_request=self._compact_gateway_payload(request_payload),
+                latest_response=self._compact_gateway_payload(response_payload),
                 observed_at=observed_at,
             )
-            return
-        if self._owns_db_session:
-            default_model = GatewayModelSnapshot.from_model(default_model)
+        )
 
+    def _run_runtime_session_summary(self, job: "_RuntimeSessionSummaryJob") -> None:
+        """Make one summary attempt on a worker and count how it ended.
+
+        Args:
+            job: What the request that made the summary due left behind.
+        """
+        account_id = self.auth_context.account_id
+        setting = crud_session_summary_setting.get_for_account(
+            self.db, account_id=account_id
+        )
+        if setting is not None and not setting.enabled:
+            # Switched off while the job waited.
+            return
+        if not self._runtime_session_summary_columns_available():
+            return
+        summary_state = self._runtime_session_summary_state(job.runtime_session_id)
+        if summary_state is None:
+            return
+        started_at = datetime.now(timezone.utc)
+        summary_model = crud_session_summary_setting.resolve_model(
+            self.db, account_id=account_id, setting=setting
+        ).model
+        model_name = summary_model.name if summary_model is not None else None
+        summary: Optional[str] = None
+        reason: Optional[str] = None
         try:
+            if summary_model is None:
+                raise summary_job.SummaryUnavailableError(
+                    summary_job.REASON_NO_DEFAULT_MODEL
+                )
             summary = self._generate_runtime_session_summary(
-                summary_model=default_model,
-                existing_summary=existing_summary,
-                request_payload=request_payload,
-                response_payload=response_payload,
+                summary_model=GatewayModelSnapshot.from_model(summary_model)
+                if self._owns_db_session
+                else summary_model,
+                existing_summary=summary_state.get("summary"),
+                latest_request=job.latest_request,
+                latest_response=job.latest_response,
                 recent_interactions=crud_runtime_session_activity.list_recent_model_gateway_call_payloads_for_session(
                     self.db,
-                    account_id=self.auth_context.account_id,
-                    runtime_session_id=runtime_session.id,
+                    account_id=account_id,
+                    runtime_session_id=job.runtime_session_id,
                     limit=_RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS,
                 ),
-                runtime_session_id=runtime_session.id,
+                runtime_session_id=job.runtime_session_id,
             )
         except Exception as exc:
             reason = summary_job.failure_reason_for(exc)
             logger.info(
                 "Optional runtime session summary refresh failed: session_id=%s reason=%s",
-                runtime_session.id,
+                job.runtime_session_id,
                 reason,
             )
-            self._record_runtime_session_summary_outcome(
-                runtime_session,
-                summary=None,
-                failure_reason=reason,
-                observed_at=observed_at,
-            )
-            return
-
-        self._record_runtime_session_summary_outcome(
-            runtime_session,
+        updated = self._record_runtime_session_summary_outcome(
+            job.runtime_session_id,
             summary=summary,
-            failure_reason=None,
-            observed_at=observed_at,
+            failure_reason=reason,
+            observed_at=job.observed_at,
+        )
+        self._count_runtime_session_summary_outcome(
+            reason, model_name=model_name, started_at=started_at
+        )
+        if summary is not None and updated is not None:
+            # The event of the agent's own call was sent before this text
+            # existed. Tell open consoles to read the session again.
+            self._emit_runtime_session_updated(
+                updated,
+                observed_at=job.observed_at,
+                flow_id=job.flow_id,
+                flow_execution_id=job.flow_execution_id,
+            )
+
+    def _count_runtime_session_summary_outcome(
+        self, reason: Optional[str], *, model_name: Optional[str], started_at: datetime
+    ) -> None:
+        """Count one attempt for the account; repeated failures turn it off.
+
+        Args:
+            reason: Failure code, or None when a summary was written.
+            model_name: Model that was asked, if there was one.
+            started_at: When the attempt began.
+        """
+        account_id = self.auth_context.account_id
+        try:
+            if reason is None:
+                crud_session_summary_setting.record_success(
+                    self.db, account_id=account_id
+                )
+            elif crud_session_summary_setting.record_failure(
+                self.db,
+                account_id=account_id,
+                reason=reason,
+                model_name=model_name,
+                threshold=settings.session_summary_failure_threshold,
+                started_at=started_at,
+            ):
+                logger.warning(
+                    "Session summaries switched off after repeated failures: "
+                    "account=%s reason=%s",
+                    account_id,
+                    reason,
+                )
+        except Exception:  # noqa: BLE001 - optional work never fails
+            self.db.rollback()
+            logger.warning(
+                "Session summary outcome not counted for account %s", account_id
+            )
+
+    def _emit_runtime_session_updated(
+        self,
+        runtime_session: Any,
+        *,
+        observed_at: datetime,
+        flow_id: Any,
+        flow_execution_id: Any,
+    ) -> None:
+        """Tell open consoles that a runtime session changed."""
+        emit_account_event(
+            build_account_event(
+                account_id=str(self.auth_context.account_id),
+                topic=ACCOUNT_TOPIC_RUNTIME_SESSIONS,
+                event_type="runtime_session_updated",
+                payload={
+                    "runtime_session_id": str(runtime_session.id),
+                    "session_source_type": runtime_session.session_source_type,
+                    "session_source_id": runtime_session.session_source_id,
+                    "session_reference": runtime_session.session_reference,
+                    "runtime_principal_type": runtime_session.runtime_principal_type,
+                    "runtime_principal_id": runtime_session.runtime_principal_id,
+                    "runtime_principal_name": runtime_session.runtime_principal_name,
+                    "last_activity_at": runtime_session.last_activity_at.isoformat()
+                    if runtime_session.last_activity_at
+                    else None,
+                    "last_request_at": observed_at.isoformat(),
+                    "ended_at": runtime_session.ended_at.isoformat()
+                    if runtime_session.ended_at
+                    else None,
+                },
+                runtime_session_id=str(runtime_session.id),
+                execution_id=str(flow_execution_id) if flow_execution_id else None,
+                flow_id=str(flow_id) if flow_id else None,
+            )
         )
 
     def _record_runtime_session_summary_outcome(
         self,
-        runtime_session: Any,
+        runtime_session_id: Any,
         *,
         summary: Optional[str],
         failure_reason: Optional[str],
         observed_at: datetime,
-    ) -> None:
-        """Persist a summary or its failure reason without failing the call.
+    ) -> Optional[Any]:
+        """Persist a summary or its failure reason without failing.
 
         Args:
-            runtime_session: Session the attempt was for.
+            runtime_session_id: Session the attempt was for.
             summary: Generated text, or ``None`` when the attempt failed.
             failure_reason: Reason stored when ``summary`` is ``None``.
             observed_at: Time of the triggering gateway call.
+
+        Returns:
+            The updated session, or None when it was not stored.
         """
         try:
-            crud_runtime_session.record_summary_outcome(
+            return crud_runtime_session.record_summary_outcome(
                 self.db,
                 account_id=self.auth_context.account_id,
-                runtime_session_id=runtime_session.id,
+                runtime_session_id=runtime_session_id,
                 summary=summary,
                 failure_reason=failure_reason,
                 observed_at=observed_at,
@@ -14126,8 +14319,9 @@ class OpenAIGatewayService:
             self.db.rollback()
             logger.warning(
                 "Runtime session summary outcome not stored for session %s",
-                runtime_session.id,
+                runtime_session_id,
             )
+            return None
 
     def _runtime_session_summary_state(
         self, runtime_session_id: Any
@@ -14161,12 +14355,12 @@ class OpenAIGatewayService:
         *,
         summary_model: GatewayModel,
         existing_summary: Optional[str],
-        request_payload: Optional[Dict[str, Any]],
-        response_payload: Optional[Dict[str, Any]],
+        latest_request: Optional[Dict[str, Any]],
+        latest_response: Optional[Dict[str, Any]],
         recent_interactions: Optional[list[dict[str, Any]]] = None,
         runtime_session_id: Optional[Any] = None,
     ) -> Optional[str]:
-        """Use the account default AI model to produce a compact session summary.
+        """Ask the account's summary model for a compact session summary.
 
         The call is admitted and recorded like client traffic: the account's
         budgets and plan are checked first, and every attempt (refused,
@@ -14174,10 +14368,10 @@ class OpenAIGatewayService:
         ``purpose=session_summary`` on the session it summarizes.
 
         Args:
-            summary_model: Account default model.
+            summary_model: Model the account chose, or its default model.
             existing_summary: Current stored summary, refined by the model.
-            request_payload: Triggering request body.
-            response_payload: Triggering response body.
+            latest_request: Trimmed excerpt of the triggering request.
+            latest_response: Trimmed excerpt of the triggering response.
             recent_interactions: Recent stored gateway call payloads.
             runtime_session_id: Session the usage row is attributed to.
 
@@ -14191,8 +14385,8 @@ class OpenAIGatewayService:
         """
         context = {
             "existing_summary": existing_summary,
-            "latest_request": self._compact_gateway_payload(request_payload),
-            "latest_response": self._compact_gateway_payload(response_payload),
+            "latest_request": latest_request,
+            "latest_response": latest_response,
             "recent_interactions": [
                 self._compact_gateway_event_payload(payload)
                 for payload in (recent_interactions or [])
@@ -14214,6 +14408,9 @@ class OpenAIGatewayService:
             owns_db_session=self._owns_db_session,
         )
         summary_gateway._begin_request_accounting()
+        summary_gateway._call_deadline = (
+            time.monotonic() + settings.session_summary_timeout_seconds
+        )
         # Same caller attribution (gateway source, IdP subject) as the request
         # that triggered the summary, so its usage row is attributed alike.
         # Per-request ids stay with the client's row: client telemetry finds
