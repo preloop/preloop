@@ -39,6 +39,18 @@ describe('approval route choice', () => {
     );
   });
 
+  it('treats names that differ only in capitals as one name', () => {
+    const routes = [
+      route('aaaaaaaa'),
+      route('bbbbbbbb', { name: 'payments', timeout_seconds: 60 }),
+    ];
+    expect(routesCollide(routes)).to.equal(true);
+    expect(routes.map((r) => routeChoiceLabel(r, routes))).to.deep.equal([
+      'Payments · The console · Refuse after 10 min',
+      'payments · The console · Refuse after 1 min',
+    ]);
+  });
+
   it('uses what the route itself says, and an id when nothing differs', () => {
     const routes = [
       route('aaaaaaaa', { notification_channels: ['email'] }),

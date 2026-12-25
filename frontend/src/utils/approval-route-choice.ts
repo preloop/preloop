@@ -45,11 +45,14 @@ function describe(route: RouteChoice, facts?: RouteFacts): string {
     .join(' · ');
 }
 
+/** The name as a reader compares it: "Production" is "production". */
+function spoken(route: RouteChoice): string {
+  return approvalRouteLabel(route.name).trim().toLowerCase();
+}
+
 /** Whether two routes read the same, so the name alone is no choice. */
 export function routesCollide(routes: readonly RouteChoice[]): boolean {
-  return (
-    new Set(routes.map((r) => approvalRouteLabel(r.name))).size < routes.length
-  );
+  return new Set(routes.map(spoken)).size < routes.length;
 }
 
 /**
@@ -63,7 +66,7 @@ export function routeChoiceLabel(
   facts: ReadonlyMap<string, RouteFacts> = new Map()
 ): string {
   const name = approvalRouteLabel(route.name);
-  const same = routes.filter((r) => approvalRouteLabel(r.name) === name);
+  const same = routes.filter((r) => spoken(r) === spoken(route));
   if (same.length < 2) return name;
   const own = describe(route, facts.get(route.id));
   const alike = same.filter((r) => describe(r, facts.get(r.id)) === own);
