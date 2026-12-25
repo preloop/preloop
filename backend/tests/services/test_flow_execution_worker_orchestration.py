@@ -640,6 +640,9 @@ async def test_redelivery_during_cold_pull_launches_and_comments_once(
     docker.system.info.return_value = {"ID": "fixture-daemon"}
     docker.images.inspect.side_effect = DockerError(404, {"message": "cold"})
     docker.containers.create.return_value.id = "fixture-agent"
+    docker.containers.create.return_value.show = AsyncMock(
+        return_value={"Config": {"User": "root"}}
+    )
 
     async def pull(image: str, *, stream: bool) -> AsyncIterator[dict]:
         assert stream

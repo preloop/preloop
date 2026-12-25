@@ -855,6 +855,8 @@ def _approval_entry(
         ],
         "my_vote": None if mine is None else _approval_vote(mine),
         "status": status,
+        "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
+        "local_run": rule_context.get("local_run"),
         "item_kind": row.item_kind,
         "question": (asked["question"] or row.summary) if question else None,
         "options": asked["question_options"],

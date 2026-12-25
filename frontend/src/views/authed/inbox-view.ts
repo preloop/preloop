@@ -297,7 +297,7 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
+    }${decisionChip(String(status), question, row.evidence, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
       at
         ? html`<time
             class="when"

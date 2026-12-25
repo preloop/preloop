@@ -291,6 +291,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers were noticed when the agent hung up.
 - **Ask agents why** in a rule draft no longer changes the whole account at once.
   It asks for a confirmation first.
+- Claude Code's own prompts: `preloop agents status` and
+  `preloop agents approvals enable` no longer say "Asked in Preloop" when the
+  account has no approval route. They say what is missing and link to it.
+- Claude Code's own prompts: an approval nobody answered in Preloop no longer
+  says "Timed out" and "The call did not run". It says "Not answered in
+  Preloop", or "Allowed in the terminal" once Claude Code reports that the call
+  ran. Inbox, case page and audit log agree. The second needs an updated CLI.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
@@ -333,6 +340,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.
+- Servers that run agents on plain Docker: agent images that do not run as root,
+  such as the default OpenCode and Gemini images, can write `/workspace`. Runs
+  failed there with "Permission denied". No custom image is needed. Kubernetes
+  and private runners were not affected.
+- Built-in Preloop agent: when it repeats a request the person denied, it is
+  told "denied" instead of "held".
 - Hosted OpenCode conversations without a repository, such as the built-in
   Preloop agent, no longer mark a finished answer as failed. The answer, or its
   error, is now read from the OpenCode server.

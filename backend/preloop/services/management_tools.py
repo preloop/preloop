@@ -520,6 +520,26 @@ class ManagementBridge:
         if "request_id" not in args:
             raise ToolError("A stable request ID is required for writes.")
         request_id = UUID(args["request_id"])
+
+        def lookup(db: Session) -> agent_holds.HoldRecord | None:
+            """Read the scoped journal without trusting a client-supplied hold id."""
+            return agent_holds.read(db, grant.account_id, grant.user_id, request_id)
+
+        prior = await run_db_async(lookup)
+        same = {
+            "operation_id": operation_id,
+            "arguments": arguments,
+            "conversation_id": str(grant.conversation_id),
+        }
+        if (
+            prior
+            and prior.denied
+            and "plan_id" not in prior.payload
+            and all(prior.payload.get(key) == value for key, value in same.items())
+        ):
+            # The answer stays the same in a later turn. Only a new request
+            # can ask the person again.
+            return {"status": "denied", "request_id": str(request_id)}
         plan = grant.plans.get(intent_key(operation_id, arguments))
         if not plan or plan.read_operation_id not in allowed:
             raise ToolError("Cannot verify intent or read the target. Use the console.")
@@ -527,12 +547,6 @@ class ManagementBridge:
         if read.kind != Kind.READ or read.method != "GET":
             raise ToolError("An authorized read is required.")
         scope = request_scope(caller, grant, op, request_id, arguments)
-
-        def lookup(db: Session) -> agent_holds.HoldRecord | None:
-            """Read the scoped journal without trusting a client-supplied hold id."""
-            return agent_holds.read(db, grant.account_id, grant.user_id, request_id)
-
-        prior = await run_db_async(lookup)
         if prior:
             if "plan_id" in prior.payload:
                 raise ToolError("Review this change in its original batch.")
@@ -540,6 +554,8 @@ class ManagementBridge:
                 raise ToolError("This request ID belongs to another change.")
             if prior.status == "committed":
                 return {"status": "committed", "receipts": prior.receipts}
+            if prior.status == "cancelled":
+                raise ToolError("This request is closed. Nothing was changed.")
             if prior.expires_at <= datetime.now(UTC):
                 raise ToolError("This request has expired.")
         read_args = {"path": plan.read_path, "query": plan.read_query}
@@ -595,6 +611,9 @@ class ManagementBridge:
             )
         )
         if (consent or projection.workflows) and decisions is None:
+            current_hold = await run_db_async(lookup)
+            if current_hold and current_hold.denied:
+                return {"status": "denied", "request_id": str(request_id)}
             return {"status": "held", "request_id": str(request_id), "digest": frozen}
         live, current = await self.access(caller, CALL_OPERATION)
         live_plan = live.plans.get(intent_key(operation_id, arguments))

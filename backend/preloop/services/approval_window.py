@@ -59,8 +59,7 @@ ASKED_LOCALLY_ON_EXPIRY = "asked_locally_on_expiry"
 
 #: Timeline and comment text for such a question once it expires.
 HANDED_BACK_DETAIL = (
-    "Expired: not answered in Preloop. The question went back to Claude Code "
-    "in its terminal."
+    "Nobody answered in Preloop. Claude Code may have asked in its terminal."
 )
 
 

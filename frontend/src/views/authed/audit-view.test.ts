@@ -76,6 +76,60 @@ describe('AuditView', () => {
     }
   });
 
+  it('claims no timeout for a prompt Claude Code also asked in its terminal', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    const rule = { asked_locally_on_expiry: true };
+    for (const [local, label] of [
+      [rule, 'Not answered in Preloop'],
+      [
+        {
+          ...rule,
+          local_run: { at: '2026-12-01T10:00:00Z', status: 'failed' },
+        },
+        'Allowed in the terminal',
+      ],
+      [{}, 'Expired'],
+    ] as const) {
+      render(
+        view.eventBadge({
+          status: 'expired',
+          decision: 'expired',
+          details: {},
+          approval: { rule: local },
+        }),
+        container
+      );
+      expect(container.textContent!.trim()).to.equal(label);
+    }
+    // Classic groups the same records.
+    const event = (id: string, action: string, details: object) => ({
+      id,
+      action,
+      status: 'expired',
+      resource_id: 'Bash',
+      timestamp: '2026-12-01T10:00:00Z',
+      details,
+    });
+    for (const [asked_locally, words] of [
+      [true, 'Not answered in Preloop'],
+      [undefined, 'Timed out'],
+    ] as const) {
+      render(
+        view._renderGroup({
+          outcome: 'expired',
+          primary_event: event('e', 'tool_call', { asked_locally }),
+          sub_events: [event('s', 'approval_expired', { asked_locally })],
+        }),
+        container
+      );
+      expect(
+        container.textContent!.includes('Not answered in Preloop')
+      ).to.equal(!!asked_locally);
+      expect(container.textContent).to.include(words);
+    }
+  });
+
   it('names the recorded step or choice on all six rollout Audit rows', () => {
     const view = document.createElement('audit-view') as any;
     const container = document.createElement('div');
