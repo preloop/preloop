@@ -5,12 +5,14 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import ai_models
 from preloop.models import models
+from preloop.models.crud import crud_ai_model
 from preloop.schemas.ai_model import (
     AIModelCreate,
     AIModelRead,
@@ -18,6 +20,7 @@ from preloop.schemas.ai_model import (
     AvailableModelsResponse,
 )
 from preloop.models.models.account import Account
+from preloop.models.models.user import User
 from preloop.schemas.ai_model_pricing import AIModelPrice, AIModelPricingResponse
 from preloop.services.ai_model_pricing import (
     PriceFetchUnavailableError,
@@ -1500,3 +1503,49 @@ async def test_list_ai_models_default_only(
 
     assert len(everything) == 3
     assert defaults == [own[1]]
+
+
+def test_put_is_default_false_clears_only_an_account_owned_default(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Clearing a default is stored for the account's row, never a built-in one."""
+    own = crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Example default",
+            "provider_name": "openai",
+            "model_identifier": f"example-{uuid.uuid4()}",
+            "api_key": "synthetic-key",
+            "is_default": True,
+        },
+        account_id=test_user.account_id,
+    )
+    built_in = models.AIModel(
+        name="Example built-in",
+        provider_name="openai",
+        model_identifier=f"built-in-{uuid.uuid4()}",
+        account_id=None,
+        is_default=True,
+        meta_data={"gateway": {"enabled": True}},
+    )
+    db_session.add(built_in)
+    db_session.commit()
+
+    response = client.put(
+        f"/api/v1/ai-models/{own.id}?model_only=true", json={"is_default": False}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["is_default"] is False
+    read = client.get(f"/api/v1/ai-models/{own.id}")
+    assert read.json()["is_default"] is False
+    assert not crud_ai_model.account_default_model_exists(
+        db_session, account_id=test_user.account_id, model_kind="llm"
+    )
+
+    for query in ("", "?model_only=true"):
+        refused = client.put(
+            f"/api/v1/ai-models/{built_in.id}{query}", json={"is_default": False}
+        )
+        assert refused.status_code == 404, refused.text
+    db_session.refresh(built_in)
+    assert built_in.is_default is True

@@ -48,7 +48,13 @@ export interface ListAnchor {
 export interface ConsoleRow {
   id: string;
   name: string;
+  /** Accessible name, when it says more than the visible one. */
+  label?: string;
   href: string;
+  /** Before the name: a checkbox, or the room one takes on other rows. */
+  select?: unknown;
+  /** A chip next to the name. */
+  mark?: unknown;
   /** State, primary metadata, then any lower priority facts. */
   facts: readonly unknown[];
   busy?: boolean;
@@ -381,6 +387,7 @@ export class ConsoleWindowedList<
     return html`<tr
       class="data ${open ? 'open' : ''}"
       data-id=${row.id}
+      data-selection-id=${ifDefined(row.select === undefined ? undefined : row.id)}
       aria-rowindex=${index + 2}
       @focusin=${() => {
         this.pinned = this.lastFocused = row.id;
@@ -405,30 +412,39 @@ export class ConsoleWindowedList<
         ${row.content}
       </td>`;
     }
+    const link = html`<a
+      href=${row.href}
+      aria-label=${ifDefined(row.label)}
+      aria-busy=${ifDefined(row.busy ? 'true' : undefined)}
+      @click=${(event: MouseEvent) => {
+        if (
+          !row.activate ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.button
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        row.activate();
+      }}
+      @pointerdown=${pressConsoleLink}
+      @pointerenter=${row.warm ?? nothing}
+      @focus=${row.warm ?? nothing}
+      >${shortName(row.name)}</a
+    >`;
     return html`
       <td class="name">
-        <a
-          href=${row.href}
-          aria-busy=${ifDefined(row.busy ? 'true' : undefined)}
-          @click=${(event: MouseEvent) => {
-            if (
-              !row.activate ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey ||
-              event.metaKey ||
-              event.button
-            )
-              return;
-            event.preventDefault();
-            event.stopPropagation();
-            row.activate();
-          }}
-          @pointerdown=${pressConsoleLink}
-          @pointerenter=${row.warm ?? nothing}
-          @focus=${row.warm ?? nothing}
-          >${shortName(row.name)}</a
-        >${row.annotation}
+        ${
+          row.select === undefined && !row.mark
+            ? link
+            : html`<div class="title">
+                ${row.select}
+                <div>${link}${row.mark}</div>
+              </div>`
+        }${row.annotation}
       </td>
       ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.wrap ? 'wrap' : ''} ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}${i === 1 && row.compactSummary ? html`<span class="compact-summary">${row.compactSummary}</span>` : nothing}</td>`)}
       <td class="action">
@@ -436,7 +452,7 @@ export class ConsoleWindowedList<
           type="button"
           aria-expanded=${open}
           aria-controls=${ifDefined(open ? detailId : undefined)}
-          aria-label=${'Actions and details for ' + row.name}
+          aria-label=${'Actions and details for ' + (row.label ?? row.name)}
           @click=${() => {
             this.toggleDetails(row.id);
           }}
@@ -704,9 +720,22 @@ export class ConsoleWindowedList<
         min-height: var(--hit);
         font-weight: 500;
       }
-      :host([records]) .name a:not(:first-child) {
+      :host([records]) .name > a:not(:first-child) {
         color: var(--console-link-color);
         font-size: var(--console-text-meta);
+      }
+      .title,
+      .title > div {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+      }
+      .title > div {
+        flex-wrap: wrap;
+        column-gap: var(--sl-spacing-x-small);
+      }
+      .title a {
+        min-width: 0;
       }
       .name a.pending,
       :host([records]) .name a[aria-busy],

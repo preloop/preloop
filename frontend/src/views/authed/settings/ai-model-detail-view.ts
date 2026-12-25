@@ -30,6 +30,7 @@ import {
   returnToCase,
   sameModelId,
 } from '../model-data';
+import { reviewDefaultRemoval } from '../default-model';
 import { ModelActivity } from '../model-activity';
 import { ModelDetailSpend } from '../model-detail-spend';
 import '../model-history';
@@ -1055,7 +1056,24 @@ export class AIModelDetailView extends LitElement {
   private release?: () => void;
   private unsubscribePreferences?: () => void;
   private historyVersion = 0;
+  private defaultReview?: AbortController;
+  private openDefaultRemoval = (): void => {
+    const model = this.model;
+    if (!model) return;
+    this.defaultReview?.abort();
+    this.defaultReview = new AbortController();
+    void reviewDefaultRemoval(
+      { id: model.id, name: model.name, kind: model.model_kind || 'llm' },
+      this.defaultReview.signal,
+      () => {
+        this.invalidate();
+        if (this.isConnected && sameModelId(this.modelId, model.id))
+          void this.loadData();
+      }
+    );
+  };
   private resetDetail(): void {
+    this.defaultReview?.abort();
     this.discardPriceEditor();
     this.priceRead?.abort();
     this.refreshInFlight = false;
@@ -1529,6 +1547,7 @@ export class AIModelDetailView extends LitElement {
         .crumbs=${[back]}
         .description=${[state, label, m?.updated_at ? 'Updated ' + this.formatDate(m.updated_at) : ''].filter(Boolean).join(' · ')}
       >
+        ${m?.is_default ? html`<sl-badge slot="meta" class="chip" variant="success" pill>Default</sl-badge>` : nothing}
         <div slot="main-column" class="tools">
           ${
             m
@@ -1536,6 +1555,7 @@ export class AIModelDetailView extends LitElement {
                   ><sl-button size="small" slot="trigger" caret>More</sl-button>
                   <sl-menu>
                     ${!m.is_built_in && this.allowed('edit_ai_models') && !m.read_only ? html`<sl-menu-item @click=${this.openEditModal}>Edit model</sl-menu-item>` : nothing}
+                    ${m.is_default && !m.is_built_in && this.allowed('edit_ai_models') && !m.read_only ? html`<sl-menu-item @click=${this.openDefaultRemoval}>Remove default</sl-menu-item>` : nothing}
                     <sl-menu-item @click=${() => this.loadData()}
                       >Refresh</sl-menu-item
                     >

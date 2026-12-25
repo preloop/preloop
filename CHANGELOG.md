@@ -143,6 +143,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Models on the New console marks the account default with a chip, offers
+  **Remove default** with a review of what follows it and Undo, and has a
+  checkbox on each of the account's own rows instead of a selection mode.
+  Classic's row menu can remove the default too.
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
