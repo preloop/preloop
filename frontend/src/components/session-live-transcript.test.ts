@@ -1,4 +1,11 @@
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  aTimeout,
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import type { ReaderTurn, TurnWindow } from '../session-reader-api';
@@ -501,21 +508,88 @@ describe('session-live-transcript', () => {
     expect(text(el)).not.to.contain('not kept in this record');
   });
 
+  /** Eight turns with one call each; one activity page holds three calls. */
+  const manyCalls = (missing: string[] = []) => {
+    const ids = Array.from({ length: 8 }, (_, n) => 'call-' + n);
+    const asked: (string | null)[] = [];
+    respond = (url) => {
+      if (url.pathname.endsWith('/activity')) {
+        const around = url.searchParams.get('around');
+        asked.push(around);
+        const end = around
+          ? Math.min(ids.length, ids.indexOf(around) + 2)
+          : ids.length;
+        return json({
+          items: ids
+            .slice(Math.max(0, end - 3), end)
+            .filter((id) => !missing.includes(id))
+            .map((id) => ({
+              activity_id: id,
+              activity_type: 'tool_call',
+              tool_name: 'Bash',
+              summary: null,
+              timestamp: '2026-01-05T10:00:00Z',
+              metadata: {},
+              arguments: { command: 'run ' + id },
+              arguments_state: 'recorded',
+            })),
+        });
+      }
+      return url.pathname.endsWith('/gateway-events')
+        ? json({ logs: [] })
+        : json(
+            page(
+              ids.map((id, n) =>
+                turn(n + 1, {
+                  tools: [{ id, name: 'Bash', decision: 'allowed' }],
+                  tool_count: 1,
+                })
+              )
+            )
+          );
+    };
+    return { ids, asked };
+  };
+
+  it('reads on until every shown call has its arguments', async () => {
+    const { ids, asked } = manyCalls();
+    const el = await mount();
+    await waitUntil(() => ids.every((id) => text(el).includes('run ' + id)));
+    expect(asked).to.deep.equal([null, 'call-4', 'call-2', 'call-0']);
+  });
+
+  it('stops when the record does not hold a call', async () => {
+    const { asked } = manyCalls(['call-4']);
+    const el = await mount();
+    await waitUntil(() => asked.length === 2);
+    await aTimeout(50);
+    expect(asked).to.deep.equal([null, 'call-4']);
+    expect(text(el)).to.contain('run call-3');
+    expect(text(el)).to.contain('Arguments were not recorded.');
+  });
+
   it('reads one bounded window and shows facts and decisions', async () => {
-    respond = () =>
-      json(
-        page([
-          turn(1, {
-            tools: [
-              { id: 'a', name: 'read_file', decision: 'allowed' },
-              { id: 'b', name: 'deploy', decision: 'held' },
-              { id: 'c', name: 'rm', decision: 'denied' },
-            ],
-            tool_count: 3,
-          }),
-          turn(2, { model: null, total_tokens: null }),
-        ])
-      );
+    const tools: ReaderTurn['tools'] = [
+      { id: 'a', name: 'read_file', decision: 'allowed' },
+      { id: 'b', name: 'deploy', decision: 'held' },
+      { id: 'c', name: 'rm', decision: 'denied' },
+    ];
+    respond = (url) =>
+      url.pathname.endsWith('/activity')
+        ? json({
+            items: tools.map(({ id }) => ({
+              activity_id: id,
+              activity_type: 'tool_call',
+              timestamp: '2026-01-01T10:01:00Z',
+              metadata: {},
+            })),
+          })
+        : json(
+            page([
+              turn(1, { tools, tool_count: 3 }),
+              turn(2, { model: null, total_tokens: null }),
+            ])
+          );
     const el = await mount();
     // Turns, their recordings and the arguments of their calls.
     expect(urls).to.have.length(3);
