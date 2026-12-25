@@ -135,8 +135,11 @@ def notify_talk_event(
             "managed_agent_id": str(managed_agent_id or ""),
             "runtime_session_id": str(runtime_session_id),
             "url": f"/console/runtime-sessions/{runtime_session_id}",
+            "account_id": str(user.account_id),
         },
         thread_id=_THREAD_ID,
         category=category,
-        respect_notify_when_needed=category == CATEGORY_WAITING_INPUT,
+        preference="notify_when_needed"
+        if category == CATEGORY_WAITING_INPUT
+        else "notify_talk_turn_finished",
     )

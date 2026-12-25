@@ -36,6 +36,7 @@ async def send_push_via_proxy(
     body: str,
     data: Optional[Dict[str, Any]] = None,
     apns_environment: Optional[str] = None,
+    subtitle: Optional[str] = None,
     **kwargs,
 ) -> Dict[str, Any]:
     """Send a push notification via the proxy service.
@@ -49,6 +50,7 @@ async def send_push_via_proxy(
         apns_environment: iOS only: 'sandbox' or 'production', the APNs
             environment that issued the token, so the hosted instance can
             send it to the matching host. Omitted when unknown.
+        subtitle: Optional second line of the notification.
         **kwargs: Additional options (badge, sound, priority)
 
     Returns:
@@ -71,6 +73,8 @@ async def send_push_via_proxy(
         }
         if platform == "ios" and apns_environment:
             payload["apns_environment"] = apns_environment
+        if subtitle:
+            payload["subtitle"] = subtitle
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(
