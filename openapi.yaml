@@ -109940,6 +109940,11 @@ components:
           type: boolean
           title: Metered
           default: false
+        internal_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Internal Cost
         spend_href:
           anyOf:
           - type: string

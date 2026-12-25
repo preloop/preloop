@@ -1167,6 +1167,8 @@ class SessionCost(BaseModel):
     unpriced_requests: int = 0
     subscription: Optional[SessionSubscription] = None
     metered: bool = False
+    # Preloop's own requests about the session, in USD; not in estimated_cost.
+    internal_cost: Optional[float] = None
     spend_href: Optional[str] = None
 
 
@@ -1426,6 +1428,7 @@ def read_session_case(
             unpriced_requests=usage.requests - usage.priced,
             subscription=usage.subscription,
             metered=usage.requests > 0,
+            internal_cost=usage.internal_spend,
             spend_href="/console/spend",
         )
     else:

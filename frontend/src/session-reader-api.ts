@@ -293,6 +293,8 @@ export interface SessionCase {
     unpriced_requests: number;
     subscription?: CoveredUse | null;
     metered: boolean;
+    /** Preloop's own requests about the session, left out of the estimate. */
+    internal_cost?: number | null;
     spend_href: string | null;
   };
   record: CaseRecord;

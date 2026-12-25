@@ -62,7 +62,8 @@ export function askedByText(data: SessionCase['asked_by']): string {
   if (data.person) parts.push(data.person);
   else if (data.person_hidden) parts.push('A member outside your view');
   if (data.connection) parts.push(data.connection);
-  if (data.sign_in) parts.push(data.sign_in);
+  if (data.sign_in && data.sign_in !== data.connection)
+    parts.push(data.sign_in);
   return parts.join(' · ');
 }
 
@@ -316,6 +317,7 @@ export class SessionCaseBlocks extends LitElement {
         'cost',
         'Cost',
         html`<p>${costText(cost)}</p>
+          ${cost.internal_cost ? html`<p class="meta" data-testid="session-internal-cost">Preloop’s own requests, such as the summary, cost ${formatEstimate(cost.internal_cost, 'USD')} more.</p>` : nothing}
           ${
             cost.visible &&
             cost.unpriced_requests &&

@@ -325,6 +325,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Emergency stop** has the same words, times and one set of **Resume** buttons in
   the banner and on its page. **Models** counts the models that had requests without
   a price, as **Spend** does. Home says why a limit counted less than the estimate.
+- A session's page and the list of sessions show the same cost. The cost of the
+  summary that Preloop writes stands apart on the page.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - A model call refused by a spending limit is recorded, so the refusal shows in

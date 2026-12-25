@@ -806,6 +806,35 @@ def test_covered_requests_say_so_and_carry_their_list_price(
     assert row["subscription"] is None and cost["subscription"] is None
 
 
+def test_the_page_and_the_list_leave_out_the_cost_of_the_summary(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Preloop's own summary request is a cost of its own, not of the session."""
+    runtime = _session(db_session, test_user)
+    for cost, purpose in ((0.5, None), (0.25, None), (0.125, "session_summary")):
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                endpoint="/example",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                total_tokens=10,
+                estimated_cost=cost,
+                currency="USD",
+                meta_data={"purpose": purpose} if purpose else None,
+            )
+        )
+    db_session.commit()
+    row = client.post(QUERY, json={}).json()["items"][0]
+    cost = client.get(CASE + str(runtime.id)).json()["cost"]
+    assert row["estimated_cost"] == cost["estimated_cost"] == 0.75
+    assert cost["requests"] == 2
+    assert cost["internal_cost"] == 0.125
+
+
 def test_a_hosted_thread_adds_up_the_list_price_of_its_runs(
     client: TestClient,
     db_session: Session,

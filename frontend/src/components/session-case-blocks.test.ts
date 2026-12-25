@@ -114,6 +114,22 @@ describe('session case blocks', () => {
     expect(link.parentElement!.textContent).to.contain('failed');
   });
 
+  it("says apart what Preloop's own requests cost", async () => {
+    const el = await mount(evidence({ internal_cost: 0.25 }));
+    const said = el
+      .shadowRoot!.querySelector('[data-testid="session-internal-cost"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(said).to.match(/such as the summary, cost \$0\.25\d* .*more\./);
+  });
+
+  it('prints one word once when the connection and the sign-in agree', async () => {
+    const data = evidence();
+    data.asked_by.connection = data.asked_by.sign_in = 'Custom';
+    const el = await mount(data);
+    expect(el.shadowRoot!.textContent).to.contain('Jane Doe · Custom');
+    expect(el.shadowRoot!.textContent).not.to.contain('Custom · Custom');
+  });
+
   it('reads spend by model only when it is opened', async () => {
     const el = await mount(evidence());
     expect(read.callCount).to.equal(0);
