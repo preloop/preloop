@@ -57,6 +57,14 @@ ROUTES = [
     (projects, "POST", "/projects", "create_projects", 201, "project_create"),
     (projects, "PUT", "/projects/{id}", "edit_projects", 200, "project_update"),
     (projects, "POST", "/projects/{id}/refresh", "edit_projects", 400, "project_get"),
+    (
+        projects,
+        "PUT",
+        "/projects/{id}/repository-binding",
+        "edit_projects",
+        422,
+        "project_get",
+    ),
     (projects, "DELETE", "/projects/{id}", "delete_projects", 204, "project_delete"),
     (
         projects,

@@ -11,6 +11,8 @@ export interface CreationPlan {
   model: string | null;
   requirements: string[];
   blockers: string[];
+  /** Nobody has said yet how the repository's code is checked. */
+  checks_required?: boolean;
   samples: AccessSample[];
   unknowns: string[];
   price: {
@@ -100,6 +102,16 @@ export const previewCreation = (
   flow: object,
   signal: AbortSignal
 ): Promise<CreationPlan> => request('creation/preview', signal, flow);
+export interface CheckSuggestion {
+  repository: string | null;
+  command: string | null;
+  detected_from: string | null;
+}
+export const suggestCheck = (
+  flow: object,
+  signal: AbortSignal
+): Promise<CheckSuggestion> =>
+  request('creation/check-suggestion', signal, flow);
 export const createReviewedFlow = (
   flow: object,
   plan_digest: string,

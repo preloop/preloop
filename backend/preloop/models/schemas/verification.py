@@ -14,6 +14,11 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
+#: The shipped presets' placeholder check. It always fails, so a change with
+#: code in it is not published until someone names the repository's own checks.
+PROFILE_REQUIRED_CHECK = "repository-profile-required"
+
+
 class VerificationCommand(BaseModel):
     """One required check: a shell command plus why it exists."""
 
@@ -113,6 +118,14 @@ class VerificationPolicy(BaseModel):
     profile: VerificationProfile = Field(
         description="Versioned trusted test profile driving required checks"
     )
+    docs_only: bool = Field(
+        default=False,
+        description=(
+            "Someone chose to start without repository checks: documentation "
+            "changes can be published, code changes stay blocked until the "
+            "profile names a runnable check"
+        ),
+    )
     image: Optional[str] = Field(
         default=None,
         description="Digest-pinned generic toolchain image for credential-isolated checks. Must contain dependencies required by the trusted profile.",
@@ -128,6 +141,13 @@ class VerificationPolicy(BaseModel):
             "cannot start inside it is blocked, not failed"
         ),
     )
+
+    @property
+    def needs_repository_checks(self) -> bool:
+        """Whether the profile still has the preset's placeholder check."""
+        return self.mode == "gate" and any(
+            check.id == PROFILE_REQUIRED_CHECK for check in self.profile.unknown_default
+        )
 
 
 class ResolvedVerificationPolicy(BaseModel):

@@ -377,6 +377,47 @@ class CRUDProject(CRUDBase[Project]):
             .first()
         )
 
+    def merge_settings(
+        self,
+        db: Session,
+        *,
+        project_id: Any,
+        account_id: Any,
+        changes: dict[str, Any],
+    ) -> Optional[Project]:
+        """Change some settings keys and keep every other key.
+
+        The row is locked and read again first, so two writers of different
+        keys cannot undo each other. The caller commits.
+
+        Args:
+            db: Database session.
+            project_id: Project to change.
+            account_id: Account that must own the project's tracker.
+            changes: Keys to set. A ``None`` value removes the key.
+
+        Returns:
+            The changed project, or None when the account does not own it.
+        """
+        project = (
+            self._scope_to_account(
+                db.query(Project).filter(Project.id == project_id), account_id
+            )
+            .populate_existing()
+            .with_for_update(of=Project)
+            .first()
+        )
+        if project is None:
+            return None
+        merged = {**(project.settings or {}), **changes}
+        project.settings = {
+            key: value
+            for key, value in merged.items()
+            if key not in changes or value is not None
+        }
+        db.flush()
+        return project
+
     def get_for_organization(
         self,
         db: Session,
