@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.budget import get_period_start
+from preloop.plugins import account_hooks
 
 
 def recipients(
@@ -262,10 +263,24 @@ def policy_query(
         (scope == "managed_agent", models.ManagedAgent.display_name),
         (scope == "api_key", models.ApiKey.name),
         (scope == "team", models.Team.name),
-        (scope == "ai_model", func.coalesce(policy.model_alias, models.AIModel.name)),
+        (scope == "flow", models.Flow.name),
+        (
+            scope == "ai_model",
+            func.coalesce(func.nullif(policy.model_alias, ""), models.AIModel.name),
+        ),
         else_=kind,
     )
-    name = func.coalesce(label, literal("Unavailable scope"))
+    # Removed, or not this account's to see. The kind is the budget's own.
+    missing = case(
+        (scope == "user", "Unavailable person"),
+        (scope == "managed_agent", "Unavailable agent"),
+        (scope == "api_key", "Unavailable API key"),
+        (scope == "team", "Unavailable team"),
+        (scope == "flow", "Unavailable flow"),
+        (scope == "ai_model", "Unavailable model"),
+        else_="Unavailable scope",
+    )
+    name = func.coalesce(label, missing)
     # Both NULL (legacy) and the empty alias feed the unfiltered rollup.
     from sqlalchemy.orm import aliased
 
@@ -314,14 +329,25 @@ def policy_query(
         ("managed_agent", models.ManagedAgent),
         ("api_key", models.ApiKey),
         ("team", models.Team),
+        ("flow", models.Flow),
         ("ai_model", models.AIModel),
     ]:
+        named = model.account_id == account_id
+        hook = {
+            "managed_agent": account_hooks.VISIBLE_MANAGED_AGENT,
+            "ai_model": account_hooks.VISIBLE_AI_MODEL,
+        }.get(value)
+        if hook and (shared := account_hooks.extra_visible_ids(db, account_id, hook)):
+            named = or_(named, model.id.in_(shared))
+        if value == "ai_model":
+            # A model Preloop hosts belongs to no account and is listed to all.
+            named = or_(named, model.account_id.is_(None))
         query = query.outerjoin(
             model,
             and_(
                 kind == value,
                 model.id == policy.subject_id,
-                model.account_id == account_id,
+                named,
             ),
         )
     query = query.outerjoin(
