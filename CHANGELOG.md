@@ -95,7 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Late approvals: when the agent already has the answer `pending_approval`, the
   approval page, Inbox, Home, Slack and the first-hour plan say that the call
   runs when the agent asks again. Until then an approved call reads **Approved,
-  not run yet**, and the console changes by itself when it has run.
+  not run yet**, and the console changes by itself when it has run. This covers
+  Preloop's own tools too.
 - New console, **Rules**: the same rule on many tools is one row that opens to
   its tools. Edit, turn on or off, or delete it for one tool or for all.
 - New console, **Tools**: a server whose tools were never scanned says **Rules
@@ -153,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tabs with their own counts. The Inbox opens on **Requests**. Old links and
   pinned views still work. Decided rows say what was asked, who or what decided
   and whether an approved call ran, and the totals above them count the same
-  rows. New decisions no longer move the list while you read it.
+  rows. New decisions no longer move the list while you read it, and the rows in
+  it show in their place what others decided since.
 - New console, **Inbox**: people who may see other people's approvals are told
   how many wait for others, and can open that list to read it. Who may decide
   does not change.
