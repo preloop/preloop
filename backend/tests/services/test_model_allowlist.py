@@ -7,10 +7,11 @@ from preloop.services.model_allowlist import (
     format_model_not_allowed_detail,
     is_model_not_allowed_detail,
     normalize_allowed_models,
-    older_claude_family_sibling,
+    release_floor,
     requested_model_label,
     resolve_allowed_model_ids,
 )
+from preloop.services.model_release import parse_release
 
 
 def _model(db_session, test_user, **overrides):
@@ -97,53 +98,37 @@ def test_format_model_not_allowed_detail_lists_at_most_five_entries():
         "vendor/alpha-chat", ["Beta Flash", "Alpha Chat"]
     )
     assert detail == (
-        "Model 'vendor/alpha-chat' is not in this agent's allowed models "
-        "(Beta Flash, Alpha Chat). Pick an allowed model or edit the applicable governance "
-        "policy in the Preloop console."
+        "Model 'vendor/alpha-chat' is not in this agent's allowed models. "
+        "Allowed now: Beta Flash, Alpha Chat. An admin can allow it under "
+        "Models & spend in the Preloop console."
     )
     assert is_model_not_allowed_detail(detail)
     assert not is_model_not_allowed_detail("Model gateway budget exceeded")
+    # Rows recorded before the wording changed still classify.
+    assert is_model_not_allowed_detail(
+        "Model 'x' is not in this agent's allowed models (a, b). Pick an "
+        "allowed model or edit the applicable governance policy."
+    )
 
     long_detail = format_model_not_allowed_detail("x", [f"m{i}" for i in range(7)])
-    assert "(m0, m1, m2, m3, m4, ...)" in long_detail
+    assert "m0, m1, m2, m3, m4 (+2 more)" in long_detail
     assert "m5" not in long_detail
 
 
-def test_exact_scope_denial_does_not_suggest_refresh() -> None:
-    detail = format_model_not_allowed_detail(
-        "anthropic/claude-fable-5-2",
-        [
-            "anthropic/claude-fable-5-1",
-            "anthropic/claude-haiku-5-5",
-            "anthropic/claude-opus-5-5",
-        ],
-    )
-    assert is_model_not_allowed_detail(detail)
-    assert "governance" in detail
-    assert "refresh" not in detail
-
-
-def test_format_model_not_allowed_detail_generic_when_family_not_allowed():
-    detail = format_model_not_allowed_detail(
-        "anthropic/claude-fable-5-2", ["anthropic/claude-opus-5-5"]
-    )
-    assert "newer release" not in detail
-    assert "refresh" not in detail
-
-
-def test_older_claude_family_sibling_rules():
+def test_release_floor_rules() -> None:
+    """The newest older-or-equal release of the family is the floor."""
     allowed = [
         "claude-fable-5",
         "anthropic/claude-fable-5-1-20261001",
         "anthropic/claude-opus-5-5",
     ]
-    assert (
-        older_claude_family_sibling("claude-fable-5-2[1m]", allowed)
-        == "anthropic/claude-fable-5-1-20261001"
-    )
-    # Same version (snapshot date only) is not a newer release.
-    assert older_claude_family_sibling("claude-opus-5-5-20261101", allowed) is None
-    # An older request than the allowlist is not a newer release either.
-    assert older_claude_family_sibling("claude-opus-5-1", allowed) is None
-    assert older_claude_family_sibling("openai/gpt-5.4", allowed) is None
-    assert older_claude_family_sibling("claude-sonnet-5-5", allowed) is None
+
+    def floor(identifier: str) -> str | None:
+        release = parse_release("anthropic", identifier)
+        assert release is not None
+        return release_floor(release, allowed)
+
+    assert floor("claude-fable-5-2[1m]") == "anthropic/claude-fable-5-1-20261001"
+    assert floor("claude-opus-5-5-20261101") == "anthropic/claude-opus-5-5"
+    assert floor("claude-opus-5-1") is None
+    assert floor("claude-sonnet-5-5") is None

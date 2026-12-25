@@ -33,6 +33,7 @@ import {
 } from '../../work-case-api';
 import { visibleExecution, visibleEvent } from './execution-cost';
 import { consoleHref } from '../../console-route-aliases';
+import { blockedByMissingProfile } from '../../utils/verification-profile';
 import { ExecutionSequence } from '../../utils/execution-sequence';
 import { repeat } from 'lit/directives/repeat.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -3558,6 +3559,17 @@ export class FlowExecutionView extends LitElement {
     </div>`;
   }
 
+  /** Where to add the checks a blocked run was missing. */
+  private renderCheckSetup(execution: FlowExecution) {
+    if (!execution.flow_id || !blockedByMissingProfile(execution))
+      return nothing;
+    return html`<a
+      data-testid="add-checks"
+      href=${consoleHref(`/console/flows/${encodeURIComponent(execution.flow_id)}?tab=setup&verification=edit`)}
+      >Add the repository’s checks</a
+    >`;
+  }
+
   private errorLineText(execution: FlowExecution): string {
     // Individual model requests can fail or be cancelled while the execution
     // continues successfully. Only a terminal execution failure owns this
@@ -5830,6 +5842,30 @@ ${execution.resolved_input_prompt}</pre>
     </section>`;
   }
 
+  /** What a run that ends in a pull request delivered, not a review. */
+  private publishedResult(execution: FlowExecution): TemplateResult | null {
+    const { published_prs: listed, pr_url: bound } = execution.result ?? {};
+    const value = (Array.isArray(listed) && listed[0]?.url) || bound;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return null;
+    }
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    const [, kind, number] =
+      /\/(pull|pulls|pull-requests|pullrequest|merge_requests)\/(\d+)/.exec(
+        url.pathname
+      ) ?? [];
+    const label =
+      kind === 'merge_requests'
+        ? `merge request !${number}`
+        : `pull request${number ? ` #${number}` : ''}`;
+    return html`Published
+      <a href=${url.href} target="_blank" rel="noopener noreferrer">${label}</a
+      >.`;
+  }
+
   private renderPublishedPrs(execution: FlowExecution) {
     const raw = execution.result?.published_prs;
     if (!Array.isArray(raw) || raw.length === 0) return nothing;
@@ -6176,6 +6212,7 @@ ${execution.resolved_input_prompt}</pre>
                           >`
                         : nothing
                     }
+                    ${this.renderCheckSetup(execution)}
                   </div>`
                 : ''
             }
@@ -6675,7 +6712,8 @@ ${execution.resolved_input_prompt}</pre>
       (published.length
         ? `The tracker confirmed ${published.length === 1 ? 'the review' : `${published.length} reviews`} on #${published[0]!.pull_request}.`
         : execution.status === 'SUCCEEDED'
-          ? 'Finished. Review delivery unconfirmed.'
+          ? (this.publishedResult(execution) ??
+            'Finished. Review delivery unconfirmed.')
           : this.isExecutionRunning()
             ? 'Still running.'
             : execution.status === 'FAILED'
@@ -6709,7 +6747,8 @@ ${execution.resolved_input_prompt}</pre>
       {
         id: 'result',
         label: 'Result',
-        body: html`${result}${this.renderRunOutcome(execution, errorLine)}`,
+        body: html`${result}
+        ${this.renderCheckSetup(execution)}${this.renderRunOutcome(execution, errorLine)}`,
         tone: errorLine ? 'bad' : published.length ? 'ok' : undefined,
       },
       ...(this.showCost && (!data || cost)

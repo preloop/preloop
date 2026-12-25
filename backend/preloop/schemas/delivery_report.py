@@ -49,7 +49,9 @@ class DeliveryReportFailingFlow(BaseModel):
     flow_id: UUID
     flow_name: Optional[str] = None
     consecutive_failures: int
+    first_failed_at: Optional[datetime] = None
     latest_execution_id: UUID
+    latest_failed_at: Optional[datetime] = None
     latest_failure_category: Optional[str] = None
     reason: str
 

@@ -21,12 +21,14 @@ import {
   resendVerificationEmail,
 } from '../../api';
 import { formStyles } from '../../styles/form-styles';
+import { STARTING_MESSAGE, untilStarted } from '../../utils/startup-retry';
 import { hasCapability } from '../../capabilities';
 import type { Membership } from '../../hierarchy-api';
 import { getBrandConfig } from '../../brand-config';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../components/logo-component';
 import { trackGoal } from '../../services/web-analytics';
 import { passkeysSupported, signInWithPasskey } from '../../services/passkeys';
@@ -55,6 +57,10 @@ export class LoginView extends LitElement {
   @state() private ssoUrl: string | null = null;
   @state() private prefillUsername = '';
   private discoveryGeneration = 0;
+
+  /** True while requests are repeated because the API is not up yet. */
+  @state()
+  private starting = false;
 
   @state()
   private successMessage = '';
@@ -198,9 +204,31 @@ export class LoginView extends LitElement {
     this._checkFeatures();
   }
 
+  /** Send a request, waiting with a notice while the API still starts. */
+  private async _untilStarted<T>(request: () => Promise<T>): Promise<T> {
+    try {
+      return await untilStarted(
+        request,
+        () => {
+          this.starting = true;
+        },
+        () => this.isConnected
+      );
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private _renderStarting() {
+    if (!this.starting) return nothing;
+    return html`<div class="starting-message" role="status">
+      <sl-spinner></sl-spinner> ${STARTING_MESSAGE}
+    </div>`;
+  }
+
   private async _checkFeatures() {
     try {
-      const features = await getFeatures();
+      const features = await this._untilStarted(() => getFeatures());
       const providers = features.features['oauth_providers'];
       this.oauthProviders = Array.isArray(providers) ? providers : [];
       this.registrationEnabled = features.features['registration'] !== false;
@@ -299,12 +327,15 @@ export class LoginView extends LitElement {
     const password = formData.get('password') as string;
 
     this.submitting = true;
+    this.error = '';
     try {
-      const data = await post(REST_API_PREFIX + '/auth/token/json', {
-        username,
-        password,
-        ...(this.targetAccountId ? { account_id: this.targetAccountId } : {}),
-      });
+      const data = await this._untilStarted(() =>
+        post(REST_API_PREFIX + '/auth/token/json', {
+          username,
+          password,
+          ...(this.targetAccountId ? { account_id: this.targetAccountId } : {}),
+        })
+      );
 
       localStorage.setItem('accessToken', data.access_token);
       // Without the refresh token in storage, refreshToken() cannot renew the
@@ -442,6 +473,7 @@ export class LoginView extends LitElement {
   private _renderEmailFirst() {
     return html`
       ${this.successMessage ? html`<div class="success-message" role="status">${this.successMessage}</div>` : nothing}
+      ${this._renderStarting()}
       ${this.error ? html`<div class="error-message" role="alert">${this.error}</div>` : nothing}
       <form id="sso-discovery-form" @submit=${this._discoverSso}>
         <div class="form-group">
@@ -637,6 +669,7 @@ export class LoginView extends LitElement {
           ? html`<div class="success-message">${this.successMessage}</div>`
           : ''
       }
+      ${this._renderStarting()}
       ${
         this.error
           ? html`<div class="error-message" role="alert">

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from typing import Any, Callable, Optional, get_args
+from typing import TYPE_CHECKING, Any, Callable, Optional, get_args
 
 from preloop.schemas.subject_governance import (
     ClaudeCodePrompts,
@@ -13,6 +13,9 @@ from preloop.schemas.subject_governance import (
     NATIVE_TOOL_APPROVALS_OFF,
 )
 from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
+
+if TYPE_CHECKING:
+    from preloop.services.model_allowlist import ModelScopePolicy
 
 SUBJECT_GOVERNANCE_KEY = "subject_governance"
 SUBJECT_TYPE_MANAGED_AGENTS = "managed_agents"
@@ -92,6 +95,40 @@ def governance_revision(config: Optional[dict[str, Any]]) -> str:
     ).hexdigest()[:32]
 
 
+# Fields added after clients started to save whole configs.
+_KEPT_WHEN_OMITTED = ("claude_code_prompts", "denied_models", "follow_new_releases")
+
+
+def keep_omitted_fields(
+    meta_data: Optional[dict[str, Any]],
+    *,
+    subject_type: str,
+    subject_id: str,
+    config: dict[str, Any],
+    sent: set[str],
+) -> dict[str, Any]:
+    """Return the config to store for a governance update.
+
+    These updates replace the whole config. A client that predates a field
+    cannot send it and must not reset it.
+
+    Args:
+        meta_data: Metadata of the account that owns the subject.
+        subject_type: Governance bucket of the subject.
+        subject_id: Subject within the bucket.
+        config: Update as received, with defaults filled in.
+        sent: Names of the fields the client sent.
+
+    Returns:
+        The full config, with stored values the client did not mention.
+    """
+    stored = get_subject_governance(
+        meta_data, subject_type=subject_type, subject_id=subject_id
+    )
+    omitted = {f: stored.get(f) for f in _KEPT_WHEN_OMITTED if f not in sent}
+    return {**config, **omitted}
+
+
 def set_subject_governance(
     meta_data: Optional[dict[str, Any]],
     *,
@@ -117,6 +154,62 @@ def get_account_governance_defaults(
     store = normalize_subject_governance_store(meta_data)
     defaults = store.get(ACCOUNT_DEFAULTS_KEY)
     return deepcopy(defaults) if isinstance(defaults, dict) else {}
+
+
+def follows_new_releases(
+    meta_data: Optional[dict[str, Any]],
+    *,
+    subject_type: str,
+    config: dict[str, Any],
+) -> bool:
+    """Resolve whether a scope's model list admits newer releases.
+
+    Args:
+        meta_data: Metadata of the account that owns the subject.
+        subject_type: Governance bucket of the subject.
+        config: The subject's stored governance config.
+
+    Returns:
+        The subject's own choice. Without one, a managed agent inherits the
+        account default, which is on; every other subject stays exact.
+    """
+    own = config.get("follow_new_releases")
+    if isinstance(own, bool):
+        return own
+    if subject_type != SUBJECT_TYPE_MANAGED_AGENTS:
+        return False
+    defaults = get_account_governance_defaults(meta_data)
+    return defaults.get("follow_new_releases") is not False
+
+
+def model_scope_policy(
+    scope_type: str, config: dict[str, Any], *, follow: bool
+) -> Optional[ModelScopePolicy]:
+    """Build the model rules of one scope from its stored config.
+
+    Args:
+        scope_type: Subject type of the scope.
+        config: The stored governance config.
+        follow: Resolved newer-release switch.
+
+    Returns:
+        The policy, or ``None`` when the scope lists and blocks nothing.
+    """
+    from preloop.services.model_allowlist import (
+        ModelScopePolicy,
+        normalize_allowed_models,
+    )
+
+    lists = []
+    for field in ("allowed_models", "denied_models"):
+        raw = config.get(field)
+        lists.append(
+            tuple(normalize_allowed_models(raw if isinstance(raw, list) else None))
+        )
+    allowed, denied = lists
+    if not allowed and not denied:
+        return None
+    return ModelScopePolicy(scope_type, allowed, denied, follow)
 
 
 def set_account_governance_defaults(
@@ -148,8 +241,8 @@ def claude_code_prompts_value(value: Any) -> Optional[str]:
 def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
     """Keep only the fields account defaults may carry.
 
-    Deliberately a subset of the per-subject config: defaults are about
-    approval behavior, not per-subject tool/model scoping.
+    Deliberately a subset of the per-subject config: defaults cover approval
+    behavior and the newer-release switch, not per-subject tool/model lists.
     """
     sanitized: dict[str, Any] = {
         "native_tool_approvals": None,
@@ -169,6 +262,8 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
             NATIVE_TOOL_APPROVALS_OFF,
         ):
             sanitized["native_tool_approvals"] = normalized_value
+    follow = defaults.get("follow_new_releases")
+    sanitized["follow_new_releases"] = follow if isinstance(follow, bool) else None
     approval_workflow_id = defaults.get("approval_workflow_id")
     if approval_workflow_id is not None and str(approval_workflow_id).strip():
         sanitized["approval_workflow_id"] = str(approval_workflow_id).strip()
@@ -188,6 +283,18 @@ def sanitize_subject_governance_config(config: dict[str, Any]) -> dict[str, Any]
         sanitized["allowed_models"] = [
             str(item).strip() for item in allowed_models if str(item).strip()
         ]
+    denied_models = config.get("denied_models")
+    sanitized["denied_models"] = (
+        [
+            item.strip()
+            for item in denied_models
+            if isinstance(item, str) and item.strip()
+        ]
+        if isinstance(denied_models, list)
+        else []
+    )
+    follow = config.get("follow_new_releases")
+    sanitized["follow_new_releases"] = follow if isinstance(follow, bool) else None
     model_budgets = config.get("model_budgets")
     if isinstance(model_budgets, dict):
         sanitized["model_budgets"] = deepcopy(model_budgets)

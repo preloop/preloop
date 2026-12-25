@@ -2962,6 +2962,35 @@ describe('PreloopSessionObserver session approvals', () => {
       .handler;
   }
 
+  it('does not wait for a request whose agent has gone', async () => {
+    const el = await mount();
+    const waiting = () =>
+      (
+        el.shadowRoot!.querySelector('session-chat-view') as unknown as {
+          pendingApprovals: unknown[];
+        } | null
+      )?.pendingApprovals.length;
+    await waitUntil(() => waiting() === 1, 'a live request waits');
+
+    fetchStub.callsFake(async (input: RequestInfo | URL) =>
+      String(input).includes('/approval-requests')
+        ? new Response(
+            JSON.stringify([
+              {
+                id: 'req-1',
+                status: 'pending',
+                rule_context: { caller_stopped_at: '2026-03-09T20:01:00Z' },
+              },
+            ])
+          )
+        : new Response('{}')
+    );
+    approvalsHandler()({
+      payload: { runtime_session_id: 'runtime-session-1' },
+    });
+    await waitUntil(() => waiting() === 0, 'nothing waits any more');
+  });
+
   it('re-reads the open session timeline at once when an operator message lands', async () => {
     await mount();
     await waitUntil(() => activityCalls().length > 0, '', { timeout: 3000 });

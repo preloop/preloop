@@ -3,7 +3,8 @@
 These tables hold what console sign-in through a customer's identity provider
 needs: the IdP connections (OIDC or SAML), the email domains an account has
 proven it owns, the account's enforcement policy, IdP group mappings, SCIM
-bearer tokens (hashed) and a replay guard for single-use protocol ids.
+bearer tokens (hashed), a replay guard for single-use protocol ids, and the
+configuration and per-member state of a directory sync.
 
 The processing (sign-in, provisioning, the admin API) lives in the EE
 ``enterprise_sso`` plugin; the models are core so the schema is the same on
@@ -15,15 +16,17 @@ Database-level invariants:
   (``uq_account_verified_domain_verified``, partial on ``verified_at``).
 * Neither a connection's default role nor a group mapping can be ``owner``.
 * A replay guard id is accepted once per connection.
+* A connection has at most one directory sync, and a member at most one
+  directory state per connection.
 
-Secrets (OIDC client secret, SAML SP signing key) are never stored here; the
+Secrets (OIDC client secret, SAML SP signing key, directory credential) are never stored here; the
 rows point at ``secret_reference`` rows.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import (
@@ -50,6 +53,28 @@ DEFAULT_SSO_ROLE = "member"
 DEFAULT_OIDC_SCOPES = ["openid", "email", "profile"]
 #: Role that SSO configuration may never grant.
 SSO_FORBIDDEN_ROLE = "owner"
+
+#: Sources that may claim a role or team assignment in the grant ledger.
+SSO_GRANT_SOURCES = ("oidc", "saml", "scim", "directory")
+SSO_DIRECTORY_PROVIDERS = ("google",)
+#: ``preview`` computes a plan only; ``enforce`` lets the sync apply it.
+SSO_DIRECTORY_MODES = ("preview", "enforce")
+SSO_DIRECTORY_MEMBER_STATES = (
+    "active",
+    "suspended",
+    "archived",
+    "deleted",
+    "unmatched",
+)
+#: ``secret_reference.secret_kind`` of a directory credential.
+SSO_DIRECTORY_SECRET_KIND = "sso_directory_credential"
+DEFAULT_DIRECTORY_INTERVAL_SECONDS = 900
+DEFAULT_DIRECTORY_STALE_AFTER_SECONDS = 86400
+
+
+def _utc_now() -> datetime:
+    """Naive UTC now, matching the ``DateTime`` columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class AccountSsoConnection(Base):
@@ -334,7 +359,8 @@ class SsoProvisioningGrant(Base):
             name="ck_sso_provisioning_grant_target",
         ),
         CheckConstraint(
-            "source IN ('oidc', 'saml', 'scim')", name="ck_sso_grant_source"
+            "source IN ('oidc', 'saml', 'scim', 'directory')",
+            name="ck_sso_grant_source",
         ),
         UniqueConstraint(
             "connection_id", "source", "user_role_id", name="uq_sso_grant_role"
@@ -436,3 +462,165 @@ class ScimGroupMember(Base):
         nullable=False,
         index=True,
     )
+
+
+class SsoDirectorySync(Base):
+    """Directory read configured on one connection, with its last outcome.
+
+    The row stores settings and results. Reading the provider and deciding
+    what a result means happen outside the core.
+
+    Attributes:
+        connection_id: Connection whose account the sync serves (one row each).
+        provider: Directory provider; ``google``.
+        enabled: Disabled rows are never leased.
+        mode: ``preview`` (plan only) or ``enforce``.
+        customer_id: The provider's id of the customer's directory.
+        credential_ref_id: ``secret_reference`` holding the service account key.
+        service_account_email: Read from the key and shown to admins.
+        service_account_key_id: Public id of the key, shown to admins.
+        delegated_subject: Optional admin address the service account acts for.
+        interval_seconds: Time between passes, 300 to 3600.
+        stale_after_seconds: Age at which the data counts as stale, 3600 to
+            259200.
+        require_mapped_group: Only members of a mapped group may sign in.
+        next_run_at: The next pass is due at this time.
+        lease_expires_at: End of the running pass's lease; also its token.
+        last_attempt_at: When a pass last took the lease.
+        last_success_at: When a pass last completed.
+        last_error_code: Fixed reason code of the last failed pass.
+        consecutive_failures: Failed passes since the last good one.
+        last_result: Integer counts of the last good pass.
+        hold_reason: Why a plan waits for an admin; null when not held.
+        stale_applied_at: When the stale window was acted on.
+        preview: Last stored plan summary, for display.
+        preview_at: When ``preview`` was computed.
+    """
+
+    __tablename__ = "sso_directory_sync"
+    __table_args__ = (
+        UniqueConstraint("connection_id", name="uq_sso_directory_sync_connection"),
+        CheckConstraint("provider IN ('google')", name="ck_sso_directory_provider"),
+        CheckConstraint("mode IN ('preview', 'enforce')", name="ck_sso_directory_mode"),
+        CheckConstraint(
+            "interval_seconds BETWEEN 300 AND 3600",
+            name="ck_sso_directory_interval",
+        ),
+        CheckConstraint(
+            "stale_after_seconds BETWEEN 3600 AND 259200",
+            name="ck_sso_directory_stale_after",
+        ),
+    )
+
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("account_sso_connection.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="google", server_default="google"
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="preview", server_default="preview"
+    )
+    customer_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    credential_ref_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("secret_reference.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    service_account_email: Mapped[Optional[str]] = mapped_column(
+        String(320), nullable=True
+    )
+    service_account_key_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True
+    )
+    delegated_subject: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    interval_seconds: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=DEFAULT_DIRECTORY_INTERVAL_SECONDS,
+        server_default="900",
+    )
+    stale_after_seconds: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=DEFAULT_DIRECTORY_STALE_AFTER_SECONDS,
+        server_default="86400",
+    )
+    require_mapped_group: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    next_run_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utc_now, index=True
+    )
+    lease_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
+    last_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_success_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_error_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_result: Mapped[dict[str, int]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    hold_reason: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    stale_applied_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
+    preview: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
+    preview_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    def __repr__(self) -> str:
+        """Return a short representation without configuration values."""
+        return f"<SsoDirectorySync {self.id} mode={self.mode}>"
+
+
+class SsoDirectoryMember(Base):
+    """What a connection's directory last said about one member.
+
+    Attributes:
+        connection_id: Connection whose directory was read.
+        user_id: Membership in the connection's account.
+        external_id: The directory's stable id of the person.
+        state: ``active``, ``suspended``, ``archived``, ``deleted`` or
+            ``unmatched``.
+        state_changed_at: When ``state`` last took a different value.
+        last_seen_at: When the directory last returned the person.
+        offboarded_at: Set while the sync, not an admin, ended the access.
+    """
+
+    __tablename__ = "sso_directory_member"
+    __table_args__ = (
+        UniqueConstraint(
+            "connection_id", "user_id", name="uq_sso_directory_member_user"
+        ),
+        CheckConstraint(
+            "state IN ('active', 'suspended', 'archived', 'deleted', 'unmatched')",
+            name="ck_sso_directory_member_state",
+        ),
+    )
+
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("account_sso_connection.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    external_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    state_changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    offboarded_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

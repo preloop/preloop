@@ -9,6 +9,7 @@ import { FlowRevisionConflictError, updateFlow } from '../api';
 import type { Flow } from '../types';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import {
+  PROFILE_REQUIRED_CHECK,
   profileError,
   type VerificationCommand,
   type VerificationProfile,
@@ -45,6 +46,8 @@ export class FlowVerificationProfile extends LitElement {
   @property({ attribute: false }) flow: Flow = {};
   /** Undefined pauses an open editor until the same reader is verified. */
   @property({ type: Boolean }) editable: boolean | undefined = false;
+  /** Open the editor once, for a link from a run that needs checks. */
+  @property({ type: Boolean }) openEditor = false;
   @property({ attribute: false }) checkAccess?: (
     flow: Flow
   ) => boolean | undefined;
@@ -55,6 +58,8 @@ export class FlowVerificationProfile extends LitElement {
   @state() private conflict = false;
   @state() private error = '';
   private revision?: number;
+  /** The link is about the placeholder check, which is in the last section. */
+  private showUnmatched = false;
 
   static styles = css`
     ${consoleDialogStyles}
@@ -152,6 +157,16 @@ export class FlowVerificationProfile extends LitElement {
     }
     if (this.draft && this.revision !== this.flow.revision)
       this.conflict = true;
+  }
+
+  updated(): void {
+    if (!this.openEditor || this.draft || !this.canEdit) return;
+    this.edit();
+    // Edit checks the reader again and can refuse; then a later update retries.
+    if (!this.draft) return;
+    this.openEditor = false;
+    this.showUnmatched = true;
+    this.dispatchEvent(new CustomEvent('editor-opened'));
   }
 
   private edit(): void {
@@ -394,13 +409,13 @@ export class FlowVerificationProfile extends LitElement {
             : nothing
         }
       </section>
-      <section>
+      <section data-unmatched>
         <h4>Unmatched paths</h4>
         <p>
           These checks run if any changed file has no matching rule, or if the
           diff is empty.
         </p>
-        ${profile.unknown_default.some((c) => c.id === 'repository-profile-required') ? html`<p>The preset’s <code>repository-profile-required</code> command blocks publication. Add rules for your repository or replace this fallback with a test suite.</p>` : nothing}
+        ${profile.unknown_default.some((c) => c.id === PROFILE_REQUIRED_CHECK) ? html`<p>The preset’s <code>repository-profile-required</code> command blocks publication. Add rules for your repository or replace this fallback with a test suite.</p>` : nothing}
         ${this.checks(profile.unknown_default, editing)}
       </section>
     `;
@@ -416,6 +431,7 @@ export class FlowVerificationProfile extends LitElement {
         <strong>${profile.profile_id}</strong>
         ${this.canEdit ? html`<sl-button size="small" @click=${this.edit}>Edit commands</sl-button>` : nothing}
       </div>
+      ${policy.docs_only && profile.unknown_default.some((c) => c.id === PROFILE_REQUIRED_CHECK) ? html`<p>Docs only for now. Other changes stay blocked until you replace the <code>${PROFILE_REQUIRED_CHECK}</code> check.</p>` : nothing}
       ${this.saved ? html`<span role="status">Verification commands saved.</span>` : nothing}
       <details>
         <summary>Verification commands</summary>
@@ -431,6 +447,13 @@ export class FlowVerificationProfile extends LitElement {
       data-console-form
       label="Edit verification commands"
       .open=${!!draft}
+      @sl-after-show=${() => {
+        if (!this.showUnmatched) return;
+        this.showUnmatched = false;
+        this.renderRoot
+          .querySelector('sl-dialog [data-unmatched]')
+          ?.scrollIntoView({ block: 'start' });
+      }}
       @sl-request-close=${(e: CustomEvent) => {
         if (this.saving || e.detail.source === 'overlay') e.preventDefault();
         else this.draft = undefined;

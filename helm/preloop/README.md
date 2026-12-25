@@ -1110,7 +1110,11 @@ network policies separately in the remote cluster. Give each environment a
 namespace-scoped identity with `jobs` create/get/delete, `jobs/status` get,
 `pods` get/list, `pods/log` get, `pods/exec` get, and `networkpolicies`
 get/list/create/delete access for verification. `jobs/status` is a separate
-subresource: access to `jobs` alone does not allow completion polling. Do not mount these credentials into
+subresource: access to `jobs` alone does not allow completion polling.
+Also grant `secrets` create: Delivery Report runs mount their repository setup
+from a Secret that their Job owns. No read or update access is needed. Without
+the permission the setup, including short-lived repository credentials, travels
+in the Job's environment entries instead. Do not mount these credentials into
 agent Pods. When the execution kubeconfig is configured, `agentExecution.namespace.name`
 selects the remote destination even when `namespace.create` is false, and the
 chart skips local agent namespace/RBAC/quota/network-policy resources. Provision

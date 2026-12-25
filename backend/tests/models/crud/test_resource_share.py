@@ -306,9 +306,12 @@ async def test_shared_agent_command_has_consumer_history_and_live_runtime_bindin
         config={"allowed_models": ["openai/example-model"]},
     )
     db_session.flush()
-    assert crud.shared_agent_governance(
+    shared = crud.shared_agent_governance(
         db_session, account_id=child.id, agent_id=agent.id
-    )["allowed_models"] == ["openai/example-model"]
+    )
+    assert shared["allowed_models"] == ["openai/example-model"]
+    # Resolved against the owner's account default, which is on.
+    assert shared["follow_new_releases"] is True
     from contextlib import contextmanager
     from preloop.models.crud.access_rule import CRUDAccessRule
 

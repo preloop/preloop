@@ -48,6 +48,7 @@ import {
   temporarySignInFailure,
   knownState,
   memberConnection,
+  registerClientAgain,
   signInFailure,
 } from '../utils/mcp-sign-in';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
@@ -1069,6 +1070,11 @@ export class ServerInventory extends LitElement {
       }
       return;
     }
+    if (action === 'register') {
+      const result = await registerClientAgain(row, current);
+      if (result && current()) this.message = result.message;
+      return;
+    }
     if (!scan && !remove && !disconnect) return;
     const verb = scan
       ? 'Scan tools'
@@ -1388,7 +1394,8 @@ export class ServerInventory extends LitElement {
                               >${this.disconnectLabel(row)}</sl-menu-item
                             >`
                           : nothing
-                      }`
+                      }
+                      ${row.auth_type === 'oauth' && row.status !== 'disabled' ? html`<sl-menu-item value="register">Register again</sl-menu-item>` : nothing}`
                   : nothing
               }`
             : nothing

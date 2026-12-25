@@ -492,6 +492,46 @@ def load_execution_limits(db: Session, execution: Any) -> ExecutionLimits:
     return resolve_execution_limits(getattr(flow, "agent_config", None))
 
 
+def execution_budget_note(limits: ExecutionLimits, *, result_file: bool = True) -> str:
+    """Tell the agent the ceilings its run is stopped at.
+
+    An agent that does not know its budget spends it on waiting and polling
+    and is cut off before it writes anything. The note is static, so it costs
+    one short paragraph and leaves the prompt cache intact.
+
+    Args:
+        limits: The effective ceilings of the run.
+        result_file: Whether this run reports through ``result.json``. A run
+            that answers with its final message has no file to write early.
+
+    Returns:
+        The paragraph to add to the prompt, or an empty string when no turn or
+        token ceiling applies.
+    """
+    ceilings = []
+    if limits.max_turns is not None:
+        ceilings.append(f"{limits.max_turns:,} model requests")
+    if limits.max_total_tokens is not None:
+        ceilings.append(f"{limits.max_total_tokens:,} total tokens")
+    if not ceilings:
+        return ""
+    note = (
+        "\n\n---\nRun budget: this run is stopped, without warning, once it has used "
+        + " or ".join(ceilings)
+        + ". Every reply you make counts as one model request, including a reply "
+        "that only calls a tool, sleeps or polls."
+    )
+    if result_file:
+        note += (
+            " Write a first /workspace/result.json as soon as you have a finding, "
+            "in the format this task asks for, and overwrite it as the findings "
+            "firm up. Leave out a completed status or verdict until the work is "
+            "done. If the run is stopped, the last version you wrote is delivered, "
+            "marked partial."
+        )
+    return note + "\n---"
+
+
 def _tokens_used(usage: ExecutionUsage, limit: int) -> str:
     """Describe token usage, naming the cached share when there is one.
 

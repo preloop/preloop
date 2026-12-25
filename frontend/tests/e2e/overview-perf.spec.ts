@@ -127,6 +127,7 @@ interface RunResult {
   firstUsableMs: number;
   inventoryReadyMs: number;
   requests: number;
+  asked: string[];
   duplicates: string[];
   guideMethods: string[];
   nonOverlappingRequests: number;
@@ -301,6 +302,7 @@ async function measureLoad(page: Page, cold: boolean): Promise<RunResult> {
     firstUsableMs,
     inventoryReadyMs,
     requests: calls.length,
+    asked: calls.map((call) => `${call.method} ${normalise(call.url)}`).sort(),
     duplicates,
     guideMethods: calls
       .filter(({ url }) => new URL(url).pathname === GUIDE_PATH)
@@ -340,6 +342,10 @@ test.describe('Overview performance', () => {
       for (const run of runs) {
         if (run.duplicates.length) {
           console.log(`${label} duplicates: ${run.duplicates.join(', ')}`);
+        }
+        // Name what was asked, so a crossed budget can be traced from the log.
+        if (run.requests > BUDGET.coldRequests) {
+          console.log(`${label} over budget:\n  ${run.asked.join('\n  ')}`);
         }
       }
     };
