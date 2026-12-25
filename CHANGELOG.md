@@ -400,6 +400,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   token replaces only that device's old one, and logging out also revokes the key
   of a device whose token had changed. Every kind of push now removes tokens that
   Apple or Google report as dead; before, only approval pushes did.
+- Notification preferences: **notify when needed** and **notify when a Talk turn
+  finishes** are now saved. The update API accepted both and dropped them, so
+  the switches in the mobile apps had no effect.
+- The link in a worker alert shows the worker's result in both consoles. It said
+  "Worker result not found in this session" for every worker that had registered
+  a session, and the New console did not show the result at all.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - Creating an account for an invited person is refused when the invitation was
@@ -435,12 +441,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request a person denied is called **Denied** wherever its state shows, in
   both consoles. Before, the agent page, the activity feed, the session page and
   the bell said "Declined".
-- Notification preferences: **notify when needed** and **notify when a Talk turn
-  finishes** are now saved. The update API accepted both and dropped them, so
-  the switches in the mobile apps had no effect.
-- The link in a worker alert shows the worker's result in both consoles. It said
-  "Worker result not found in this session" for every worker that had registered
-  a session, and the New console did not show the result at all.
 - Landing page: the Inter typeface it was designed in now reaches every
   visitor. The page named Inter but no font file was served, so most people
   saw their system font (Arial on Windows, with no light weight for the
