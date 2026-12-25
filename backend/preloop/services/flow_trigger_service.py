@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from preloop.utils.json_path import resolve_json_path
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.plugins.account_hooks import AuthorizationContext
 
@@ -780,25 +781,8 @@ class FlowTriggerService:
 
     @staticmethod
     def _resolve_json_path(payload: Any, path: str) -> Any:
-        """Resolve a dotted JSON path like ``attachments.0.title_link``.
-
-        Numeric segments index into lists; other segments index into dicts.
-        Returns None when any step is missing or the shape does not match.
-        """
-        current: Any = payload
-        for part in path.split("."):
-            if isinstance(current, list):
-                try:
-                    current = current[int(part)]
-                except (ValueError, IndexError):
-                    return None
-            elif isinstance(current, dict):
-                current = current.get(part)
-            else:
-                return None
-            if current is None:
-                return None
-        return current
+        """Resolve a dotted JSON path; see ``preloop.utils.json_path``."""
+        return resolve_json_path(payload, path)
 
     def _extract_webhook_resource_key(
         self, flow: Flow, payload: Dict[str, Any]
@@ -3722,8 +3706,55 @@ class FlowTriggerService:
         logger.info(f"Scheduled execution initiated for flow '{flow.name}' ({flow.id})")
         return "triggered"
 
+    def commit_webhook_admission(
+        self,
+        *,
+        flow_id: uuid.UUID,
+        execution_id: uuid.UUID,
+        verified_key: str | None,
+        execution_key: str | None = None,
+    ) -> FlowExecution | None:
+        """Commit admission and return the winning execution on a replay race.
+
+        New and reused executions contend on the same unique receipt. A new
+        body-only execution already carries its own windowed fingerprint.
+        """
+        if verified_key and (
+            verified_key != execution_key or verified_key.startswith("delivery:")
+        ):
+            crud_flow_execution.record_signed_delivery(
+                self.db,
+                flow_id=flow_id,
+                execution_id=execution_id,
+                delivery_key=verified_key,
+            )
+        try:
+            self.db.commit()
+        except IntegrityError as exc:
+            self.db.rollback()
+            constraint = getattr(
+                getattr(exc.orig, "diag", None), "constraint_name", None
+            )
+            if not verified_key or (
+                constraint != "uq_signed_webhook_delivery"
+                and not is_delivery_key_conflict(exc)
+            ):
+                raise
+            winner = find_execution_for_delivery(
+                self.db, flow_id=flow_id, delivery_key=verified_key, signed=True
+            )
+            if winner is None:
+                raise
+            return winner
+        return None
+
     def _admit_configured_webhook(
-        self, flow: Flow, event: Dict[str, Any], *, readmit: bool = False
+        self,
+        flow: Flow,
+        event: Dict[str, Any],
+        *,
+        readmit: bool = False,
+        verified_key: str | None = None,
     ) -> tuple[str | None, Dict[str, Any] | None]:
         """Run concurrency admission in the transaction that creates the run."""
         from preloop.models.schemas.flow import (
@@ -3754,7 +3785,14 @@ class FlowTriggerService:
         if concurrency is None and ci is None:
             return delivery_key, None
         result = admit(
-            self, flow, event, concurrency, ci, delivery_key, readmit=readmit
+            self,
+            flow,
+            event,
+            concurrency,
+            ci,
+            delivery_key,
+            readmit=readmit,
+            verified_key=verified_key,
         )
         return delivery_key, result
 
@@ -3807,6 +3845,7 @@ class FlowTriggerService:
         validate_manual_payload: bool = False,
         webhook_revision: int | None = None,
         readmit_note_id: uuid.UUID | None = None,
+        verified_delivery_key: str | None = None,
     ) -> Dict[str, Any]:
         """
         Manually trigger a flow execution for testing purposes or as a retry.
@@ -3816,6 +3855,10 @@ class FlowTriggerService:
             flow_id: The ID of the flow to trigger
             webhook_revision: Revision verified by the direct webhook entry
                 point. Enables configured webhook admission.
+            verified_delivery_key: Replay key the webhook ingress derived from
+                a signature-verified delivery (#1415). Stored on the execution
+                so the unique index closes the race between two copies of one
+                delivery; the loser returns the winner as ``coalesced``.
             readmit_note_id: Controller-owned receipt for a verified CI failure
                 whose previous target ended before delivering it.
             test_mode: Whether this is a test execution
@@ -4102,7 +4145,10 @@ class FlowTriggerService:
                     self.db.rollback()
                     return {"status": "already_settled"}
             delivery_key, admitted = self._admit_configured_webhook(
-                flow, trigger_details, readmit=readmit_note is not None
+                flow,
+                trigger_details,
+                readmit=readmit_note is not None,
+                verified_key=verified_delivery_key,
             )
             if admitted is not None:
                 if (
@@ -4114,8 +4160,28 @@ class FlowTriggerService:
                         execution_id=admitted.get("id"),
                         reason=admitted["status"],
                     )
-                self.db.commit()
+                if (
+                    verified_delivery_key
+                    and admitted.get("id")
+                    and not admitted.get("replayed")
+                ):
+                    winner = self.commit_webhook_admission(
+                        flow_id=flow_id,
+                        execution_id=uuid.UUID(admitted["id"]),
+                        verified_key=verified_delivery_key,
+                    )
+                    if winner is not None:
+                        return {
+                            "id": str(winner.id),
+                            "status": winner.status,
+                            "coalesced": True,
+                            "replayed": True,
+                        }
+                else:
+                    self.db.commit()
                 return admitted
+        if delivery_key is None and verified_delivery_key and not triage_flow:
+            delivery_key = verified_delivery_key
         if repair_plan is not None:
             if triage_flow:
                 raise RepairRetryConflictError("This flow now uses issue triage.")
@@ -4155,7 +4221,20 @@ class FlowTriggerService:
                 )
             if conversation is not None:
                 conversations.bind_execution(self.db, conversation, execution.id)
-            self.db.commit()
+            winner = self.commit_webhook_admission(
+                flow_id=flow_id,
+                execution_id=execution.id,
+                verified_key=verified_delivery_key,
+                execution_key=delivery_key,
+            )
+            if winner is not None:
+                return {
+                    "id": str(winner.id),
+                    "status": winner.status,
+                    "flow_id": flow_id_str,
+                    "coalesced": True,
+                    "replayed": True,
+                }
             self.db.refresh(execution)
 
         execution_id = execution.id

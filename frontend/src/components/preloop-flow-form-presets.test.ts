@@ -263,6 +263,34 @@ describe('PreloopFlowForm presets', () => {
     });
   });
 
+  // protects=a console save resends the seven signature and mapping keys set
+  // through the API; fails_when=a save erases them (the update replaces
+  // webhook_config whole) or sends signing_secret; no_claim=the server-side
+  // keep of an omitted signing_secret is covered by the backend tests.
+  it('carries signature and mapping keys through a save without the secret', async () => {
+    const signed = {
+      signature_header: 'X-Hub-Signature-256',
+      signature_algorithm: 'sha512',
+      signature_scheme: 'body',
+      replay_window_seconds: 600,
+      delivery_id_path: 'event.id',
+      inputs: { service: { path: 'data.project.slug', default: 'unknown' } },
+      pass_payload: false,
+    };
+    const element = await mount({
+      id: 'signed-flow',
+      name: 'Signed alerts',
+      prompt_template: 'Investigate',
+      trigger_event_source: GITHUB_TRACKER.id,
+      webhook_config: {
+        ...signed,
+        signing_secret: 'never-sent-back-by-the-server-anyway',
+      },
+    });
+
+    expect((await submit(element)).webhook_config).to.deep.equal(signed);
+  });
+
   it('preserves Azure review request settings when saving a flow', async () => {
     const element = await mount({
       id: 'reviewer-flow',
