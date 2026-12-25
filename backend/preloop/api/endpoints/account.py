@@ -6485,12 +6485,35 @@ async def list_attention_dismissals(
     return await run_db_off_loop(_query)
 
 
+def _require_worker_view(db: Session, current_user: UserModel, key: str) -> None:
+    """Hide a worker from dismissal that Worker results would not show."""
+    from preloop.models.crud import session_supervision
+    from preloop.services.member_scope import own_work_user_id
+
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    try:
+        spawn_id = UUID(key)
+    except ValueError:
+        raise HTTPException(404, "Worker not found") from None
+    row = session_supervision.worker_by_spawn(
+        db,
+        str(current_user.account_id),
+        spawn_id,
+        owner_id=own_work_user_id(db, current_user),
+    )
+    if row is None:
+        raise HTTPException(404, "Worker not found")
+
+
 def _require_dismissal_access(
     db: Session, current_user: UserModel, item_id: str
 ) -> None:
     """Recheck visibility for a specific managed agent on dismiss and restore."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
     kind, _, key = item_id.partition(":")
+    if kind == "worker":
+        _require_worker_view(db, current_user, key)
+        return
     if kind != "agent":
         return
     try:

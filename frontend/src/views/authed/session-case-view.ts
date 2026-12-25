@@ -43,6 +43,7 @@ import {
   caseOptimizationStyles,
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
+import './worker-results-view';
 import '../../components/session-subagents';
 import { costText } from '../../components/session-case-blocks';
 import {
@@ -370,6 +371,8 @@ export class SessionCaseView extends LitElement {
   @state() private sessionId = '';
   @state() private query: SessionCaseQuery = parseSessionCaseQuery('');
   private defaultMode = true;
+  /** The worker a supervision alert or an Inbox row points at. */
+  @state() private spawnId: string | null = null;
   @state() private row: SessionRow | null = null;
   @state() private loading = true;
   @state() private error = '';
@@ -625,6 +628,7 @@ export class SessionCaseView extends LitElement {
   private readEntry(search: string): void {
     const params = new URLSearchParams(search);
     this.query = parseSessionCaseQuery(search);
+    this.spawnId = params.get('spawn_id');
     this.defaultMode =
       !params.has('mode') &&
       !params.has('replay') &&
@@ -1775,6 +1779,15 @@ export class SessionCaseView extends LitElement {
           this.selectMode(event.detail.tab)}
       >
         ${this.noAccess ? nothing : this.renderActions()}
+        ${
+          row && this.spawnId && !this.noAccess && !this.query.window
+            ? html`<worker-results-view
+                slot="reader"
+                .sessionId=${this.sessionId}
+                .spawnId=${this.spawnId}
+              ></worker-results-view>`
+            : nothing
+        }
         ${this.noAccess ? nothing : this.renderReader()}
         ${
           this.noAccess

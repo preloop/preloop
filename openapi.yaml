@@ -26893,6 +26893,58 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/inbox/workers/{spawn_id}/answer:
+    post:
+      tags:
+      - Console
+      summary: Answer Worker
+      description: 'Send the owner''s answer to the agent that can continue the work.
+
+
+        A running worker reads it itself. A worker that has exited is not resumed:
+
+        the answer goes to the session that started it. It is delivered as a prompt,
+
+        also in the middle of a turn, and as an operator note only when no managed
+
+        agent can take a prompt for that session.'
+      operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkerAnswerRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerAnswerReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
       tags:
@@ -117672,6 +117724,12 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Outcome'
           - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
       type: object
       required:
       - id
@@ -120066,6 +120124,85 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkerAnswerReceipt:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        delivered_to:
+          $ref: '#/components/schemas/WorkerAnswerTarget'
+        delivery:
+          type: string
+          enum:
+          - prompt
+          - note
+          title: Delivery
+          description: 'prompt: runs as a turn of that session. note: read at the
+            session''s next step, because no managed agent can take a prompt for it.'
+        queued:
+          type: boolean
+          title: Queued
+          description: The prompt waits for the running turn or a reconnect.
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why it is queued, or why it is a note.
+        state:
+          type: string
+          title: State
+          description: Delivery state of the note or prompt.
+      type: object
+      required:
+      - item_id
+      - delivered_to
+      - delivery
+      - queued
+      - state
+      title: WorkerAnswerReceipt
+      description: Where an answer went and how it will be read.
+    WorkerAnswerRequest:
+      properties:
+        answer:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Answer
+        outcome_id:
+          type: string
+          format: uuid
+          title: Outcome Id
+          description: The declaration being answered (`evidence.outcome_id`).
+      type: object
+      required:
+      - answer
+      - outcome_id
+      title: WorkerAnswerRequest
+      description: An answer to the question a worker asked when it declared its result.
+    WorkerAnswerTarget:
+      properties:
+        kind:
+          type: string
+          enum:
+          - worker
+          - parent
+          title: Kind
+        session_id:
+          type: string
+          format: uuid
+          title: Session Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+      type: object
+      required:
+      - kind
+      - session_id
+      title: WorkerAnswerTarget
+      description: The session an answer was sent to.
     WorkerResultCounts:
       properties:
         counts:
