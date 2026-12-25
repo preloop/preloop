@@ -297,9 +297,10 @@ export function sessionFacts(
     if (!cost.metered) facts.push('Cost not metered');
     else if (cost.currency === 'MIXED') facts.push('Multiple currencies');
     else if (
-      !Number.isFinite(cost.estimated_cost) ||
-      !cost.currency ||
-      cost.unpriced_requests == null
+      !cost.subscription?.request_count &&
+      (!Number.isFinite(cost.estimated_cost) ||
+        !cost.currency ||
+        cost.unpriced_requests == null)
     )
       facts.push('Price unknown');
     else facts.push(costText(cost).split(' · ')[0]);

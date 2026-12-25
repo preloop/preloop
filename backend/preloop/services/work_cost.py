@@ -392,7 +392,7 @@ def _state(row: dict[str, Any]) -> GroupState:
         return "Unpriced"
     if row["unpriced"]:
         return "Partial"
-    if not row["amount"] and row["covered"]:
+    if not row["amount"] and row["covered"] >= requests:
         return "Covered"
     if row["amount"] == 0 and row["free"]:
         return "Free"

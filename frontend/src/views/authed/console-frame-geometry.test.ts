@@ -654,8 +654,19 @@ describe('console frame in the shell', () => {
     /** Where the page starts, from the shell's own left edge. */
     const start = (el: ConsoleShell) =>
       main(el).getBoundingClientRect().left - el.getBoundingClientRect().left;
-    /** The button and the account name, measured from the main view. */
-    const spot = (el: ConsoleShell) => {
+    /**
+     * The button and the account name, measured from the main view. The name
+     * arrives after the frame. Until then its box is only as high as the icon,
+     * so its top is about 1 px lower, though nothing visible moves.
+     */
+    const spot = async (el: ConsoleShell) => {
+      await waitUntil(
+        () =>
+          el
+            .shadowRoot!.querySelector('[slot=account-switcher]')
+            ?.textContent?.trim(),
+        'account name'
+      );
       const from = main(el).getBoundingClientRect();
       return [
         toggle(el),
@@ -682,7 +693,7 @@ describe('console frame in the shell', () => {
         await setViewport({ width, height: 800 });
         let el = await mount();
         const button = toggle(el);
-        const place = spot(el);
+        const place = await spot(el);
         // The bar's first item. Its lines start 3 px inside the icon, so they
         // start on the 24 px inset of the bar.
         expect(button.assignedSlot!.name).to.equal('nav-toggle');
@@ -708,13 +719,13 @@ describe('console frame in the shell', () => {
         );
         expect(button.getAttribute('aria-expanded')).to.equal('false');
         expect(button.getAttribute('aria-label')).to.equal('Show navigation');
-        expect(spot(el)).to.deep.equal(place);
+        expect(await spot(el)).to.deep.equal(place);
 
         // Another visit, with the navigation still hidden.
         el.remove();
         el = await mount();
         expect(start(el)).to.equal(0);
-        expect(spot(el)).to.deep.equal(place);
+        expect(await spot(el)).to.deep.equal(place);
         toggle(el).click();
         await waitUntil(() => start(el) === full);
         expect(localStorage.getItem(KEY)).to.equal('shown');
@@ -834,13 +845,13 @@ describe('console frame in the shell', () => {
         .shadowRoot!.querySelector('[data-testid=frame-account] sl-icon')!
         .getBoundingClientRect();
       expect(count.right).to.be.below(account.left);
-      const place = spot(el);
+      const place = await spot(el);
       toggle(el).click();
       await el.updateComplete;
       expect(toggle(el).getAttribute('aria-label')).to.equal('Hide navigation');
       expect(toggle(el).textContent!.trim()).to.equal('');
       await waitUntil(() => start(el) === 232);
-      expect(spot(el)).to.deep.equal(place);
+      expect(await spot(el)).to.deep.equal(place);
     });
 
     it('leaves the phone and Classic as they are', async () => {

@@ -806,6 +806,68 @@ def test_covered_requests_say_so_and_carry_their_list_price(
     assert row["subscription"] is None and cost["subscription"] is None
 
 
+def test_a_hosted_thread_adds_up_the_list_price_of_its_runs(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    thread: models.FlowConversation,
+) -> None:
+    """The counters are kept per run, and the row stands for all of them."""
+    from preloop.models.crud import crud_flow_execution, flow_conversation
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+
+    def run(cost: float) -> None:
+        runtime = crud_runtime_session.upsert_by_source(
+            db_session,
+            account_id=test_user.account_id,
+            session_source_type="flow_execution",
+            session_source_id=str(thread.execution_id),
+            started_at=datetime.now(UTC),
+        )
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                endpoint="/example",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                estimated_cost=0,
+                cost_source="subscription",
+                meta_data={"api_equivalent_cost": cost},
+            )
+        )
+        db_session.commit()
+
+    run(1.5)
+    flow_conversation.runtime_turn(
+        db_session, thread, turn=1, answer="Ready", finished=True, error=False
+    )
+    thread.idle_deadline = datetime.now(UTC) - timedelta(seconds=30)
+    flow_conversation.admit(
+        db_session, thread, text="Again", request_id=uuid4(), starting=True
+    )
+    execution = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate.model_validate(
+            {"flow_id": thread.flow_id, "status": "RUNNING"}
+        ),
+    )
+    flow_conversation.bind_execution(db_session, thread, UUID(str(execution.id)))
+    run(2)
+    state = db_session.get(models.AgentUsageBackfill, "agents")
+    if state is None:
+        state = models.AgentUsageBackfill(name="agents")
+        db_session.add(state)
+    state.ready = True
+    db_session.commit()
+    rows = client.post(QUERY, json={}).json()["items"]
+    assert [row["subscription"] for row in rows] == [
+        {"request_count": 2, "covered_requests": 2, "api_equivalent_cost": 3.5}
+    ]
+
+
 def test_find_session_names_only_before_limit(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
