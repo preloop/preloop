@@ -457,7 +457,7 @@ def test_the_note_is_delivered_to_the_targets_next_turn(
 
     messages = [{"role": "user", "content": "carry on"}]
     payload = {"messages": messages}
-    delivered = operator_notes.deliver_gateway_notes(
+    carried = operator_notes.deliver_gateway_notes(
         db_session,
         account_id=str(account.id),
         managed_agent_id=str(target.id),
@@ -465,6 +465,10 @@ def test_the_note_is_delivered_to_the_targets_next_turn(
         protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
         payload=payload,
         messages=messages,
+    )
+    delivered = carried.notes
+    operator_notes.settle_gateway_notes(
+        db_session, account_id=str(account.id), carried=carried, answered=True
     )
 
     assert len(delivered) == 1
