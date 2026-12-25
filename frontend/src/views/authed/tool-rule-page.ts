@@ -69,7 +69,7 @@ import {
   approvalRuleHref,
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
-import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import { visibleApprovalArguments } from '../../utils/approval-identity';
 import { CODE_RULE_GUIDANCE, describeCondition } from '../../utils/rule-words';
 import {
   operatorWords,
@@ -946,7 +946,7 @@ export class ToolRulePage extends LitElement {
             throw new Error('The original approval rule has changed.');
         }
         this.pinned = {
-          arguments: withoutApprovalMetadata(request.tool_args),
+          arguments: visibleApprovalArguments(request.tool_args),
           event_id: 'approval',
           inspection: argumentInspection(context),
         };

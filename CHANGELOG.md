@@ -332,6 +332,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An agent can no longer hide part of a call from the person who approves it. A
+  call with an argument name that Preloop reserves (`_preloop_*` and a few
+  others) is refused with a message that names the argument. An `is_question`
+  argument no longer turns a call into a question. The console shows every
+  argument that is not Preloop's own, also below a file diff, and an argument
+  named `target` no longer changes what a held call looks like.
+- Push notifications write out characters that hide or reverse text, for example
+  `\u{202E}`.
 - A second iPhone, iPad or Android phone no longer takes the push notifications
   away from the first. Each device keeps its own registration, a changed push
   token replaces only that device's old one, and logging out also revokes the key

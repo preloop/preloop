@@ -17,6 +17,8 @@ from typing import Optional, Dict, Any, List
 
 import httpx
 
+from preloop.utils.visible_text import visible_alert, visible_push_payload, visible_text
+
 logger = logging.getLogger(__name__)
 
 # Configuration
@@ -66,15 +68,15 @@ async def send_push_via_proxy(
         payload = {
             "platform": platform,
             "device_token": device_token,
-            "title": title,
-            "body": body,
-            "data": data or {},
+            "title": visible_text(title),
+            "body": visible_text(body),
+            "data": visible_alert(data or {}),
             **{k: v for k, v in kwargs.items() if v is not None},
         }
         if platform == "ios" and apns_environment:
             payload["apns_environment"] = apns_environment
         if subtitle:
-            payload["subtitle"] = subtitle
+            payload["subtitle"] = visible_text(subtitle)
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(
@@ -142,7 +144,9 @@ async def send_bulk_push_via_proxy(
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
                 bulk_url,
-                json={"notifications": notifications},
+                json={
+                    "notifications": [visible_push_payload(n) for n in notifications]
+                },
                 headers={
                     "X-API-Key": PUSH_PROXY_API_KEY,
                     "Content-Type": "application/json",

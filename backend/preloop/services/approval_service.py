@@ -34,6 +34,7 @@ from preloop.models.models import (
 )
 from preloop.models.schemas.approval_request import (
     ApprovalRequestUpdate,
+    is_question_tool,
     utc_isoformat,
 )
 from preloop.models.crud import crud_work_case
@@ -890,8 +891,14 @@ class ApprovalService:
         registry_entry_id: Optional[uuid.UUID] = None,
         requester_session_digest: str | None = None,
         held_content: Optional[Dict[str, Any]] = None,
+        server_args: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create a new approval request.
+
+        Every stored request passes here, so this is where an agent is kept
+        from hiding an argument: clients leave Preloop's own names out of the
+        call they draw, and ``tool_args`` may not use one. The server's own
+        stamps come in ``server_args``.
 
         ``request_id`` lets a caller that must refer to the request before the
         call returns (the native permission hook, which may have to expire it
@@ -905,7 +912,10 @@ class ApprovalService:
             tool_configuration_id: Tool configuration ID
             approval_workflow_id: Approval workflow ID
             tool_name: Name of the tool being executed
-            tool_args: Arguments passed to the tool
+            tool_args: Arguments passed to the tool, as the agent sent them.
+            server_args: Fields the server stamps next to the arguments, under
+                names from ``preloop.utils.reserved_arguments``. Never filled
+                from agent input.
             agent_reasoning: Agent's reasoning for the tool call
             execution_id: Flow execution ID (if applicable)
             timeout_workflow: Server-selected workflow to snapshot for executable
@@ -935,7 +945,15 @@ class ApprovalService:
 
         Returns:
             Created approval request
+
+        Raises:
+            ReservedArgumentError: ``tool_args`` uses a reserved name.
         """
+        from preloop.utils.reserved_arguments import refuse_reserved_arguments
+
+        refuse_reserved_arguments(tool_args)
+        tool_args = {**tool_args, **(server_args or {})}
+
         # Generic tool gates may supply arbitrary names, arguments and policy
         # context. Only the desktop endpoint supplies these separate, trusted
         # identifiers; no public tool argument can establish this binding.
@@ -1149,7 +1167,7 @@ class ApprovalService:
         requested_at = datetime.utcnow()
         auto_at_timeout = (
             can_approve_on_timeout(timeout_workflow, tool_name, timeout)
-            and not (tool_args or {}).get("is_question")
+            and not is_question_tool(tool_name)
             and not (tool_args or {}).get("input_schema")
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
@@ -3288,6 +3306,7 @@ class ApprovalService:
         registry_entry_id: Optional[uuid.UUID] = None,
         external_grant: Optional[Dict[str, Any]] = None,
         held_content: Optional[Dict[str, Any]] = None,
+        server_args: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create approval request and send notifications through configured channels.
 
@@ -3299,7 +3318,10 @@ class ApprovalService:
             tool_configuration_id: Tool configuration ID
             approval_workflow: The approval workflow to use
             tool_name: Name of the tool being executed
-            tool_args: Arguments passed to the tool
+            tool_args: Arguments passed to the tool, as the agent sent them.
+                A reserved name in them raises ``ReservedArgumentError``.
+            server_args: Fields the server stamps next to the arguments. Never
+                filled from agent input.
             agent_reasoning: Agent's reasoning for the tool call
             execution_id: Flow execution ID (if applicable)
             user_id: ID of the user who initiated the tool call
@@ -3317,17 +3339,18 @@ class ApprovalService:
             held_content: Original policy-held content, encrypted until decision.
             external_grant: One-time grant marker for an external runtime call
                 (``{"fingerprint", "source"}``). Only the external decision
-                path sets it; a marker inside ``tool_args`` from any caller is
-                always dropped, so no other path can plant a grant.
+                path sets it; a marker inside ``tool_args`` is refused, so no
+                other path can plant a grant.
 
         Returns:
             Created approval request (may be already resolved if AI-driven)
         """
         from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
-        tool_args = {k: v for k, v in tool_args.items() if k != EXTERNAL_GRANT_MARKER}
+        stamps = dict(server_args or {})
+        stamps.pop(EXTERNAL_GRANT_MARKER, None)
         if external_grant is not None:
-            tool_args[EXTERNAL_GRANT_MARKER] = dict(external_grant)
+            stamps[EXTERNAL_GRANT_MARKER] = dict(external_grant)
         # Store raw tool_args for execution; redact only for logging/notifications
         # (see docs/architecture/security.md Redaction Policy)
         # Create approval request first
@@ -3356,6 +3379,7 @@ class ApprovalService:
             timeout_workflow=approval_workflow,
             registry_entry_id=registry_entry_id,
             **({"held_content": held_content} if held_content is not None else {}),
+            **({"server_args": stamps} if stamps else {}),
         )
 
         from preloop.services.external_approval import uses_external_link

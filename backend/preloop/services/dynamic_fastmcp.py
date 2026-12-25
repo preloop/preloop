@@ -120,6 +120,7 @@ from preloop.services.sensitive_data.storage import (
     cached_config as apply_storage_redaction_config,
 )
 from preloop.utils.redaction import redact_dict
+from preloop.utils.reserved_arguments import reserved_argument_error
 
 if TYPE_CHECKING:
     from preloop.services.management_tools import ManagementBridge
@@ -3999,6 +4000,10 @@ async def proxied_tool_wrapper({params_str}):
                 f"unauthorized tool: {name}"
             )
             return await _refuse(f"Access denied: Tool '{name}' is not available")
+
+        # Before the rules: some of them store an approval themselves.
+        if reserved := reserved_argument_error(arguments):
+            return await _refuse(reserved)
 
         lifted_item_args: dict[str, Any] = {}
         if name == "ask_user" and not is_proxied:

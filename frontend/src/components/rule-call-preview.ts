@@ -7,6 +7,7 @@ import {
   type PolicyEvaluationResult,
   type RecentToolCall,
 } from '../api';
+import { visibleApprovalArguments } from '../utils/approval-identity';
 import { shortValue } from '../utils/rule-page-draft';
 import { transitionRules } from '../utils/rule-motion';
 import { ruleActionLabel } from '../utils/rule-actions';
@@ -24,8 +25,8 @@ const outcomes: Record<string, string> = {
 };
 
 function callLabel(args: Record<string, unknown>): string {
-  const values = Object.entries(args).filter(
-    ([k, v]) => !k.startsWith('_preloop') && v !== null && typeof v !== 'object'
+  const values = Object.entries(visibleApprovalArguments(args)).filter(
+    ([, v]) => v !== null && typeof v !== 'object'
   );
   return shortValue(
     values

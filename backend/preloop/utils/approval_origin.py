@@ -5,45 +5,21 @@ from typing import Any, Optional
 
 #: Server-set marker naming whether a hook-recorded approval is for a native
 #: harness tool (``"native"``) or an MCP tool the harness observed (``"mcp"``).
-#: Callers cannot set it: the permission-check endpoint and the MCP approval
-#: path strip it from caller input before anything is stored.
+#: Callers cannot set it: a call that uses a reserved name is refused (see
+#: ``preloop.utils.reserved_arguments``).
 TOOL_ORIGIN_MARKER = "_preloop_tool_origin"
 
 
 #: Server-set marker on an approval that is a one-time grant for one tool call
 #: of an external runtime. Value: ``{"fingerprint": str, "source": str}``. Only
-#: ``decide_external_tool_call`` writes it; caller input is stripped of it.
+#: ``decide_external_tool_call`` writes it; a caller that sends it is refused.
 EXTERNAL_GRANT_MARKER = "_preloop_external_grant"
-
-
-HOOK_ONLY_MARKERS = (
-    "_preloop_origin",
-    "_preloop_source",
-    TOOL_ORIGIN_MARKER,
-    EXTERNAL_GRANT_MARKER,
-)
 
 
 def recorded_tool_source(context: dict[str, Any] | None) -> str | None:
     """Read the gateway route captured even for requests without a tool config."""
     source = context.get("tool_source") if isinstance(context, dict) else None
     return source if isinstance(source, str) and source in ("builtin", "mcp") else None
-
-
-def strip_hook_markers(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Drop the keys only the permission hook may store on an approval.
-
-    An MCP tool call goes through ``require_approval``; its arguments come
-    from the caller, so these markers are removed before anything is stored.
-    Otherwise a caller could make an MCP approval look like a native one.
-
-    Args:
-        arguments: Caller-supplied tool arguments.
-
-    Returns:
-        A copy without the hook-only markers.
-    """
-    return {k: v for k, v in arguments.items() if k not in HOOK_ONLY_MARKERS}
 
 
 def hook_recorded_tool_origin(tool_args: Any) -> Optional[str]:
@@ -55,8 +31,8 @@ def hook_recorded_tool_origin(tool_args: Any) -> Optional[str]:
     server-set :data:`TOOL_ORIGIN_MARKER` names the origin. Rows recorded
     before the marker existed are recognised by the hook's own
     ``_preloop_source`` / ``_preloop_origin`` stamps and reported as
-    ``"native"``; the MCP approval path strips all three keys from caller
-    input, so its rows never match.
+    ``"native"``; the MCP approval path refuses a call that sends any of the
+    three keys, so its rows never match.
 
     Args:
         tool_args: The approval request's stored ``tool_args``.

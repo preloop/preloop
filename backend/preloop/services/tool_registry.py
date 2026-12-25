@@ -54,12 +54,15 @@ async def observe(
     subject_context: dict[str, Any] | None,
     execution_id: UUID | None,
     record: bool,
+    server_args: dict[str, Any] | None = None,
 ) -> PolicyDecision:
     """Gate a route; attach its first request while the entry lock is held.
 
     Simulation does not create observations or approvals. ApprovalService commits
     the entry and its request together before delivering notifications. A losing
     observer waits for that commit and adopts the attached request.
+    ``tool_args`` holds what the agent sent; ``server_args`` what the server
+    stamped next to it.
     """
     registry_name = (
         tool_name.split("__", 2)[2]
@@ -186,6 +189,7 @@ async def observe(
             timeout_seconds=window.seconds,
             tool_name=tool_name,
             tool_args=tool_args,
+            server_args=server_args,
             user_id=user_id,
             managed_agent_id=UUID(str(agent_id)) if agent_id else None,
             execution_id=str(execution_id) if execution_id else None,

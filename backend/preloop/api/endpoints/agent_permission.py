@@ -61,6 +61,7 @@ from preloop.services.session_hook_events import (
     record_session_event,
 )
 from preloop.tools.native_defs import CODEX_EXEC_TOOLS
+from preloop.utils.reserved_arguments import reserved_argument_error
 
 if TYPE_CHECKING:
     from preloop.services.fleet_work_refs import PushedRef
@@ -1356,16 +1357,18 @@ async def _agent_permission_check(
             return denial
     started = time.monotonic()
 
+    # The harness runs the tool with the input it reported, so an argument no
+    # approver would see cannot be dropped or renamed here: the call is
+    # refused. Only the validated ``source``/``repository`` fields may set the
+    # trust markers, so an argument cannot spoof the adapter or repository.
+    if reserved := reserved_argument_error(payload.tool_input):
+        return AgentPermissionCheckResponse(
+            decision="deny", reason=reserved, reason_code="reserved_argument"
+        )
     tool_input = dict(payload.tool_input or {})
-    # Caller-supplied tool arguments must never carry the trust markers: only
-    # the validated ``source``/``repository`` fields may set them, so a native
-    # tool argument cannot spoof the adapter or repository chip.
-    tool_input.pop("_preloop_repository", None)
-    tool_input.pop("_preloop_source", None)
-    tool_input.pop("_preloop_origin", None)
-    tool_input.pop("_preloop_tool_origin", None)
+    server_args: Dict[str, Any] = {}
     if payload.session_id or payload.model:
-        tool_input["_preloop_origin"] = {
+        server_args["_preloop_origin"] = {
             "session_id": (payload.session_id or "").strip() or None,
             "model": (payload.model or "").strip() or None,
         }
@@ -1381,8 +1384,15 @@ async def _agent_permission_check(
             origin_id = origin.runtime_session_id
             hosted_origin = origin.hosted_runner
         if origin_id:
-            tool_input["_preloop_origin"]["runtime_session_id"] = origin_id
+            server_args["_preloop_origin"]["runtime_session_id"] = origin_id
     if payload.cwd:
+        # ``cwd`` holds the session's directory, which rules read. A tool with
+        # an argument of that name keeps its value under a name of its own.
+        if "cwd" in tool_input and tool_input["cwd"] != payload.cwd:
+            own = "tool_cwd"
+            while own in tool_input:
+                own = f"{own}_"
+            tool_input[own] = tool_input["cwd"]
         tool_input["cwd"] = payload.cwd
         cwd_session_id = origin_id or identity.runtime_session_id
         if cwd_session_id is not None:
@@ -1393,14 +1403,15 @@ async def _agent_permission_check(
     # non-sensitive origin alongside the native tool input so approver
     # surfaces can distinguish the adapter without a schema migration.
     if payload.source and payload.source.strip():
-        tool_input["_preloop_source"] = payload.source.strip()
+        server_args["_preloop_source"] = payload.source.strip()
     # Repository identity rides the same way as the source marker. Only the
     # fields the hook actually set are stored, so an absent remote stays
     # absent instead of materializing as an empty string.
     if payload.repository is not None:
-        tool_input["_preloop_repository"] = payload.repository.model_dump(
+        server_args["_preloop_repository"] = payload.repository.model_dump(
             exclude_unset=True, exclude_none=True
         )
+    tool_input.update(server_args)
 
     host_execution_id = None
     if (
@@ -1501,6 +1512,7 @@ async def _agent_permission_check(
         source=payload.source,
         tool_name=payload.tool_name,
         tool_input=tool_input,
+        server_args=server_args,
         agent_reasoning=payload.agent_reasoning,
         client_decision=payload.client_decision,
         evaluation_phase=payload.evaluation_phase,

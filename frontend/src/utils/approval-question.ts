@@ -12,8 +12,9 @@ export function approvalTarget(request: ApprovalRequest): string | undefined {
       : 'model.request';
   }
   if (context?.source === 'sensitive_data_rule') {
-    return context.target === 'tool.result' ||
-      request.tool_args.target === 'tool.result'
+    // The server says which side was held. An argument named `target` belongs to
+    // the tool, and only stands in for a record that predates the server's word.
+    return (context.target ?? request.tool_args.target) === 'tool.result'
       ? 'tool.result'
       : 'tool.args';
   }
