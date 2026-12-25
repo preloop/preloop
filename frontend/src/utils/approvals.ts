@@ -162,6 +162,9 @@ export function partitionApprovalRequests(
     }
   }
   waiting.sort((a, b) => {
+    // Nobody waits for these any more, so they follow the live requests.
+    const stopped = Number(isAbandoned(a)) - Number(isAbandoned(b));
+    if (stopped) return stopped;
     const aExpiry = a.expires_at
       ? parseUTCDate(a.expires_at).getTime()
       : Number.POSITIVE_INFINITY;
@@ -179,11 +182,31 @@ export function partitionApprovalRequests(
  * The call can no longer run, so no surface shows an expiry countdown for
  * it: the window no longer bounds anything the agent is waiting on (#2818).
  */
-export function callerStoppedWaiting(
-  request: Pick<ApprovalRequest, 'rule_context'>
-): boolean {
+export function callerStoppedWaiting(request: {
+  rule_context?: { caller_stopped_at?: unknown } | null;
+}): boolean {
   return !!request.rule_context?.caller_stopped_at;
 }
+
+/**
+ * True for an undecided request that holds nothing up: its agent has gone and
+ * the call cannot run. A human item still owes its answer, which the agent
+ * collects later, so it is never one of these.
+ */
+export function isAbandoned(request: {
+  status?: string;
+  item_kind?: string | null;
+  rule_context?: { caller_stopped_at?: unknown } | null;
+}): boolean {
+  return (
+    (!request.status || request.status === 'pending') &&
+    !request.item_kind &&
+    callerStoppedWaiting(request)
+  );
+}
+
+/** Status of a pending request whose agent has gone, wherever it is listed. */
+export const NO_LONGER_WAITING = 'Agent no longer waiting';
 
 /**
  * Shoelace badge variant for an approval status. One map, so a denied

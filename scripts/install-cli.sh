@@ -261,11 +261,36 @@ if [ ! -f "$CLIENT_ID_FILE" ]; then
   [ -f "$CLIENT_ID_FILE" ] && chmod 600 "$CLIENT_ID_FILE" || true
 fi
 
+# Print the command that puts BIN_DIR on PATH, for this terminal and for new
+# ones, in the syntax and startup file of the user's login shell.
+# shellcheck disable=SC2088 # The tilde is for the shell the user pastes into.
+print_path_fix() {
+  path_dir="$BIN_DIR"
+  case "$BIN_DIR" in
+    "$HOME"/*) path_dir="\$HOME/${BIN_DIR#"$HOME"/}" ;;
+  esac
+  echo "Note: ${BIN_DIR} is not on your PATH. To fix it, run:"
+  case "${SHELL##*/}" in
+    fish)
+      echo "  fish_add_path \"${path_dir}\""
+      return
+      ;;
+    zsh) startup_file="~/.zshrc" ;;
+    bash)
+      startup_file="~/.bashrc"
+      # Terminal windows on macOS are login shells, which skip ~/.bashrc.
+      [ "$OS" != "darwin" ] || startup_file="~/.bash_profile"
+      ;;
+    *) startup_file="~/.profile" ;;
+  esac
+  echo "  echo 'export PATH=\"${path_dir}:\$PATH\"' >> ${startup_file} && export PATH=\"${path_dir}:\$PATH\""
+}
+
 echo "Installed preloop ${VERSION} to ${PRELOOP_BIN}"
 case ":$PATH:" in
   *":${BIN_DIR}:"*) ;;
   *)
-    echo "Note: ${BIN_DIR} is not on your PATH."
+    print_path_fix
     ;;
 esac
 

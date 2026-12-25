@@ -12,6 +12,7 @@ import {
   isUnexpiredPendingRequest,
   millisUntilExpiry,
   normalizeApprovalRequest,
+  isAbandoned,
   partitionApprovalRequests,
 } from './approvals';
 import type { ApprovalRequest } from '../types';
@@ -109,7 +110,32 @@ describe('approval expiry', () => {
   });
 });
 
+describe('isAbandoned', () => {
+  const rule_context = { caller_stopped_at: '2026-01-01T00:00:00Z' } as never;
+
+  it('is an undecided call whose agent has gone', () => {
+    expect(isAbandoned(request({ rule_context }))).to.be.true;
+    expect(isAbandoned(request())).to.be.false;
+    expect(isAbandoned(request({ rule_context, status: 'approved' }))).to.be
+      .false;
+  });
+
+  it('is never a question whose answer is still collected', () => {
+    expect(isAbandoned({ rule_context, item_kind: 'decide' })).to.be.false;
+  });
+});
+
 describe('partitionApprovalRequests', () => {
+  it('lists a request whose agent has gone after the live ones', () => {
+    const gone = request({
+      id: 'gone',
+      rule_context: { caller_stopped_at: '2026-01-01T00:00:00Z' } as never,
+    });
+    const live = request({ id: 'live' });
+    const { waiting } = partitionApprovalRequests([gone, live], NOW);
+    expect(waiting.map((row) => row.id)).to.deep.equal(['live', 'gone']);
+  });
+
   it('splits waiting from history and sorts waiting by expiry', () => {
     const later = request({ id: 'later', expires_at: '2026-09-05T12:40:00Z' });
     const soonest = request({

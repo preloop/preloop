@@ -719,6 +719,8 @@ describe('ApprovalsView', () => {
         'only records your decision'
       );
       expect(row('stopped').textContent).not.to.contain('expires');
+      expect(row('stopped').textContent).to.contain('Agent no longer waiting');
+      expect(row('live').textContent).to.contain('Pending');
       expect(row('live').textContent).to.contain('expires');
     });
 

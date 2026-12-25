@@ -5249,18 +5249,22 @@ export class ApiError extends Error {
   readonly code?: string;
   /** The refusal body as sent, for the few callers that need a field. */
   readonly detail?: Record<string, unknown>;
+  /** False when no Preloop answer came back, such as a proxy's error page. */
+  readonly answered: boolean;
 
   constructor(
     message: string,
     status: number,
     code?: string,
-    detail?: Record<string, unknown>
+    detail?: Record<string, unknown>,
+    answered = true
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.answered = answered;
   }
 }
 
@@ -5278,9 +5282,11 @@ export async function post(url: string, body: any) {
     let errorMessage = `HTTP error! status: ${response.status}`;
     let code: string | undefined;
     let detail: Record<string, unknown> | undefined;
+    let answered = false;
     try {
       const errorData = await response.json();
       if (errorData.detail) {
+        answered = true;
         errorMessage = extractErrorMessage(errorData, errorMessage);
         if (errorData.detail && typeof errorData.detail === 'object') {
           detail = errorData.detail as Record<string, unknown>;
@@ -5292,7 +5298,7 @@ export async function post(url: string, body: any) {
     } catch (e) {
       // If JSON parsing fails, use the default error message
     }
-    throw new ApiError(errorMessage, response.status, code, detail);
+    throw new ApiError(errorMessage, response.status, code, detail, answered);
   }
   return response.json();
 }
@@ -10540,7 +10546,13 @@ export async function getFeatures(): Promise<FeaturesResponse> {
       const response =
         overview ?? (await fetchPublic(REST_API_PREFIX + '/features'));
       if (!response.ok) {
-        throw new Error('Failed to fetch features');
+        throw new ApiError(
+          'Failed to fetch features',
+          response.status,
+          undefined,
+          undefined,
+          false
+        );
       }
       const data = (await response.json()) as FeaturesResponse;
       if (epoch === featuresEpoch) {

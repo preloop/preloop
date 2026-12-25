@@ -416,6 +416,9 @@ def _record_native_tool_call(
     }
     if call_id:
         metadata["call_id"] = call_id
+    if identity.managed_agent_id:
+        # Lets the firewall find the session of a call it is about to decide.
+        metadata["managed_agent_id"] = str(identity.managed_agent_id)
     command_name = _native_command_name(arguments)
     if command_name:
         from preloop.services.sensitive_data.storage import (
