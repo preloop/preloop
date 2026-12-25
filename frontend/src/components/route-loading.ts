@@ -6,6 +6,7 @@ import {
   preparedConsoleFrame,
   isNewHomePage,
 } from '../utils/console-preferences';
+import { isMissingModule, recoverStaleBuild } from '../utils/stale-build';
 
 /**
  * How long a route's chunk may take before the wait is worth mentioning.
@@ -78,6 +79,8 @@ export class RouteLoading extends LitElement {
 export class RouteLoadError extends LitElement {
   @property({ type: Boolean, reflect: true }) standalone = false;
   @property({ attribute: false }) offerSettings = false;
+  /** A newer console is out, and this tab holds words nobody has sent. */
+  @property({ type: Boolean }) unsaved = false;
 
   /**
    * How the page is fetched again. A seam for tests, which cannot let a real
@@ -170,6 +173,21 @@ export class RouteLoadError extends LitElement {
   `;
 
   render() {
+    if (this.unsaved)
+      return html`
+        <div class="panel" role="alert">
+          <h2>A new version of the console is out</h2>
+          <p>
+            This page needs it. You have text in this tab that is not sent or
+            saved. Send or copy it first, then open the page.
+          </p>
+          <div class="actions">
+            <button class="primary" @click=${() => this.recover()}>
+              Open the page
+            </button>
+          </div>
+        </div>
+      `;
     return html`
       <div class="panel" role="alert">
         <h2>This page did not load</h2>
@@ -202,10 +220,40 @@ export class RouteLoadError extends LitElement {
 }
 
 /**
+ * Let a renderer survive a deploy. A module the server no longer has takes
+ * the person to the same address in a fresh document; only when that is not
+ * possible does the renderer show its failure.
+ */
+export function recoverMissingRoute(
+  renderer: LoadingRenderer
+): LoadingRenderer {
+  return {
+    pending: (slot) => renderer.pending(slot),
+    failed(slot, error) {
+      if (!isMissingModule(error)) return renderer.failed(slot, error);
+      const isCurrent = slot.isCurrent ?? (() => true);
+      const stop = renderer.pending(slot);
+      void recoverStaleBuild(error, slot.parent, isCurrent).then((outcome) => {
+        if (outcome === 'reloading' && isCurrent()) return;
+        stop();
+        if (!isCurrent()) return;
+        if (outcome === 'failed') return renderer.failed(slot, error);
+        const element = document.createElement(
+          'route-load-error'
+        ) as RouteLoadError;
+        element.standalone = slot.atOutlet;
+        element.unsaved = true;
+        slot.parent.replaceChildren(element);
+      });
+    },
+  };
+}
+
+/**
  * The console's answer to a route module that is slow or missing. Handed to
  * the router by `lit-app`; the router itself stays free of design decisions.
  */
-export const routeLoadingRenderer: LoadingRenderer = {
+export const plainRouteLoading: LoadingRenderer = {
   pending({ parent, atOutlet, isCurrent }: LoadingSlot) {
     let element: RouteLoading | undefined;
     const timer = window.setTimeout(() => {
@@ -237,6 +285,8 @@ export const routeLoadingRenderer: LoadingRenderer = {
     parent.replaceChildren(element);
   },
 };
+
+export const routeLoadingRenderer = recoverMissingRoute(plainRouteLoading);
 
 declare global {
   interface HTMLElementTagNameMap {

@@ -41,6 +41,20 @@ spec:
       serviceAccountName: {{ include "preloop.serviceAccountName" . }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.console.previousImage }}
+      # A tab opened before this rollout still asks for the previous build's
+      # hashed files. Copy them beside the new ones; nginx reads them second.
+      initContainers:
+        - name: previous-assets
+          image: {{ .Values.console.previousImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["cp", "-R", "/usr/share/nginx/html/assets", "/previous/"]
+          resources:
+            {{- toYaml .Values.console.resources | nindent 12 }}
+          volumeMounts:
+            - name: previous-assets
+              mountPath: /previous
+      {{- end }}
       containers:
         - name: console
           image: "{{ .Values.console.repository }}:{{ .Values.console.tag }}"
@@ -52,6 +66,11 @@ spec:
           volumeMounts:
             - name: nginx-config
               mountPath: /etc/nginx/templates
+            {{- if .Values.console.previousImage }}
+            - name: previous-assets
+              mountPath: /usr/share/nginx/previous
+              readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.console.resources | nindent 12 }}
           # Without a readiness probe the rollout considers nginx Ready the
@@ -80,6 +99,10 @@ spec:
         - name: nginx-config
           configMap:
             name: {{ include "preloop.fullname" . }}-nginx
+        {{- if .Values.console.previousImage }}
+        - name: previous-assets
+          emptyDir: {}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
