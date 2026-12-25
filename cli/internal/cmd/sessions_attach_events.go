@@ -465,14 +465,15 @@ func describeNote(metadata map[string]interface{}, text, status string) string {
 }
 
 // argumentsPreview names the redacted argument keys of an approval, which
-// is what the prompt shows when the server sent no summary.
+// is what the prompt shows when the server sent no summary. It leaves out only
+// the names the server reserves, so the operator sees the rest of the call.
 func argumentsPreview(args map[string]interface{}) string {
 	if len(args) == 0 {
 		return ""
 	}
 	keys := make([]string, 0, len(args))
 	for key := range args {
-		if strings.HasPrefix(key, "_preloop") {
+		if reservedArguments[key] {
 			continue
 		}
 		keys = append(keys, key)

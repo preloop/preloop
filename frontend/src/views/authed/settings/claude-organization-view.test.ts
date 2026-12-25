@@ -277,6 +277,10 @@ describe('Claude organization settings', () => {
     ['[name="bootstrap_mode"][value="offer"]', { bootstrap_mode: 'offer' }],
     ['[name="hook_fail_mode"][value="closed"]', { hook_fail_mode: 'closed' }],
     ['[name="allow_device_opt_out"]', { allow_device_opt_out: false }],
+    [
+      '[name="local_setup"]',
+      { block_sections: ['tools', 'discovery', 'local_setup'] },
+    ],
     ['[name="overlay"]', { block_sections: ['tools', 'discovery', 'overlay'] }],
     [
       '[name="discovery"]',

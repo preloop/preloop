@@ -6,10 +6,15 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 DIFF_MARKER = "PRELOOP_REVIEW_DIFF "
+PART_MARKER = "PRELOOP_REVIEW_DIFF_PART "
+END_MARKER = "PRELOOP_REVIEW_DIFF_END "
+PART_SIZE = 7000
+MAX_RECEIPT = 4 * 1024 * 1024
 SHA_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 DIFF_OPTIONS = [
     "--no-ext-diff",
@@ -153,19 +158,88 @@ def compute_diff(root: str, base: str | None, head: str) -> dict[str, Any]:
             },
             "diff_unavailable_reason": None,
         }
-        if len(json.dumps(receipt)) > 65536:
+        if len(_encoded(receipt)) > MAX_RECEIPT:
             return {"diff": None, "diff_unavailable_reason": "receipt_too_large"}
         return receipt
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return {"diff": None, "diff_unavailable_reason": "history_unavailable"}
 
 
+def _encoded(value: dict[str, Any]) -> str:
+    """Stable ASCII encoding independent of JSONB key order."""
+    return json.dumps(value, sort_keys=True)
+
+
+def diff_lines(receipt: dict[str, Any]) -> Iterator[str]:
+    """Keep short records compatible and frame larger ones below runtime line limits."""
+    payload = _encoded(receipt)
+    if len(payload) <= PART_SIZE:
+        yield DIFF_MARKER + payload
+        return
+    for start in range(0, len(payload), PART_SIZE):
+        # Quote slices so trimming log whitespace cannot change a path.
+        yield PART_MARKER + json.dumps(payload[start : start + PART_SIZE])
+    yield END_MARKER + hashlib.sha256(payload.encode()).hexdigest()
+
+
+class DiffReader:
+    """Collect bounded pre-agent frames. Only a verified end marker commits them."""
+
+    def __init__(self) -> None:
+        self.parts: list[str] = []
+        self.invalid = False
+
+    def read(self, line: str, base: str | None, head: str) -> dict[str, Any] | None:
+        """Reject missing, reordered, malformed or over-budget frames."""
+        if line.startswith(PART_MARKER):
+            if self.invalid:
+                return None
+            if (
+                len(self.parts) >= (MAX_RECEIPT + PART_SIZE - 1) // PART_SIZE
+                or len(line) > 16384
+            ):
+                self.invalid = True
+                return None
+            try:
+                part = json.loads(line[len(PART_MARKER) :])
+            except (ValueError, RecursionError):
+                part = None
+            if (
+                not isinstance(part, str)
+                or not part.isascii()
+                or not 0 < len(part) <= PART_SIZE
+            ):
+                self.invalid = True
+                return None
+            self.parts.append(part)
+            return None
+        if line.startswith(END_MARKER):
+            payload = "".join(self.parts)
+            checksum = line[len(END_MARKER) :]
+            if (
+                not self.invalid
+                and len(payload) <= MAX_RECEIPT
+                and hashlib.sha256(payload.encode()).hexdigest() == checksum
+            ):
+                receipt = _parse_payload(payload, base, head)
+                if receipt and receipt["diff"] is not None:
+                    return {**receipt, "_diff_checksum": checksum}
+            return {"diff": None, "diff_unavailable_reason": "unverified_receipt"}
+        if self.parts or self.invalid:
+            return None
+        return parse_diff_line(line, base, head)
+
+
 def parse_diff_line(line: str, base: str | None, head: str) -> dict[str, Any] | None:
     """Allowlist a startup line and bind it to the admitted repository pair."""
     if not line.startswith(DIFF_MARKER) or len(line) > 65536 + len(DIFF_MARKER):
         return None
+    return _parse_payload(line[len(DIFF_MARKER) :], base, head)
+
+
+def _parse_payload(payload: str, base: str | None, head: str) -> dict[str, Any] | None:
     try:
-        value = json.loads(line[len(DIFF_MARKER) :])
+        value = json.loads(payload)
     except (ValueError, RecursionError):
         return None
     if not isinstance(value, dict):
@@ -232,9 +306,17 @@ def review_diff_identity(execution: Any) -> dict[str, Any] | None:
         or receipt.get("setup_completed") is not True
     ):
         return None
-    value = parse_diff_line(
-        DIFF_MARKER + json.dumps(receipt),
-        binding.get("base_sha"),
-        binding.get("head_sha"),
-    )
+    # Phases and completion metadata have separate budgets. Only the original
+    # diff envelope participates in the transport checksum.
+    if not isinstance(receipt.get("diff"), dict):
+        return None
+    payload = _encoded({"diff": receipt["diff"], "diff_unavailable_reason": None})
+    if len(payload) > MAX_RECEIPT:
+        return None
+    if "_diff_checksum" in receipt:
+        if hashlib.sha256(payload.encode()).hexdigest() != receipt["_diff_checksum"]:
+            return None
+    elif len(payload) > 65536:
+        return None
+    value = _parse_payload(payload, binding.get("base_sha"), binding.get("head_sha"))
     return value["diff"] if value else None

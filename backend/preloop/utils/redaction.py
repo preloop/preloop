@@ -15,6 +15,8 @@ import json
 import re
 from typing import Any, Optional, Set
 
+from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
+
 REDACTED_STRING = "***REDACTED***"
 
 # Field names that should never appear in logs or audit payloads.
@@ -79,26 +81,24 @@ def _is_sensitive_key(key: str) -> bool:
 
 
 def omit_preloop_markers(data: Any) -> Any:
-    """Drop trusted ``_preloop_`` markers from a tool-argument display copy.
+    """Drop Preloop's own markers from a tool-argument display copy.
 
     The markers travel on the stored approval so surfaces can read them.
     They are not arguments the model chose, so a rendered argument list
-    leaves them out. Nested values are unchanged.
+    leaves them out. Only the exact names are dropped: any other name, with
+    Preloop's prefix or not, came from the agent and is part of the call.
+    Nested values are unchanged.
 
     Args:
         data: Tool arguments, or any other value.
 
     Returns:
-        A shallow copy of a dict without ``_preloop_`` keys. Non-dicts are
+        A shallow copy of a dict without the reserved keys. Non-dicts are
         returned unchanged.
     """
     if not isinstance(data, dict):
         return data
-    return {
-        key: value
-        for key, value in data.items()
-        if not (isinstance(key, str) and key.startswith("_preloop_"))
-    }
+    return {key: value for key, value in data.items() if key not in RESERVED_ARGUMENTS}
 
 
 def redact_dict(

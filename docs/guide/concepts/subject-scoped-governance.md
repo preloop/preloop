@@ -74,8 +74,10 @@ This call replaces the agent's other governance settings, so start from the
 account default.
 
 These rules limit what the agent asks for. Automatic session summaries are
-Preloop's own calls: they use the account's default model, even when the agent
-may not use it. Budgets still apply to them.
+Preloop's own calls: they use the [summary
+model](runtime-sessions.md#session-summaries) of the account, its default model
+unless someone chose another, even when the agent may not use it. Budgets still
+apply to them.
 
 A refused request names the reason and the models that work now, and is
 recorded with the scope that refused it. The audit log also records the first

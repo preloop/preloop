@@ -44,6 +44,8 @@ prompt_template: |
   **Step 0.1: Add Eyes Reaction**
 
   On GitHub with Preloop-managed reactions, skip directly to Phase 1.
+  Pull requests on Bitbucket and Azure DevOps have no reactions here: skip
+  directly to Phase 1 and never send `add_reaction` or `remove_reaction`.
   The following reaction steps apply only when the agent manages reactions.
 
   Try `update_pull_request` at most once with exactly these two arguments:
@@ -799,6 +801,12 @@ prompt_template: |
   - `review_body`: The review summary from Step 4.2
   - `review_comments`: The inline comments array from Step 4.3
 
+  Send the verdict in a call of its own: no title, description or reaction
+  next to it, and no `review_action` in any other call of this review. Write
+  the action as exactly `approve`, `request_changes` or `comment`, in lower
+  case. An access rule on `review_action` may hold this call for a person,
+  and must not hold the others.
+
   ═══════════════════════════════════════════════════════════
   PHASE 5: PARTICIPATE IN DISCUSSIONS *(skip in FAST_PATH)*
   ═══════════════════════════════════════════════════════════
@@ -1166,7 +1174,8 @@ prompt_template: |
 
   **Step 8.1: Remove Eyes Reaction**
 
-  If Preloop manages reactions, skip directly to Step 8.2.
+  If Preloop manages reactions, skip directly to Step 8.2. Also skip this step
+  if no reaction was added: Bitbucket and Azure DevOps have no reactions here.
   Otherwise remove the 👀 reaction added in Phase 0.
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}

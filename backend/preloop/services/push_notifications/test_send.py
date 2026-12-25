@@ -113,6 +113,8 @@ def build_test_payload(
     Returns:
         The APNs/FCM payload dictionary.
     """
+    from preloop.models.schemas.approval_request import QUESTION_TOOL
+
     from .notification_payloads import NotificationPayloadBuilder
 
     if kind == "question":
@@ -121,7 +123,6 @@ def build_test_payload(
             "No agent is waiting on your answer."
         )
         tool_args: Dict[str, Any] = {
-            "is_question": True,
             "question": (
                 f"{TEST_TITLE_PREFIX} Can you see this test question? "
                 "Answering has no effect."
@@ -138,7 +139,8 @@ def build_test_payload(
 
     payload = NotificationPayloadBuilder.new_approval_request(
         request_id=request_id,
-        tool_name=TEST_TOOL_NAME,
+        # Only the question tool makes a request a question.
+        tool_name=QUESTION_TOOL if kind == "question" else TEST_TOOL_NAME,
         priority="medium",
         expires_at=datetime.now(UTC) + timedelta(minutes=5),
         agent_reasoning="Diagnostic test send triggered from notification settings.",

@@ -249,11 +249,11 @@ def test_fallback_summary_keeps_explicit_null_when_no_other_arguments() -> None:
 
 def test_fallback_summary_redacts_and_skips_markers():
     summary = approval_summary.fallback_approval_summary(
-        "deploy", {"env": "prod", "api_key": "sk-123", "_preloop_marker": 1}
+        "deploy", {"env": "prod", "api_key": "sk-123", "_preloop_source": "cursor"}
     )
     assert summary.startswith("Allow deploy with env=prod")
     assert "sk-123" not in summary
-    assert "_preloop_marker" not in summary
+    assert "_preloop_source" not in summary
 
 
 class _FakeAsync:

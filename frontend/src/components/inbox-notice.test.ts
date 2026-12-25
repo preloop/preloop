@@ -634,4 +634,43 @@ describe('inbox-notice', () => {
     );
     expect(text(approver)).to.contain('Saved.');
   });
+
+  it('says why summaries turned themselves off and turns them on', async () => {
+    const item = row('failures', {
+      source: 'session_summaries',
+      model: 'Example main',
+      off_since: '2026-01-02T05:10:00+00:00',
+    });
+    item.detail =
+      'The summary model did not answer 5 times in a row (bad gateway from the model host)';
+    const reader = await mount(item, []);
+    expect(text(reader)).to.contain('did not answer 5 times in a row');
+    expect(text(reader)).to.contain('Example main');
+    expect(button(reader, 'Turn on')).to.equal(undefined);
+    expect(
+      reader.shadowRoot!.querySelector(
+        'a[href="/console/settings/account#session-summaries"]'
+      )
+    ).to.not.equal(null);
+
+    localStorage.setItem('accessToken', 'test-token');
+    const fetched = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response('{"enabled":true}'));
+    try {
+      const manager = await mount(item, ['edit_ai_models']);
+      button(manager, 'Turn on')!.click();
+      await waitUntil(() =>
+        text(manager).includes('Session summaries are on.')
+      );
+      const put = fetched
+        .getCalls()
+        .find((call) => call.args[1]?.method === 'PUT')!;
+      expect(String(put.args[0])).to.contain('/settings/summaries');
+      expect(put.args[1]!.body).to.equal('{"enabled":true}');
+    } finally {
+      fetched.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
 });

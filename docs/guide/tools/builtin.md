@@ -565,11 +565,11 @@ Update a pull request's metadata, submit a review, and/or manage reactions.
 - `review_action` (string, optional) - `approve`, `request_changes`, or `comment`
 - `review_body` (string, optional) - Review summary text
 - `review_comments` (object[], optional) - Inline review comments
-- `add_reaction` / `remove_reaction` (string, optional) - Emoji reaction names
+- `add_reaction` / `remove_reaction` (string, optional) - Emoji reaction names. Bitbucket and Azure DevOps pull requests ignore them
 
 **When to preloop:**
 
-- ✅ **Always for `review_action: approve`**: an agent approving PRs is a merge gate bypass
+- ✅ **Always for `review_action: approve`**: an agent approving PRs is a merge gate bypass. See [Hold the verdict for a person](../flows/pull-request-review.md#hold-the-verdict-for-a-person)
 
 **Recommended policy:**
 

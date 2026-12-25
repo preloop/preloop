@@ -1337,6 +1337,29 @@ jobs:
             https://api.github.com/repos/preloop/helm-charts/dispatches \
             -d "{\"event_type\":\"preloop-release\",\"client_payload\":{\"tag\":\"${RELEASE_TAG}\"}}"
 
+  close-release-milestone:
+    name: Close Release Milestone
+    needs: [create-release]
+    if: >-
+      ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Sweep and close the final release milestone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/milestone.py --release "$GITHUB_REF_NAME"
+
   # ==========================================================================
   # Publish server.json to the official MCP registry (on tag)
   # ==========================================================================

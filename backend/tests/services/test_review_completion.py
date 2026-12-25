@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -114,7 +115,7 @@ def test_null_description_is_not_an_update() -> None:
 
 
 def _orchestrator(activities: list[Any], monkeypatch: pytest.MonkeyPatch) -> Any:
-    from preloop.models.crud import crud_runtime_session_activity
+    from preloop.models.crud import crud_flow_execution, crud_runtime_session_activity
 
     seen: dict[str, Any] = {}
 
@@ -134,7 +135,29 @@ def _orchestrator(activities: list[Any], monkeypatch: pytest.MonkeyPatch) -> Any
         seen=seen,
         _review_gate_failed=FlowExecutionOrchestrator._review_gate_failed,
     )
+    orch._chain_tool_calls = partial(FlowExecutionOrchestrator._chain_tool_calls, orch)
+    monkeypatch.setattr(crud_flow_execution, "park_ancestor_ids", lambda *_, **__: [])
     return orch
+
+
+def test_calls_of_a_resumed_run_include_the_parked_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A review the parked run delivered counts for the run that finishes."""
+    from preloop.models.crud import crud_flow_execution, crud_runtime_session_activity
+
+    orch = _orchestrator([], monkeypatch)
+    nearest, first = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.setattr(
+        crud_flow_execution, "park_ancestor_ids", lambda *_, **__: [nearest, first]
+    )
+    monkeypatch.setattr(
+        crud_runtime_session_activity,
+        "list_tool_calls_for_flow_execution",
+        lambda _db, *, account_id, flow_execution_id: [flow_execution_id],
+    )
+    calls = orch._chain_tool_calls(orch.flow.account_id)
+    assert calls == [first, nearest, orch.execution_log.id]
 
 
 def test_orchestrator_describes_stop_after_review(
@@ -270,3 +293,16 @@ def test_reaction_managed_outside_model() -> None:
         [_review(), DESCRIPTION], result_confirmed=True, managed_reaction=True
     )
     assert progress and not progress.remaining
+
+
+def test_no_reaction_step_is_missing_on_a_tracker_without_reactions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orch = _orchestrator([_review(), DESCRIPTION], monkeypatch)
+    orch.flow.prompt_template = "<!-- preloop-review:flow-id:pr-reviewer -->"
+    orch.trigger_event_data = {"source": "bitbucket"}
+    described = FlowExecutionOrchestrator._describe_incomplete_review(
+        orch, "STOPPED", {"status": "success"}
+    )
+    assert described is not None
+    assert described[0] == "success"

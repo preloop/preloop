@@ -48352,6 +48352,48 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/proposals/{pid}/resubmit:
+    post:
+      tags:
+      - Policies
+      summary: Resubmit
+      description: Revalidate the proposer's original change and queue a new independent
+        review.
+      operationId: resubmit_api_v1_policies_proposals__pid__resubmit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Pid
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Resubmit Api V1 Policies Proposals  Pid  Resubmit
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/policies/proposals/{pid}/withdraw:
     post:
       tags:
@@ -51104,6 +51146,19 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Q
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Count only workers whose process ended at this time or later.
+            A time without an offset is UTC.
+          title: Since
+        description: Count only workers whose process ended at this time or later.
+          A time without an offset is UTC.
       responses:
         '200':
           description: Successful Response
@@ -51152,7 +51207,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TreeNode'
+                $ref: '#/components/schemas/WorkerNode'
         '422':
           description: Validation Error
           content:
@@ -54725,6 +54780,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionEmbeddingSettingResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/settings/summaries:
+    get:
+      tags:
+      - Runtime Sessions
+      summary: Read this account's session summary setting
+      description: 'Return whether summaries are on and why they stopped if they did.
+
+
+        An account that never changed it reads ``enabled = true`` with its
+
+        default model.'
+      operationId: read_session_summary_setting_api_v1_runtime_sessions_settings_summaries_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSummarySettingResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Runtime Sessions
+      summary: Turn session summaries on or off, or choose their model
+      description: 'Change the setting. Summaries already written stay.
+
+
+        Turning summaries on resets the count of failures. Choosing a model does
+
+        not turn them on.'
+      operationId: update_session_summary_setting_api_v1_runtime_sessions_settings_summaries_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionSummarySettingUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSummarySettingResponse'
         '422':
           description: Validation Error
           content:
@@ -72089,8 +72211,9 @@ components:
               - discovery
               - overlay
               - telemetry
+              - local_setup
             type: array
-            maxItems: 5
+            maxItems: 6
           - type: 'null'
           title: Block Sections
         telemetry_tool_details:
@@ -89667,6 +89790,13 @@ components:
           type: object
           title: Outcomes
           default: {}
+        web_only:
+          anyOf:
+          - $ref: '#/components/schemas/InboxWebOnly'
+          - type: 'null'
+          description: 'Only for a paired phone: decisions its owner can make in the
+            web console and not here. In no other number, and never filtered. `decisions`
+            plus these is the number on the console''s Inbox.'
       type: object
       required:
       - scope
@@ -89720,6 +89850,24 @@ components:
       - next_cursor
       title: InboxPage
       description: One page of routed items in tab order.
+    InboxWebOnly:
+      properties:
+        access:
+          type: integer
+          title: Access
+        server_requests:
+          type: integer
+          title: Server Requests
+        rule_reviews:
+          type: integer
+          title: Rule Reviews
+      type: object
+      required:
+      - access
+      - server_requests
+      - rule_reviews
+      title: InboxWebOnly
+      description: How many decisions wait in the web console and not on a phone.
     InheritedSet:
       properties:
         source:
@@ -91718,6 +91866,31 @@ components:
       - kinds
       title: LaneOut
       description: A fixed lane and the kinds the caller may read in it.
+    LastStep:
+      properties:
+        tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool
+          description: Tool name.
+        input:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Input
+          description: What the tool was asked to do, redacted and cut to 500 characters.
+            Null when it was not recorded or may not be read.
+        output:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Output
+          description: What came back, redacted and cut to 500 characters. Null when
+            nothing was recorded.
+      type: object
+      title: LastStep
+      description: The newest recorded tool call of a session.
     LedgerBackfillBucket:
       properties:
         day:
@@ -91990,6 +92163,32 @@ components:
       - decision
       title: LimitedTool
       description: One tool an agent's sets leave it, by the name it is called with.
+    LocalSetupTarget:
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          title: Account Id
+        member_id:
+          type: string
+          format: uuid
+          title: Member Id
+        connection_id:
+          type: string
+          format: uuid
+          title: Connection Id
+        runner_id:
+          type: string
+          format: uuid
+          title: Runner Id
+      type: object
+      required:
+      - account_id
+      - member_id
+      - connection_id
+      - runner_id
+      title: LocalSetupTarget
+      description: Match the signed-in member and installed runner. Grants no authority.
     LoginRequest:
       properties:
         username:
@@ -97983,6 +98182,10 @@ components:
           title: Allow Opt Out
         notice:
           $ref: '#/components/schemas/PluginNotice'
+        local_setup:
+          anyOf:
+          - $ref: '#/components/schemas/LocalSetupTarget'
+          - type: 'null'
       type: object
       required:
       - discovery
@@ -111493,6 +111696,17 @@ components:
           - type: string
           - type: 'null'
           title: Summary
+        summaries_off_since:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Summaries Off Since
+        summaries_off_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summaries Off Reason
         run_status:
           anyOf:
           - type: string
@@ -112747,6 +112961,141 @@ components:
       - request_count
       title: SessionSubscription
       description: Requests a subscription paid for. They add nothing to the estimate.
+    SessionSummaryModelOption:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+      type: object
+      required:
+      - id
+      - name
+      title: SessionSummaryModelOption
+      description: A model that can write this account's summaries.
+    SessionSummarySettingResponse:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          description: Whether session summaries are on.
+        off_since:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Off Since
+          description: When summaries were turned off; null while they are on.
+        auto_disabled:
+          type: boolean
+          title: Auto Disabled
+          description: True when repeated failures switched summaries off.
+          default: false
+        off_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Off Reason
+          description: Why summaries are off, in plain words.
+        last_failure_model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Failure Model
+          description: Model of the last failed attempt since it was turned on.
+        failure_threshold:
+          type: integer
+          title: Failure Threshold
+          description: Failed attempts in a row that switch summaries off.
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+          description: The chosen model; null uses the account's default model.
+        model_state:
+          type: string
+          enum:
+          - default
+          - chosen
+          - deleted
+          - unavailable
+          title: Model State
+          description: 'default: no model was chosen. chosen: the chosen model writes
+            summaries. deleted, unavailable: it cannot, so the account''s default
+            model does.'
+        chosen_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chosen Model Name
+          description: Name of the chosen model, also after it was deleted.
+        effective_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Effective Model Name
+          description: Model that writes summaries now; null when none can.
+        default_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Default Model Name
+          description: The account's default model.
+        model_help:
+          type: string
+          title: Model Help
+          description: How the choice relates to agents' model lists.
+          default: Summaries use the model chosen here, whatever models an agent is
+            allowed to use.
+        can_edit:
+          type: boolean
+          title: Can Edit
+          description: Whether the caller may change this setting.
+          default: false
+        models:
+          items:
+            $ref: '#/components/schemas/SessionSummaryModelOption'
+          type: array
+          title: Models
+          description: Models to choose from. Empty for callers who cannot change
+            it.
+      type: object
+      required:
+      - enabled
+      - failure_threshold
+      - model_state
+      title: SessionSummarySettingResponse
+      description: Whether summaries are on, which model writes them, and what stopped
+        them.
+    SessionSummarySettingUpdate:
+      properties:
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+          description: Turn summaries on or off. On resets the count of failures.
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+          description: Model that writes summaries. Null is the account's default.
+      additionalProperties: false
+      type: object
+      title: SessionSummarySettingUpdate
+      description: What to change. Absent fields are left alone.
     SessionViewFilters:
       properties:
         version:
@@ -121367,6 +121716,92 @@ components:
       - session_id
       title: WorkerAnswerTarget
       description: The session an answer was sent to.
+    WorkerNode:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        root_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Root Session Id
+        spawn_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Spawn Id
+        spawned_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Spawned At
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Signal
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        exited:
+          type: boolean
+          title: Exited
+          default: false
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/Outcome'
+          - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
+        last_step:
+          anyOf:
+          - $ref: '#/components/schemas/LastStep'
+          - type: 'null'
+          description: The newest recorded tool call of a worker that asked, failed
+            or ended without a report. Null for other results, when nothing is recorded,
+            or when the caller may not open the worker's session.
+      type: object
+      required:
+      - id
+      title: WorkerNode
+      description: One worker, with what it did last.
     WorkerResultCounts:
       properties:
         counts:

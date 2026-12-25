@@ -338,6 +338,58 @@ def model_failure_entries(
     return entries
 
 
+def session_summary_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """One row while failures keep the account's session summaries off.
+
+    It is read from the setting, so however many attempts failed there is one
+    row, and turning summaries on removes it. A later switch-off has a new
+    fingerprint and shows again after a dismissal.
+    """
+    if not access.manage_models:
+        return []
+    from preloop.models.crud import crud_session_summary_setting
+    from preloop.models.crud.console_inbox import PRIORITY, InboxEntry
+    from preloop.services.runtime_session_summary import off_reason_text
+
+    setting = crud_session_summary_setting.get_for_account(
+        db, account_id=user.account_id
+    )
+    if setting is None or setting.enabled or not setting.auto_disabled:
+        return []
+    since = _aware(setting.disabled_at, now)
+    # Milliseconds: what a browser can derive from the same time.
+    seconds = int(since.replace(microsecond=0).timestamp())
+    fingerprint = f"off:{seconds * 1000 + since.microsecond // 1000}"
+    reason = off_reason_text(setting) or ""
+    return [
+        InboxEntry(
+            id="session_summaries:off",
+            kind="failures",
+            priority=PRIORITY["failures"],
+            deadline=None,
+            requested=since,
+            count=setting.consecutive_failures,
+            revision=fingerprint,
+            eligible=True,
+            title="Session summaries turned themselves off",
+            detail=reason[:1].upper() + reason[1:],
+            evidence={
+                "source": "session_summaries",
+                "model": setting.last_failure_model,
+                "off_since": since.isoformat(),
+                "newest_at": since.isoformat(),
+            },
+            fingerprint=fingerprint,
+        )
+    ]
+
+
 def _latest_sessions(
     db: Session, user: models.User, agent_ids: list[UUID], now: datetime
 ) -> dict[UUID, Any]:
@@ -558,6 +610,7 @@ def notice_entries(
         ("spend", spend_outlier_entries),
         ("delivery_report", report_entries),
         ("model", model_failure_entries),
+        ("session_summaries", session_summary_entries),
         ("pricing", zero_price_entries),
     ):
         if prefixes is None or prefix in prefixes:
@@ -591,6 +644,7 @@ __all__ = [
     "policy_entries",
     "register_inbox_source",
     "report_entries",
+    "session_summary_entries",
     "spend_outlier_entries",
     "unregister_inbox_source",
 ]

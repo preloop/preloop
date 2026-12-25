@@ -37,6 +37,7 @@ from preloop.models.crud import (
     notification_preferences,
 )
 from preloop.models.models.notification_preferences import NotificationSwitch
+from preloop.utils.visible_text import visible_alert, visible_text
 
 logger = logging.getLogger(__name__)
 
@@ -319,9 +320,12 @@ def send_push_to_owners(
     if not targets:
         return 0
 
-    body = body[:PUSH_BODY_LIMIT]
+    # Written out before it is cut, so the limit holds for what is sent.
+    title = visible_text(title)
+    body = visible_text(body)[:PUSH_BODY_LIMIT]
     # Passed on only when given, so other pushes keep their exact payload.
-    extra = {"subtitle": subtitle[:PUSH_BODY_LIMIT]} if subtitle else {}
+    extra = {"subtitle": visible_text(subtitle)[:PUSH_BODY_LIMIT]} if subtitle else {}
+    data = visible_alert(data)
     if category:
         data = {**data, "category": category}
     apns = get_apns_service()

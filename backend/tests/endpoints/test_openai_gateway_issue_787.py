@@ -19,6 +19,7 @@ from preloop.api.endpoints.openai_gateway import get_model_gateway_auth_context
 from preloop.models import models
 from preloop.models.crud import crud_ai_model, crud_api_key
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.session_summary_queue import get_session_summary_queue
 
 LITELLM_COMPLETION = "preloop.services.openai_gateway.litellm.completion"
 GATEWAY_ALIAS = "openai/gpt-5"
@@ -201,6 +202,7 @@ def test_issue_787_vscode_custom_endpoint_attributes_usage_to_agent(
             headers=headers,
             json=CHAT_COMPLETIONS_BODY,
         )
+        get_session_summary_queue().drain()
 
     assert chat_response.status_code == 200
     assert chat_response.headers["content-type"].startswith("text/event-stream")

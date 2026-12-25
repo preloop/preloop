@@ -4932,8 +4932,8 @@ class ContainerAgentExecutor(AgentExecutor):
                     + shlex.quote(execution_context.get("read_only_" + name) or "")
                 )
             diff_script = inspect.getsource(review_diff) + (
-                "\nimport sys\nprint(DIFF_MARKER + json.dumps("
-                "compute_diff(sys.argv[1], sys.argv[2] or None, sys.argv[3])))\n"
+                "\nimport sys\nfor line in diff_lines("
+                "compute_diff(sys.argv[1], sys.argv[2] or None, sys.argv[3])):\n    print(line)\n"
             )
             commands.append("echo 'PRELOOP_REVIEW_PHASE clone_finished'")
             commands.append(

@@ -2,7 +2,7 @@ import { REST_API_PREFIX } from '../api-path';
 import { extractErrorMessage, fetchWithAuth } from '../api';
 
 export type BlockSection =
-  'tools' | 'routing' | 'discovery' | 'overlay' | 'telemetry';
+  'tools' | 'routing' | 'discovery' | 'overlay' | 'telemetry' | 'local_setup';
 type BootstrapMode = 'auto' | 'offer' | 'off';
 type HookFailMode = 'open' | 'closed';
 export type DeviceAction = 'verify' | 'reject' | 'offboard';

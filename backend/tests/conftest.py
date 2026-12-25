@@ -156,6 +156,16 @@ def reset_gateway_usage_index_queue_between_tests():
 
 
 @pytest.fixture(autouse=True)
+def reset_session_summary_queue_between_tests() -> Generator[None, None, None]:
+    """Drop summary attempts a test queued but did not run."""
+    from preloop.services.session_summary_queue import reset_session_summary_queue
+
+    reset_session_summary_queue()
+    yield
+    reset_session_summary_queue()
+
+
+@pytest.fixture(autouse=True)
 def stub_session_embedding_dns(monkeypatch):
     """Keep embedding opt-in tests off live DNS.
 

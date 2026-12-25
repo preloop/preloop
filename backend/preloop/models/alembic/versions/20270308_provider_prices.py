@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270308_provider_prices"
-down_revision = "20270307_gateway_call_body"
+down_revision = "20270307_session_summary_setting"
 branch_labels = None
 depends_on = None
 

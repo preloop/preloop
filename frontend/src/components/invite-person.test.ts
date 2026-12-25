@@ -379,6 +379,34 @@ describe('invite-person', () => {
     expect(el.roleLimit).to.equal('This role cannot connect agents.');
   });
 
+  it('offers the system Developer role for own-agent setup', async () => {
+    localStorage.setItem('accessToken', 'local');
+    stubApi();
+    const el = await openDialog();
+    const developer = {
+      ...roles[1]!,
+      name: 'developer',
+      id: 'r-dev',
+      permissions: ['manage_own_agents'],
+    };
+    el['roles'] = [...roles, developer];
+    el.requestUpdate();
+    await el.updateComplete;
+    await fillPerson(el, 'Developer');
+    expect(el.roleLimit).to.equal('');
+    expect(
+      invitationBody({
+        email: 'dev@example.com',
+        role: 'developer',
+        roles: [...roles, developer],
+        rolesEnforced: true,
+        teamIds: [],
+        toolSet: NO_TOOLS,
+        workflowId: '',
+      }).role_ids
+    ).to.deep.equal(['r-dev']);
+  });
+
   it('never selects a custom namesake as a system role', () => {
     const custom = { ...roles[1]!, id: 'custom', is_system_role: false };
     const draft = {

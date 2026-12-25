@@ -269,6 +269,7 @@ func disclosureShortText(item disclosure) string {
 // once, before the confirmation, and apply reads it instead of resolving
 // the model, the credential or the writability again.
 type enrollmentPlanState struct {
+	organizationRouting   bool
 	controlUnavailable    string
 	orgPolicy             *claudeOrgPolicy
 	client                *api.Client
@@ -307,6 +308,15 @@ func planManagedEnrollment(
 ) (*enrollmentPlanState, error) {
 	var err error
 	var notices bytes.Buffer
+	organizationRouting := false
+	if isClaudeCodeAgent(agent) && !opts.NoModelRouting && !opts.AcceptClaudePolicyLoss && !opts.ClaudeSetupToken && opts.PreferredModel == "" {
+		if home, err := os.UserHomeDir(); err == nil && claudeOrganizationRoutes(home, baseURL) {
+			organizationRouting = true
+			opts.NoModelRouting = true
+			opts.Level = "native"
+			fmt.Fprintln(&notices, organizationRouteNotice)
+		}
+	}
 	// Local prerequisites fail before the first prompt, in --dry-run too.
 	var controlUnavailable string
 	if err := preflightLocalAgentPrerequisites(agent, opts); err != nil {
@@ -588,6 +598,7 @@ func planManagedEnrollment(
 	if isClaudeCodeAgent(agent) {
 		state.orgPolicy = currentClaudeOrgPolicy(agent, baseURL)
 	}
+	state.organizationRouting = organizationRouting
 	state.modelChoices = modelChoices
 	return state, nil
 }

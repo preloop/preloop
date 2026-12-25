@@ -47,6 +47,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.db.session import get_db_session
+from preloop.models.schemas.approval_request import is_question_tool
 from preloop.schemas.agent_control import AgentControlEnvelope
 
 logger = logging.getLogger(__name__)
@@ -125,12 +126,8 @@ def format_question_notice(
     answer on the human's behalf).
     """
     lines: List[str] = []
-    # ``is_question`` is a server-controlled marker: it is injected into the
-    # approval arguments by the server-side ask_user builtin
-    # (initialize_mcp.py), never taken from agent-supplied input. It only
-    # affects presentation (question wording vs. approval wording); an
-    # unexpected caller setting it cannot change any governance behavior.
-    if tool_name == "ask_user" or arguments.get("is_question"):
+    # The tool decides, not an argument: an agent can send ``is_question``.
+    if is_question_tool(tool_name):
         question = str(arguments.get("question") or "").strip()
         lines.append("[Preloop] Question for the human operator:")
         if question:

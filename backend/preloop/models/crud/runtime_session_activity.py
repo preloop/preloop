@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Optional, Sequence
+from typing import Any, Collection, Optional, Sequence
 from uuid import UUID
 
 from sqlalchemy import (
@@ -2669,6 +2669,94 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .all()
         )
 
+    def captured_tools(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        since: Optional[datetime] = None,
+        limit: int = 10,
+    ) -> list[tuple[datetime, Any]]:
+        """Return the stored tool entries of the newest model calls.
+
+        Only the ``tools`` key leaves the database, not the captured bodies.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            runtime_session_id: Runtime session id.
+            since: Retention cutoff; older rows are not returned.
+            limit: Model calls to read. The last ones often ask for no tool.
+
+        Returns:
+            Time and tool entries per model call, newest first.
+        """
+        event = self.model
+        rows = db.query(event.timestamp, event.metadata_["tools"]).filter(
+            event.account_id == account_id,
+            event.runtime_session_id == runtime_session_id,
+            event.activity_type == "model_gateway_call",
+            event.timestamp >= since if since is not None else true(),
+        )
+        order = (event.timestamp.desc(), event.id.desc())
+        return [(at, tools) for at, tools in rows.order_by(*order).limit(limit)]
+
+    def newest_tool_call(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        since: Optional[datetime] = None,
+    ) -> Optional[RuntimeSessionActivity]:
+        """Return the newest tool call on a session's timeline, if any."""
+        newest = self.list_tool_calls_page(
+            db, account_id=account_id, runtime_session_id=runtime_session_id, limit=1
+        )
+        if not newest or (since is not None and newest[0].timestamp < since):
+            return None
+        return newest[0]
+
+    def runner_tool_result(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        after: datetime,
+        call_ids: Collection[str],
+        id_keys: Collection[str],
+    ) -> Optional[RuntimeSessionActivity]:
+        """Return the result a runner session recorded for one tool call.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            runtime_session_id: Runtime session id.
+            after: Time of the call, which bounds the scan.
+            call_ids: The harness's ids of the call.
+            id_keys: Names under which the harnesses store such an id.
+
+        Returns:
+            The first result with one of the ids, or None.
+        """
+        if not call_ids:
+            return None
+        data = self.model.metadata_["payload"]["data"]
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.activity_type == "tool_result",
+                self.model.timestamp >= after,
+                or_(*(data[key].astext.in_(call_ids) for key in id_keys)),
+            )
+            .order_by(self.model.timestamp, self.model.id)
+            .first()
+        )
+
     def list_model_gateway_calls_for_session(
         self,
         db: Session,
@@ -3284,6 +3372,68 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .order_by(self.model.timestamp.asc())
             .all()
         )
+
+    def list_completed_work(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        execution_ids: Sequence[UUID],
+        actions: Sequence[str],
+        limit: int = 200,
+    ) -> list[RuntimeSessionActivity]:
+        """Successful calls of these runs that did one of ``actions``.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the runs.
+            execution_ids: Flow executions to read.
+            actions: ``work_ref`` actions to keep, for example ``commented``.
+            limit: Most rows to return.
+
+        Returns:
+            Activity rows, newest first.
+        """
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.flow_execution_id.in_(list(execution_ids)),
+                self.model.activity_type == "tool_call",
+                self.model.status == "succeeded",
+                self.model.metadata_["work_ref"]["action"].astext.in_(list(actions)),
+            )
+            .order_by(self.model.timestamp.desc(), self.model.id)
+            .limit(limit)
+            .all()
+        )
+
+    def refused_call_digests(
+        self, db: Session, *, account_id: Any, execution_id: UUID
+    ) -> set[str]:
+        """Argument digests of the calls that were refused in one run.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the run.
+            execution_id: The flow execution.
+
+        Returns:
+            Stored digests; a call recorded without one is left out.
+        """
+        digest = self.model.metadata_["arguments_hash"].astext
+        rows = (
+            db.query(digest)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.flow_execution_id == execution_id,
+                self.model.activity_type == "tool_call",
+                self.model.status == "refused",
+                digest.is_not(None),
+            )
+            .distinct()
+        )
+        return {str(row[0]) for row in rows}
 
     def session_of_hooked_call(
         self,

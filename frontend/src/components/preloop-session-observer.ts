@@ -136,6 +136,12 @@ import { getRuntimeSessionMediaSync } from '../api';
 import './artifact-image-viewer';
 import './session-artifact-summary';
 import {
+  getSessionSummarySetting,
+  SESSION_SUMMARIES_HREF,
+  summariesOffClause,
+  type SessionSummarySetting,
+} from '../session-summary-api';
+import {
   artifactKindGroup,
   artifactRowMetadata,
   artifactView,
@@ -912,6 +918,15 @@ export class PreloopSessionObserver extends LitElement {
         line-height: 1.5;
         overflow-wrap: anywhere;
       }
+      .summaries-off {
+        margin: 0;
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      .summaries-off a {
+        color: var(--console-link-color);
+      }
       [data-session-family] summary,
       .analysis-tools summary {
         color: var(--console-link-color);
@@ -1371,6 +1386,9 @@ export class PreloopSessionObserver extends LitElement {
     this.budgetDialogSession = this.activeSession;
   };
 
+  @state() private summarySetting: SessionSummarySetting | null = null;
+  private summarySettingRead = false;
+
   connectedCallback(): void {
     super.connectedCallback();
     this.replayMode = this.caseMode
@@ -1392,6 +1410,18 @@ export class PreloopSessionObserver extends LitElement {
     this.addEventListener('session-create-budget', this.handleCreateBudget);
     if (this.replayMode === 'optimize') void this.loadAIModels();
     void this.loadSessions();
+  }
+
+  /**
+   * Read once, when the open session has no summary. It only explains that,
+   * so it fails silently.
+   */
+  private async loadSummarySetting(): Promise<void> {
+    if (this.summarySettingRead || this.caseMode) return;
+    const raw = this.activeSession?.raw as { summary?: string } | undefined;
+    if (!raw || raw.summary) return;
+    this.summarySettingRead = true;
+    this.summarySetting = await getSessionSummarySetting().catch(() => null);
   }
 
   disconnectedCallback(): void {
@@ -3378,6 +3408,7 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   updated(changed: Map<string | number | symbol, unknown>): void {
+    void this.loadSummarySetting();
     // Scrolling away in one view says nothing about the next one.
     if (changed.has('replayMode') && this.follow.away) this.follow.resume();
     // Live mounts this reader only when Requests is selected.
@@ -3892,6 +3923,23 @@ export class PreloopSessionObserver extends LitElement {
     </details>`;
   }
 
+  /** Why a session has no summary. The case page says it in its Result. */
+  private renderSummariesOff(session: ObservedSession): unknown {
+    const setting = this.summarySetting;
+    if (
+      this.caseMode ||
+      !session.raw ||
+      (session.raw as { summary?: string | null }).summary ||
+      !setting ||
+      setting.enabled
+    )
+      return nothing;
+    return html`<p class="summaries-off" data-testid="summaries-off">
+      No summary. <a href=${SESSION_SUMMARIES_HREF}>Session summaries</a> are
+      ${summariesOffClause(setting.off_since, setting.off_reason)}
+    </p>`;
+  }
+
   private renderSessionHeader(): ReturnType<typeof html> | typeof nothing {
     const session = this.activeSession;
     if (!session) return nothing;
@@ -3949,7 +3997,7 @@ export class PreloopSessionObserver extends LitElement {
           </span>
         </div>`
       }
-      ${this.renderFamily(session)}
+      ${this.renderFamily(session)} ${this.renderSummariesOff(session)}
       ${
         this.sessionRowHasLedger(session)
           ? html`<dl class="session-facts">

@@ -287,6 +287,26 @@ class ApprovalRequestUpdate(RouteFields):
     defaulted_at: Optional[datetime] = None
 
 
+#: The one tool that asks a person a question. ``ask_user`` calls and filed
+#: agent items are both stored under it.
+QUESTION_TOOL = "ask_user"
+
+
+def is_question_tool(tool_name: Any) -> bool:
+    """Tell whether a request is a question, not a call to approve.
+
+    The tool decides. An ``is_question`` argument does not: an agent could add
+    one to any call, and an answer would then approve the call.
+
+    Args:
+        tool_name: The request's tool name.
+
+    Returns:
+        True for the question tool only.
+    """
+    return tool_name == QUESTION_TOOL
+
+
 def approval_question_context(
     tool_name: str, tool_args: Optional[Dict[str, Any]]
 ) -> Dict[str, Any]:
@@ -307,7 +327,7 @@ def approval_question_context(
     options = args.get("options")
     items = args.get("items")
     return {
-        "is_question": tool_name == "ask_user" or bool(args.get("is_question")),
+        "is_question": is_question_tool(tool_name),
         "question": prompt if isinstance(prompt, str) else None,
         "question_options": [str(option) for option in options]
         if isinstance(options, list)

@@ -172,6 +172,7 @@ export class AttentionView extends AuthedElement {
   @state() private spendOutliers: SpendOutlierFinding[] = [];
   /** The flow governor's holds (#2542); null when it could not be read. */
   @state() private flowGovernor: AttentionInputs['flowGovernor'] = null;
+  @state() private sessionSummaries: AttentionInputs['sessionSummaries'] = null;
   @state() private showSpendSettings = false;
 
   @state() private usageSummary: AccountGatewayUsageSummaryResponse | null =
@@ -987,6 +988,7 @@ export class AttentionView extends AuthedElement {
     this.policyBlocks = inputs.policyBlocks || [];
     this.spendOutliers = inputs.spendOutliers || [];
     this.flowGovernor = inputs.flowGovernor ?? null;
+    this.sessionSummaries = inputs.sessionSummaries ?? null;
     this.dismissals = (inputs.dismissals || []) as AttentionDismissal[];
     this.dismissalsSupported = inputs.dismissalsSupported;
     this.billingEnabled = features?.features?.billing === true;
@@ -1043,6 +1045,7 @@ export class AttentionView extends AuthedElement {
       policyBlocks: this.policyBlocks,
       spendOutliers: this.spendOutliers,
       flowGovernor: this.flowGovernor,
+      sessionSummaries: this.sessionSummaries,
       dismissals: this.dismissals,
       extensionItems: this.extensionItems,
       deliveryReports: this.deliveryReports,

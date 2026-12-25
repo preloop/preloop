@@ -333,7 +333,7 @@ func runGatewayLiveValidationFrom(
 		validationErr = requestErr
 	}
 	if searchErr != nil {
-		result["live_validation_lookup_error"] = searchErr.Error()
+		recordUsageLookupFailure(result, searchErr)
 		if validationErr == nil {
 			validationErr = searchErr
 		} else {
@@ -575,7 +575,7 @@ func liveValidationStatusInconclusive(validationResult map[string]interface{}) b
 		return true
 	}
 	status, _ := validationResult["live_validation_status"].(string)
-	return status == "upstream_transient" || status == "timeout"
+	return status == "usage_pending" || status == "upstream_transient" || status == "timeout"
 }
 
 // liveValidationUpstreamNote explains an upstream-side refusal to the operator,
@@ -586,6 +586,8 @@ func liveValidationUpstreamNote(validationResult map[string]interface{}) string 
 	}
 	status, _ := validationResult["live_validation_status"].(string)
 	switch status {
+	case "usage_pending":
+		return "gateway request succeeded, usage confirmation is pending"
 	case "timeout":
 		return "the live validation probe timed out; model routing and credentials remain unverified"
 	case "throttled":
@@ -1429,6 +1431,9 @@ func runDeferredLiveValidationsParallel(
 // deferredProbeFailure returns why the enrollment must be undone, or nil when
 // the probe passed or the person keeps the configuration anyway.
 func deferredProbeFailure(result deferredLiveValidationResult) error {
+	if result.Outcome != nil && result.Outcome.ValidationResult["live_validation_status"] == "usage_pending" {
+		return nil
+	}
 	failure := result.Err
 	if failure == nil && result.Outcome != nil && !result.Outcome.Passed {
 		failure = errors.New("gateway probe did not pass")
@@ -1606,6 +1611,11 @@ func printDeferredLiveValidationLine(
 		return
 	}
 	if result.Err != nil {
+		status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
+		if status == "usage_pending" {
+			fmt.Fprintf(output, "  %s: gateway request succeeded. Usage confirmation is pending.\n", name)
+			return
+		}
 		fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result)) //nolint:errcheck
 		fmt.Fprintf(output, "      %s\n", failedProbeNextStep(result))    //nolint:errcheck
 		return
@@ -1675,6 +1685,9 @@ func liveValidationSummaryReason(result deferredLiveValidationResult) string {
 	}
 	if result.Outcome.Passed {
 		return directGatewayProbeEvidence
+	}
+	if result.Outcome.ValidationResult["live_validation_status"] == "usage_pending" {
+		return "gateway request succeeded, usage confirmation pending"
 	}
 	cause := liveValidationCause(result.Err)
 	if message, _ := result.Outcome.ValidationResult["live_validation_error"].(string); cause == "" && message != "" {

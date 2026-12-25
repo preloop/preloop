@@ -39,6 +39,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import (
@@ -68,7 +69,7 @@ from preloop.models.crud import (
     crud_user,
     tool_sets,
 )
-from preloop.models.db.session import get_db_session
+from preloop.models.db.session import get_db_session, get_session_factory
 from preloop.models.crud.approval_request import local_prompt_outcome
 from preloop.models.crud.billing import billing
 from preloop.models.crud.console_inbox_usage import (
@@ -3851,6 +3852,49 @@ def _emit_agent_onboarded(
     )
 
 
+async def _retry_usage_receipt(
+    account_id: str,
+    agent_id: str,
+    enrollment_id: str,
+    actor: UUID,
+    checked_at: datetime,
+    marker: str,
+    alias: str,
+    principal: str,
+) -> None:
+    """Retry accounting after the response. Never send another model request."""
+
+    def confirm() -> bool:
+        with get_session_factory()() as db:
+            row = crud_managed_agent_enrollment.confirm_pending_receipt(
+                db,
+                account_id=account_id,
+                agent_id=agent_id,
+                enrollment_id=enrollment_id,
+                checked_at=checked_at,
+                marker=marker,
+                alias=alias,
+                principal=principal,
+            )
+            if row is None:
+                return False
+            _emit_agent_onboarded(
+                db, account_id=account_id, enrollment=row, actor_user_id=actor
+            )
+            db.commit()
+            return True
+
+    for delay in (2, 10, 30):
+        await asyncio.sleep(delay)
+        try:
+            if await run_db_off_loop(confirm):
+                return
+        except SQLAlchemyError:
+            logger.warning(
+                "Usage confirmation unavailable for enrollment %s", enrollment_id
+            )
+
+
 @router.post(
     "/agents/{agent_id}/enrollments/{enrollment_id}/validate",
     response_model=ManagedAgentEnrollmentSummary,
@@ -3860,6 +3904,7 @@ async def validate_account_managed_agent_enrollment(
     agent_id: str,
     enrollment_id: str,
     payload: ManagedAgentEnrollmentValidateRequest,
+    background_tasks: BackgroundTasks,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -3889,12 +3934,26 @@ async def validate_account_managed_agent_enrollment(
     already_validated = (
         existing is not None and existing.status == ENROLLMENT_STATUS_VALIDATED
     )
+    evidence = payload.validation_result
+    receipt = (
+        crud_managed_agent_enrollment.receipt_fields(evidence, "live_validation_token")
+        if payload.status == "validation_inconclusive"
+        else None
+    )
+    # The config sanitizer redacts *_token. Persist only this strict non-secret
+    # probe identifier and never reuse a marker from a previous check.
+    if (
+        receipt
+        or "usage_receipt_marker" in evidence
+        or (existing and (existing.validation_result or {}).get("usage_receipt_marker"))
+    ):
+        evidence = {**evidence, "usage_receipt_marker": receipt[0] if receipt else None}
     enrollment = crud_managed_agent_enrollment.mark_validated(
         db,
         account_id=str(account.id),
         agent_id=agent_id,
         enrollment_id=enrollment_id,
-        validation_result=payload.validation_result,
+        validation_result=evidence,
         status=payload.status,
         commit=False,
     )
@@ -3912,6 +3971,23 @@ async def validate_account_managed_agent_enrollment(
         )
     db.commit()
     db.refresh(enrollment)
+    if (
+        receipt
+        and enrollment.status == "validation_inconclusive"
+        and enrollment.last_validated_at is not None
+    ):
+        marker, alias, principal = receipt
+        background_tasks.add_task(
+            _retry_usage_receipt,
+            str(account.id),
+            agent_id,
+            enrollment_id,
+            current_user.id,
+            enrollment.last_validated_at,
+            marker,
+            alias,
+            principal,
+        )
     _link_discovery_candidates(
         db,
         account=account,
@@ -3932,9 +4008,13 @@ async def validate_account_managed_agent_enrollment(
             },
         )
     )
-    return ManagedAgentEnrollmentSummary(
+    summary = ManagedAgentEnrollmentSummary(
         **crud_managed_agent_enrollment._to_summary(enrollment)
     )
+    if receipt:
+        # Release the read transaction before the background task sleeps.
+        await run_db_off_loop(db.rollback, releasing_connection=True)
+    return summary
 
 
 @router.post(
