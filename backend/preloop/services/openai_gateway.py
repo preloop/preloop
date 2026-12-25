@@ -145,7 +145,6 @@ from preloop.services.deepseek_responses_reasoning import (
 )
 from preloop.services.model_gateway_auth import (
     ModelGatewayAuthContext,
-    collect_scoped_model_allowlists,
     collect_subject_model_allowlists,
     compute_authorized_model_ids,
     resolve_managed_agent_id_for_context,
@@ -13577,11 +13576,6 @@ class OpenAIGatewayService:
             default_model = GatewayModelSnapshot.from_model(default_model)
 
         try:
-            # A model the lists refuse is neither called nor recorded: the
-            # agent did not ask for it, so it is not one of its failures.
-            refusal = self._summary_model_refusal(default_model)
-            if refusal is not None:
-                raise summary_job.SummaryUnavailableError(refusal)
             summary = self._generate_runtime_session_summary(
                 summary_model=default_model,
                 existing_summary=existing_summary,
@@ -13615,44 +13609,6 @@ class OpenAIGatewayService:
             summary=summary,
             failure_reason=None,
             observed_at=observed_at,
-        )
-
-    def _summary_model_refusal(self, summary_model: GatewayModel) -> Optional[str]:
-        """Say why the model lists in force refuse the summary model.
-
-        Args:
-            summary_model: Model that would write the summary.
-
-        Returns:
-            The reason to store on the session, or ``None`` when every list
-            permits the model.
-        """
-        from preloop.services.model_allowlist import (
-            allowlist_permits_model,
-            requested_model_label,
-        )
-        from preloop.services.subject_governance import SUBJECT_TYPE_MANAGED_AGENTS
-
-        spellings = ModelGatewayBudgetService._governed_model_spellings(
-            summary_model, {}
-        )
-        refusing = [
-            scope
-            for scope, allowed, follow_claude in collect_scoped_model_allowlists(
-                self.db, self.auth_context
-            )
-            if not allowlist_permits_model(
-                allowed,
-                summary_model,
-                follow_claude=follow_claude,
-                requested_spellings=spellings,
-            )
-        ]
-        if not refusing:
-            return None
-        return summary_job.model_refusal_reason(
-            requested_model_label(summary_model, None),
-            agent_list=SUBJECT_TYPE_MANAGED_AGENTS in refusing,
         )
 
     def _record_runtime_session_summary_outcome(
@@ -13730,8 +13686,7 @@ class OpenAIGatewayService:
         The call is admitted and recorded like client traffic: the account's
         budgets and plan are checked first, and every attempt (refused,
         failed or successful) writes one usage row tagged
-        ``purpose=session_summary`` on the session it summarizes. A refusal by
-        a model list writes none.
+        ``purpose=session_summary`` on the session it summarizes.
 
         Args:
             summary_model: Account default model.
@@ -13852,14 +13807,6 @@ class OpenAIGatewayService:
                     summary_job.refusal_reason(exc.status_code, budget=False)
                 ) from exc
             if budget_result and budget_result.hard_limit_exceeded:
-                if budget_result.enforcement_reason == "subject_model_not_allowed":
-                    # A list changed since the check before this call.
-                    raise summary_job.SummaryUnavailableError(
-                        self._summary_model_refusal(summary_model)
-                        or summary_job.model_refusal_reason(
-                            requested_model, agent_list=False
-                        )
-                    )
                 detail = self._budget_denial_detail(budget_result)
                 denial = self._preflight_denial_error(
                     budget_result, summary_provider, detail

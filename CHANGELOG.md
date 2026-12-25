@@ -282,8 +282,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Session summaries that Preloop writes itself no longer count as failed requests
-  of the agent, the flow or the model, also for older rows. If a model list does
-  not allow the summary model, nothing is sent and the session says why.
+  of the agent, the flow or the model, also for older rows. If a budget, the plan
+  or a missing default model prevents a summary, the session says so.
 - The audit log says **Model not allowed** when a model list refuses a call.
   **Budget denied** is for budgets only. Older events are read the same way.
 - New console, approvals: **Approve** and **Deny** stay in view however long the

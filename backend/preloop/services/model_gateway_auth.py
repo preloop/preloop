@@ -491,33 +491,9 @@ def compute_authorized_model_ids(
     )
 
 
-#: Scope name of the owner's list when an agent is used through a share.
-SCOPE_SHARED_AGENT_OWNER = "shared_agent_owner"
-
-
 def collect_subject_model_allowlists(
     db: Session, auth_context: ModelGatewayAuthContext
 ) -> list[tuple[list[str], bool]]:
-    """Return the lists of :func:`collect_scoped_model_allowlists` unnamed.
-
-    Args:
-        db: Active database session.
-        auth_context: Authenticated model gateway request context.
-
-    Returns:
-        Each non-empty allowlist and whether it follows Claude releases.
-    """
-    return [
-        (allowed, follow_claude)
-        for _, allowed, follow_claude in collect_scoped_model_allowlists(
-            db, auth_context
-        )
-    ]
-
-
-def collect_scoped_model_allowlists(
-    db: Session, auth_context: ModelGatewayAuthContext
-) -> list[tuple[str, list[str], bool]]:
     """Non-empty ``allowed_models`` of every governance scope of a request.
 
     Scopes, in order: the gateway subject on a trusted upstream request, then
@@ -530,8 +506,7 @@ def collect_scoped_model_allowlists(
         auth_context: Authenticated model gateway request context.
 
     Returns:
-        The subject type (or :data:`SCOPE_SHARED_AGENT_OWNER`), its non-empty
-        allowlist and whether it follows Claude releases.
+        Each non-empty allowlist and whether it follows Claude releases.
         Empty when no scope restricts (every model the principal is
         authorized for is allowed).
     """
@@ -553,7 +528,7 @@ def collect_scoped_model_allowlists(
     gateway_subject = getattr(auth_context, "gateway_subject", None)
     if gateway_subject is not None:
         subject_context["gateway_subject_id"] = str(gateway_subject.id)
-    allowlists: list[tuple[str, list[str], bool]] = []
+    allowlists: list[tuple[list[str], bool]] = []
     account = crud_account.get(db, id=auth_context.account_id)
     if account is not None:
         for subject_type, subject_id in subject_scope_chain(subject_context):
@@ -566,11 +541,7 @@ def collect_scoped_model_allowlists(
             allowed = normalize_allowed_models(raw if isinstance(raw, list) else None)
             if allowed:
                 allowlists.append(
-                    (
-                        subject_type,
-                        allowed,
-                        subject_type == SUBJECT_TYPE_MANAGED_AGENTS,
-                    )
+                    (allowed, subject_type == SUBJECT_TYPE_MANAGED_AGENTS)
                 )
     owner_config = crud_resource_share.shared_agent_governance(
         db,
@@ -579,7 +550,7 @@ def collect_scoped_model_allowlists(
     )
     owner_allowed = normalize_allowed_models(owner_config.get("allowed_models"))
     if owner_allowed:
-        allowlists.append((SCOPE_SHARED_AGENT_OWNER, owner_allowed, False))
+        allowlists.append((owner_allowed, False))
     return allowlists
 
 

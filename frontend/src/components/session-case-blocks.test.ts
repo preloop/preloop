@@ -127,29 +127,27 @@ describe('session case blocks', () => {
     expect(read.callCount).to.equal(1);
   });
 
-  it('names the model list that left the session without a summary', async () => {
-    const shown = async (
-      reason: string | null,
-      summary: string | null = null
-    ) => {
+  it('says what refused the summary of a session', async () => {
+    const shown = async (reason: string, summary: string | null = null) => {
       const data = evidence();
       data.result.summary = summary;
       data.result.summary_failure_reason = reason;
       const el = await mount(data);
       return el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
     };
-    const agent =
-      'No summary: openai/example-small is not allowed for this agent';
-    expect(await shown('model_not_allowed:openai/example-small')).to.contain(
-      agent
+    expect(await shown('budget_denied')).to.contain(
+      'No summary: a budget refused'
     );
-    expect(
-      await shown('model_not_allowed_elsewhere:openai/example-small')
-    ).to.contain('No summary: another model list refuses openai/example-small');
+    expect(await shown('plan_refused:402')).to.contain(
+      'No summary: the plan refused'
+    );
+    expect(await shown('no_default_model')).to.contain(
+      'No summary: this workspace has no default model'
+    );
     // An older summary stays, with the reason it is not newer.
-    const both = await shown('model_not_allowed:m', 'Checked the form.');
+    const both = await shown('budget_denied', 'Checked the form.');
     expect(both).to.contain('Checked the form.');
-    expect(both).to.contain('Summary not updated: m is not allowed');
+    expect(both).to.contain('Summary not updated: a budget refused');
     const other = await shown('provider_error:Example');
     expect(other).to.contain('No summary was recorded.');
     expect(other).not.to.contain('provider_error');
