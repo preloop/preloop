@@ -45,11 +45,19 @@ the app can add the choices or Approve and Decline.
   `QUESTION_<n>_OPTIONS` category so installed clients can still resolve
   positional quick actions. Expanded notifications can display the actual
   option labels. Forms and lists dropped for size use the base category.
-- For an approval, `requires_open: false` means the notification shows the whole
-  ask, and the client may offer Approve and Decline whatever the `risk_level`.
-  Require an unlocked device, and check the current request before submitting.
-  `requires_open: true` means a value is shortened or withheld, or an external
+- For an approval, `requires_open: false` means the client may offer Approve
+  and Decline whatever the `risk_level`. Require an unlocked device, and check
+  the current request before submitting. `requires_open: true` means the server
+  masked or kept back part of the call, an answer form is needed, or an external
   service decides. Offer only to open the request.
+- `shows_whole_call` is on every approval push. It is true only when the title,
+  subtitle and body as sent name the tool and hold every argument whole and
+  unchanged, with hidden characters written out. Otherwise the first line of
+  the body is exactly `Summary only. Open for the full call.`, also in
+  `data.body`. A client that writes this line itself checks for it first. The
+  field helps to draw the notification. It doesn't replace comparing the
+  text with the current request before an approval is sent. Older servers omit
+  it, and pushes for external decisions carry false without the line.
 - APNs approval categories are `APPROVAL_REQUEST` and, for read-only tools,
   `LOW_RISK_APPROVAL`: register Approve, Decline and Details for both.
   `REVIEW_APPROVAL` and `EXTERNAL_APPROVAL` only open the request.

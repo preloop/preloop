@@ -4891,9 +4891,9 @@ class ApprovalService:
             ),
         )
 
-        from preloop.services.chat_approval_context import values_withheld
+        from preloop.services.chat_approval_context import call_kept_back
 
-        content_withheld = values_withheld(approval_request)
+        kept_back = call_kept_back(approval_request)
 
         @cache
         def push_payload(
@@ -4903,7 +4903,7 @@ class ApprovalService:
             recipient_review = policy_review(approval_request, caller=caller)
             return NotificationPayloadBuilder.new_approval_request(
                 **payload_kwargs,
-                review_required=content_withheld
+                review_required=kept_back
                 if not recipient_review
                 else excerpt is None or not with_content,
                 agent_name=caller,
@@ -5635,7 +5635,7 @@ class ApprovalService:
             }
 
         # Build escalation notification payload (redact tool_args for display)
-        from preloop.services.chat_approval_context import values_withheld
+        from preloop.services.chat_approval_context import call_kept_back
         from preloop.services.external_approval import external_url
         from preloop.utils.redaction import redact_dict
 
@@ -5648,7 +5648,7 @@ class ApprovalService:
             tool_args=redact_dict(approval_request.tool_args or {}),
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
-            review_required=values_withheld(approval_request),
+            review_required=call_kept_back(approval_request),
             external_url=external_url(approval_request),
             account_id=str(approval_request.account_id),
             runtime_session_id=(

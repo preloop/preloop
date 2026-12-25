@@ -297,11 +297,7 @@ class ApprovalArgument:
 def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument]:
     """Return literal, content-safe values with stored rule references first."""
     context = request.rule_context or {}
-    if (
-        is_reference_record(request.tool_args)
-        or context.get("reference_only")
-        or context.get("tool_args_redacted")
-    ):
+    if call_kept_back(request):
         return [ApprovalArgument("Arguments (reference only)", "", False, True)]
     args = omit_preloop_markers(request.tool_args or {})
     safe = _hide_content(redact_dict(redact_agent_config(args)))
@@ -344,12 +340,21 @@ def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument
     return result
 
 
-def values_withheld(request: models.ApprovalRequest) -> bool:
-    """Whether a push leaves out arguments an approver should read first."""
-    from preloop.models.schemas.approval_request import approval_question_context
+def call_kept_back(request: models.ApprovalRequest) -> bool:
+    """Whether the stored call is not what the agent sent.
 
-    question = approval_question_context(request.tool_name, request.tool_args or {})
-    if question["is_question"] or (request.rule_context or {}).get("runner_flow"):
-        # Their notification carries the question or the runner's own facts.
-        return False
-    return any(argument.withheld for argument in approval_arguments(request))
+    Masked and referenced values read the same in a push and on the request, so
+    a phone cannot see from the text that something is missing.
+
+    Args:
+        request: A stored approval request.
+
+    Returns:
+        True when the server masked arguments or keeps only a reference.
+    """
+    context = request.rule_context or {}
+    return bool(
+        is_reference_record(request.tool_args)
+        or context.get("reference_only")
+        or context.get("tool_args_redacted")
+    )

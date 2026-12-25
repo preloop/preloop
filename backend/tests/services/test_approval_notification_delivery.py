@@ -171,17 +171,17 @@ async def test_android_proxy_leaves_other_alerts_to_the_system(
         ({"summary": "Pay 25 EUR"}, "APPROVAL_REQUEST", False),
         ({"summary": "Read it", "tool_name": "read"}, "LOW_RISK_APPROVAL", False),
         ({"summary": "x" * 400}, "APPROVAL_REQUEST", False),
-        ({"summary": "x" * 401}, "REVIEW_APPROVAL", True),
+        ({"summary": "x" * 401}, "APPROVAL_REQUEST", False),
         ({"summary": "Pay", "review_required": True}, "REVIEW_APPROVAL", True),
         ({"tool_args": {"path": "a", "count": 2}}, "APPROVAL_REQUEST", False),
-        ({"tool_args": {"path": "a" * 60}}, "REVIEW_APPROVAL", True),
-        ({"tool_args": {"path": "a", "content": "b"}}, "REVIEW_APPROVAL", True),
+        ({"tool_args": {"path": "a" * 60}}, "APPROVAL_REQUEST", False),
+        ({"tool_args": {"path": "a", "content": "b"}}, "APPROVAL_REQUEST", False),
     ],
 )
-def test_decide_actions_need_the_whole_request_in_view(
+def test_only_a_call_the_server_kept_back_loses_the_decide_actions(
     values: dict[str, Any], category: str, requires_open: bool
 ) -> None:
-    """Approve and Decline are offered only next to everything that is asked."""
+    """A shortened alert says so and keeps Approve and Decline."""
     payload = NotificationPayloadBuilder.new_approval_request(
         **{"request_id": "request-id", "tool_name": "pay", **values}
     )

@@ -1,5 +1,6 @@
 """Notification payload templates for Apple Push Notifications."""
 
+import copy
 import json
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -10,6 +11,10 @@ from preloop.models.schemas.approval_request import (
 )
 
 from preloop.services.approval_review import Excerpt, Review
+from preloop.services.push_notifications.whole_call import (
+    SUMMARY_NOTE,
+    shows_whole_call,
+)
 from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
 from preloop.utils.visible_text import visible_text
 
@@ -19,9 +24,10 @@ APNS_MAX_PAYLOAD_BYTES = 4096
 PUSH_PAYLOAD_BUDGET_BYTES = 3584
 
 
-# The apps offer Approve and Decline on every other approval category. Here
-# the notification leaves something out, so they only open the request. Older
-# apps do not know the category and show no actions.
+# The apps offer Approve and Decline on every other approval category, also on
+# a summary, which says that it is one. Here the server kept part of the call
+# back or an answer form is needed, so they only open the request. Older apps do
+# not know the category and show no actions.
 REVIEW_CATEGORY = "REVIEW_APPROVAL"
 
 
@@ -94,7 +100,9 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
+def _fit_payload(
+    payload: Dict[str, Any], budget: int, lead: str = ""
+) -> Dict[str, Any]:
     """Trim a push payload until it fits ``budget`` bytes.
 
     Steps, each taken only while the payload is still too large: drop
@@ -106,6 +114,7 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
     Args:
         payload: Approval push payload with ``aps`` and ``data`` blocks.
         budget: Maximum encoded size in bytes.
+        lead: Start of the body that is never cut.
 
     Returns:
         The same payload, trimmed in place.
@@ -122,11 +131,12 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
         _set_custom(payload, "question", _clip(payload["question"], 200))
     alert = payload.get("aps", {}).get("alert", {})
     for key in ("body", "subtitle", "title"):
+        kept = lead if key == "body" else ""
         while not fits():
-            text = alert.get(key) or ""
+            text = (alert.get(key) or "").removeprefix(kept)
             if len(text) <= _MIN_TEXT + 1:
                 break
-            alert[key] = _clip(text, max(_MIN_TEXT + 1, len(text) // 2))
+            alert[key] = kept + _clip(text, max(_MIN_TEXT + 1, len(text) // 2))
             _set_custom(payload, key, alert[key])
     if not fits() and payload.get("question_options"):
         _drop_custom(payload, "question_options")
@@ -139,10 +149,10 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
         # Last resort: a deliverable prompt beats a rejected push.
         for key in ("question", "external_url"):
             _drop_custom(payload, key)
-        alert["body"] = _FALLBACK_BODY
+        alert["body"] = lead + _FALLBACK_BODY
         alert["subtitle"] = _clip(alert.get("subtitle") or "", _MIN_TEXT + 1)
         alert["title"] = _clip(alert.get("title") or "", _MIN_TEXT + 1)
-        _set_custom(payload, "body", _FALLBACK_BODY)
+        _set_custom(payload, "body", alert["body"])
         _set_custom(payload, "title", alert["title"])
     return payload
 
@@ -301,8 +311,9 @@ class NotificationPayloadBuilder:
             excerpt: Held-content excerpt for an eligible device.
             escalated: Whether the original approval window elapsed.
             include_caller_in_title: Use the title for transports without subtitles.
-            review_required: Some values are withheld or shortened, so the
-                request must be opened before it is approved.
+            review_required: The server kept part of the call back, so the
+                request must be opened before it is approved. A call that is
+                only shortened here keeps its actions and says so.
 
         Returns:
             APNs payload dictionary.
@@ -387,13 +398,12 @@ class NotificationPayloadBuilder:
         # tool alone, which is what every notification said before.
         subtitle_text = f"{tool_display} · {asker}" if asker else tool_display
 
-        # A decision taken in the notification must rest on the whole ask.
-        clipped = False
         if ask_text:
             # Summary is the primary ask; tool name stays as subtitle context.
             subtitle = subtitle_text
-            clipped = len(ask_text) > _ASK_LIMIT
-            body = ask_text[: _ASK_LIMIT - 3] + "..." if clipped else ask_text
+            body = ask_text
+            if len(ask_text) > _ASK_LIMIT:
+                body = ask_text[: _ASK_LIMIT - 3] + "..."
         else:
             subtitle = subtitle_text
             # Build body with tool args for context
@@ -409,16 +419,13 @@ class NotificationPayloadBuilder:
                     if key in RESERVED_ARGUMENTS:
                         continue
                     if key in ["content", "body", "message"]:
-                        clipped = True
                         continue
                     # Format value (truncate if too long)
                     val_str = str(value)
                     if len(val_str) > 50:
                         val_str = val_str[:47] + "..."
-                        clipped = True
                     arg_str = f"{key}: {val_str}"
                     if total_len + len(arg_str) > 150:
-                        clipped = True
                         break
                     arg_strs.append(arg_str)
                     total_len += len(arg_str) + 2
@@ -468,8 +475,7 @@ class NotificationPayloadBuilder:
         # background. Written out before the size is fitted.
         title, subtitle, body = map(visible_text, (title, subtitle, body))
 
-        if not is_question and (requires_open or clipped):
-            requires_open = True
+        if not is_question and requires_open:
             category = REVIEW_CATEGORY
 
         # Custom data for app routing (used by both iOS and Android)
@@ -518,40 +524,55 @@ class NotificationPayloadBuilder:
                 allow_free_text and not question_options and not requires_open
             )
 
-        payload = {
-            "aps": {
-                "alert": {
-                    "title": title,
-                    "subtitle": subtitle,
-                    "body": body,
+        def assemble(whole: Optional[bool], note: str) -> Dict[str, Any]:
+            """Write the payload around one version of the alert text."""
+            custom = dict(custom_data)
+            if whole is not None:
+                custom["shows_whole_call"] = whole
+            return {
+                "aps": {
+                    "alert": {
+                        "title": title,
+                        "subtitle": subtitle,
+                        "body": note + body,
+                    },
+                    "sound": sound,
+                    "badge": 1,  # iOS will auto-increment
+                    "category": category,
+                    "thread-id": "approval-requests",
+                    "interruption-level": interruption_level,
+                    "relevance-score": 1.0 if priority in ["urgent", "high"] else 0.5,
                 },
-                "sound": sound,
-                "badge": 1,  # iOS will auto-increment
-                "category": category,
-                "thread-id": "approval-requests",
-                "interruption-level": interruption_level,
-                "relevance-score": 1.0 if priority in ["urgent", "high"] else 0.5,
-            },
-            # Custom data at top level for iOS backward compatibility
-            **custom_data,
-            # Data block for Android/FCM deep-linking (include title/body for
-            # data-only display paths)
-            "data": {
-                **custom_data,
-                "title": title,
-                "body": body,
-            },
-        }
+                # Custom data at top level for iOS backward compatibility
+                **custom,
+                # Data block for Android/FCM deep-linking (include title/body for
+                # data-only display paths)
+                "data": {
+                    **custom,
+                    "title": title,
+                    "body": note + body,
+                },
+            }
 
-        fitted = _fit_payload(payload, PUSH_PAYLOAD_BUDGET_BYTES)
-        if (
-            not is_question
-            and not external_url
-            and fitted["aps"]["alert"]["body"] != body
+        if is_question:
+            return _fit_payload(assemble(None, ""), PUSH_PAYLOAD_BUDGET_BYTES)
+        if not requires_open and shows_whole_call(
+            tool_name=tool_name,
+            arguments=args,
+            title=title,
+            # Only direct APNs draws a second line.
+            subtitle="" if include_caller_in_title else subtitle,
+            body=body,
         ):
-            _set_custom(fitted, "requires_open", True)
-            fitted["aps"]["category"] = REVIEW_CATEGORY
-        return fitted
+            payload = assemble(True, "")
+            fitted = _fit_payload(copy.deepcopy(payload), PUSH_PAYLOAD_BUDGET_BYTES)
+            if fitted["aps"]["alert"] == payload["aps"]["alert"]:
+                return fitted
+        # The first line, because a collapsed alert shows only that one of the
+        # body on Android; iOS shows up to four. The external service shows its
+        # own request.
+        note = "" if external_url else f"{SUMMARY_NOTE}\n"
+        return _fit_payload(assemble(False, note), PUSH_PAYLOAD_BUDGET_BYTES, note)
 
     @staticmethod
     def request_expiring_soon(
@@ -574,7 +595,8 @@ class NotificationPayloadBuilder:
                 "alert": {
                     "title": "⏰ Request Expiring Soon",
                     "subtitle": tool_display,
-                    "body": f"Approval request expires in {minutes_remaining} minutes",
+                    "body": f"{SUMMARY_NOTE}\nApproval request expires in "
+                    f"{minutes_remaining} minutes",
                 },
                 "sound": "default",
                 "badge": 1,
@@ -582,6 +604,7 @@ class NotificationPayloadBuilder:
                 "interruption-level": "time-sensitive",
             },
             "type": "request_expiring_soon",
+            "shows_whole_call": False,
             "approval_request_id": request_id,
             "tool_name": tool_name,
             "minutes_remaining": minutes_remaining,

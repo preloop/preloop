@@ -418,6 +418,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument no longer turns a call into a question. The console shows every
   argument that is not Preloop's own, also below a file diff, and an argument
   named `target` no longer changes what a held call looks like.
+- An approval notification that shows a summary or a shortened call starts with
+  "Summary only. Open for the full call." and keeps Approve and Decline. Its data
+  has `shows_whole_call`. A call that Preloop masked or kept back still only
+  opens the request.
 - Push notifications write out characters that hide or reverse text, for example
   `\u{202E}`.
 - Inviting a person without email keeps the tools, agents and models chosen in

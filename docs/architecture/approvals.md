@@ -122,6 +122,13 @@ to every push; after that each kind has its own switch:
 | Budget | `notify_budgets` |
 | Delivery report | `notify_reports` |
 
+An approval push says whether its text is the whole call. `shows_whole_call()` in
+`push_notifications/whole_call.py` makes the comparison of the phone apps on the
+text as sent. When it says no, the body starts with a fixed line and Approve and
+Decline stay. Only a call the server masked or kept back, an answer form or an
+external decision takes them away. The fields are described in
+[the payload reference](../question-notification-payload.md).
+
 `send_push_to_owners` takes the switch as `preference` and falls back to
 `notify_when_needed`. Worker and report pushes come from extensions, which have
 to name theirs. An escalated approval goes to every escalation contact with
