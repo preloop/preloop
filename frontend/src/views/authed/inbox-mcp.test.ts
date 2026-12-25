@@ -157,7 +157,7 @@ describe('Linked server evidence in the shared Inbox', () => {
     await waitUntil(() => evidence(view).includes(finding.server_id));
     expect(notices(view)).to.have.length(1);
     expect(reads).to.equal(0);
-    expect(words(view)).to.include('1 waiting');
+    expect(words(view)).to.include('1 problem');
     expect(evidence(view)).not.to.match(/Approve inventory|Ignore for/);
   });
 
@@ -205,7 +205,7 @@ describe('Linked server evidence in the shared Inbox', () => {
       expect(evidence(view).toLowerCase()).to.include(state);
       expect(evidence(view)).not.to.match(/Approve inventory|Ignore for/);
       expect(words(view)).to.include('500');
-      expect(words(view)).to.include('Nothing is waiting');
+      expect(words(view)).to.include('No problems');
     });
   }
 

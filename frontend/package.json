@@ -35,7 +35,7 @@
     "preview": "vite preview",
     "test": "npm run test:checks && web-test-runner \"src/**/*.test.{ts,js}\" && npm run test:fleet-map",
     "test:checks": "npm run test:config && node scripts/check-unreferenced-todos.mjs && node scripts/check-custom-element-imports.mjs && node scripts/check-frontend-console.mjs && node scripts/check-frontend-accessibility.mjs",
-    "test:config": "node --test scripts/test-concurrency.test.mjs scripts/module-request-diagnostics.test.mjs scripts/module-relay.test.mjs scripts/shoelace-vendor.test.mjs scripts/braces-depth.test.mjs scripts/frontend-accessibility.test.mjs scripts/blog-frontmatter.test.mjs scripts/rest-prefix.test.mjs scripts/console-chips.test.mjs scripts/public-approval.test.mjs scripts/landing-prerender.test.mjs scripts/docs-index.test.mjs scripts/approval-terms.test.mjs",
+    "test:config": "node --test scripts/test-concurrency.test.mjs scripts/module-request-diagnostics.test.mjs scripts/module-relay.test.mjs scripts/shoelace-vendor.test.mjs scripts/braces-depth.test.mjs scripts/frontend-accessibility.test.mjs scripts/blog-frontmatter.test.mjs scripts/rest-prefix.test.mjs scripts/console-chips.test.mjs scripts/public-approval.test.mjs scripts/landing-prerender.test.mjs scripts/docs-index.test.mjs scripts/approval-terms.test.mjs scripts/marketing-fonts.test.mjs",
     "test:module-diagnostics": "node --test scripts/module-request-diagnostics.browser.test.mjs scripts/module-relay.browser.test.mjs scripts/failed-check-values.browser.test.mjs",
     "test:coverage": "web-test-runner \"src/**/*.test.{ts,js}\" --coverage",
     "test:visual": "playwright test tests/visual/",

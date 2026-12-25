@@ -3140,6 +3140,11 @@ export interface ApprovalRequest {
    * `request_approval` builtin). Surfaces must omit the explanation rather
    * than guess at one.
    */
+  /**
+   * The agent already has the answer "pending", so an approved call runs only
+   * when the agent asks again. False once it has run or cannot run any more.
+   */
+  awaiting_poll?: boolean;
   execution_notice?: string | null;
   /** Token responses omit arguments and report draft eligibility separately. */
   rule_draft_eligible?: boolean;

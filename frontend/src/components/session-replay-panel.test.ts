@@ -1955,10 +1955,10 @@ describe('SessionReplayPanel Requests search and copy', () => {
     expect(internals.chatRowText(approval('declined')).body).to.deep.equal([
       'Denied',
     ]);
-    // A pending request past its expiry reads as timed out, as on the card.
+    // A pending request past its expiry reads as not answered, as on the card.
     const expired = approval('pending', '2026-06-07T12:30:00Z');
-    expect(internals.chatRowText(expired).body).to.deep.equal(['Timed out']);
-    expect(internals.chatRowMatches(expired, 'timed out')).to.equal(true);
+    expect(internals.chatRowText(expired).body).to.deep.equal(['Not answered']);
+    expect(internals.chatRowMatches(expired, 'not answered')).to.equal(true);
     expect(internals.chatRowMatches(approval('declined'), 'denied')).to.equal(
       true
     );

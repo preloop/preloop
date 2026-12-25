@@ -138,3 +138,80 @@ describe('AppFooter Compare block', () => {
     }
   });
 });
+
+describe('AppFooter link groups', () => {
+  let fetchStub: sinon.SinonStub;
+
+  afterEach(() => {
+    fetchStub.restore();
+    delete (window as unknown as { BRAND_CONFIG?: unknown }).BRAND_CONFIG;
+  });
+
+  async function groupsOf(config: Record<string, unknown>) {
+    (
+      window as unknown as { BRAND_CONFIG: Record<string, unknown> }
+    ).BRAND_CONFIG = config;
+    fetchStub = stubFetch();
+    const el = (await fixture(html`<app-footer></app-footer>`)) as AppFooter;
+    await el.updateComplete;
+    const navs = Array.from(
+      el.shadowRoot?.querySelectorAll<HTMLElement>('nav.footer-nav') ?? []
+    );
+    return {
+      el,
+      navs,
+      groups: Object.fromEntries(
+        navs.map((nav) => [
+          nav.querySelector('.footer-nav-heading')?.textContent?.trim(),
+          Array.from(nav.querySelectorAll('a')).map((a) =>
+            (a.textContent || '').trim()
+          ),
+        ])
+      ),
+    };
+  }
+
+  it('puts every link under a named, left-aligned group on Cloud', async () => {
+    const { el, navs, groups } = await groupsOf({
+      ...BRAND_CONFIG,
+      header_signup_label: 'Start free',
+      static_markdown_pages: [{ path: '/about' }],
+      regulation_pages: [
+        { href: '/ai-act-readiness', label: 'EU AI Act' },
+        { href: '/dora', label: 'DORA' },
+      ],
+      vs_pages: [{ href: '/vs/portkey', label: 'vs Portkey' }],
+    });
+    expect(groups).to.deep.equal({
+      Product: ['Docs', 'Pricing', 'What is MCP?'],
+      Company: ['About', 'Blog', 'Privacy Policy', 'Terms of Service'],
+      Account: ['Start free', 'Sign in'],
+      Regulations: ['EU AI Act', 'DORA'],
+      Compare: ['vs Portkey'],
+    });
+    for (const nav of navs) {
+      expect(nav.getAttribute('aria-label')).to.equal(
+        nav.querySelector('.footer-nav-heading')?.textContent?.trim()
+      );
+      expect(getComputedStyle(nav).textAlign).to.be.oneOf(['left', 'start']);
+    }
+    // No link is left outside a group.
+    const grouped = el.shadowRoot!.querySelectorAll('nav.footer-nav a').length;
+    const all = el.shadowRoot!.querySelectorAll('.footer-main a').length;
+    expect(grouped).to.equal(all);
+  });
+
+  it('draws no empty group on a self-hosted build', async () => {
+    const { groups } = await groupsOf({
+      ...BRAND_CONFIG,
+      edition: 'selfhosted',
+      regulation_pages: [{ href: '/dora', label: 'DORA' }],
+      vs_pages: [{ href: '/vs/portkey', label: 'vs Portkey' }],
+    });
+    expect(groups).to.deep.equal({
+      Product: ['Docs', 'What is MCP?'],
+      Company: ['Privacy Policy', 'Terms of Service'],
+      Account: ['Register', 'Sign in'],
+    });
+  });
+});

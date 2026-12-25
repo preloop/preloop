@@ -267,7 +267,7 @@ describe('inbox-needs-you on Home', () => {
         Array.from(decisions[0].shadowRoot!.querySelectorAll('sl-button')).map(
           (b) => b.textContent!.trim()
         )
-      ).to.deep.equal(['Deny', 'Approve']);
+      ).to.deep.equal(['', 'Deny', 'Approve']);
       // The decision reads after its facts and the case link, as on the mock.
       expect(
         Array.from(

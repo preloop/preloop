@@ -73,6 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, approval page: an approved call says that it ran, and when, as
   soon as the audit log has it. Agent and rule have the same names as in the
   Inbox.
+- Late approvals: when the agent already has the answer `pending_approval`, the
+  approval page, Inbox, Home, Slack and the first-hour plan say that the call
+  runs when the agent asks again. Until then an approved call reads **Approved,
+  not run yet**, and the console changes by itself when it has run. This covers
+  Preloop's own tools too.
 - New console, **Rules**: the same rule on many tools is one row that opens to
   its tools. Edit, turn on or off, or delete it for one tool or for all.
 - New console, **Tools**: a server whose tools were never scanned says **Rules
@@ -126,6 +131,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and has one button that fixes it there. Failed requests are grouped by error
   and caller. Each model recorded at $0 is asked about on its own. A dismissed
   or fixed item leaves one line with **Undo**.
+- New console, **Inbox**: requests that need a decision and problems are separate
+  tabs with their own counts. The Inbox opens on **Requests**. Old links and
+  pinned views still work. Decided rows say what was asked, who or what decided
+  and whether an approved call ran, and the totals above them count the same
+  rows. New decisions no longer move the list while you read it, and the rows in
+  it show in their place what others decided since.
+- New console, **Inbox**: people who may see other people's approvals are told
+  how many wait for others, and can open that list to read it. Who may decide
+  does not change.
+- New console: **Deny** offers an optional reason that the agent reads, also with
+  `Shift+D`. Denying without a reason is still one action.
+- New console, **Home**: the first held call that arrives while Home is open
+  becomes its decision card by itself once the page is still. It waits while you
+  type or use the page.
 - New console, **Home**: a closed row says whether it is fine and carries the
   fix. "Needs you" uses the same items, words and buttons as the Inbox. Activity
   shows exceptions first and folds routine events into one line.
@@ -174,14 +193,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every tool with its schema. Search runs on the server, and a failed load says
   so and can be retried. `GET /tools/summary` accepts `limit`, `offset`, `q` and
   `source`.
+- Hosted Codex reviews on a self-managed install now default to the reviewer
+  image that includes the PDF tools (`pdfinfo`, `pdftotext`, `pdftoppm`), the
+  same image Preloop Cloud has used since 16 December. Expect one image pull of
+  about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
+  guide gains a section on changed PDFs, and both guides name the current image.
 
 ### Fixed
 
+- Landing page: the Inter typeface it was designed in now reaches every
+  visitor. The page named Inter but no font file was served, so most people
+  saw their system font (Arial on Windows, with no light weight for the
+  headline). Inter is self-hosted as woff2, with no font CDN.
+- Landing page: a feature screenshot opens enlarged again. The dialog behind
+  it was never loaded, so the full-size picture was added under the footer
+  where nobody saw it. The enlarged picture can now be zoomed and moved
+  around, which makes a console page readable on a phone, and each screenshot
+  shows an **Enlarge** label on hover, on keyboard focus and on touch screens.
+- Public footer: links are in named, left-aligned groups (Product, Company,
+  Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - The `Signup` analytics goal also fires after a signup with an OAuth provider. It
   only fired on the email form.
+- Pages no longer slow down every few seconds on busy accounts. Summing up agent
+  activity failed when there was a lot of it, and the same heavy work was repeated
+  each time. The same limit could stop a large import of provider costs.
+- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
+  the authenticator app or the account sign-in policy cannot be loaded, the page
+  says so and offers **Try again**. Before, one failed request hid the card until
+  the page was opened again.
+- Landing page: the Inter typeface it was designed in now reaches every
+  visitor. The page named Inter but no font file was served, so most people
+  saw their system font (Arial on Windows, with no light weight for the
+  headline). Inter is self-hosted as woff2, with no font CDN.
+- Landing page: a feature screenshot opens enlarged again. The dialog behind
+  it was never loaded, so the full-size picture was added under the footer
+  where nobody saw it. The enlarged picture can now be zoomed and moved
+  around, which makes a console page readable on a phone, and each screenshot
+  shows an **Enlarge** label on hover, on keyboard focus and on touch screens.
+- Public footer: links are in named, left-aligned groups (Product, Company,
+  Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
+- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
+  the authenticator app or the account sign-in policy cannot be loaded, the page
+  says so and offers **Try again**. Before, one failed request hid the card until
+  the page was opened again.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.
@@ -250,6 +307,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and private runners were not affected.
 - Built-in Preloop agent: when it repeats a request the person denied, it is
   told "denied" instead of "held".
+- An approval request says when the agent stopped waiting, before you decide. An
+  approval that came too late now reads **Approved, did not run** in the message,
+  the Decided list and the case. In the setup plan a decision counts only if it
+  reached the call: an approved call ran, or a denied one was refused. This
+  also covers Preloop's own tools; before, only calls to connected servers were
+  noticed when the agent hung up.
+- **Ask agents why** in a rule draft no longer changes the whole account at once.
+  It asks for a confirmation first.
+- A request nobody answered in time is called **Not answered** in the Inbox, the
+  case page and the audit log, in both consoles. Before, it was "Expired" or
+  "Timed out".
 - Hosted OpenCode conversations without a repository, such as the built-in
   Preloop agent, no longer mark a finished answer as failed. The answer, or its
   error, is now read from the OpenCode server.

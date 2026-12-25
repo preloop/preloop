@@ -674,7 +674,18 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
     )
     monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
     monkeypatch.setattr(ApprovalService, "_broadcast_pending", opened_request)
-    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", AsyncMock())
+    told: list[tuple[UUID, str, bool, bool]] = []
+
+    async def announced(
+        service: ApprovalService,
+        request: models.ApprovalRequest,
+        kind: str,
+        *,
+        webhook: bool = True,
+    ) -> None:
+        told.append((request.id, kind, request.awaiting_poll, webhook))
+
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", announced)
     monkeypatch.setattr(
         "litellm.completion",
         MagicMock(side_effect=AssertionError("unexpected model call")),
@@ -738,6 +749,7 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             db.get(models.ApprovalWorkflow, workflow_id).blocking_wait_seconds = 1
             db.commit()
         call, handed_off = await open_call()
+        told.clear()
         result = await asyncio.wait_for(call, timeout=5)
         assert not result.is_error
         pending = json.loads(result.content[0].text)
@@ -748,10 +760,96 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             request = db.get(models.ApprovalRequest, handed_off)
             assert request.status == "pending"
             assert request.rule_context["mcp_execution"] == "poll"
+            assert request.awaiting_poll is True
+        # An open page learns that approving no longer runs the call at once.
+        assert told == [(handed_off, "updated", True, False)]
         upstream.call_tool.assert_not_awaited()
         global_engine.assert_not_called()
     finally:
         with Session(db_engine) as db:
+            db.delete(db.get(models.Account, account_id))
+            db.commit()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "marked"),
+    [
+        ("create_issue", {"title": "Example"}, True),
+        ("request_approval", {"operation": "Publish"}, True),
+        # An answer still reaches the agent when it asks for it later.
+        ("ask_user", {"question": "Which region?"}, False),
+        # The decision itself lets a later write through.
+        (
+            "request_approval",
+            {"action": "isolated_publication", "candidates": []},
+            False,
+        ),
+    ],
+)
+async def test_a_built_in_call_that_hangs_up_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+    user_context: UserContext,
+    approval_db_engine: Engine,
+    tool_name: str,
+    arguments: dict[str, object],
+    marked: bool,
+) -> None:
+    """A dropped built-in call can no more run than a dropped proxied call."""
+    from sqlalchemy.orm import Session
+
+    from preloop.models import models
+    from preloop.services.approval_helper import require_approval
+    from preloop.services.approval_service import ApprovalService
+
+    account_id, workflow_id = UUID(user_context.account_id), uuid4()
+    with Session(approval_db_engine) as db:
+        db.add(models.Account(id=account_id, organization_name="Example"))
+        db.flush()
+        db.add(
+            models.ApprovalWorkflow(
+                id=workflow_id,
+                account_id=account_id,
+                name="Review",
+                workflow_type="simple",
+                async_approval_enabled=False,
+            )
+        )
+        db.commit()
+    opened: asyncio.Queue[UUID] = asyncio.Queue()
+
+    async def opened_request(
+        service: ApprovalService, request: models.ApprovalRequest
+    ) -> None:
+        opened.put_nowait(request.id)
+
+    monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
+    monkeypatch.setattr(ApprovalService, "_broadcast_pending", opened_request)
+    update = AsyncMock()
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", update)
+    call = asyncio.create_task(
+        require_approval(
+            tool_name=tool_name,
+            tool_source="builtin",
+            account_id=str(account_id),
+            arguments=arguments,
+            workflow_id=str(workflow_id),
+        )
+    )
+    try:
+        request_id = await asyncio.wait_for(opened.get(), timeout=10)
+        await asyncio.sleep(0.2)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        with Session(approval_db_engine) as db:
+            request = db.get(models.ApprovalRequest, request_id)
+            stopped = (request.rule_context or {}).get("caller_stopped_at")
+            assert bool(stopped) is marked
+            assert request.status == "pending"
+        assert update.await_count == int(marked)
+    finally:
+        call.cancel()
+        with Session(approval_db_engine) as db:
             db.delete(db.get(models.Account, account_id))
             db.commit()
 

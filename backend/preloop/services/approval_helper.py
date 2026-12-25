@@ -361,6 +361,20 @@ async def _stamp_item_poll(request_id: Any) -> None:
         logger.debug("Item poll stamp unavailable: %s", type(exc).__name__)
 
 
+def _ends_with_caller(tool_name: str, arguments: dict) -> bool:
+    """Whether a held call can no longer run once its caller hung up.
+
+    Not so for a question, whose answer the agent may collect later, nor for
+    a frozen publication, where the decision itself lets a later write through.
+    """
+    if tool_name == "ask_user":
+        return False
+    return not (
+        tool_name == "request_approval"
+        and arguments.get("action") == "isolated_publication"
+    )
+
+
 async def require_approval(
     tool_name: str,
     tool_source: str,
@@ -948,6 +962,10 @@ async def require_approval(
                             if workflow_async_enabled
                             else "inline",
                         }
+                    elif workflow_async_enabled and not file_only:
+                        # A built-in tool under this route also runs only when
+                        # its agent asks again. A filed item runs nothing.
+                        rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
                     approval_request = await approval_service.create_and_notify(
                         request_id=waiting_request_id,
                         account_id=account_id,
@@ -1403,6 +1421,13 @@ async def require_approval(
                             )
                             if transferred:
                                 timeout_notice = transferred.timeout_approval_notice
+                                # From here on an approval runs the call only
+                                # when the agent asks again: open pages say so.
+                                await ApprovalService(
+                                    handoff_db, base_url
+                                )._broadcast_approval_update(
+                                    transferred, "updated", webhook=False
+                                )
                         if transferred:
                             return False, await pending_response()
                         # A concurrent decision won the lock. Read its outcome.
@@ -1620,7 +1645,7 @@ async def require_approval(
                 return await approved_result(fresh=True)
 
             except asyncio.CancelledError:
-                if tool_source == "mcp" and not registry_request_id:
+                if not registry_request_id and _ends_with_caller(tool_name, arguments):
                     import anyio
                     from preloop.models.crud.approval_request import mark_caller_stopped
 
