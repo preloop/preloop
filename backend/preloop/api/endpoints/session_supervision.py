@@ -191,6 +191,9 @@ class TreeNode(BaseModel):
     stop_reason: str | None = None
     exited: bool = False
     outcome: Outcome | None = None
+    inbox_item_id: str | None = Field(
+        None, description="Set while this result waits in the caller's Inbox."
+    )
 
 
 def _session_access(
@@ -604,6 +607,25 @@ def _worker_node(
     )
 
 
+def _link_inbox(db: Session, user: models.User, nodes: list[TreeNode]) -> None:
+    """Name the Inbox item of each result that still waits for this person."""
+    from preloop.api.endpoints.console_inbox import inbox_access
+    from preloop.models.crud import console_inbox
+    from preloop.services.worker_inbox import item_id
+
+    open_ids = [
+        node.spawn_id
+        for node in nodes
+        if node.spawn_id and node.supervision_state in supervision.EXCEPTION_RESULTS
+    ]
+    if not open_ids:
+        return
+    waiting = console_inbox.waiting_workers(db, user, inbox_access(db, user), open_ids)
+    for node in nodes:
+        if node.spawn_id and item_id(node.spawn_id) in waiting:
+            node.inbox_item_id = item_id(node.spawn_id)
+
+
 class WorkerResults(BaseModel):
     """One bounded page of supervised invocations."""
 
@@ -659,7 +681,9 @@ def read_worker_spawn(
     )
     if row is None:
         raise HTTPException(404, "Worker not found")
-    return _worker_node(*row)
+    node = _worker_node(*row)
+    _link_inbox(db, current_user, [node])
+    return node
 
 
 @router.get("/runtime-sessions/workers/results")
@@ -693,9 +717,9 @@ def list_worker_results(
         limit=limit + 1,
         offset=offset,
     )
-    return WorkerResults(
-        items=[_worker_node(*row) for row in rows[:limit]], has_more=len(rows) > limit
-    )
+    items = [_worker_node(*row) for row in rows[:limit]]
+    _link_inbox(db, current_user, items)
+    return WorkerResults(items=items, has_more=len(rows) > limit)
 
 
 @router.get("/runtime-sessions/{session_id}/tree")

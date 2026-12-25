@@ -273,6 +273,37 @@ describe('session-case-view', () => {
     expect(frame(el)!.facts).to.include('$0.0123 est.');
   });
 
+  it('shows the result of the worker an alert points at', async () => {
+    extra = (url) =>
+      url.pathname.endsWith('/runtime-sessions/workers/spawns/spawn-1')
+        ? json({
+            id: ID,
+            spawn_id: 'spawn-1',
+            parent_session_id: 'parent',
+            task: 'Refresh docs',
+            exited: true,
+            supervision_state: 'failed',
+            inbox_item_id: 'worker:spawn-1',
+            outcome: {
+              state: 'failed',
+              summary: 'The build could not finish.',
+              pull_requests: [],
+            },
+          })
+        : null;
+    const el = await mount('?spawn_id=spawn-1');
+    await waitUntil(() =>
+      shadow(el, 'worker-results-view')?.shadowRoot?.querySelector('article')
+    );
+    const card = shadow(el, 'worker-results-view')!.shadowRoot!;
+    expect(card.textContent).to.contain('Refresh docs');
+    expect(card.querySelector('a[data-inbox]')!.textContent).to.equal(
+      'Open in Inbox'
+    );
+    const plain = await mount('?mode=live');
+    expect(shadow(plain, 'worker-results-view')).to.equal(null);
+  });
+
   it('shows a session skeleton while the case module loads without a session read', async () => {
     setConsoleSession({ enabled: true, permissions: null, cache });
     const parent = await fixture<HTMLElement>(html`<div></div>`);
