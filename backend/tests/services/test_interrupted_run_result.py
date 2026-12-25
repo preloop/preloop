@@ -280,15 +280,26 @@ def test_finalization_without_a_result_keeps_a_late_report(
     """The controller may stop waiting just before the report is stored."""
     _, execution, _ = leased
     mark_execution_budget_exceeded(db_session, execution, CEILING)
+    valid = {"valid": True, "errors": [], "error_count": 0}
     assert crud_flow_execution.attach_interrupted_result(
-        db_session, db_obj=execution, result=dict(REPORT)
+        db_session, db_obj=execution, result=dict(REPORT), validation=valid
     )
     crud_flow_execution.update(
         db_session,
         db_obj=execution,
-        obj_in=FlowExecutionUpdate(status="FAILED", result=None),
+        obj_in=FlowExecutionUpdate(
+            status="FAILED",
+            result=None,
+            # What the finalizer concludes when it saw no result.
+            result_schema_validation={
+                "valid": False,
+                "errors": [{"path": "$", "message": "no result"}],
+                "error_count": 1,
+            },
+        ),
     )
     assert execution.result["diagnosis"] == REPORT["diagnosis"]
+    assert execution.result_schema_validation == valid
 
 
 def test_a_captured_result_is_never_replaced(

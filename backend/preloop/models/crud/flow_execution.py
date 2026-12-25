@@ -1472,11 +1472,15 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 capture = (
                     receipt.get("_completion") if isinstance(receipt, dict) else None
                 )
+                late = (
+                    isinstance(capture, dict)
+                    and capture.get("reported_after_stop") is True
+                )
                 if (
                     isinstance(capture, dict)
                     and capture.get("result_captured_at")
                     and (
-                        capture.get("reported_after_stop") is True
+                        late
                         or (
                             isinstance(validation, dict)
                             and validation.get("valid") is True
@@ -1484,7 +1488,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     )
                 ):
                     incoming = existing
-                    if update_data.get("result_schema_validation") is None:
+                    # A verdict computed for "no result" says nothing about the
+                    # report that arrived late; that one was checked on its own.
+                    if late or update_data.get("result_schema_validation") is None:
                         update_data.pop("result_schema_validation", None)
             if isinstance(incoming, dict):
                 incoming = dict(incoming)

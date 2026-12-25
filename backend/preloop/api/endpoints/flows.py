@@ -3904,7 +3904,7 @@ def get_flow_execution_result(
 
     A restricted CI credential (``execution:result:read``) reads only its own
     execution and gets the correlation fields of the status projection,
-    including ``startup_receipt``, plus ``result`` (the captured document
+    including ``startup_receipt``, plus ``partial``, ``result`` (the captured document
     without controller-private members), ``result_sha256`` (SHA-256 of that
     ``result`` in canonical form: keys sorted, separators ``,`` and ``:``,
     UTF-8 without ASCII escapes; the value the platform-review publish call
@@ -3939,6 +3939,7 @@ def get_flow_execution_result(
             "execution_id": str(execution.id),
             **projection,
             "result": public_ci_result(execution.result),
+            "partial": result_is_partial(execution),
             "timings": execution_timings(db, execution, current_user.account_id),
             "completion": completion_projection(
                 execution, publication=projection.get("platform_review")

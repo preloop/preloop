@@ -585,6 +585,12 @@ class CiExecutionResultResponse(CiExecutionResponse):
 
     execution_id: str
     result: dict[str, Any]
+    partial: bool = Field(
+        description=(
+            "True when the run was stopped before the agent finished; "
+            "``result`` is then the last document it had written."
+        )
+    )
     result_withheld_paths: list[str]
     result_sha256: str = Field(
         description=(
