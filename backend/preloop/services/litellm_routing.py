@@ -32,7 +32,11 @@ Resolution order:
    pass the model's ``api_endpoint`` as ``api_base``. litellm rejects unknown
    prefixes outright ("LLM Provider NOT provided") even when ``api_base`` is
    set, so the name must not be forwarded verbatim.
-7. Unknown provider names without an endpoint keep the name so the litellm
+   ``kimi-for-coding`` has one public address, used when none is stored.
+7. A ``litellm`` provider name is not a vendor. With an endpoint the name is
+   forwarded whole to that proxy; without one, ``openrouter/vendor/model``
+   routes by its own prefix, as it does for the LiteLLM SDK.
+8. Unknown provider names without an endpoint keep the name so the litellm
    error stays attributable instead of silently hitting api.openai.com.
 
 Rules 1 and 2 exist because the vendor prefix inside a model id is not a
@@ -56,6 +60,18 @@ from preloop.services.upstream_identity import (
     USER_AGENT_HEADER,
     preloop_user_agent,
 )
+
+# Providers LiteLLM does not know that serve an OpenAI-compatible API at one
+# public address. Agents name them without repeating the address (Hermes says
+# ``kimi-coding``, OpenCode ``kimi-for-coding``), so a stored model may lack it.
+PUBLIC_PROVIDER_ENDPOINTS: Dict[str, str] = {
+    "kimi-for-coding": "https://api.kimi.com/coding/v1",
+    "kimi-coding": "https://api.kimi.com/coding/v1",
+}
+
+# A LiteLLM proxy (or its SDK naming) is not a model vendor: everything after
+# the name is LiteLLM's own ``provider/model`` string.
+LITELLM_PROXY_PROVIDERS = frozenset({"litellm", "litellm_proxy", "litellm-proxy"})
 
 BEDROCK_PROVIDERS = frozenset({"bedrock", "amazon-bedrock", "aws"})
 
@@ -336,6 +352,26 @@ def bedrock_litellm_model(identifier: str) -> str:
     return f"bedrock/{route}/{ident}"
 
 
+def _litellm_named_model(provider: str, identifier: str, *, has_endpoint: bool) -> str:
+    """Build the litellm string for a model that is already named LiteLLM's way.
+
+    With an endpoint the proxy resolves the name, so it is forwarded whole.
+    Without one the name itself says where to go
+    (``openrouter/vendor/model``), as it does for the LiteLLM SDK.
+    """
+    head, _, rest = identifier.partition("/")
+    if rest and head.lower() in LITELLM_PROXY_PROVIDERS:
+        identifier = rest
+    if has_endpoint:
+        return f"openai/{identifier}"
+    head = identifier.partition("/")[0].lower()
+    if "/" in identifier and (
+        head in known_litellm_providers() or head in set(PROVIDER_PREFIX.values())
+    ):
+        return identifier
+    return f"{provider}/{identifier}"
+
+
 def to_litellm_model(ai_model: AIModel) -> str:
     """Build the litellm model string for an AI model row."""
     provider = (ai_model.provider_name or "openai").strip().lower()
@@ -349,6 +385,9 @@ def to_litellm_model(ai_model: AIModel) -> str:
     # inside the model id (issue #172).
     if provider == "openrouter" or is_openrouter_endpoint(endpoint):
         return _openrouter_model(identifier)
+
+    if provider in LITELLM_PROXY_PROVIDERS:
+        return _litellm_named_model(provider, identifier, has_endpoint=bool(endpoint))
 
     if provider in OPENAI_COMPATIBLE_PROVIDERS and endpoint:
         return f"openai/{identifier}"
@@ -380,21 +419,26 @@ def to_litellm_model(ai_model: AIModel) -> str:
     if prefix is None:
         if provider in known_litellm_providers():
             prefix = provider
-        elif ai_model.api_endpoint:
+        elif model_api_base(ai_model):
             prefix = "openai"
+            if identifier.lower().startswith(f"{provider}/"):
+                identifier = identifier[len(provider) + 1 :]
         else:
             prefix = provider
     return f"{prefix}/{identifier}"
 
 
 def model_api_base(ai_model: Any) -> Optional[str]:
-    """Use the configured base, or the same Qwen default used by discovery.
+    """Use the configured base, or the provider's one public address.
 
     Qwen uses LiteLLM's OpenAI-compatible adapter, which otherwise defaults
     to OpenAI when the optional stored endpoint is absent.
     """
     endpoint = getattr(ai_model, "api_endpoint", None)
-    if (getattr(ai_model, "provider_name", "") or "").strip().lower() == "qwen":
+    provider = str(getattr(ai_model, "provider_name", "") or "").strip().lower()
+    if not endpoint and provider in PUBLIC_PROVIDER_ENDPOINTS:
+        return PUBLIC_PROVIDER_ENDPOINTS[provider]
+    if provider == "qwen":
         from preloop.services.ai_model_provider import QWEN_DEFAULT_BASE_URL
 
         return (endpoint or "").strip() or QWEN_DEFAULT_BASE_URL

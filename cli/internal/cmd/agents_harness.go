@@ -312,6 +312,10 @@ func parseHarnessManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstr
 	if provider == "" || model == "" || provider == "preloop" {
 		return nil, nil
 	}
+	provider, model = unwrapLiteLLMModel(provider, model, endpoint)
+	if key == "" && strings.HasPrefix(provider, "kimi-") {
+		key = os.Getenv("KIMI_API_KEY")
+	}
 	if key == "" {
 		envKey := strings.ToUpper(strings.ReplaceAll(provider, "-", "_")) + "_API_KEY"
 		key = os.Getenv(envKey)
@@ -320,7 +324,8 @@ func parseHarnessManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstr
 		}
 	}
 	if endpoint == "" {
-		endpoint = map[string]string{"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com/v1", "deepseek": "https://api.deepseek.com", "openrouter": "https://openrouter.ai/api/v1"}[provider]
+		endpoint = map[string]string{"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com/v1", "deepseek": "https://api.deepseek.com", "openrouter": "https://openrouter.ai/api/v1",
+			"kimi-coding": openCodeDefaultEndpointByProvider["kimi-for-coding"], "kimi-for-coding": openCodeDefaultEndpointByProvider["kimi-for-coding"]}[provider]
 	}
 	return &managedGatewayUpstream{SourceAgent: runtimeSessionSourceTypeForAgent(agent.Name), SourceProviderID: provider, ProviderName: provider,
 		ModelIdentifier: model, APIEndpoint: endpoint, APIKey: key, ManagedModelAlias: provider + "/" + model}, nil

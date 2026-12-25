@@ -37,5 +37,9 @@
     "vertex",
     "vertex_ai",
     "zai"
+  ],
+  "litellm_routing.py:PUBLIC_PROVIDER_ENDPOINTS": [
+    "kimi-coding",
+    "kimi-for-coding"
   ]
 }

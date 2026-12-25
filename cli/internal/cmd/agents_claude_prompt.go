@@ -102,6 +102,9 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 		// denies at once and tells the model how to rephrase. Keep that.
 		return noClaudePromptDecision("")
 	}
+	if takeHandedBack(raw) {
+		return noClaudePromptDecision("")
+	}
 	if route.pinned == nil {
 		if _, paused := pausedPermissionDecision(permissionSourceClaudeCode); paused {
 			return noClaudePromptDecision("")

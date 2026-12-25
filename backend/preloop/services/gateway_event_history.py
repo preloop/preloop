@@ -9,7 +9,10 @@ the same on the server, so the repeats never cross the wire.
 
 An elided message is left out, and every kept message carries its original
 ``position`` in the event's message list, since position is part of that key. Each event keeps its
-last user message, the request the per-event views title it by. Tool entries
+last user message, the request the per-event views title it by. A stored call
+whose prompt came with an earlier call has no such message: the preview
+metadata then holds ``last_user_position`` and ``last_user_excerpt``, which
+pass through here unchanged. Tool entries
 are dropped when an older event on the page already carried the same call id,
 kind and content: the console merges tools by call id, so the first copy is
 enough. The full payload of one event stays available from the event detail
