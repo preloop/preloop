@@ -179,6 +179,9 @@ def test_listing_workers_costs_no_query_per_row(
 
     def queries(**params: Any) -> list[str]:
         seen: list[str] = []
+        # Adding rows expires what this shared session holds. Load it again, and
+        # fill the per-process caches, before counting.
+        workers.items(client, **params)
 
         def note(_c: Any, _cur: Any, statement: str, *_: Any) -> None:
             seen.append(statement)
@@ -192,16 +195,16 @@ def test_listing_workers_costs_no_query_per_row(
         return seen
 
     first, _ = add("failed")
-    queries()  # Fill per-process caches.
-    before = queries()
+    capture(db_session, first, calls=[("a", "Bash", {"command": "false"})])
+    one = workers.key(first)
+    listed, single = len(queries()), len(queries(q=one))
+    assert single > listed
     for _ in range(9):
         spawn, _ = add("failed")
         capture(db_session, spawn, calls=[("a", "Bash", {"command": "false"})])
-    after = queries()
-    assert len(after) == len(before)
-    single = queries(q=workers.key(spawn))
-    print(f"list: {len(after)} queries, single item: {len(single)}")
-    assert len(single) - len(after) <= 15
+    print(f"list: {listed} queries, single item: {single}")
+    assert len(queries()) == listed
+    assert len(queries(q=one)) == single
 
 
 @pytest.mark.parametrize(
