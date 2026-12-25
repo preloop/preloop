@@ -2799,8 +2799,10 @@ def read_home(
         try:
             with db.begin_nested():
                 return read()
-        except Exception:
-            logger.exception("Could not read the %s of the Home inbox", name)
+        except Exception as exc:
+            logger.error(
+                "Could not read the %s of the Home inbox: %s", name, type(exc).__name__
+            )
             result.failed.append(name)
             return None
 
