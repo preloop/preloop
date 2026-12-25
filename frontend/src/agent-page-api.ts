@@ -32,6 +32,8 @@ export interface AgentRecentCase {
   server_name: string | null;
   summary: string | null;
   status: string;
+  /** Set when the agent asked again at its own prompt. */
+  local_prompt?: 'ran' | 'unknown' | null;
   approver: string | null;
   approver_hidden: boolean;
   decided_by_rule: boolean;

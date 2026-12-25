@@ -336,6 +336,12 @@ export function approvalStatusVariant(
   }
 }
 
+/** An unanswered request whose agent asked again at its own prompt. */
+export const LOCAL_PROMPT_LABELS = {
+  ran: 'Allowed in the terminal',
+  unknown: 'Not answered in Preloop',
+} as const;
+
 /** Sentence-case label for a status, with `declined` read as denied. */
 export function approvalStatusLabel(status: string): string {
   switch (status) {
@@ -379,10 +385,7 @@ export interface LocalPromptFacts {
 /** The status label, except for a prompt Claude Code also asked in its terminal. */
 export function approvalOutcomeLabel(request: LocalPromptFacts): string {
   const local = localPromptOutcome(request);
-  if (local)
-    return local === 'ran'
-      ? 'Allowed in the terminal'
-      : 'Not answered in Preloop';
+  if (local) return LOCAL_PROMPT_LABELS[local];
   return approvalStatusLabel(request.status);
 }
 

@@ -118,7 +118,7 @@ timeline like this one.
 ### 3. Human Decides
 
 The human approves or declines via mobile app, email, Slack, or web UI.
-New routes enable **One decline closes the request**. Existing routes
+New routes enable **One denial closes the request**. Existing routes
 keep their voting rule until edited. With this setting off, one of two named
 approvers can decline while a request needing one approval stays pending.
 The poll response includes `decline_count`, and the console shows the voter

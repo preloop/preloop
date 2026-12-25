@@ -1,7 +1,7 @@
 # Approval timeout decisions
 
 Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**), choose **Edit** on a route, and set **If nobody answers in
-time**. **Decline** is the default. An unanswered request expires and the tool
+time**. **Deny** is the default. An unanswered request expires and the tool
 call stops. **Approve** gives approvers until the deadline to respond. If the
 request is still unanswered, Preloop records an automatic approval and releases
 the waiting call. When a request is set to approve at timeout, any decline

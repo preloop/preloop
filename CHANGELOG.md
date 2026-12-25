@@ -396,7 +396,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with **Details** to open it. A running run has one **Stop**.
 - A request a person denied is called **Denied** wherever its state shows, in
   both consoles. Before, the agent page, the activity feed, the session page and
-  the bell said "Declined".
+  the bell said "Declined". When a call went back to the agent's own prompt, the
+  agent page and the session say **Not answered in Preloop**.
 - Landing page: the Inter typeface it was designed in now reaches every
   visitor. The page named Inter but no font file was served, so most people
   saw their system font (Arial on Windows, with no light weight for the

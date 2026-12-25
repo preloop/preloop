@@ -61591,6 +61591,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         approver:
           anyOf:
           - type: string
@@ -111112,6 +111120,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         agent_gone:
           type: boolean
           title: Agent Gone
