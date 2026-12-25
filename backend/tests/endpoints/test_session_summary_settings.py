@@ -6,6 +6,7 @@ queued summary attempts on the test's own thread.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,7 @@ from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.services.session_summary_queue import get_session_summary_queue
 from preloop.services.subject_governance import set_subject_governance
 from tests.endpoints.test_agent_sessions import _session
+from tests.gateway_calls import conversation, record_session
 
 URL = "/api/v1/runtime-sessions/settings/summaries"
 NOTICE = "session_summaries:off"
@@ -258,6 +260,55 @@ def test_switching_off_also_stops_an_attempt_that_already_waits(
     assert drain() == 1
     assert provider.summary_calls == []
     assert _summary_rows(db_session, test_user) == []
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["old form", "new form"])
+def test_the_summary_reads_calls_stored_in_either_form(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    main_model: models.AIModel,
+    provider: Provider,
+    legacy: bool,
+) -> None:
+    """Content kept in ``gateway_call_body`` reaches the summary model.
+
+    Calls written before that table existed carry it on the activity row.
+    """
+    runtime = _session(db_session, test_user)
+    _, value = crud_api_key.create_runtime_key(
+        db_session,
+        name="Example agent",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        context_data={"runtime_session_id": str(runtime.id)},
+    )
+    rows = record_session(
+        db_session,
+        runtime,
+        conversation(3, prompt="Fix the example login page"),
+        legacy=legacy,
+    )
+    # The premise: only the old form has the content on the row itself.
+    assert all(("request" in row.metadata_) is legacy for row in rows)
+    db_session.commit()
+
+    assert _call(client, value) == 1
+
+    (call,) = provider.summary_calls
+    context = json.loads(call["messages"][1]["content"])
+    earlier = json.dumps(context["recent_interactions"])
+    assert "Fix the example login page" in earlier
+    assert "Step 2. I read the next file." in earlier
+    # The prompt sent to the summary model is not stored as session content.
+    summary_ids = [row.id for row in _summary_rows(db_session, test_user)]
+    assert len(summary_ids) == 1
+    assert (
+        db_session.query(models.GatewayCallBody)
+        .filter(models.GatewayCallBody.id.in_(summary_ids))
+        .count()
+        == 0
+    )
 
 
 def test_the_chosen_model_writes_and_a_deleted_one_falls_back(

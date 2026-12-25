@@ -78,6 +78,7 @@ from preloop.services.console_groups import (
 )
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
+from preloop.models.crud.gateway_call_body import crud_gateway_call_body
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
 from preloop.models.schemas.flow import (
@@ -4611,7 +4612,7 @@ async def get_flow_execution_logs(
     tail: int | None = None,
     skip: int = 0,
     limit: int | None = None,
-    exclude_model_calls: bool = False,
+    exclude_model_calls: bool = True,
 ) -> Dict[str, Any]:
     """Get execution logs from the live container or from persisted database rows.
 
@@ -4627,9 +4628,10 @@ async def get_flow_execution_logs(
         tail: Number of recent log lines to retrieve, or None for all logs
         skip: Number of logs to skip (for pagination)
         limit: Number of logs to return (for pagination)
-        exclude_model_calls: Leave out ``model_gateway_call`` rows. The
-            console reads those from the gateway-events endpoint and shows
-            them as cards; here each one is a large payload it already has.
+        exclude_model_calls: Leave out ``model_gateway_call`` rows, the
+            default. The gateway-events endpoint serves those. Pass ``false``
+            to get them here as well, each with its whole request and
+            response.
 
     Returns:
         Dictionary with:
@@ -4777,6 +4779,9 @@ async def get_flow_execution_logs(
                 # If limit is used, the extra row is the newest (at the end of the list)
                 log_rows = log_rows[:actual_limit]
 
+        payloads = crud_gateway_call_body.hydrate(
+            db, [row.metadata_ for row in log_rows]
+        )
         if log_rows:
             # DB returns logs chronologically (oldest first).
             # Crud layer already handles reversing if tail+desc was used.
@@ -4786,9 +4791,9 @@ async def get_flow_execution_logs(
                     "log_id": str(row.id),
                     "timestamp": row.timestamp.isoformat() if row.timestamp else None,
                     "type": row.log_type or "log",
-                    "payload": _log_payload(row.metadata_, row.message),
+                    "payload": _log_payload(payload, row.message),
                 }
-                for row in log_rows
+                for row, payload in zip(log_rows, payloads, strict=True)
             ]
         elif execution.execution_logs and isinstance(execution.execution_logs, list):
             # Legacy fallback for executions logged before the migration
@@ -4949,10 +4954,12 @@ def get_flow_execution_gateway_events(
         # Rows come back oldest first, so the extra row is the first one.
         rows = rows[1:]
 
+    payloads = [row.metadata_ or {} for row in rows]
+    if not metadata_only:
+        payloads = crud_gateway_call_body.hydrate(db, payloads)
     events = []
-    # Reverse rows so chronological order is maintained (oldest to newest)
-    for row in reversed(rows):
-        payload = row.metadata_ or {}
+    # Newest first.
+    for row, payload in reversed(list(zip(rows, payloads, strict=True))):
         if metadata_only:
             # Strip large payload objects for metadata-only response
             # Need to avoid mutating the original dict if it's tied to SQLAlchemy
@@ -4967,6 +4974,7 @@ def get_flow_execution_gateway_events(
             payload.pop("request", None)
             payload.pop("response", None)
             payload.pop("tool_activity", None)
+            payload.pop("body_ref", None)
         elif delta:
             # The transcript reads none of these; opening a call fetches
             # the full row.
@@ -5042,7 +5050,10 @@ def get_flow_execution_gateway_event(
         "execution_id": str(row.execution_id),
         "timestamp": row.timestamp.isoformat() if row.timestamp else None,
         "type": row.log_type or "log",
-        "payload": {**(row.metadata_ or {}), "message": row.message},
+        "payload": {
+            **crud_gateway_call_body.hydrate(db, [row.metadata_ or {}])[0],
+            "message": row.message,
+        },
     }
     if not work_selection.holds_permission(db, current_user, "view_cost"):
         return without_event_usage(event)

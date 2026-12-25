@@ -23,6 +23,7 @@
  */
 import {
   getAccountRuntimeSessionActivityTimeline,
+  getRuntimeSessionGatewayEventDetail,
   getRuntimeSessionGatewayEvents,
 } from '../api';
 import { getGatewayEventPreviewMessages } from '../utils/session-observer';
@@ -33,7 +34,14 @@ import {
 } from '../utils/session-live';
 import './session-tool-card';
 import { formatEstimate } from '../work-case-api';
-import type { RuntimeSessionActivityItem } from '../types';
+import {
+  EventDetails,
+  TOOL_DETAIL_REQUESTED,
+  eventsWithShortenedTool,
+  hasTruncationMarker,
+  withFullContent,
+} from '../utils/event-details';
+import type { FlowGatewayEvent, RuntimeSessionActivityItem } from '../types';
 import { parseUTCDate } from '../utils/date';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -208,6 +216,16 @@ export class SessionLiveTranscript extends LitElement {
   @property({ type: Boolean }) requests = false;
 
   @state() private recordings = new Map<string, Recording>();
+  /** Events read for the mounted turns, with the turn each belongs to. */
+  private recorded = new Map<
+    string,
+    { event: FlowGatewayEvent; turnId: string }
+  >();
+  private readonly details = new EventDetails(
+    this,
+    (eventId) => getRuntimeSessionGatewayEventDetail(this.sessionId, eventId),
+    () => this.buildRecordings()
+  );
   private recordingRevision = 0;
   @state() private turns: ReaderTurn[] = [];
   @state() private total = 0;
@@ -420,12 +438,14 @@ export class SessionLiveTranscript extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.addEventListener(TOOL_DETAIL_REQUESTED, this.openTool);
     document.addEventListener('visibilitychange', this.onVisibility);
     if (this.hasUpdated) void this.load();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.removeEventListener(TOOL_DETAIL_REQUESTED, this.openTool);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.stopPolling();
     this.windowWithheld = true;
@@ -480,6 +500,8 @@ export class SessionLiveTranscript extends LitElement {
     if (!this.sessionId && !this.conversationId) return;
     this.stopPolling();
     this.recordings = new Map();
+    this.recorded.clear();
+    this.details.clear();
     this.reads?.abort();
     const reads = new AbortController();
     this.reads = reads;
@@ -827,12 +849,7 @@ export class SessionLiveTranscript extends LitElement {
       }
       if (!logs?.length) return;
       const turns = [...this.turns].reverse();
-      const mounted = new Map(turns.map((t) => [t.id, t]));
-      const recordings = new Map(
-        [...this.recordings].filter(([id]) => mounted.has(id))
-      );
-
-      const at = (timestamp: string | null) => {
+      const turnAt = (timestamp: string | null): ReaderTurn | undefined => {
         if (!timestamp) return;
         const turn = turns.find(
           (t) => Date.parse(t.timestamp) <= Date.parse(timestamp)
@@ -844,67 +861,74 @@ export class SessionLiveTranscript extends LitElement {
         )
           return;
         if (this.nextAfter && !turn.next_timestamp && turn === turns[0]) return;
-        let recording = recordings.get(turn.id);
-        if (!recording) {
-          recording = {
-            replies: new Map(),
-            tools: new Map(),
-            lastEventId: null,
-          };
-          recordings.set(turn.id, recording);
-        }
-        return { turn, recording };
+        return turn;
       };
       for (const event of logs) {
-        const match = at(event.timestamp);
-        if (!match || !event.timestamp) continue;
-        const { turn, recording } = match;
-        if (event.id === turn.last_gateway_id) recording.lastEventId = event.id;
-        const text = getGatewayEventPreviewMessages(event)
-          .filter(
-            (message) =>
-              message.role === 'assistant' &&
-              message.source !== 'request' &&
-              !message.redacted &&
-              message.text
-          )
-          .map((message) => message.text)
-          .join('\n\n');
-        if (text)
-          recording.replies.set(event.id, {
-            at: Date.parse(event.timestamp),
-            text,
-          });
+        const turn = turnAt(event.timestamp);
+        if (turn) this.recorded.set(event.id, { event, turnId: turn.id });
       }
-      for (const tool of sessionTools(logs)) {
-        const tools = at(tool.timestamp)?.recording.tools;
-        if (!tools) continue;
-        const previous = tools.get(tool.id);
-        // A page may contain only one half of a call/result pair.
-        tools.set(
-          tool.id,
-          previous
-            ? {
-                ...previous,
-                ...tool,
-                name: tool.name === 'Unknown tool' ? previous.name : tool.name,
-                arguments: tool.arguments ?? previous.arguments,
-                result: tool.result ?? previous.result,
-                phase:
-                  tool.result === undefined && previous.result !== undefined
-                    ? previous.phase
-                    : tool.phase,
-                redacted: tool.redacted || previous.redacted,
-                truncated: tool.truncated || previous.truncated,
-              }
-            : tool
-        );
-      }
-      this.recordings = recordings;
+      this.buildRecordings();
     } catch {
       // The authorized transcript remains readable without gateway history.
     }
   }
+
+  /** Replies and tools of the mounted turns, from the events read so far. */
+  private buildRecordings(): void {
+    const mounted = new Map(this.turns.map((turn) => [turn.id, turn]));
+    for (const [id, { turnId }] of this.recorded)
+      if (!mounted.has(turnId)) this.recorded.delete(id);
+    const recordings = new Map<string, Recording>();
+    const turnOf = new Map<string, string>();
+    const events = withFullContent(
+      [...this.recorded.values()].map(({ event }) => event),
+      this.details.byId
+    );
+    const shortened: string[] = [];
+    for (const event of events) {
+      const turnId = this.recorded.get(event.id)!.turnId;
+      const turn = mounted.get(turnId)!;
+      const recording = recordings.get(turnId) ?? {
+        replies: new Map(),
+        tools: new Map(),
+        lastEventId: null,
+      };
+      recordings.set(turnId, recording);
+      if (event.id === turn.last_gateway_id) recording.lastEventId = event.id;
+      if (!event.timestamp) continue;
+      turnOf.set(event.timestamp, turnId);
+      const text = getGatewayEventPreviewMessages(event)
+        .filter(
+          (message) =>
+            message.role === 'assistant' &&
+            message.source !== 'request' &&
+            !message.redacted &&
+            message.text
+        )
+        .map((message) => message.text)
+        .join('\n\n');
+      if (!text) continue;
+      recording.replies.set(event.id, {
+        at: Date.parse(event.timestamp),
+        text,
+      });
+      // This reply is shown whole, without a control to open it.
+      if (!turn.answer && hasTruncationMarker(text)) shortened.push(event.id);
+    }
+    for (const tool of sessionTools(events)) {
+      const turnId = tool.timestamp && turnOf.get(tool.timestamp);
+      if (turnId) recordings.get(turnId)?.tools.set(tool.id, tool);
+    }
+    this.recordings = recordings;
+    for (const id of shortened) void this.details.load(id);
+  }
+
+  private readonly openTool = (event: Event): void => {
+    const { callId } = (event as CustomEvent<{ callId: string }>).detail;
+    const events = [...this.recorded.values()].map(({ event }) => event);
+    for (const id of eventsWithShortenedTool(events, callId))
+      void this.details.load(id);
+  };
 
   private renderTurn(turn: ReaderTurn): unknown {
     const recording = this.recordings.get(turn.id);

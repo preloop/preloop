@@ -162,7 +162,10 @@ def exercise_flow(client: httpx.Client, runner_id: str, name: str) -> dict[str, 
                 result["diagnostic"] = re.sub(
                     r"[A-Za-z0-9_-]{20,}", "[redacted]", diagnostic
                 )[:500]
-                logs = client.get(f"/api/v1/flows/executions/{execution_id}/logs")
+                logs = client.get(
+                    f"/api/v1/flows/executions/{execution_id}/logs",
+                    params={"exclude_model_calls": "false"},
+                )
                 result["result_content_verified"] = persisted_native_result(execution)
                 result["model_output_verified"] = (
                     logs.status_code == 200 and MARKER in logs.text
