@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -146,6 +146,20 @@ def page(
             .offset(offset)
             .limit(limit)
         )
+    )
+
+
+def count_waiting(db: Session, account: UUID) -> int:
+    """Count the reviews the console lists, without reading or changing one."""
+    return int(
+        db.scalar(
+            select(func.count(Proposal.id)).where(
+                Proposal.account_id == account,
+                Proposal.status.in_(("pending", "conflict")),
+                Proposal.expires_at > datetime.now(UTC),
+            )
+        )
+        or 0
     )
 
 
