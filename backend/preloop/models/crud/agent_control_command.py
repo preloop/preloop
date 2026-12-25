@@ -48,6 +48,8 @@ AgentControlCommand = models.AgentControlCommand
 COMMAND_RESULT_ENVELOPE_KEY = "_result"
 NATIVE_CI_DELIVERY_KEY = "_native_ci_delivery"
 NATIVE_CI_FOLLOWUP_KEY = "_native_ci_followup"
+#: Envelope key holding where the gateway put a note in the conversation.
+GATEWAY_PLACEMENT_KEY = "_gateway_placement"
 
 
 @dataclass(frozen=True)
@@ -1267,6 +1269,98 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         if commit:
             db.commit()
         return int(claimed) == 1
+
+    def list_gateway_carried_notes(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        runtime_session_id: Union[uuid.UUID, str],
+        limit: int = 50,
+    ) -> List[AgentControlCommand]:
+        """Notes the gateway already put into this session, oldest first.
+
+        They are not in the harness's own history, so every later request of
+        the conversation needs them again. Notes delivered before placements
+        were recorded have none and are left out: the model answered without
+        them long ago. Reads the partial session note index.
+        """
+        note = AgentControlCommand
+        rows = (
+            db.query(note)
+            .filter(
+                note.runtime_session_id == runtime_session_id,
+                note.account_id == account_id,
+                note.kind == "note",
+                note.status.in_(["claimed", "delivered", "acked"]),
+                note.delivery_channel == "gateway",
+                note.envelope.has_key(GATEWAY_PLACEMENT_KEY),
+            )
+            .order_by(note.claimed_at.desc(), note.created_at.desc(), note.id.desc())
+            .limit(max(1, limit))
+            .all()
+        )
+        return rows[::-1]
+
+    def set_gateway_placement(
+        self, note: AgentControlCommand, placement: Dict[str, Any]
+    ) -> None:
+        """Record where in the conversation the gateway put this note."""
+        note.envelope = {**(note.envelope or {}), GATEWAY_PLACEMENT_KEY: placement}
+
+    def finish_gateway_note(
+        self, db: Session, *, note_id: uuid.UUID, now: datetime
+    ) -> Optional[AgentControlCommand]:
+        """Mark a gateway claim delivered, once, after upstream answered."""
+        return self._settle_gateway_note(
+            db, note_id=note_id, values={"status": "delivered", "delivered_at": now}
+        )
+
+    def release_gateway_note(
+        self, db: Session, *, note_id: uuid.UUID
+    ) -> Optional[AgentControlCommand]:
+        """Give back a gateway claim whose request reached no model.
+
+        The note is pending again exactly as it was sent, so the next main
+        request or the harness's hook can take it.
+        """
+        note = self._settle_gateway_note(
+            db,
+            note_id=note_id,
+            values={
+                "status": "pending",
+                "claimed_at": None,
+                "delivery_channel": None,
+                "delivered_turn_index": None,
+            },
+        )
+        if note is None:
+            return None
+        placement = (note.envelope or {}).get(GATEWAY_PLACEMENT_KEY) or {}
+        if placement.get("sent_to_agent"):
+            note.runtime_session_id = None
+        note.envelope = {
+            key: value
+            for key, value in (note.envelope or {}).items()
+            if key != GATEWAY_PLACEMENT_KEY
+        }
+        return note
+
+    def _settle_gateway_note(
+        self, db: Session, *, note_id: uuid.UUID, values: Dict[str, Any]
+    ) -> Optional[AgentControlCommand]:
+        """Move one note out of ``claimed``, only if the gateway holds it."""
+        changed = (
+            db.query(AgentControlCommand)
+            .filter(
+                AgentControlCommand.id == note_id,
+                AgentControlCommand.kind == "note",
+                AgentControlCommand.status == "claimed",
+                AgentControlCommand.delivery_channel == "gateway",
+            )
+            .update(values, synchronize_session="fetch")
+        )
+        return db.get(AgentControlCommand, note_id) if changed else None
 
     def mark_session_notes_undeliverable(
         self,

@@ -1154,6 +1154,8 @@ export interface OperatorNote {
   /** Which harness lifecycle point pulled it: session_start, stop, pre_tool_use. */
   delivery_event?: string | null;
   delivered_turn_index?: number | null;
+  /** Gateway only: main_conversation, subagent or unclassified. */
+  delivery_request_kind?: string | null;
   /** Sent with "Next session": no session that existed then may claim it. */
   next_session?: boolean | null;
   acknowledged_turn_id?: string | null;

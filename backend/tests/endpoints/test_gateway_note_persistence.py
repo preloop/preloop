@@ -401,6 +401,7 @@ def test_a_note_stays_in_the_main_conversation(
         prefix = _bare(earlier["messages"])
         assert _bare(later["messages"])[: len(prefix)] == prefix
     assert _state(db_session, note) == "delivered"
+    assert operator_notes.delivery_request_kind(note) == "main_conversation"
 
 
 @pytest.mark.parametrize("kind", SIDE_REQUESTS)
@@ -502,3 +503,27 @@ def test_a_continued_thread_is_not_sent_the_note_again(
 
     assert _carries(first, note) == 1
     assert _carries(second, note) == 0
+
+
+def test_a_client_disconnect_is_settled_by_the_next_request(
+    harness: ClaudeCode,
+    send: Callable[..., AgentControlCommand],
+    db_session: Session,
+) -> None:
+    """Nobody knows what an interrupted reply contained, so nothing is claimed."""
+    harness.turn("Fix the flaky test.")
+    note = send()
+    with patch.object(
+        OpenAIGatewayService,
+        "_settle_operator_notes",
+        autospec=True,
+        side_effect=lambda service,
+        _status,
+        real=(OpenAIGatewayService._settle_operator_notes): (real(service, 499)),
+    ):
+        first = harness.turn()
+    assert _carries(first, note) == 1
+    assert _state(db_session, note) == "claimed"
+
+    assert _carries(harness.turn(), note) == 1
+    assert _state(db_session, note) == "delivered"

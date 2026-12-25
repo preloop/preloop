@@ -415,6 +415,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An operator note sent through the model gateway now stays in the agent's
+  conversation. The gateway added it to one request only, so the agent saw it for
+  a single model call, or never when a title, search, compaction or subagent
+  request took it. It is now repeated at the same place in every later request of
+  the main conversation. The receipt says `delivered` only after a model answered
+  a request that carried the note; a failed request makes it `pending` again. The
+  new receipt field `delivery_request_kind` names the conversation that got it.
 - An agent can no longer hide part of a call from the person who approves it. A
   call with an argument name that Preloop reserves (`_preloop_*` and a few
   others) is refused with a message that names the argument. An `is_question`

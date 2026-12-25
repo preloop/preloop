@@ -11,8 +11,11 @@ Two delivery paths, both already on the request path:
   account, the managed agent and the runtime session. When a note is pending,
   one message is appended at the end of the conversation, in the protocol's own
   shape, before the upstream call. Never inside a tool result, never
-  mid-stream. A session with no note reads one indexed row and appends
-  nothing.
+  mid-stream. Only the main conversation's own request takes a note, and every
+  later request of that conversation gets it back at the same place, because
+  the harness never learns of it (see
+  :mod:`preloop.services.gateway_note_placement`). A session with no note reads
+  two indexed rows and appends nothing.
 - **Hook** (agents that bypass the gateway). A harness hook (Claude Code,
   Cursor, OpenCode) pulls the same rendered block and returns it as additional
   context. For Claude Code specifically the same block can ride the harness's
@@ -26,13 +29,14 @@ a closing tag is neutralised on the way out (:func:`_sanitise_body`), so no
 note can forge another note's identity, and no tool output can forge a note at
 all because tool output never travels this path.
 
-Exactly-once, and why: :func:`claim_note` marks a note delivered before the
-upstream call, guarded on ``status = 'pending'``. A retried upstream attempt
-(retries live inside ``_call_litellm``) re-enters nothing, and a client that
-replays the whole request finds no pending note. The failure this trades away
-is a note marked delivered into an upstream call that then failed. That is the
-better failure: a second delivery would arrive with no idea the first one
-happened, and the sender can see the delivery state either way.
+Exactly-once, and why: ``claim_note`` takes a note before it leaves, guarded on
+``status = 'pending'``, so the gateway and a hook that ask at the same moment
+cannot both carry it. Whichever wins is enough: a hook's text is stored by the
+harness, and the gateway repeats its own. A gateway claim becomes ``delivered``
+once the provider has answered the request that carried it. If the provider
+refused, the note is pending again and either channel may take it. If the
+client went away first, the claim stands, and the next request of the
+conversation carries the note and settles it.
 """
 
 from __future__ import annotations
@@ -40,13 +44,17 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from functools import cache
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_agent_control_command, crud_audit_log
+from preloop.models.crud.agent_control_command import GATEWAY_PLACEMENT_KEY
+from preloop.services import gateway_note_placement as placement
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +143,12 @@ AUDIT_NOTE_UNDELIVERABLE = "agent.note_undeliverable"
 #: translates to a Responses payload and delegates to the Responses path.
 PROTOCOL_OPENAI_CHAT = "openai_chat"
 PROTOCOL_OPENAI_RESPONSES = "openai_responses"
-PROTOCOL_ANTHROPIC = "anthropic"
+PROTOCOL_ANTHROPIC = placement.PROTOCOL_ANTHROPIC
+GATEWAY_PROTOCOLS = (
+    PROTOCOL_OPENAI_CHAT,
+    PROTOCOL_OPENAI_RESPONSES,
+    PROTOCOL_ANTHROPIC,
+)
 
 #: How the author authenticated, as stamped into the label the model reads.
 #: ``agent`` is the note written by another managed agent through the
@@ -318,83 +331,71 @@ def render_channel_event(notes: Sequence[Any]) -> Dict[str, Any]:
 # --- protocol placement ----------------------------------------------------
 
 
-def _append_chat_message(messages: List[Dict[str, Any]], text: str) -> None:
-    """Append the block as a trailing user message on a chat-shaped list."""
-    messages.append({"role": "user", "content": text})
+def _message_lists(
+    protocol: str, payload: Dict[str, Any], messages: List[Dict[str, Any]]
+) -> List[List[Dict[str, Any]]]:
+    """Every list of this request that may go upstream, the client's first.
 
-
-def _merge_or_append_user(messages: List[Dict[str, Any]], text: str) -> None:
-    """Append respecting Anthropic's user/assistant alternation.
-
-    Anthropic rejects two consecutive user turns. When the conversation
-    already ends with a user message, the note becomes one more text block on
-    that message, after every existing block (a ``tool_result`` block
-    included, never inside one). Otherwise it becomes a new user turn.
+    The client's own body is forwarded by the native passthroughs, and the
+    normalized message list is what litellm receives. A Responses ``input``
+    given as a string becomes the equivalent list.
     """
-    last = messages[-1] if messages else None
-    if not isinstance(last, dict) or last.get("role") != "user":
-        messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
-        return
-    content = last.get("content")
-    if isinstance(content, list):
-        content.append({"type": "text", "text": text})
-    elif isinstance(content, str):
-        last["content"] = f"{content}\n\n{text}"
-    else:
-        last["content"] = [{"type": "text", "text": text}]
+    key = "input" if protocol == PROTOCOL_OPENAI_RESPONSES else "messages"
+    raw = payload.get(key)
+    if key == "input" and not isinstance(raw, list):
+        text = [{"type": "input_text", "text": raw}] if isinstance(raw, str) else None
+        raw = [{"role": "user", "content": text}] if text else []
+        payload[key] = raw
+    if not isinstance(raw, list) or raw is messages:
+        return [messages]
+    return [raw, messages]
 
 
-def inject_openai_chat(
-    payload: Dict[str, Any], messages: List[Dict[str, Any]], text: str
+def _insert_blocks(
+    protocol: str,
+    payload: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    blocks: Sequence[tuple[Sequence[str], str]],
 ) -> None:
-    """Append the note to an OpenAI chat-completions request."""
-    _append_chat_message(messages, text)
-    payload_messages = payload.get("messages")
-    if isinstance(payload_messages, list) and payload_messages is not messages:
-        _append_chat_message(payload_messages, text)
+    """Write rendered blocks into the request.
 
-
-def inject_openai_responses(
-    payload: Dict[str, Any], messages: List[Dict[str, Any]], text: str
-) -> None:
-    """Append the note to an OpenAI Responses request.
-
-    Both shapes are written: ``payload["input"]``, which the Responses
-    passthrough forwards verbatim, and the normalized message list litellm
-    receives when the upstream has no ``/responses`` endpoint.
+    Args:
+        protocol: Wire protocol of the request.
+        payload: The client's request body.
+        messages: The normalized message list.
+        blocks: Each block's anchors and text, in delivery order. A block with
+            no anchor in a list goes to the end of that list.
     """
-    _append_chat_message(messages, text)
-    entry = {"role": "user", "content": [{"type": "input_text", "text": text}]}
-    raw_input = payload.get("input")
-    if isinstance(raw_input, list):
-        raw_input.append(entry)
-    elif isinstance(raw_input, str):
-        payload["input"] = [
-            {"role": "user", "content": [{"type": "input_text", "text": raw_input}]},
-            entry,
-        ]
-    else:
-        payload["input"] = [entry]
-
-
-def inject_anthropic(
-    payload: Dict[str, Any], messages: List[Dict[str, Any]], text: str
-) -> None:
-    """Append the note to an Anthropic messages request."""
-    _merge_or_append_user(messages, text)
-    payload_messages = payload.get("messages")
-    if isinstance(payload_messages, list) and payload_messages is not messages:
-        _merge_or_append_user(payload_messages, text)
-
-
-_INJECTORS = {
-    PROTOCOL_OPENAI_CHAT: inject_openai_chat,
-    PROTOCOL_OPENAI_RESPONSES: inject_openai_responses,
-    PROTOCOL_ANTHROPIC: inject_anthropic,
-}
+    lists = _message_lists(protocol, payload, messages)
+    for index, target in enumerate(lists):
+        runs = placement.input_runs(target)
+        by_anchor = {run.anchor: run for run in runs if run.anchor}
+        tail = runs[-1] if runs and runs[-1].end == len(target) else None
+        placement.insert_notes(
+            target,
+            [
+                (
+                    next((by_anchor[a] for a in anchors if a in by_anchor), tail),
+                    text,
+                )
+                for anchors, text in blocks
+            ],
+            protocol=protocol,
+            responses_input=protocol == PROTOCOL_OPENAI_RESPONSES and index == 0,
+            as_blocks=index == 0,
+        )
 
 
 # --- claiming and recording -------------------------------------------------
+
+
+def delivery_request_kind(note: Any) -> Optional[str]:
+    """Which conversation the gateway request that took this note belonged to.
+
+    ``None`` for a hook delivery and for one made before this was recorded.
+    """
+    placed = (getattr(note, "envelope", None) or {}).get(GATEWAY_PLACEMENT_KEY)
+    return placed.get("request_kind") if isinstance(placed, dict) else None
 
 
 def _record_delivery(
@@ -408,8 +409,7 @@ def _record_delivery(
 ) -> None:
     """Write the audit row and enqueue the webhook event for one delivery.
 
-    Both happen in the caller's transaction, before the note leaves Preloop,
-    so a note the model saw cannot be missing from the record.
+    Both happen in the caller's transaction, with the change to ``delivered``.
     """
     details = {
         "note_id": note.command_id,
@@ -421,6 +421,8 @@ def _record_delivery(
         "author_display": note.author_display,
         "author_auth_method": note.author_auth_method,
     }
+    if request_kind := delivery_request_kind(note):
+        details["delivery_request_kind"] = request_kind
     crud_audit_log.log_action(
         db,
         account_id=note.account_id,
@@ -489,6 +491,7 @@ def claim_pending_notes(
     turn_index: Optional[int] = None,
     event: Optional[str] = None,
     defer_delivery: bool = False,
+    gateway_placement: Optional[Callable[[], Dict[str, Any]]] = None,
     now: Optional[datetime] = None,
     limit: int = MAX_NOTES_PER_DELIVERY,
 ) -> List[Any]:
@@ -503,6 +506,9 @@ def claim_pending_notes(
     ``stop`` or ``pre_tool_use``), recorded on the row and in the audit so a
     Stop rescue is distinguishable from the ordinary hook path. It is not a
     delivery channel: the channel says *how*, the event says *when*.
+
+    ``gateway_placement`` describes where a gateway claim goes and in what kind
+    of request. It is called only once a note is claimed.
 
     Account scoping is not optional and not a filter added by callers: the
     candidate query itself is bounded by ``account_id``, so a session id from
@@ -565,6 +571,7 @@ def claim_pending_notes(
             and str(getattr(note, "flow_execution_id", None)) == flow_execution_id
         )
         deferred = defer_delivery or hook_receipt
+        sent_to_agent = getattr(note, "runtime_session_id", None) is None
         if not crud_agent_control_command.claim_note(
             db,
             note_id=note.id,
@@ -578,6 +585,10 @@ def claim_pending_notes(
             # Another request took it first. Deliver nothing for this row:
             # two copies of one instruction is the failure worth avoiding.
             continue
+        if gateway_placement is not None:
+            crud_agent_control_command.set_gateway_placement(
+                note, {**gateway_placement(), "sent_to_agent": sent_to_agent}
+            )
         claimed.append(note)
         if deferred:
             continue
@@ -601,21 +612,14 @@ def claim_pending_notes(
     if claimed or rejected:
         db.commit()
     if delivered:
-        _emit_delivered_notes(
-            account_id=account_id,
-            runtime_session_id=runtime_session_id,
-            notes=delivered,
-            delivered_at=moment,
-            channel=channel,
-            delivery_event=event,
-        )
-        _index_claimed_notes(
+        _announce_delivered(
             db,
             account_id=account_id,
             runtime_session_id=runtime_session_id,
             notes=delivered,
             delivered_at=moment,
             channel=channel,
+            delivery_event=event,
         )
     return claimed
 
@@ -684,6 +688,57 @@ def _emit_delivered_notes(
         logger.debug("Live note delivery event failed", exc_info=True)
 
 
+def _record_finished(
+    db: Session, note: Any, *, runtime_session_id: Optional[str]
+) -> None:
+    """Audit, event and timeline for a claim that has just become delivered."""
+    _record_delivery(
+        db,
+        note=note,
+        channel=note.delivery_channel,
+        turn_index=note.delivered_turn_index,
+        runtime_session_id=runtime_session_id,
+        delivery_event=note.delivery_event,
+    )
+    _log_timeline(
+        db,
+        note=note,
+        channel=note.delivery_channel,
+        turn_index=note.delivered_turn_index,
+        runtime_session_id=runtime_session_id,
+        delivery_event=note.delivery_event,
+    )
+
+
+def _announce_delivered(
+    db: Session,
+    *,
+    account_id: str,
+    runtime_session_id: Optional[str],
+    notes: List[Any],
+    delivered_at: datetime,
+    channel: str,
+    delivery_event: Optional[str] = None,
+) -> None:
+    """Tell watchers and the search index, after the delivery is committed."""
+    _emit_delivered_notes(
+        account_id=account_id,
+        runtime_session_id=runtime_session_id,
+        notes=notes,
+        delivered_at=delivered_at,
+        channel=channel,
+        delivery_event=delivery_event,
+    )
+    _index_claimed_notes(
+        db,
+        account_id=account_id,
+        runtime_session_id=runtime_session_id,
+        notes=notes,
+        delivered_at=delivered_at,
+        channel=channel,
+    )
+
+
 def _index_claimed_notes(
     db: Session,
     *,
@@ -719,6 +774,89 @@ def _index_claimed_notes(
         )
 
 
+#: How often one note is given a new place. A conversation that is compacted or
+#: rewound needs that a few times; a client that rewrites its history on every
+#: request would otherwise get the note as news each turn.
+MAX_NOTE_PLACEMENTS = 8
+
+
+@dataclass
+class GatewayNotes:
+    """What one gateway request carries, until its outcome is known.
+
+    Attributes:
+        notes: Notes this request took, oldest first.
+        claimed_ids: Rows this request took. Released if no model answers.
+        unsettled_ids: Rows an earlier request took without learning its
+            outcome, repeated by this one. Kept if no model answers.
+    """
+
+    notes: List[Any] = field(default_factory=list)
+    claimed_ids: List[uuid.UUID] = field(default_factory=list)
+    unsettled_ids: List[uuid.UUID] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.claimed_ids or self.unsettled_ids)
+
+
+def _carried_blocks(
+    db: Session,
+    carried: Sequence[Any],
+    *,
+    lists: Sequence[Sequence[Any]],
+    tail_anchors: Sequence[str],
+    tools: bool,
+    may_place: bool,
+) -> tuple[List[tuple[Sequence[str], str]], List[uuid.UUID]]:
+    """Render the notes already in this conversation, with their places.
+
+    Notes taken together were read as one block and stay one. A block whose
+    place is gone (the history was compacted or rewound) gets the end of this
+    request as a new place, if the request may take notes at all.
+
+    Returns:
+        The blocks to write and the rows among them still ``claimed``.
+    """
+    present = {run.anchor for item in lists for run in placement.input_runs(item)}
+    groups: Dict[Any, List[Any]] = {}
+    for note in carried:
+        groups.setdefault(note.claimed_at, []).append(note)
+    blocks: List[tuple[Sequence[str], str]] = []
+    unsettled: List[uuid.UUID] = []
+    moved = False
+    for notes in groups.values():
+        placed = notes[0].envelope[GATEWAY_PLACEMENT_KEY]
+        anchors = list(placed.get("anchors") or [])
+        placements = placed.get("placements", 1)
+        if not present.intersection(anchors):
+            # A request without tools is not the conversation that had some,
+            # even when the client does not say so.
+            if (
+                not may_place
+                or (placed.get("tools") and not tools)
+                or placements >= MAX_NOTE_PLACEMENTS
+            ):
+                continue
+            # The old places stay known: a rewind can be undone.
+            anchors = [*tail_anchors, *anchors]
+            for note in notes:
+                crud_agent_control_command.set_gateway_placement(
+                    note,
+                    {
+                        **note.envelope[GATEWAY_PLACEMENT_KEY],
+                        "anchors": anchors,
+                        "placements": placements + 1,
+                    },
+                )
+            moved = True
+        blocks.append((anchors, render_notes_block(notes)))
+        if may_place:
+            unsettled.extend(note.id for note in notes if note.status == "claimed")
+    if moved:
+        db.commit()
+    return blocks, unsettled
+
+
 def deliver_gateway_notes(
     db: Session,
     *,
@@ -729,41 +867,137 @@ def deliver_gateway_notes(
     flow_execution_id: Optional[str] = None,
     payload: Dict[str, Any],
     messages: List[Dict[str, Any]],
-) -> List[Any]:
-    """Append any pending notes to one outbound model request.
+    request_kind: str = placement.KIND_UNCLASSIFIED,
+) -> GatewayNotes:
+    """Put this conversation's notes into one outbound model request.
 
     Called once per protocol entry point, immediately after the request policy
     has run: that is the single place where the body is final, the session is
     resolved and nothing has been sent upstream yet.
 
+    Notes the conversation already has are repeated at their place. A pending
+    note is taken only by a request whose reply becomes a turn of the
+    conversation it was sent to; a side request leaves it for the next one or
+    for the harness's hook. The caller reports the outcome of the request with
+    :func:`settle_gateway_notes`.
+
     Never raises. A store that is unreachable must not fail a model call that
     would otherwise succeed; the note stays pending and rides the next turn.
     """
-    injector = _INJECTORS.get(protocol)
-    if injector is None or (managed_agent_id is None and runtime_session_id is None):
-        return []
+    result = GatewayNotes()
+    if protocol not in GATEWAY_PROTOCOLS or (
+        managed_agent_id is None and runtime_session_id is None
+    ):
+        return result
+    if request_kind == placement.KIND_SUBAGENT:
+        # A note to the agent or the run is for the conversation its operator
+        # watches, not for whichever helper calls the model first.
+        managed_agent_id = flow_execution_id = None
+    may_take = request_kind != placement.KIND_SIDE
+    tools = placement.has_tools(payload)
+
+    @cache
+    def tail_anchors() -> List[str]:
+        """Names of the end of the conversation. Costs a pass over it."""
+        lists = _message_lists(protocol, payload, messages)
+        return [name for item in lists if (name := placement.tail_anchor(item))]
+
     try:
-        notes = claim_pending_notes(
-            db,
-            account_id=account_id,
-            managed_agent_id=managed_agent_id,
-            runtime_session_id=runtime_session_id,
-            channel=CHANNEL_GATEWAY,
-            **({"flow_execution_id": flow_execution_id} if flow_execution_id else {}),
-            turn_index=len(messages),
-        )
-        if not notes:
-            return []
-        injector(payload, messages, render_notes_block(notes))
-        return notes
+        blocks: List[tuple[Sequence[str], str]] = []
+        if runtime_session_id and not placement.continues_stored_history(payload):
+            carried = crud_agent_control_command.list_gateway_carried_notes(
+                db, account_id=account_id, runtime_session_id=runtime_session_id
+            )
+            if carried:
+                blocks, result.unsettled_ids = _carried_blocks(
+                    db,
+                    carried,
+                    lists=_message_lists(protocol, payload, messages),
+                    tail_anchors=tail_anchors(),
+                    tools=tools,
+                    may_place=may_take,
+                )
+        if may_take and (managed_agent_id or runtime_session_id):
+            result.notes = claim_pending_notes(
+                db,
+                account_id=account_id,
+                managed_agent_id=managed_agent_id,
+                runtime_session_id=runtime_session_id,
+                channel=CHANNEL_GATEWAY,
+                **(
+                    {"flow_execution_id": flow_execution_id}
+                    if flow_execution_id
+                    else {}
+                ),
+                turn_index=len(messages),
+                defer_delivery=True,
+                gateway_placement=lambda: {
+                    "request_kind": request_kind,
+                    "tools": tools,
+                    "anchors": tail_anchors(),
+                },
+            )
+            result.claimed_ids = [note.id for note in result.notes]
+        if result.notes:
+            blocks.append((tail_anchors(), render_notes_block(result.notes)))
+        if blocks:
+            _insert_blocks(protocol, payload, messages, blocks)
+        return result
     except SQLAlchemyError:
         db.rollback()
         logger.warning("Operator note delivery failed (store)")
-        return []
     except Exception:
         db.rollback()
         logger.warning("Operator note delivery failed")
-        return []
+    if result.claimed_ids:
+        settle_gateway_notes(db, account_id=account_id, carried=result, answered=False)
+    return GatewayNotes()
+
+
+def settle_gateway_notes(
+    db: Session, *, account_id: str, carried: GatewayNotes, answered: bool
+) -> None:
+    """Record what became of the notes one gateway request carried.
+
+    Args:
+        db: Active database session.
+        account_id: Account of the request.
+        carried: What :func:`deliver_gateway_notes` returned for it.
+        answered: A model answered the request. If not, the notes this request
+            took are pending again.
+
+    Never raises: the model call is over and its result stands.
+    """
+    try:
+        if not answered:
+            for note_id in carried.claimed_ids:
+                crud_agent_control_command.release_gateway_note(db, note_id=note_id)
+            db.commit()
+            return
+        now = datetime.now(timezone.utc)
+        delivered: Dict[Optional[str], List[Any]] = {}
+        for note_id in [*carried.unsettled_ids, *carried.claimed_ids]:
+            note = crud_agent_control_command.finish_gateway_note(
+                db, note_id=note_id, now=now
+            )
+            if note is None:
+                continue
+            session_id = note.runtime_session_id and str(note.runtime_session_id)
+            _record_finished(db, note, runtime_session_id=session_id)
+            delivered.setdefault(session_id, []).append(note)
+        db.commit()
+        for session_id, notes in delivered.items():
+            _announce_delivered(
+                db,
+                account_id=account_id,
+                runtime_session_id=session_id,
+                notes=notes,
+                delivered_at=now,
+                channel=CHANNEL_GATEWAY,
+            )
+    except Exception:
+        db.rollback()
+        logger.warning("Operator note receipt failed", exc_info=True)
 
 
 def note_state(note: Any) -> str:
@@ -1083,33 +1317,11 @@ def acknowledge_notes(
             )
             emit_agent_note_undeliverable(db, note)
         else:
-            _record_delivery(
-                db,
-                note=note,
-                channel=note.delivery_channel,
-                turn_index=note.delivered_turn_index,
-                runtime_session_id=runtime_session_id,
-                delivery_event=note.delivery_event,
-            )
-            _log_timeline(
-                db,
-                note=note,
-                channel=note.delivery_channel,
-                turn_index=note.delivered_turn_index,
-                runtime_session_id=runtime_session_id,
-                delivery_event=note.delivery_event,
-            )
+            _record_finished(db, note, runtime_session_id=runtime_session_id)
             delivered.append(note)
     db.commit()
     if delivered:
-        _emit_delivered_notes(
-            account_id=account_id,
-            runtime_session_id=runtime_session_id,
-            notes=delivered,
-            delivered_at=now,
-            channel=CHANNEL_HOOK,
-        )
-        _index_claimed_notes(
+        _announce_delivered(
             db,
             account_id=account_id,
             runtime_session_id=runtime_session_id,
