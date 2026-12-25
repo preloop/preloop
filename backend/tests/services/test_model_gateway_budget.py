@@ -636,27 +636,35 @@ def test_enforce_or_raise_names_model_and_allowlist_when_not_allowed(
     assert exc_info.value.status_code == 403
     assert exc_info.value.code == "model_not_allowed"
     assert exc_info.value.message == (
-        "Model 'vendor/alpha-chat' is not in this agent's allowed models "
-        "(Beta Flash, Alpha Chat). Pick an allowed model or edit the applicable governance "
-        "policy in the Preloop console."
+        "Model 'vendor/alpha-chat' is not in this API key's allowed models. "
+        "Allowed now: none. It can be changed in the key's settings in the "
+        "Preloop console."
     )
 
 
 def test_enforce_or_raise_elides_long_allowlists(db_session, test_user):
-    """More than five entries collapse to five plus an ellipsis."""
+    """More than five usable models collapse to five plus a count."""
     ai_model = _governed_model(db_session, test_user)
-    api_key = _key_scoped_allowlist(
-        db_session, test_user, [f"model-{index}" for index in range(8)]
-    )
+    names = [f"model-{index}" for index in range(8)]
+    for name in names:
+        _governed_model(
+            db_session,
+            test_user,
+            name=name,
+            provider_name="vendor",
+            model_identifier=name,
+            meta_data={"gateway": {"enabled": True, "model_alias": f"vendor/{name}"}},
+        )
+    api_key = _key_scoped_allowlist(db_session, test_user, names)
     service = _governed_service(db_session, test_user, api_key)
 
     with pytest.raises(ModelGatewayAPIError) as exc_info:
         service.enforce_or_raise(ai_model, {"model": "claude-opus-4-1"})
 
-    assert "(model-0, model-1, model-2, model-3, model-4, ...)" in (
-        exc_info.value.message
-    )
-    assert "model-5" not in exc_info.value.message
+    message = exc_info.value.message
+    assert message.count("vendor/model-") == 5
+    assert "(+3 more)" in message
+    assert len(exc_info.value.allowed_models) == 8
 
 
 @pytest.mark.parametrize("pricing_override", [None, {"price_per_1k": 1.0}])

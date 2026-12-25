@@ -58527,6 +58527,13 @@ components:
           title: Claude Code Prompts
           description: Account default for prompts Claude Code raises itself. Agents
             without their own setting inherit this; absent/None means "ask".
+        follow_new_releases:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases
+          description: Account default for whether agents may use newer releases of
+            their allowed model families. Absent/None means on.
         approval_workflow_id:
           anyOf: &id004
           - type: string
@@ -58573,6 +58580,11 @@ components:
             type: string
           type: array
           title: Override Agent Ids
+        follow_override_agent_ids:
+          items:
+            type: string
+          type: array
+          title: Follow Override Agent Ids
       type: object
       required:
       - defaults
@@ -60816,6 +60828,41 @@ components:
       - versions_visible
       title: AgentInventory
       description: Every agent type seen or decided on the account.
+    AgentModelAccess:
+      properties:
+        ai_model_id:
+          type: string
+          title: Ai Model Id
+        alias:
+          type: string
+          title: Alias
+        state:
+          type: string
+          enum:
+          - listed
+          - pinned
+          - newer_release
+          - blocked
+          - configured
+          title: State
+        via_entry:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Via Entry
+        first_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Used At
+      type: object
+      required:
+      - ai_model_id
+      - alias
+      - state
+      title: AgentModelAccess
+      description: How the model rules treat one model an agent could reach.
     AgentNameExtractionRequest:
       properties:
         identity_content:
@@ -83845,6 +83892,18 @@ components:
           type: boolean
           title: Tool Limit Unknown
           default: false
+        follow_new_releases_effective:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases Effective
+        model_access:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/AgentModelAccess'
+            type: array
+          - type: 'null'
+          title: Model Access
         has_override:
           type: boolean
           title: Has Override
@@ -114218,6 +114277,24 @@ components:
             type: string
           type: array
           title: Allowed Models
+        denied_models:
+          items:
+            type: string
+          type: array
+          title: Denied Models
+          description: Models this subject may not use, in the same spellings as allowed_models.
+            A blocked release also stops the family from following newer releases
+            past it until one is listed. An update that omits the field keeps the
+            stored value.
+        follow_new_releases:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases
+          description: 'Whether allowed_models also admits newer releases of the listed
+            model families. None inherits: a managed agent uses the account default,
+            every other subject stays exact. An update that omits the field keeps
+            the stored value.'
         model_budgets:
           additionalProperties:
             additionalProperties: true
@@ -114306,6 +114383,18 @@ components:
           type: boolean
           title: Tool Limit Unknown
           default: false
+        follow_new_releases_effective:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow New Releases Effective
+        model_access:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/AgentModelAccess'
+            type: array
+          - type: 'null'
+          title: Model Access
       type: object
       required:
       - subject_type
