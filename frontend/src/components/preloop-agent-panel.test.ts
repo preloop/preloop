@@ -1505,7 +1505,13 @@ describe('Preloop agent panel', () => {
       q(el, '[data-testid=approval-read]')!.textContent!.replace(/\s+/g, ' ')
     ).to.contain('The agent had read: Get Issue · 214.');
     expect(text).to.contain('name · Review → Nightly review');
-    expect(q(el, '[data-testid=approval-effect]')).to.not.equal(null);
+    // The card promises what it sends, not what the change sets off.
+    const effect = q(el, '[data-testid=approval-effect]')!.textContent!;
+    expect(effect.replace(/\s+/g, ' ')).to.contain(
+      'Approving sends exactly the fields shown above.'
+    );
+    expect(effect).not.to.contain('Nothing else changes');
+    expect(q(el, '[data-testid=approval-read-more]')).to.equal(null);
     route = (call) =>
       call.method === 'POST'
         ? json({
@@ -1522,6 +1528,23 @@ describe('Preloop agent panel', () => {
       revision: 'b'.repeat(64),
       approve: true,
     });
+  });
+
+  it('names every read of a long turn, the later ones folded', async () => {
+    const read = Array.from({ length: 11 }, (_, index) => ({
+      operation_id: 'get_issue',
+      title: 'Get Issue',
+      path: { issue_id: String(200 + index) },
+    }));
+    const el = await mounted({ ...proposed(), read });
+    const first = q(el, '[data-testid=approval-read]')!.textContent!;
+    expect(first).to.contain('Get Issue · 200');
+    expect(first).to.contain('Get Issue · 207');
+    expect(first).not.to.contain('Get Issue · 208');
+    const more = q(el, '[data-testid=approval-read-more]')!;
+    expect(more.querySelector('summary')!.textContent).to.contain('and 3 more');
+    expect(more.textContent).to.contain('Get Issue · 208');
+    expect(more.textContent).to.contain('Get Issue · 210');
   });
 
   it('names a pause, a resume and the person as proposer in the console’s words', async () => {

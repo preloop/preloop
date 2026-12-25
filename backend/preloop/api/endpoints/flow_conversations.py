@@ -211,14 +211,27 @@ def read_request(
     conversation_id: UUID,
     request_id: UUID,
     starting: bool = False,
+    model_id: UUID | None = None,
 ) -> dict[str, Any] | None:
     """Read the person's message with the default model, before any lock.
 
     The request is metered and commits its reservation, so it runs before
     the account and conversation locks are taken and never for a message
     that a fixed pattern already resolves, a repeated request, another
-    person's conversation or an agent that is unavailable. The routes below
+    person's conversation or an agent that is unavailable. Nothing is read,
+    and so nothing is charged, for a send the routes below would refuse:
+    every refusal they can know without a lock is checked here first. They
     authorize the send again afterwards.
+
+    Args:
+        db: Session to read with.
+        user: The person sending the message.
+        text: Their message.
+        flow_id: The host the route was called on, if it names one.
+        conversation_id: The conversation the message belongs to.
+        request_id: The send's own id.
+        starting: The message starts the conversation.
+        model_id: The model the panel showed, when the send is pinned to it.
 
     Returns:
         The checked intent for ``turn_intent``, or None when nothing was
@@ -239,6 +252,9 @@ def read_request(
         return None
     if flow_id is not None and flow_id != state["flow_id"]:
         return None
+    if model_id is not None and model_id != state["model_id"]:
+        # The send is refused for a changed model. It costs no reading.
+        return None
     if existing is not None and (
         existing.owner_user_id != user.id
         or existing.flow_id != state["flow_id"]
@@ -246,6 +262,7 @@ def read_request(
         or existing.turns >= existing.max_turns
         or existing.state not in {"waiting", "stopped"}
         or crud.find_request(db, existing.id, request_id) is not None
+        or admission_notice(existing)
     ):
         return None
     try:
@@ -295,6 +312,7 @@ def start_agent_conversation(
         conversation_id=body.request_id,
         request_id=body.request_id,
         starting=True,
+        model_id=body.model_id,
     )
     flow = agent.start_host(db, current_user, body.model_id)
     start = ConversationStart.model_validate(body.model_dump(exclude={"model_id"}))
@@ -503,6 +521,7 @@ def send_agent_message(
         flow_id=None,
         conversation_id=conversation_id,
         request_id=body.request_id,
+        model_id=body.model_id,
     )
     row, flow = _panel_thread(db, current_user, conversation_id)
     state = agent.require_admission(db, current_user, flow.id)

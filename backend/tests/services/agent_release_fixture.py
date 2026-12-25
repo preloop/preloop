@@ -130,6 +130,10 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
         ),
         (
             BROWSER_SUITES[1],
+            "names every read of a long turn, the later ones folded",
+        ),
+        (
+            BROWSER_SUITES[1],
             "names a pause, a resume and the person as proposer in the console’s words",
         ),
         (
@@ -365,6 +369,10 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     "wide read: role-bound reads, closed reads as a link, secrets masked": (
         (ACTING, "test_wide_read_kinds_and_masking"),
         (ACTING, "test_value_scanner"),
+        (ACTING, "test_credentials_in_configuration_are_masked"),
+        (ACTING, "test_masking_keeps_what_is_not_a_credential"),
+        (ACTING, "test_masking_a_long_value_takes_time_in_its_length"),
+        (ACTING, "test_a_flow_is_read_without_the_credentials_in_its_setup"),
         (CLASSES, "test_every_read_has_one_reviewed_kind"),
         (CLASSES, "test_read_without_a_reviewed_kind_is_closed"),
         (CLASSES, "test_closed_areas_and_search_bodies_are_never_sent"),
@@ -372,6 +380,9 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     "other people's content: a row and a link, no transcript text": (
         (ACTING, "test_colleague_session_is_row_and_link"),
         (ACTING, "test_artifact_search_is_labelled_and_carries_no_session_text"),
+        (ACTING, "test_what_a_colleague_typed_to_a_run_stays_with_them"),
+        (ACTING, "test_every_read_of_a_run_is_checked_for_who_typed_to_it"),
+        (ACTING, "test_titles_and_notes_another_person_typed_are_rows_only"),
     ),
     "request reading: only the person's message, one grant for one flow": (
         (ACTING, "test_request_reading_sees_only_the_message"),
@@ -379,6 +390,8 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_the_verb_must_stand_with_its_target"),
         (ACTING, "test_a_verb_from_another_clause_grants_nothing"),
         (ACTING, "test_reading_on_a_built_in_model_goes_through_the_allowance_meter"),
+        (ACTING, "test_the_reading_obeys_the_accounts_rules_for_model_input"),
+        (ACTING, "test_a_send_that_is_refused_costs_no_reading"),
     ),
     "pasted request: no direct grant, at most a card": (
         (ACTING, "test_pasted_request_grants_nothing"),
@@ -393,7 +406,12 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_governing_and_run_starting_writes_go_to_the_form"),
         (ACTING, "test_a_card_never_draws_one_field_over_another"),
         (ACTING, "test_a_proposed_preview_returns_nothing_the_server_read"),
-        (ACTING, "test_any_flow_edit_card_can_be_opened_and_decided"),
+        (ACTING, "test_a_flow_card_can_be_opened_and_decided"),
+        (ACTING, "test_flow_fields_that_decide_what_runs_go_to_the_form"),
+        (ACTING, "test_a_delete_is_made_in_the_console"),
+        (ACTING, "test_a_card_names_plain_data_the_agent_had_read"),
+        (ACTING, "test_a_card_names_every_read_of_a_long_turn"),
+        (ACTING, "test_a_card_is_drawn_only_from_a_read_of_the_same_object"),
         (ACTING, "test_the_agent_cannot_propose_a_change_to_its_own_flow"),
     ),
     "typed values: no card carries them, a form with those fields empty": (
@@ -405,6 +423,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "outside delivery: a card with the full text, nothing sent before": (
         (ACTING, "test_outside_delivery_is_always_a_card"),
+        (ACTING, "test_a_card_names_the_issue_the_approval_writes_to"),
         (ACTING, "test_failed_delivery_is_never_sent_again"),
         (ACTING, "test_a_parallel_approval_never_closes_the_winner"),
     ),

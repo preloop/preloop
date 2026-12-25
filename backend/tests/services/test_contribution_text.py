@@ -35,6 +35,7 @@ def test_a_useful_request_passes_as_it_is() -> None:
     [
         (f"It fails with {TOKEN}", "A key, token or password"),
         ("password: hunter2", "A key, token or password"),
+        (f"https://docs.preloop.ai/guide#{TOKEN}", "A key, token or password"),
         (
             "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
             "A key, token or password",

@@ -8,7 +8,9 @@ A change the agent asks for goes one of three ways:
 * **to a review card**, for every other change the person may make that the
   server can preview from its own read of the object;
 * **to the console form**, when the change needs a value the person did not
-  type, would alter what the agent itself may do, or cannot be read first.
+  type, would alter what the agent itself may do, cannot be read first, or
+  has an effect the server cannot state in full: a delete, a deactivation,
+  and any flow field that decides what a run does.
 
 The curated builders lock and recheck the object they change. The generic
 builder draws a plain before and after from the object's own reviewed read
@@ -63,6 +65,11 @@ INVITATIONS = CORE_ROUTES["GET", "/api/v1/invitations"][0]
 UPDATE_FLOW = CORE_ROUTES["PUT", "/api/v1/flows/{flow_id}"][0]
 RETIRE_FLOW = CORE_ROUTES["POST", "/api/v1/flows/{flow_id}/retire"][0]
 INVITE = CORE_ROUTES["POST", "/api/v1/invitations"][0]
+COMMENT = CORE_ROUTES["POST", "/api/v1/issues/{issue_id}/comments"][0]
+# The only fields of a flow the agent may propose on a card. Everything else
+# decides what a run does or reaches (its prompt, agent settings, repository
+# and setup commands, tools, model, triggers) and is edited in the console.
+FLOW_CARD_FIELDS = frozenset({"name", "description", "schedule_config", "is_enabled"})
 
 # Curated actions with a hand-written, locking write plan.
 BUILDERS = frozenset({"flow.pause", "flow.resume", "flow.retire", "person.invite"})
@@ -154,7 +161,6 @@ _ACTIONS = frozenset(
         "projects/{project_id}/refresh",
         "teams/{team_id}/members",
         "trackers/{tracker_id}/sync",
-        "users/{user_id}/deactivate",
         "users/{user_id}/sessions/revoke-all",
     )
 )
@@ -379,11 +385,16 @@ def withheld(
 
 
 def _for_the_form(op: Operation) -> bool:
-    """Whether a write is never drawn as a card, whatever its arguments."""
+    """Whether a write is never drawn as a card, whatever its arguments.
+
+    A delete removes what hangs below the object too, and a plain before
+    and after cannot list that, so every delete is made in the console.
+    """
     return bool(
         op.template.startswith(_FORM_ONLY)
         or op.template.endswith(_FORM_SUFFIXES)
         or _FORM_WORDS.search(op.template)
+        or op.method == "DELETE"
         or (op.method == "POST" and op.operation_id not in _ACTIONS)
     )
 
@@ -653,6 +664,44 @@ class Context:
             }
         return None
 
+    def _commented_issue(
+        self, db: Session, arguments: dict[str, Any]
+    ) -> Callable[[dict[str, Any]], bool]:
+        """Tell whether a read issue is the one a comment would be posted to.
+
+        The comment is sent to the tracker of one project, under the number
+        the request names. The same number exists in other projects, so the
+        project is resolved here exactly as the comment's handler resolves
+        it, and the issue on the card must belong to it under that number.
+
+        Raises:
+            ToolError: The organization or project cannot be resolved.
+        """
+        from fastapi import HTTPException
+
+        from preloop.api.common import resolve_tracker_project
+
+        query = arguments.get("query") or {}
+        number = str((arguments.get("path") or {}).get("issue_id", ""))
+        try:
+            _, project = resolve_tracker_project(
+                str(query.get("organization", "")),
+                str(query.get("project", "")),
+                db,
+                self.account_id,
+            )
+        except HTTPException:
+            raise ToolError("Cannot read the target. Use the console.") from None
+        project_id = str(project.id)
+
+        def same(current: dict[str, Any]) -> bool:
+            return str(current.get("project_id")) == project_id and number in {
+                str(current.get("external_id")),
+                str(current.get("key")),
+            }
+
+        return same
+
     def plan(
         self,
         db: Session,
@@ -691,6 +740,11 @@ class Context:
         missing = withheld(db, self.account_id, arguments, typed)
         if missing:
             raise FormRequiredError(withheld=missing)
+        body = arguments.get("body")
+        if op.operation_id == UPDATE_FLOW and (
+            not isinstance(body, dict) or set(body) - FLOW_CARD_FIELDS
+        ):
+            raise FormRequiredError()
         read = card_read(manifest, op)
         if read is None:
             raise FormRequiredError()
@@ -700,11 +754,32 @@ class Context:
             raise ToolError("Invalid management arguments.")
         read_path = {name: path[name] for name in names}
         target = str(read_path[names[-1]])
+        # The card is drawn from this read, so the read must be told
+        # everything that selects the object. A selector the read does not
+        # take, in the query or in the body, could send the change to
+        # another object than the one shown.
+        selectors = {
+            str(parameter.get("name"))
+            for parameter in getattr(read, "parameters", None) or ()
+            if parameter.get("in") == "query"
+        }
+        query = arguments.get("query") or {}
+        if set(query) - selectors or (isinstance(body, dict) and selectors & set(body)):
+            raise FormRequiredError()
+        if op.operation_id == COMMENT:
+            same = self._commented_issue(db, arguments)
+        else:
+            key = names[-1]
+
+            def same(current: dict[str, Any]) -> bool:
+                """The read returned the object the path names by its own id."""
+                return target in {str(current.get("id")), str(current.get(key))}
+
         return WritePlan(
             read.operation_id,
             read_path,
-            {},
-            _generic(op, arguments, target),
+            dict(query),
+            _generic(op, arguments, target, same),
             lambda db, changes: self.live(db),
             # Nothing is known about this handler's transaction, so the
             # request is consumed before it runs and can never run twice.
@@ -722,13 +797,23 @@ def _dotted(value: Any) -> bool:
 
 
 def _generic(
-    op: Operation, arguments: dict[str, Any], target: str
+    op: Operation,
+    arguments: dict[str, Any],
+    target: str,
+    same: Callable[[dict[str, Any]], bool],
 ) -> Callable[[Any], Projection]:
     """Draw a plain before and after from the object's own read.
 
+    Args:
+        op: The write.
+        arguments: Its validated path, query and body.
+        target: The id the write's path names.
+        same: Whether the object that was read is the one the write changes.
+
     Raises:
         FormRequiredError: The request cannot be shown field by field
-            without one field standing in for another.
+            without one field standing in for another, or the object read
+            is not provably the one the write would change.
     """
     body = arguments.get("body")
     query = arguments.get("query") or {}
@@ -739,7 +824,9 @@ def _generic(
 
     def project(current: Any) -> Projection:
         """Show exactly the request beside the fields it replaces."""
-        if not isinstance(current, dict):
+        if not isinstance(current, dict) or not same(current):
+            # A number or a name can resolve to one object when read and to
+            # another when written. The card would show the wrong one.
             raise FormRequiredError()
         name = next(
             (

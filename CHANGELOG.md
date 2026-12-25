@@ -17,7 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review card that says whether you asked for it or the agent proposed it, and
   what the agent had read. A change that needs an address, a person, an amount
   or a credential you did not type opens as a form for you to fill in. Changes
-  reserved for a person are listed with their form and stay refused.
+  reserved for a person are listed with their form and stay refused. Deleting
+  anything, deactivating a person and editing a flow beyond its name,
+  description, schedule and on/off state are made in the console. What another
+  person typed to an agent, a session or a run is not sent to it, nor are the
+  titles of other people's sessions and notes.
 - Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
   cards, and a person at 200 changes a day. The panel shows money spent apart
   from money reserved by requests in progress, labels amounts on your own

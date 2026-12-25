@@ -134,6 +134,64 @@ def prompt(text: str) -> list[dict[str, str]]:
     ]
 
 
+def content_allowed(
+    db: Session,
+    user: models.User,
+    model: models.AIModel,
+    messages: list[dict[str, str]],
+    text: str,
+) -> bool:
+    """Whether the account's rules for model input let this request be sent.
+
+    The reading is a model call of its own, beside the gateway that serves
+    the turn. It is checked here against the same stored rules the gateway
+    applies to a request, before anything leaves the server. Only a clean
+    allow passes: a rule that denies, holds, redacts or only reports, a
+    detector that cannot run and any failure all mean no reading. The turn
+    still runs, through the gateway, which applies and records the rule.
+
+    Args:
+        db: Session for reading the account's rules.
+        user: The person who wrote the message.
+        model: The model the reading would be sent to.
+        messages: The reader's whole input.
+        text: The person's message as they sent it.
+
+    Returns:
+        True only when no rule for model input objects to the request.
+    """
+    from preloop.services import model_content_policy as policy
+
+    try:
+        rules, sensitive = policy.load_gateway_policy_blocks(db, user.account_id)
+        if sensitive.rules:
+            rules = policy.merge_model_io_rules(
+                rules, policy.compile_model_io_rules(sensitive, managed_agent_id=None)
+            )
+        if not any(
+            rule.enabled and str(rule.target) == "model.request" for rule in rules
+        ):
+            return True
+        decision = policy.evaluate_model_io(
+            rules=rules,
+            target="model.request",
+            # The reader's input carries the message as JSON. The rules also
+            # see it as it was typed.
+            text=policy.canonical_request_text(messages, None) + "\n" + text,
+            ai_model=model,
+            account_id=user.account_id,
+            user_id=user.id,
+            detector_config=(
+                policy.detector_config_from(sensitive) if sensitive else None
+            ),
+            record=False,
+        )
+    except Exception:  # noqa: BLE001 - an unreadable policy allows nothing
+        logger.info("Request reading skipped: content rules could not be checked")
+        return False
+    return decision.action == "allow" and not decision.redactions
+
+
 def _provider(model: models.AIModel, kwargs: dict[str, Any]) -> Any:
     """Send one request to the model's provider. Tests replace this."""
     import litellm
@@ -327,6 +385,7 @@ _TAILS: tuple[tuple[str, ...], ...] = (
     ("thanks",),
 )
 _JOINERS = frozenset({",", "and", "then", "but", "also", "or"})
+_EVERY_VERB = frozenset(verb for verbs in _VERBS.values() for verb in verbs)
 # A sentence that refuses, limits or conditions anything names no change.
 _LIMITS = frozenset(
     "no not never neither nor without unless except avoid instead rather stop "
@@ -336,6 +395,8 @@ _LIMITS = frozenset(
 _SENTENCE_ENDS = ".;:!?\n"
 _QUOTES = "\"'“”"
 _MARK = "\x00"
+# Stands for the name of another change the same message asks for.
+_OTHER = "\x01"
 
 
 def _phrases(words: list[str], at: int, phrases: tuple[tuple[str, ...], ...]) -> int:
@@ -364,27 +425,39 @@ def _asks(words: list[str], verbs: frozenset[str]) -> bool:
     return _phrases(words, at + 1, _TAILS) == len(words)
 
 
-def _named(text: str, action: str, target: str) -> bool:
+def _named(text: str, action: str, target: str, others: tuple[str, ...] = ()) -> bool:
     """Whether the message asks for this action on this target, in so many words.
 
     The quote has to be whole words of the message. Part of a longer name
     is a different name. The person's own verb for the action must stand
     directly before the name, in the same clause, with nothing but a few
-    fixed words around them. A verb elsewhere in the message belongs to
-    another clause and names nothing here, and a sentence that says no,
-    sets a condition or says more than the request names nothing at all.
-    Every place the name appears has to pass.
+    fixed words around them. Every place the name appears has to pass.
+
+    The whole message has to be requests and nothing else. Every other
+    clause must be another change the message asks for in the same form,
+    or a word of politeness. A clause that reports what someone or
+    something said, refuses, sets a condition or says anything more means
+    the words may not be the person's own request, and names nothing.
+
+    Args:
+        text: The person's message.
+        action: The curated action the reader named.
+        target: The name the reader quoted for it.
+        others: The names the reader quoted for the message's other changes.
     """
     spot = re.compile(rf"(?<![\w-]){re.escape(target)}(?![\w-])")
     verbs = _VERBS.get(action, frozenset())
-    if not verbs or _MARK in text or not spot.search(text):
+    if not verbs or _MARK in text or _OTHER in text or not spot.search(text):
         return False
-    marked = spot.sub(f" {_MARK} ", text)
+    marked = text
+    # Longer names first, so a name inside another name is not cut out of it.
+    for name in sorted({target, *(o for o in others if o)}, key=len, reverse=True):
+        mark = _MARK if name == target else _OTHER
+        marked = re.sub(rf"(?<![\w-]){re.escape(name)}(?![\w-])", f" {mark} ", marked)
     for end in _SENTENCE_ENDS:
         marked = marked.replace(end, "\n")
+    found = False
     for sentence in marked.split("\n"):
-        if _MARK not in sentence:
-            continue
         words = [
             word
             for raw in sentence.replace(",", " , ").lower().split()
@@ -397,10 +470,19 @@ def _named(text: str, action: str, target: str) -> bool:
             if word not in _JOINERS:
                 clause.append(word)
                 continue
-            if _MARK in clause and not _asks(clause, verbs):
+            if _MARK in clause:
+                if not _asks(clause, verbs):
+                    return False
+                found = True
+            elif _OTHER in clause:
+                other = [_MARK if item == _OTHER else item for item in clause]
+                if not _asks(other, _EVERY_VERB):
+                    return False
+            elif clause and _phrases(clause, 0, (*_LEADS, *_TAILS)) != len(clause):
+                # More than the requests: a report, a reason, another topic.
                 return False
             clause = []
-    return True
+    return found
 
 
 def _flow(
@@ -457,13 +539,13 @@ def resolve(
     message = text.strip()
     targets: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for change in reading.changes:
-        target = change.target.strip().strip("\"'“”")
+    quoted = tuple(item.target.strip().strip("\"'“”") for item in reading.changes)
+    for change, target in zip(reading.changes, quoted, strict=True):
         if (
             change.action not in BUILDERS
             or change.values
             or not target
-            or not _named(message, change.action, target)
+            or not _named(message, change.action, target, quoted)
         ):
             continue
         entry: dict[str, Any] | None
@@ -521,11 +603,14 @@ def read(
     model = crud_ai_model.get(db, id=state["model_id"])
     if model is None:
         return None
+    messages = prompt(text)
+    if not content_allowed(db, user, model, messages, text):
+        return None
     made, raw = _complete(
         db,
         user,
         model,
-        prompt(text),
+        messages,
         flow_id=flow_id,
         conversation_id=conversation_id,
     )

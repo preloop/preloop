@@ -934,13 +934,15 @@ def directory_billing(
 def parent_overview(
     db: Session, account: models.Account, user: models.User
 ) -> tuple[models.User, str, int] | None:
-    """Return only the count for a parent with an explicit active membership."""
-    if (
-        not account.parent_account_id
-        or not user.person_id
-        or account.id != user.account_id
-    ):
+    """Return only the count for a parent with an explicit active membership.
+
+    The parent is the entry before the account itself in ``hierarchy_path``,
+    like every other tree walk, so this holds at any depth.
+    """
+    path = list(account.hierarchy_path or [])
+    if len(path) < 2 or not user.person_id or account.id != user.account_id:
         return None
+    parent_id = path[-2]
     member, parent, sub = models.User, models.Account, models.ProviderSubscription
     row = db.execute(
         select(member, parent.organization_name, func.count(sub.id))
@@ -950,7 +952,7 @@ def parent_overview(
         .where(
             member.person_id == user.person_id,
             member.is_active,
-            parent.id == account.parent_account_id,
+            parent.id == parent_id,
             parent.is_active,
         )
         .group_by(member.id, parent.id)

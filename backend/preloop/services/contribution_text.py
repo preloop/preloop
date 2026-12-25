@@ -70,6 +70,11 @@ def _allowed_link(link: str) -> bool:
     return "/.." not in link and bool(_ALLOWED_LINK.fullmatch(link.rstrip(".,;:")))
 
 
+def _open_anchor(match: re.Match[str]) -> str:
+    """Set a heading's name apart from an allowed link, to scan it as text."""
+    return match[0].replace("#", " ") if _allowed_link(match[0]) else match[0]
+
+
 def _hosts(text: str) -> Iterable[str]:
     """Find host names that are not files, modules or Preloop's own."""
     for match in _HOST.finditer(_LINK.sub(" ", text)):
@@ -100,7 +105,9 @@ def blocked(text: str) -> list[Finding]:
         if item not in found:
             found.append(item)
 
-    if scan_text(plain) != plain or _CREDENTIAL.search(plain):
+    # The scan hides whatever follows "#" in a link, a documentation heading too.
+    scanned = _LINK.sub(_open_anchor, plain)
+    if scan_text(scanned) != scanned or _CREDENTIAL.search(plain):
         # The passage itself is not repeated anywhere.
         note("A key, token or password", "")
     for match in _LINK.finditer(plain):
