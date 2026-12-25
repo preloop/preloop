@@ -259,7 +259,7 @@ def _held_outcomes(read: Read, window: pulse.Window) -> tuple[Any, Any]:
         select(created.c.cid, outcomes.c.id, outcomes.c.timestamp, outcomes.c.status)
         .select_from(outcomes.join(created, true()))
         .where(outcomes.c.aid.is_not(None))
-        .cte()
+        .cte("held_outcome_links")
         .prefix_with("MATERIALIZED")
     )
     match = select(
