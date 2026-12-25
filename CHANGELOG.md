@@ -9,11 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Invite developers to manage their own agents. Claude administrators can
-  enable local approvals and Agent Control for verified, signed-in members.
-  Onboarding recognizes organization routing and keeps a successful probe
-  unverified while Preloop checks for a delayed usage receipt.
-
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)
@@ -22,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- Invite developers to manage their own agents. Claude administrators can
+  enable local approvals and Agent Control for verified, signed-in members.
+  Onboarding recognizes organization routing and keeps a successful probe
+  unverified while Preloop checks for a delayed usage receipt.
 - Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
   buttons that decide in place, with the request laid out in fields. The
   Mattermost server needs outbound HTTPS to your Preloop address.
