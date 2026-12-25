@@ -38,6 +38,7 @@ SECRET_KEYS = frozenset(
     {
         "webhook_secret",
         "employee_secret",
+        "signing_secret",
         "secret",
         "token",
         "api_key",

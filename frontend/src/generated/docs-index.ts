@@ -1945,6 +1945,12 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/webhook-triggers/',
     headings: [
       'Rotate the webhook secret',
+      'Signed deliveries',
+      'Replay protection',
+      'Named inputs',
+      'Examples',
+      'Error tracker alert',
+      'Uptime probe',
       'Cap long payload fields in prompts',
       'Seed files into /workspace (workspacefiles)',
       'Validation rules',
