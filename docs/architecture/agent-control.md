@@ -131,6 +131,25 @@ append-only, and exit finalization persists the parent note in the same
 transaction. The CLI and Sessions tree read the same derived process state.
 An Enterprise callback can notify the tree's owner after an exit.
 
+The New console's Inbox derives its worker rows from the same records: a
+`needs_owner` declaration is a question, a failure or an exit without a
+declaration is a notice. `GET /api/v1/console/inbox` returns them with the id
+`worker:<spawn id>` and `evidence.source: "worker"`, under the visibility rules
+of Worker results. A row leaves when the worker is stopped on purpose, declares
+something newer, or its task is started again. Questions stay 30 days and
+failures 7 days.
+
+`POST /api/v1/console/inbox/workers/{spawn_id}/answer` sends an answer.
+While the worker runs, it goes to the worker. After the exit it goes to the
+parent session, which was told about the question and decides whether to start
+the worker again. An answer is a follow-up, so it takes the path of
+`POST /agents/{agent_id}/control/prompts`: it starts a turn, or is queued as the
+next prompt during a turn, while the agent is offline, or for the hooks of a
+terminal session. It is an operator note only when no managed agent can take a
+prompt for that session. `evidence.answer_delivery` says which before sending,
+the receipt says which after. An answer that expires or cannot be
+delivered puts the question back.
+
 ## Flow execution on a persistent agent
 
 A flow can target a live managed agent instead of provisioning an ephemeral

@@ -48,6 +48,30 @@ describe('Two people changing the same agent', () => {
     expect(both.conflicts).to.have.length(1);
     expect(both.config.claude_code_prompts).to.equal('ask');
   });
+  it('keeps blocked models and the newer releases switch beside other changes', () => {
+    const { config: merged, conflicts } = mergeGovernance(
+      config({ denied_models: ['old'] }),
+      config({ denied_models: ['old', 'mine'], native_tool_approvals: 'off' }),
+      config({ denied_models: ['theirs'], follow_new_releases: false })
+    );
+    expect(conflicts).to.deep.equal([]);
+    expect(merged.denied_models).to.deep.equal(['theirs', 'mine']);
+    expect(merged.follow_new_releases).to.equal(false);
+    expect(merged.native_tool_approvals).to.equal('off');
+    const switched = mergeGovernance(
+      config(),
+      config({ follow_new_releases: false }),
+      config({ allowed_models: ['a'] })
+    );
+    expect(switched.config.follow_new_releases).to.equal(false);
+    const both = mergeGovernance(
+      config({ follow_new_releases: null }),
+      config({ follow_new_releases: true }),
+      config({ follow_new_releases: false })
+    );
+    expect(both.conflicts).to.have.length(1);
+    expect(both.config.follow_new_releases).to.equal(false);
+  });
   it('keeps one person’s added model and the other’s removal', () => {
     const { config: merged, conflicts } = mergeGovernance(
       config(),

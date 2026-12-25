@@ -220,14 +220,18 @@ async def test_cleanup_handles_sparse_scopes_and_preserves_other_tracker_webhook
     assert len(crud_webhook.get_for_tracker(db_session, tracker_id=str(target.id))) == (
         0 if scope == "empty" else 1
     )
-    external = AsyncMock()
+    client = MagicMock(unregister_webhook=AsyncMock(return_value=True))
     with (
         patch.object(tasks, "get_db_session", lambda: iter([db_session])),
         patch.object(db_session, "close"),
-        patch("preloop.sync.trackers.create_tracker_client", external),
+        patch(
+            "preloop.sync.trackers.create_tracker_client",
+            AsyncMock(return_value=client),
+        ),
     ):
         await tasks.cleanup_tracker_webhooks(str(target.id))
-    external.assert_not_called()
+    removed = [call.kwargs["webhook"] for call in client.unregister_webhook.mock_calls]
+    assert removed == ([owned_hook] if owned_hook else [])
     db_session.expire_all()
     if owned_id:
         assert db_session.get(models.Webhook, owned_id) is None
@@ -253,14 +257,109 @@ async def test_cleanup_reports_skipped_ownership_recheck(
     with (
         patch.object(tasks, "get_db_session", lambda: iter([db])),
         patch.object(tasks.crud_tracker, "get_by_id", return_value=tracker),
-        patch.object(
-            tasks.crud_tracker, "has_other_live_for_endpoint", return_value=True
-        ),
+        patch.object(tasks.crud_webhook, "is_shared", return_value=True),
         patch.object(tasks.crud_webhook, "get_for_tracker", return_value=[webhook]),
         patch.object(tasks.crud_webhook, "remove_for_tracker", return_value=0),
         caplog.at_level("INFO", logger=tasks.logger.name),
     ):
         await tasks.cleanup_tracker_webhooks(str(tracker.id))
     assert "no longer belongs to tracker" in caplog.text
-    assert "Deleted 0 webhooks" in caplog.text
-    assert f"Deleted webhook record {webhook.id}" not in caplog.text
+    assert "0 of 0 left at the provider" in caplog.text
+
+
+def _disconnected_bitbucket(
+    db_session: Session, test_user: models.User
+) -> tuple[models.Tracker, models.Webhook]:
+    """A disconnected tracker beside someone else's live one on the same URL."""
+    other_account = crud_account.create(
+        db_session, obj_in={"organization_name": f"Other {uuid4().hex}"}
+    )
+    tracker, neighbour = (
+        models.Tracker(
+            name=name,
+            tracker_type="bitbucket",
+            is_deleted=deleted,
+            account_id=account,
+            url="https://api.bitbucket.org/2.0",
+            api_key="synthetic",
+        )
+        for name, deleted, account in (
+            ("Example code", True, test_user.account_id),
+            ("Neighbour", False, other_account.id),
+        )
+    )
+    db_session.add_all([tracker, neighbour])
+    db_session.flush()
+    org = models.Organization(
+        name="Example", identifier="example", tracker_id=tracker.id
+    )
+    db_session.add(org)
+    db_session.flush()
+    project = models.Project(
+        name="demo",
+        identifier="example/demo",
+        slug="example/demo",
+        organization_id=org.id,
+    )
+    db_session.add(project)
+    db_session.flush()
+    hook = models.Webhook(
+        external_id="{hook-1}",
+        url=f"https://preloop.example.com/private/webhooks/bitbucket/{org.id}",
+        secret="test",
+        events=[],
+        project_id=project.id,
+    )
+    db_session.add(hook)
+    db_session.flush()
+    return tracker, hook
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_answers", [True, False])
+async def test_disconnecting_removes_the_hook_at_the_provider_or_says_so(
+    db_session: Session, test_user: models.User, provider_answers: bool
+) -> None:
+    """The real client is used: it once refused the arguments it was given."""
+    from preloop.sync.exceptions import TrackerResponseError
+    from preloop.sync.trackers.bitbucket import BitbucketTracker
+
+    tracker, hook = _disconnected_bitbucket(db_session, test_user)
+    hook_id = hook.id
+    client = BitbucketTracker(str(tracker.id), "synthetic", {"url": tracker.url})
+    request = AsyncMock(
+        side_effect=None if provider_answers else TrackerResponseError("HTTP 403")
+    )
+    with (
+        patch.object(tasks, "get_db_session", lambda: iter([db_session])),
+        patch.object(db_session, "close"),
+        patch.object(client, "_request", request),
+        patch(
+            "preloop.sync.trackers.create_tracker_client",
+            AsyncMock(return_value=client),
+        ),
+    ):
+        await tasks.cleanup_tracker_webhooks(str(tracker.id))
+
+    method, path = request.await_args.args
+    assert method == "DELETE"
+    assert path.endswith("example/demo/hooks/%7Bhook-1%7D")
+    db_session.expire_all()
+    assert db_session.get(models.Webhook, hook_id) is None
+    events = (
+        db_session.query(models.AuditLog)
+        .filter(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.status == "failure",
+        )
+        .all()
+    )
+    if provider_answers:
+        assert events == []
+        return
+    assert [event.details["action"] for event in events] == [
+        "webhooks_left_at_provider"
+    ]
+    assert events[0].details["new_value"]["webhooks"] == [
+        {"id": "{hook-1}", "project": "demo"}
+    ]

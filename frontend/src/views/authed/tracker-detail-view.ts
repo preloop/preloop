@@ -1,5 +1,6 @@
 import { keyed } from 'lit/directives/keyed.js';
 import './tracker-work';
+import { canBindRepository } from '../../components/jira-repository-binding';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -73,6 +74,7 @@ import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
 import { confirmDialog } from '../../components/confirm-dialog';
 import { trackerKindLabel } from '../../components/tracker-list';
 import { getStatusVariant } from '../../utils/verdict';
+import { WEBHOOKS_REMOVED } from '../../utils/tracker-status';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import '../../components/add-tracker-modal';
 
@@ -178,6 +180,9 @@ export class TrackerDetailView extends LitElement {
   /** The project whose Delivery Report policy card is open, if any. */
   @state()
   private _policyProjectId = '';
+
+  @state()
+  private _repositoryProjectId = '';
 
   @state()
   private _issueStatus: 'open' | 'closed' | 'all' = 'open';
@@ -1510,6 +1515,23 @@ export class TrackerDetailView extends LitElement {
                 </sl-button>`
               : ''
           }
+          ${
+            this._isJira() && canBindRepository()
+              ? html`<sl-button
+                  size="small"
+                  variant="text"
+                  data-action="repository"
+                  aria-expanded=${this._repositoryProjectId === project.id}
+                  @click=${() =>
+                    (this._repositoryProjectId =
+                      this._repositoryProjectId === project.id
+                        ? ''
+                        : project.id)}
+                >
+                  Repository
+                </sl-button>`
+              : ''
+          }
           <sl-button
             size="small"
             variant="text"
@@ -1522,6 +1544,13 @@ export class TrackerDetailView extends LitElement {
           </sl-button>
         </div>
       </div>
+      ${
+        this._repositoryProjectId === project.id
+          ? html`<jira-repository-binding
+              project-id=${project.id}
+            ></jira-repository-binding>`
+          : nothing
+      }
       ${
         this._policyProjectId === project.id
           ? html`<delivery-report-policy-settings
@@ -1753,8 +1782,7 @@ export class TrackerDetailView extends LitElement {
     const confirmed = await confirmDialog({
       title: 'Delete tracker',
       message: `Delete the tracker "${this._tracker.name}"?`,
-      detail:
-        'Flows that trigger on it stop firing. The issues themselves stay in the tracker.',
+      detail: `Flows that trigger on it stop firing. The issues themselves stay in the tracker. ${WEBHOOKS_REMOVED}`,
       confirmLabel: 'Delete tracker',
       variant: 'danger',
     });

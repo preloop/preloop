@@ -108,6 +108,7 @@ Other encrypted columns whose names do not match the test's name pattern:
 `secret_reference.encrypted_value`, `support_conversation.contact_encrypted`,
 `support_message.content_encrypted`,
 `upstream_connection.encrypted_config` (member and service credentials),
+`upstream_mcp_oauth_connection.replacement_encrypted` (a client registered again),
 `upstream_mcp_oauth_transaction.context_encrypted` and
 `oauth_connection_transaction.pkce_verifier_encrypted` (all Fernet).
 
@@ -281,6 +282,8 @@ tracked as follow-up work.
 | `provider_subscription_login.secret_reference_id` | Account-scoped reference to the encrypted login in `secret_reference.encrypted_value` | `20270208_provider_subscriptions` |
 | `provider_subscription_login.secret_version` | Plaintext integer used to tie identity resolution to the current credential version | `20270208_provider_subscriptions` |
 | `signed_webhook_delivery.delivery_key` | Not a secret: identifier, dedupe or lookup key | `20270219_signed_delivery` |
+| `sso_directory_sync.credential_ref_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20270306_sso_directory` |
+| `sso_directory_sync.service_account_key_id` | Not a secret: public id of the uploaded key | `20270306_sso_directory` |
 | `subscription_quota.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20270106_subscription_quota` |
 | `support_outbox.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `tag_key_policy.key` | Not a secret: identifier, dedupe or lookup key | `20260928_share_tag_rule` |

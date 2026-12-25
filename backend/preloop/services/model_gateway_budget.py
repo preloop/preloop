@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from preloop.config import settings
 from preloop.services.instance_service import is_hosted_instance
 from preloop.models.crud import (
-    crud_account,
     crud_ai_model,
     crud_api_usage,
     crud_flow,
@@ -22,14 +21,19 @@ from preloop.services.billing_enforcement import entitlements_enforced
 from preloop.models.crud.plan import subscription as crud_subscription
 from preloop.models.models.ai_model import AIModel
 from preloop.models.models.flow import Flow
+from preloop.services.model_access import build_model_denial
 from preloop.services.model_allowlist import (
     MODEL_NOT_ALLOWED_ERROR_CODE,
-    allowlist_permits_model,
+    ModelDecision,
+    ModelDenial,
+    evaluate_policies,
     format_model_not_allowed_detail,
-    normalize_allowed_models,
     requested_model_label,
 )
-from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.model_gateway_auth import (
+    ModelGatewayAuthContext,
+    collect_subject_model_policies,
+)
 from preloop.services.model_gateway_denials import (
     BUDGET_LIMIT_EXCEEDED_CODE,
     budget_denial_error,
@@ -40,12 +44,6 @@ from preloop.services.gateway_claude_seat_auth import AUTH_METHOD_CLAUDE_SEAT
 from preloop.services.model_runtime_resolver import (
     effective_gateway_alias,
     gateway_model_alias_candidates,
-)
-from preloop.services.subject_governance import (
-    SUBJECT_TYPE_MANAGED_AGENTS,
-    build_subject_context_from_api_key,
-    get_subject_governance,
-    subject_scope_chain,
 )
 
 
@@ -110,6 +108,9 @@ class BudgetCheckResult:
     # allowlist that denied it.
     requested_model: Optional[str] = None
     allowed_models: Optional[tuple[str, ...]] = None
+    # How the refusal reads to a client, and the decision behind any outcome.
+    model_denial: Optional[ModelDenial] = None
+    model_decision: Optional[ModelDecision] = None
     # Internal observation hint only. Usage recording resolves the active row.
     pricing_override_id: str | None = None
 
@@ -117,6 +118,33 @@ class BudgetCheckResult:
         """Do not retain mutable allowlists supplied by callers."""
         if self.allowed_models is not None:
             object.__setattr__(self, "allowed_models", tuple(self.allowed_models))
+
+
+def model_not_allowed_error(
+    result: BudgetCheckResult, provider: GatewayProvider
+) -> ModelGatewayAPIError:
+    """Render a ``subject_model_not_allowed`` result as the client error.
+
+    Args:
+        result: The preflight result of a refused model.
+        provider: Gateway router format for the error body.
+
+    Returns:
+        A 403, because a model rule is policy and not spend.
+    """
+    denial = result.model_denial
+    return ModelGatewayAPIError(
+        provider=provider,
+        status_code=403,
+        message=denial.message
+        if denial is not None
+        else format_model_not_allowed_detail(
+            result.requested_model or "unknown", result.allowed_models
+        ),
+        code=MODEL_NOT_ALLOWED_ERROR_CODE,
+        reason=denial.reason if denial is not None else None,
+        allowed_models=denial.allowed_models if denial is not None else None,
+    )
 
 
 class ModelGatewayBudgetService:
@@ -127,22 +155,23 @@ class ModelGatewayBudgetService:
         self.auth_context = auth_context
 
     def preflight_check(
-        self, ai_model: AIModel, payload: Dict[str, Any]
+        self,
+        ai_model: AIModel,
+        payload: Dict[str, Any],
+        *,
+        apply_model_rules: bool = True,
     ) -> BudgetCheckResult:
-        """Check whether a gateway request can proceed within configured budgets."""
-        account = crud_account.get(self.db, id=self.auth_context.account_id)
-        subject_context = (
-            build_subject_context_from_api_key(self.auth_context.api_key)
-            if self.auth_context.api_key
-            else {}
-        )
-        gateway_subject = getattr(self.auth_context, "gateway_subject", None)
-        if gateway_subject is not None:
-            subject_context = {
-                **subject_context,
-                "gateway_subject_id": str(gateway_subject.id),
-            }
+        """Check whether a gateway request can proceed within configured budgets.
 
+        Args:
+            ai_model: The resolved model.
+            payload: The gateway request body.
+            apply_model_rules: False only for a call Preloop makes itself that
+                no allowed or blocked list governs. Budgets always apply.
+
+        Returns:
+            The outcome of the model rules and budgets.
+        """
         pricing_override = self._pricing_override_for_request(ai_model, payload)
         estimated_request_cost = self._estimate_request_cost(
             ai_model, payload, pricing_override=pricing_override
@@ -157,56 +186,28 @@ class ModelGatewayBudgetService:
         trial_hosted_model_current_spend_usd = None
         trial_hosted_model_estimated_total_usd = None
         governed_model_spellings = self._governed_model_spellings(ai_model, payload)
-        denied_allowed_models: Optional[list[str]] = None
-
-        from preloop.models.crud.resource_share import crud_resource_share
-
-        owner_config = crud_resource_share.shared_agent_governance(
-            self.db,
-            account_id=self.auth_context.account_id,
-            agent_id=subject_context.get("managed_agent_id"),
-        )
-        owner_allowed = normalize_allowed_models(owner_config.get("allowed_models"))
-        if owner_allowed and not allowlist_permits_model(
-            owner_allowed,
+        # 1. Check the model rules. Every scope must permit the resolved model.
+        # Fail closed: a list that names neither the resolved model nor any of
+        # its spellings denies the request, including the degenerate case where
+        # the request names no model at all.
+        decision = evaluate_policies(
+            collect_subject_model_policies(self.db, self.auth_context)
+            if apply_model_rules
+            else [],
             ai_model,
-            requested_spellings=governed_model_spellings,
-        ):
+            governed_model_spellings,
+        )
+        model_denial: Optional[ModelDenial] = None
+        if not decision.allowed:
             hard_limit_exceeded = True
             enforcement_reason = "subject_model_not_allowed"
-            denied_allowed_models = owner_allowed
-
-        # 1. Check subject allowed models. Every scope in the chain (API key,
-        # then managed agent) must permit the resolved model; an entry may be
-        # a gateway alias, an AIModel id, or an AIModel display name (the
-        # console persisted display names historically). Fail closed: an
-        # allowlist that names neither the resolved model nor any of its
-        # spellings denies the request, including the degenerate case where
-        # the request names no model at all.
-        if account is not None and not hard_limit_exceeded:
-            for subject_type, subject_id in subject_scope_chain(subject_context):
-                config = get_subject_governance(
-                    account.meta_data or {},
-                    subject_type=subject_type,
-                    subject_id=subject_id,
-                )
-                allowed_models = normalize_allowed_models(
-                    config.get("allowed_models")
-                    if isinstance(config.get("allowed_models"), list)
-                    else None
-                )
-                if not allowed_models:
-                    continue
-                if not allowlist_permits_model(
-                    allowed_models,
-                    ai_model,
-                    follow_claude=subject_type == SUBJECT_TYPE_MANAGED_AGENTS,
-                    requested_spellings=governed_model_spellings,
-                ):
-                    hard_limit_exceeded = True
-                    enforcement_reason = "subject_model_not_allowed"
-                    denied_allowed_models = allowed_models
-                    break
+            model_denial = build_model_denial(
+                self.db,
+                self.auth_context,
+                ai_model,
+                payload.get("model"),
+                decision,
+            )
 
         # 2. Check trial mode limitation
         subscription = crud_subscription.get_active_for_account(
@@ -303,9 +304,13 @@ class ModelGatewayBudgetService:
             else None,
             reset_at=reset_at,
             requested_model=requested_model_label(ai_model, payload.get("model")),
-            allowed_models=tuple(denied_allowed_models)
-            if denied_allowed_models is not None
-            else None,
+            allowed_models=(
+                decision.policy.allowed
+                if model_denial is not None and decision.policy is not None
+                else None
+            ),
+            model_denial=model_denial,
+            model_decision=decision,
         )
 
     def enforce_or_raise(
@@ -333,9 +338,7 @@ class ModelGatewayBudgetService:
         if result.hard_limit_exceeded:
             detail = "Model gateway budget exceeded"
             if result.enforcement_reason == "subject_model_not_allowed":
-                detail = format_model_not_allowed_detail(
-                    result.requested_model or "unknown", result.allowed_models
-                )
+                raise model_not_allowed_error(result, provider)
             elif result.enforcement_reason == "account_budget_exceeded":
                 detail = "Model gateway budget exceeded: account monthly limit reached"
             elif result.enforcement_reason == "flow_budget_exceeded":
@@ -360,13 +363,6 @@ class ModelGatewayBudgetService:
             if result.reset_at:
                 detail += f", try again at {result.reset_at.isoformat()}"
 
-            if result.enforcement_reason == "subject_model_not_allowed":
-                raise ModelGatewayAPIError(
-                    provider=provider,
-                    status_code=403,
-                    message=detail,
-                    code=MODEL_NOT_ALLOWED_ERROR_CODE,
-                )
             reset_seconds = None
             if result.reset_at:
                 reset_seconds = max(

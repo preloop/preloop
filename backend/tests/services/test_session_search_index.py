@@ -13,6 +13,7 @@ from preloop.models.crud import (
     crud_session_search_document,
 )
 from preloop.models.models.session_search_document import (
+    EMBEDDING_STATE_SKIPPED,
     REDACTION_STATE_METADATA_ONLY,
     REDACTION_STATE_REDACTED,
     SOURCE_KIND_BROWSER_STEP,
@@ -137,6 +138,8 @@ def test_capture_disabled_writes_a_metadata_only_chunk(db_session, test_user):
     assert len(stored) == 1
     chunk = stored[0]
     assert chunk.redaction_state == REDACTION_STATE_METADATA_ONLY
+    # Never embedded, so it must not wait in the pending index.
+    assert chunk.embedding_state == EMBEDDING_STATE_SKIPPED
     assert "rotate the staging database" not in chunk.content
     assert "content_captured: false" in chunk.content
     assert chunk.meta_data["content_captured"] is False
@@ -155,15 +158,29 @@ def test_gateway_payload_with_a_credential_is_stored_redacted(db_session, test_u
             request_payload={
                 "input": "summarise the release",
                 "api_key": "sk-not-a-real-key",
-                "nested": {"session_token": "tok-not-a-real-token"},
             },
-            response_payload={"output_text": "release summarised"},
+            response_payload={
+                "output": [
+                    {
+                        "type": "function_call",
+                        "name": "publish",
+                        "arguments": {
+                            "release": "summarised",
+                            "session_token": "tok-not-a-real-token",
+                        },
+                    }
+                ]
+            },
         )
 
     assert stored
     content = "\n".join(chunk.content for chunk in stored)
-    assert "request.api_key: [redacted]" in content
-    assert "request.nested.session_token: [redacted]" in content
+    assert content.splitlines() == [
+        "user: summarise the release",
+        "tool_call: publish",
+        "tool_call.release: summarised",
+        "tool_call.session_token: [redacted]",
+    ]
     assert "sk-not-a-real-key" not in content
     assert "tok-not-a-real-token" not in content
     assert stored[0].redaction_state == REDACTION_STATE_REDACTED
@@ -192,6 +209,7 @@ def test_free_text_credential_is_stored_redacted(db_session, test_user):
     assert "sk-not-a-real-key" not in stored[0].content
     assert "[redacted]" in stored[0].content
     assert stored[0].redaction_state == REDACTION_STATE_REDACTED
+    assert stored[0].embedding_state == EMBEDDING_STATE_SKIPPED
 
 
 def test_labelled_credential_redaction_is_bounded_against_repetition():

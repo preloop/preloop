@@ -368,6 +368,25 @@ describe('inbox-notice', () => {
     }
   });
 
+  it('calls an estimated amount an estimate, never spend', async () => {
+    const element = await mount(
+      row('limits', {
+        policy_id: 'limit-1',
+        basis: 'api_equivalent_estimate',
+        spent_usd: 131.4,
+        soft_limit_usd: 120,
+        hard_limit_usd: null,
+      })
+    );
+    const words = element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(words).to.contain(
+      '$131.40 of estimated usage at API prices in this period.'
+    );
+    expect(words).to.contain('This is an estimate, not a bill.');
+    expect(words).to.not.contain('Spent this period');
+    expect(words).to.not.contain('Stop at');
+  });
+
   it('distinguishes a refused projection from recorded spend and a test', async () => {
     const refused = await mount(
       row('limits', {

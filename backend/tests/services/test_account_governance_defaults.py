@@ -129,6 +129,7 @@ def test_sanitize_account_defaults_rejects_unknown_values():
         {
             "native_tool_approvals": "BANANAS",
             "claude_code_prompts": "BANANAS",
+            "follow_new_releases": "BANANAS",
             "approval_workflow_id": "  wf-1  ",
             "tool_rules": {"Bash": []},  # not an account-default field
         }
@@ -136,6 +137,7 @@ def test_sanitize_account_defaults_rejects_unknown_values():
     assert sanitized == {
         "native_tool_approvals": None,
         "claude_code_prompts": None,
+        "follow_new_releases": None,
         "approval_workflow_id": "wf-1",
     }
     assert (

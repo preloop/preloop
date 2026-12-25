@@ -122,3 +122,37 @@ func TestHostAgentResultLeavesNonSuccessAlone(t *testing.T) {
 		t.Fatalf("outcome = %+v", outcome)
 	}
 }
+
+// interruptedReport is what a triage agent had written when it was stopped.
+const interruptedReport = `{"outcome":"founder","diagnosis":"services 6/7 fails in test_review_effect_and_feedback: KeyError 'current_effect'","jobs":[{"name":"services 6/7","classification":"test"}]}`
+
+func TestHostAgentResultSurvivesAnInterruptedRun(t *testing.T) {
+	for _, status := range []string{"FAILED", "STOPPED", "TIMEOUT"} {
+		workspace := t.TempDir()
+		writeAgentResult(t, workspace, interruptedReport)
+		outcome := leasedJobOutcome{status: status, errMsg: "Execution budget exceeded"}
+		applyHostAgentResultFile(&outcome, workspace, nil, hostAgentResultSnapshot{})
+		if outcome.status != status || outcome.errMsg != "Execution budget exceeded" {
+			t.Fatalf("the document replaced the stop reason: %+v", outcome)
+		}
+		if diagnosis, _ := outcome.agentResult["diagnosis"].(string); !strings.Contains(diagnosis, "KeyError 'current_effect'") {
+			t.Fatalf("%s: lost the agent's document: %v", status, outcome.agentResult)
+		}
+	}
+}
+
+func TestInterruptedHostAgentResultIsMaskedAndBounded(t *testing.T) {
+	workspace := t.TempDir()
+	writeAgentResult(t, workspace, `{"diagnosis":"token synthetic-token rejected"}`)
+	outcome := leasedJobOutcome{status: "FAILED", logBuffer: &runnerLogBuffer{secrets: []string{"synthetic-token"}}}
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if outcome.agentResult["diagnosis"] != "token [REDACTED] rejected" {
+		t.Fatalf("unmasked document: %v", outcome.agentResult)
+	}
+	writeAgentResult(t, workspace, `{"diagnosis":"`+strings.Repeat("a", runnerResultLimit)+`"}`)
+	outcome = leasedJobOutcome{status: "FAILED"}
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if outcome.agentResult != nil {
+		t.Fatal("oversized document attached")
+	}
+}

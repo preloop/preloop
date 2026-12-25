@@ -23,6 +23,7 @@ import {
 import { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import { workerRow } from '../test-helpers/worker-row';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import './inbox-needs-you';
 import type { InboxNeedsYou } from './inbox-needs-you';
@@ -365,6 +366,75 @@ describe('Needs you and the Inbox badge', () => {
     ).to.equal('/console/spend/budgets?policy=p1');
   });
 
+  it('shows worker questions and failures, answered and put away in place', async () => {
+    setConsoleSession({ ...currentConsoleSession()!, permissions: null });
+    const items = [
+      workerRow(),
+      workerRow(
+        { worker_state: 'failed', question: null },
+        {
+          id: 'worker:spawn-2',
+          kind: 'failures',
+          title: 'Worker docs-2 failed',
+          detail: 'No disk space.',
+          fingerprint: 'failed:outcome-2',
+        }
+      ),
+    ];
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          waiting: 2,
+          decisions: 1,
+          by_kind: { questions: 1, failures: 1 },
+        });
+      if (url.pathname.endsWith('/answer'))
+        return json({
+          item_id: 'worker:spawn-1',
+          delivered_to: {
+            kind: 'parent',
+            session_id: 'parent-session',
+            name: 'Release conductor',
+          },
+          delivery: 'prompt',
+          queued: false,
+          reason: null,
+          state: 'pending',
+        });
+      return json({ items, next_cursor: null });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelectorAll('inbox-worker').length === 2);
+    const [question, failure] = root.querySelectorAll('article');
+    expect(question.textContent).to.contain('Worker docs-1 has a question');
+    expect(
+      [...failure.querySelectorAll('sl-menu-item')].map((i) =>
+        i.textContent!.trim()
+      )
+    ).to.deep.equal(['Hide from Home', 'Mark as handled']);
+    const worker = question.querySelector('inbox-worker')!.shadowRoot!;
+    worker.querySelector<HTMLElement>('[data-open]')!.click();
+    await waitUntil(() => worker.querySelector('sl-textarea'));
+    const field = worker.querySelector('sl-textarea')!;
+    field.value = 'main';
+    field.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(
+      () =>
+        !worker.querySelector<HTMLElement & { disabled: boolean }>(
+          '[data-send]'
+        )!.disabled
+    );
+    worker.querySelector<HTMLElement>('[data-send]')!.click();
+    await waitUntil(() => root.querySelector('.settled'));
+    const settled = root.querySelector('.settled')!;
+    expect(settled.textContent).to.contain('Answer sent to Release conductor.');
+    expect(settled.querySelector('a')!.textContent).to.equal('Open session');
+  });
+
   it('names the flow that fails most, wherever the page ended', async () => {
     const failing = (i: number, count: number) => ({
       ...row(i),
@@ -697,6 +767,54 @@ describe('Needs you and the Inbox badge', () => {
     ].map((time) => [time.getAttribute('datetime'), time.textContent!.trim()]);
     expect(ages[0]).to.deep.equal(ages[1]);
     expect(ages[0][0]).to.equal(newest);
+  });
+
+  it('says how many scheduled reports in a row failed and opens the last', async () => {
+    const newest = new Date(Date.now() - 26 * 3600000).toISOString();
+    const reason =
+      'This Delivery Report could not finish because the runner could not ' +
+      'store the setup file for 4 repositories (HTTP 403).';
+    const failing = {
+      ...row(1),
+      id: 'failure:f1:scheduled_report',
+      kind: 'failures' as const,
+      title: 'Weekly Delivery Report failed 8 scheduled runs in a row',
+      detail: reason,
+      requested_at: new Date(Date.now() - 50 * 86400000).toISOString(),
+      latest_at: newest,
+      evidence: {
+        flow_id: 'f1',
+        flow: 'Weekly Delivery Report',
+        cause: 'runner_error',
+        count: 8,
+        scheduled_streak: 8,
+        newest_at: newest,
+        execution_id: 'run-8',
+        builtin: false,
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 1, decided: 0, mine: 0, by_kind: { failures: 1 } }
+          : { items: [failing], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const notice = el.shadowRoot!.querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const text = notice.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain(
+      'Weekly Delivery Report failed on its last 8 scheduled runs in a row'
+    );
+    expect(text).to.contain(reason);
+    expect(text).not.to.contain('last 7 days');
+    // The failed runs list only reaches back seven days.
+    expect(notice.shadowRoot!.querySelector('a[href*="/console/runs/run-8"]'))
+      .to.exist;
   });
 
   it('dates the last failure from the failed request, independently of later activity', async () => {

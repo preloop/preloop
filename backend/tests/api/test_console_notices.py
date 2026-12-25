@@ -322,3 +322,153 @@ def test_registered_findings_respect_access_and_coverage(
         assert filtered["waiting"] == 0 and filtered["partial"]
     finally:
         notices.unregister_inbox_source("mcp_findings")
+
+
+def scheduled_report(db: Session, user: models.User, name: str) -> models.Flow:
+    """A weekly Delivery Report flow of the user's account."""
+    flow = models.Flow(
+        name=name,
+        account_id=user.account_id,
+        agent_type="codex",
+        agent_config={"report_kind": "delivery_report"},
+        prompt_template="Report",
+        trigger_event_source="schedule",
+        trigger_event_types=["schedule"],
+        is_enabled=True,
+    )
+    db.add(flow)
+    db.flush()
+    return flow
+
+
+def report_run(
+    db: Session,
+    flow: models.Flow,
+    weeks_ago: int,
+    status: str = "FAILED",
+    category: str | None = "runner_error",
+    scheduled: bool = True,
+) -> models.FlowExecution:
+    """One run of the flow, started by its schedule unless stated otherwise."""
+    started = datetime.now(UTC).replace(tzinfo=None) - timedelta(weeks=weeks_ago)
+    payload = {"scheduled_at": started.isoformat()} if scheduled else {}
+    run = models.FlowExecution(
+        flow_id=flow.id,
+        status=status,
+        start_time=started,
+        failure_category=category if status != "SUCCEEDED" else None,
+        error_message=(
+            "Could not deliver repository setup for 4 repositories (example/app): "
+            "file setup.json.gz was not stored as Secret s in namespace agents: "
+            "HTTP 403 Forbidden: secrets is forbidden"
+            if category == "runner_error"
+            else None
+        ),
+        trigger_event_details={"source": "schedule", "payload": payload},
+    )
+    db.add(run)
+    db.flush()
+    return run
+
+
+def test_weekly_report_failures_are_one_row_until_a_run_succeeds(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Eight failed weeks with changing causes raise one row, then none."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    for week in range(8, 0, -1):
+        report_run(
+            db_session, flow, week, category="timeout" if week == 5 else "runner_error"
+        )
+
+    found = rows(db_session, test_user)
+    assert [r["id"] for r in found] == [f"failure:{flow.id}:scheduled_report"]
+    row = found[0]
+    assert row["title"] == "Weekly Delivery Report failed 8 scheduled runs in a row"
+    assert row["detail"] == (
+        "This Delivery Report could not finish because the runner could not store "
+        "the setup file for 4 repositories (HTTP 403)."
+    )
+    assert row["evidence"]["scheduled_streak"] == 8
+    counts = crud.read_counts(db_session, test_user, EVERYTHING)
+    assert counts["by_kind"]["failures"] == 1
+
+    report_run(db_session, flow, 0, status="SUCCEEDED")
+    assert rows(db_session, test_user) == []
+
+
+def test_first_failed_report_is_raised_and_a_dismissal_lasts_until_the_next(
+    db_session: Session, test_user: models.User
+) -> None:
+    """One failure is enough; dismissing it does not silence the next one."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    report_run(db_session, flow, 2, status="SUCCEEDED")
+    report_run(db_session, flow, 1)
+    (row,) = rows(db_session, test_user)
+    assert row["title"] == "Weekly Delivery Report failed its scheduled run"
+    crud_attention_dismissal.upsert(
+        db_session,
+        account_id=test_user.account_id,
+        item_id=row["id"],
+        fingerprint=row["fingerprint"],
+        reason="fixed",
+        snooze_until=None,
+        dismissed_by_user_id=test_user.id,
+        commit=False,
+    )
+    assert rows(db_session, test_user) == []
+    hidden = crud.read_dismissed(db_session, test_user, EVERYTHING)
+    assert [r["id"] for r in hidden] == [row["id"]]
+
+    report_run(db_session, flow, 0, status="TIMEOUT", category="timeout")
+    (again,) = rows(db_session, test_user)
+    assert again["id"] == row["id"]
+    assert again["evidence"]["scheduled_streak"] == 2
+
+
+def test_manual_and_disabled_report_runs_keep_their_own_rules(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A manual failure is an ordinary row; a disabled report raises none."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    report_run(db_session, flow, 1, category="agent_error")
+    report_run(db_session, flow, 0, category="model_auth", scheduled=False)
+    off = scheduled_report(db_session, test_user, "Old report")
+    off.is_enabled = False
+    report_run(db_session, off, 5)
+    db_session.flush()
+    assert {r["id"] for r in rows(db_session, test_user)} == {
+        f"failure:{flow.id}:scheduled_report",
+        f"failure:{flow.id}:model_auth",
+    }
+    assert not rows(db_session, test_user, crud.InboxAccess(view_cost=True))
+
+
+@pytest.mark.parametrize("ended_by", ["success", "disabled"])
+def test_ended_report_streak_leaves_no_ordinary_row(
+    db_session: Session, test_user: models.User, ended_by: str
+) -> None:
+    """A streak that ended this week does not return as a seven-day row."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    run = report_run(db_session, flow, 0)
+    run.start_time -= timedelta(days=2)
+    db_session.flush()
+    assert len(rows(db_session, test_user)) == 1
+    if ended_by == "success":
+        report_run(db_session, flow, 0, status="SUCCEEDED")
+    else:
+        flow.is_enabled = False
+        db_session.flush()
+    assert rows(db_session, test_user) == []
+
+
+@pytest.mark.parametrize("status", ["ERROR", "ABORTED"])
+def test_every_failure_status_raises_the_report_row(
+    db_session: Session, test_user: models.User, status: str
+) -> None:
+    """No failed scheduled run may be left out of both kinds of row."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    report_run(db_session, flow, 0, status=status)
+    assert [r["id"] for r in rows(db_session, test_user)] == [
+        f"failure:{flow.id}:scheduled_report"
+    ]

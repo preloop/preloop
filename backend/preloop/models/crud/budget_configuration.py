@@ -4,7 +4,11 @@ from typing import Any
 from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 from preloop.models import models
-from preloop.models.models.access_values import RESERVED_BUDGET_SUBJECTS
+from preloop.models.models.access_values import (
+    BUDGET_SUBJECT_TEAM,
+    ESTIMATE_BUDGET_SUBJECTS,
+    RESERVED_BUDGET_SUBJECTS,
+)
 
 
 def validate_budget_subject(
@@ -49,6 +53,35 @@ def validate_budget_subject(
     if subject is None:
         raise ValueError("Budget subject was not found in this account")
     return subject
+
+
+def estimate_budget_subject(
+    db: Session, *, account_id: Any, subject_type: str, subject_id: Any
+) -> str:
+    """Check the subject of an estimate budget and return its stored type.
+
+    Core sums a team's estimate over its members, so a team needs no plugin
+    here. Metered team budgets still do.
+
+    Raises:
+        ValueError: The subject is not a user or team of this account.
+    """
+    if subject_type not in ESTIMATE_BUDGET_SUBJECTS:
+        raise ValueError("A budget on estimated usage applies to a user or a team")
+    if subject_type != BUDGET_SUBJECT_TEAM:
+        validate_budget_subject(
+            db, account_id=account_id, subject_type=subject_type, subject_id=subject_id
+        )
+    elif (
+        db.scalar(
+            select(models.Team.id).where(
+                models.Team.id == subject_id, models.Team.account_id == account_id
+            )
+        )
+        is None
+    ):
+        raise ValueError("Budget subject was not found in this account")
+    return ESTIMATE_BUDGET_SUBJECTS[subject_type]
 
 
 def validate_budget_recipients(

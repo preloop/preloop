@@ -319,6 +319,9 @@ captured document. `schema_validation` has `valid`, `error_count` and up to
 20 `errors` with their `path`; error messages are included only when nothing
 was withheld, since a message can quote a value. It is null when the flow
 sets no result schema. Name your result fields so that none is withheld.
+`partial` is true when a ceiling, a tool loop, the time limit or a person
+stopped the run: `result` is then the last document the agent had written, not
+its final answer.
 
 Human-owned historical executions retain their human ownership. These CI
 permissions do not authorize reading or publishing another execution. Historic
