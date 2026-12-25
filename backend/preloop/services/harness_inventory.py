@@ -25,6 +25,7 @@ from preloop.models.schemas.flow_runner import (
     MAX_HARNESS_MODELS,
     HarnessInventory,
 )
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 
 logger = logging.getLogger(__name__)
 
@@ -111,10 +112,15 @@ def redact_harness_inventory(
 def viewer_is_account_admin(db: Session, viewer: Optional[models.User]) -> bool:
     """Superuser, the account's primary user, or a manage_account holder.
 
+    The account authorizer can refuse any of them.
+
     Costs up to two queries; resolve it once per request and pass it to
     ``inventory_for_viewer`` when rendering many runners.
     """
     if viewer is None:
+        return False
+    context = AuthorizationContext(account_id=viewer.account_id, db=db, user=viewer)
+    if not authorize(context, "manage_account").allowed:
         return False
     if getattr(viewer, "is_superuser", False):
         return True
