@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch, AsyncMock
 from datetime import datetime
 
+from gitlab.exceptions import GitlabError
 from preloop.sync.trackers.gitlab import GitLabTracker
 # Assuming logger is available or mockable; for now, we proceed
 # from preloop.sync.config import logger # If needed for more complex logger mocking
@@ -336,6 +337,37 @@ class TestGitLabTrackerWebhooks(unittest.IsolatedAsyncioTestCase):
         mock_logger_error.assert_called_once_with(
             "GitLab webhook unregistration requires db and webhook."
         )
+
+    @patch("preloop.sync.trackers.utils.asyncio.sleep", new=AsyncMock())
+    @patch("preloop.sync.trackers.gitlab.crud_webhook")
+    @patch("preloop.sync.trackers.gitlab.gitlab.Gitlab")
+    async def test_unregister_webhook_forgets_only_a_hook_that_is_gone(
+        self, mock_gitlab_constructor, mock_crud_webhook
+    ):
+        """A missing hook is removed; a refusal or a hidden project is not."""
+        cases = [(None, None, True), (None, 404, True)]
+        cases += [(None, 403, False), (404, None, False)]
+        for lookup, delete, removed in cases:
+            with self.subTest(lookup=lookup, delete=delete):
+                mock_crud_webhook.reset_mock()
+                gl = MagicMock()
+                mock_gitlab_constructor.return_value = gl
+                if lookup:
+                    gl.projects.get.side_effect = GitlabError(
+                        "Not found", response_code=lookup
+                    )
+                if delete:
+                    gl.projects.get.return_value.hooks.delete.side_effect = GitlabError(
+                        "Hook 404", response_code=delete
+                    )
+                tracker = GitLabTracker("tracker-1", "api-key", {})
+
+                result = await tracker.unregister_webhook(
+                    db=MagicMock(), webhook=MagicMock(id="hook-1")
+                )
+
+                self.assertIs(result, removed)
+                self.assertEqual(mock_crud_webhook.remove.called, removed)
 
     @patch("preloop.sync.trackers.gitlab.crud_webhook")
     @patch("preloop.sync.trackers.gitlab.gitlab.Gitlab")
