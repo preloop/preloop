@@ -1,7 +1,7 @@
 """Store directory sync settings, member states and custom owner notices.
 
 Revision ID: 20270306_sso_directory
-Revises: 20270219_signed_delivery
+Revises: 20270306_mcp_sign_in_recovery
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270306_sso_directory"
-down_revision = "20270219_signed_delivery"
+down_revision = "20270306_mcp_sign_in_recovery"
 branch_labels = None
 depends_on = None
 

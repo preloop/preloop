@@ -26,6 +26,8 @@ import {
   temporarySignInFailure,
   watchPendingSignIns,
   memberConnection,
+  registerClientAgain,
+  signInGuidance,
   type ConnectionState,
 } from '../utils/mcp-sign-in';
 import { currentConsoleSession } from '../console-session';
@@ -101,6 +103,7 @@ interface Member {
   username: string;
   state: ConnectionState;
   last_used_at?: string;
+  expired_attempts?: number;
 }
 
 const root = REST_API_PREFIX + '/upstream-connections';
@@ -450,6 +453,11 @@ export class UpstreamConnections extends LitElement {
       }
       .last {
         min-width: 8rem;
+      }
+      .guidance {
+        flex-basis: 100%;
+        max-width: 60ch;
+        margin-top: var(--sl-spacing-2x-small);
       }
       @media (min-width: 965px) {
         .machine {
@@ -1658,9 +1666,17 @@ export class UpstreamConnections extends LitElement {
                     ['reconnect_required', 'disconnected'].includes(state)
                   ? member + ' must reconnect in Your connections.'
                   : own && state === 'reconnect_required'
-                    ? a.sign_in_error && retry
-                      ? retry.label
-                      : 'The credential expired or was rejected.'
+                    ? a.sign_in_error === 'expired' && retry
+                      ? retry.label +
+                        '. ' +
+                        row.name +
+                        ' did not send you back within 10 minutes. If it showed an error, choose Register again on the server.'
+                      : a.sign_in_error === 'refresh_invalid_client'
+                        ? row.name +
+                          ' no longer recognises Preloop’s registration.'
+                        : a.sign_in_error && retry?.action === 'Retry'
+                          ? retry.label
+                          : 'The credential expired or was rejected.'
                     : '';
     const edit = (choice: string): void => {
       ++this.read;
@@ -1737,6 +1753,50 @@ export class UpstreamConnections extends LitElement {
     >`;
   }
 
+  /** Shown where the button is, so it is read before leaving the console. */
+  private guidance(row: SignInTarget, administrator = false): unknown {
+    const text =
+      row.auth_type === 'oauth'
+        ? signInGuidance(row.name, row.state, row.sign_in_error, administrator)
+        : '';
+    return text ? html`<small class="guidance">${text}</small>` : nothing;
+  }
+
+  private async registerAgain(row: Connection): Promise<void> {
+    const generation = this.generation;
+    const current = (): boolean =>
+      this.current(generation) && this.rows.includes(row) && !this.busy;
+    const result = await registerClientAgain(
+      { id: row.server_id, name: row.name },
+      current
+    );
+    if (result && this.current(generation))
+      showToast(result.message, result.ok ? 'success' : 'warning');
+  }
+
+  /** Nobody else learns of these: the provider never told Preloop. */
+  private stuckMembers(row: Connection): unknown {
+    if (!row.can_administer || row.auth_type !== 'oauth') return nothing;
+    const stuck = this.members[row.server_id]?.filter(
+      (m) => m.state !== 'connected' && (m.expired_attempts ?? 0) >= 2
+    );
+    return html`${stuck?.map(
+        (m) =>
+          html`<p role="status" class="stuck">
+            ${m.username} started sign-in to ${row.name} ${m.expired_attempts}
+            times in a row and was never sent back. Check that they have an
+            account there with access to your organization. If ${row.name} shows
+            an error page, register again.
+          </p>`
+      )}<sl-button
+        size="small"
+        data-register-client
+        ?disabled=${this.busy}
+        @click=${() => this.registerAgain(row)}
+        >Register again</sl-button
+      >`;
+  }
+
   private renderSummary(server: MCPServer): TemplateResult {
     if (
       server.is_shared ||
@@ -1759,7 +1819,7 @@ export class UpstreamConnections extends LitElement {
       @click=${(event: Event) => event.stopPropagation()}
     >
       <span role="status">${member.label}</span>
-      ${!member.connected ? this.action(row) : nothing}
+      ${!member.connected ? html`${this.action(row)}${this.guidance(row)}` : nothing}
       ${
         this.editing === server.id
           ? html`<sl-dialog
@@ -1838,6 +1898,7 @@ export class UpstreamConnections extends LitElement {
           <small
             >${memberConnection(row.state, row.sign_in_error).label}${row.state === 'connected' && row.provider_identity ? ' as ' + row.provider_identity : ''}</small
           >
+          ${this.guidance(row, row.can_administer)}
         </div>
         ${knownState(row.state) ? this.action(row) : nothing}
         ${knownState(row.state) && row.state !== 'disconnected' ? html`<sl-button size="small" @click=${() => this.act(() => request('/' + row.server_id, 'DELETE'))}>Disconnect</sl-button>` : nothing}
@@ -1860,6 +1921,7 @@ export class UpstreamConnections extends LitElement {
       ${
         this.serverId && this.members[row.server_id]
           ? html`<h3>Members</h3>
+              ${this.stuckMembers(row)}
               <table>
                 <thead>
                   <tr>
