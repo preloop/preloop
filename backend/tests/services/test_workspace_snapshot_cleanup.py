@@ -1,8 +1,8 @@
-"""Retention pass over workspace snapshots and Docker workspace volumes."""
+"""Retention pass over workspace snapshots."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -81,63 +81,11 @@ class TestSnapshotPurge:
         assert db.commits == 0
 
 
-class TestVolumePurge:
-    @staticmethod
-    def _fake_docker(volumes, deleted):
-        docker = MagicMock()
-        docker.volumes.list = AsyncMock(return_value={"Volumes": volumes})
-
-        def _get(name):
-            handle = MagicMock()
-
-            async def _delete():
-                deleted.append(name)
-
-            handle.delete = _delete
-            return handle
-
-        docker.volumes.get = _get
-        docker.close = AsyncMock()
-        return docker
-
-    @pytest.mark.asyncio
-    async def test_only_expired_agent_workspace_volumes_are_removed(self, monkeypatch):
-        cutoff = datetime(2026, 9, 3, 12, 0, 0)
-        old = (cutoff - timedelta(hours=2)).replace(tzinfo=UTC).isoformat()
-        fresh = (cutoff + timedelta(hours=2)).replace(tzinfo=UTC).isoformat()
-        volumes = [
-            {"Name": "agent-workspace-exec-old", "CreatedAt": old},
-            {"Name": "agent-workspace-exec-fresh", "CreatedAt": fresh},
-            {"Name": "postgres-data", "CreatedAt": old},
-        ]
-        deleted: list[str] = []
-        monkeypatch.setattr(
-            "aiodocker.Docker", lambda *a, **k: self._fake_docker(volumes, deleted)
-        )
-
-        removed = await cleanup.purge_expired_docker_volumes(cutoff=cutoff)
-
-        assert removed == 1
-        assert deleted == ["agent-workspace-exec-old"]
-
-    @pytest.mark.asyncio
-    async def test_no_docker_socket_is_a_no_op(self, monkeypatch):
-        def _boom(*_args, **_kwargs):
-            raise RuntimeError("Cannot connect to the Docker daemon")
-
-        monkeypatch.setattr("aiodocker.Docker", _boom)
-
-        assert await cleanup.purge_expired_docker_volumes(cutoff=datetime.now()) == 0
-
-
 class TestCleanupPass:
     @pytest.mark.asyncio
-    async def test_pass_reports_both_halves(self, monkeypatch):
+    async def test_pass_reports_the_snapshots_it_cleared(self, monkeypatch):
         monkeypatch.setattr(
             cleanup.settings, "workspace_snapshot_ttl_hours", 24, raising=False
-        )
-        monkeypatch.setattr(
-            cleanup, "purge_expired_docker_volumes", AsyncMock(return_value=3)
         )
         expire_audio = MagicMock(return_value=0)
         monkeypatch.setattr(cleanup, "expire_audio", expire_audio)
@@ -145,7 +93,7 @@ class TestCleanupPass:
 
         report = await cleanup.cleanup_workspace_artifacts(db)
 
-        assert report == {"snapshots_purged": 1, "volumes_removed": 3}
+        assert report == {"snapshots_purged": 1}
         expire_audio.assert_called_once()
 
 

@@ -731,6 +731,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run whose changes fail the flow's required checks leaves one comment on the
   ticket that started it, with the check that stopped the pull request and what
   to do. It said nothing there before.
+- Workspace volumes of finished agent runs are removed on Docker Compose after
+  `WORKSPACE_SNAPSHOT_TTL_HOURS`. The cleanup ran in a service without the
+  Docker socket, so they were kept for good.
 
 ### Added
 
