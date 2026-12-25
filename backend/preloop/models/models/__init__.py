@@ -179,6 +179,7 @@ from .user import User, UserSource
 from .person import Person
 from .account_access_grant import AccountAccessGrant, account_access_grant_target
 from .access_request import AccessNotice, AccessRequest
+from .pushed_branch import PushedBranch
 from .server_request import ServerRequest
 from .access_rule import AccessRule
 from .resource_share import ResourceShare, ResourceShareRecipient
@@ -518,6 +519,7 @@ __all__ = [
     "AccessRule",
     "AccessNotice",
     "AccessRequest",
+    "PushedBranch",
     "ServerRequest",
     "ResourceShare",
     "ResourceShareRecipient",
