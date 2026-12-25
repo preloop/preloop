@@ -177,6 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `Signup` analytics goal also fires after a signup with an OAuth provider. It
+  only fired on the email form.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
