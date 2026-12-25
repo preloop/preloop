@@ -63,7 +63,9 @@ discovery, automatic installation and **Set up approvals and Agent Control on
 verified devices**. Copy the updated managed settings into Claude Code.
 The member needs Node.js 20+ and a Preloop CLI login for the same account
 (`preloop login` once). Start a new interactive Claude Code session with the
-updated CLI. Restart Claude Code after setup to load the hooks. For live
+updated CLI to refresh policy. On the next interactive start, Claude Code
+shows a notice and the CLI applies setup in the background. Restart Claude
+Code after setup to load the hooks. For live
 steering, launch with `preloop claude`.
 
 The session hook checks the current policy and the device and member identities.
@@ -568,8 +570,8 @@ Claude organization plugin reported inventory. MCP sign-in, model routing
 and Agent Control each have their own setup. Running the CLI just to clear
 this status is unnecessary.
 
-To govern Claude Code's built-in tools, install the CLI and provision a
-Preloop hook credential on each device. If you use the **Optional: approval
+For built-in tools, enable [local setup](#local-setup-through-claude-organization-settings)
+or install the CLI and provision a Preloop hook credential on each device. If you use the **Optional: approval
 hooks** download, merge it into the managed settings after provisioning those
 credentials. The hooks deny tool calls when the credential is missing.
 
