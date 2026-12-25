@@ -37,6 +37,7 @@ def selection_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
             "tested_sha": MERGE,
             "full": False,
             "backend_full": False,
+            "approval_full": True,
         },
     )
 
@@ -134,6 +135,21 @@ def test_approved_green_reruns_only_backend_tests_once() -> None:
     forge.existing = True
     approve_full(forge, 1)
     assert len(forge.dispatches) == 1
+
+
+@pytest.mark.parametrize(
+    ("receipt", "dispatch"),
+    [({"approval_full": False}, False), ({"approval_full": True}, True), ({}, True)],
+)
+def test_approval_runs_the_full_suite_only_for_marked_changes(
+    monkeypatch: pytest.MonkeyPatch, receipt: dict, dispatch: bool
+) -> None:
+    """Ordinary PRs merge on selected tests; an older receipt stays strict."""
+    base = {"head_sha": HEAD, "base_sha": BASE, "tested_sha": MERGE}
+    monkeypatch.setattr("ci_control.read_selection", lambda *_: {**base, **receipt})
+    forge = Forge()
+    assert ("ci:full" in approve_full(forge, 1)) is not dispatch
+    assert bool(forge.dispatches) is dispatch
 
 
 @pytest.mark.parametrize(

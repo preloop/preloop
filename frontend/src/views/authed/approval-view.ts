@@ -60,7 +60,7 @@ import {
 } from '../../utils/approval-identity';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   pendingDeclineMessage,
   approvalStatusVariant,
   approvedButDidNotRun,
@@ -71,6 +71,7 @@ import {
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
   RUNS_WHEN_ASKED,
+  localPromptOutcome,
   formatNextWaitingLabel,
   isExpiringSoon,
   awaitsMyDecision,
@@ -1546,7 +1547,7 @@ export class ApprovalView extends AuthedElement {
         this.nowMs = Date.now();
         this.startTicking();
         this.accessibilityStatus.announce(
-          `Request status: ${approvalStatusLabel(normalizeApprovalRequest(this.approvalRequest!, this.nowMs).status)}.`
+          `Request status: ${approvalOutcomeLabel(normalizeApprovalRequest(this.approvalRequest!, this.nowMs))}.`
         );
         await this.updateComplete;
         if (
@@ -2019,7 +2020,7 @@ export class ApprovalView extends AuthedElement {
                 request.status === 'approved' &&
                 callRunsWhenAsked(request)
               ? NOT_RUN_YET_LABEL
-              : approvalStatusLabel(request.status);
+              : approvalOutcomeLabel(request);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
     // A caller that stopped waiting has no countdown on any surface (#2818).
@@ -2487,11 +2488,13 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           ? html`
               <sl-alert variant="warning" open class="expired-banner">
                 <sl-icon slot="icon" name="clock-history"></sl-icon>
-                <strong>Timed out:</strong>
+                <strong>${approvalOutcomeLabel(this.approvalRequest)}:</strong>
                 ${
-                  this.approvalRequest.rule_context?.asked_locally_on_expiry
-                    ? 'not answered here. The question went back to Claude Code in its terminal.'
-                    : 'no response within the window'
+                  {
+                    ran: 'nobody answered in Preloop, and Claude Code reported that the call ran.',
+                    unknown: 'Claude Code may have asked in its terminal.',
+                    none: 'no response within the window',
+                  }[localPromptOutcome(this.approvalRequest) ?? 'none']
                 }
               </sl-alert>
             `
@@ -2729,7 +2732,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ? ` If nobody decides ${countdown.replace(/^(expires|auto-approves) /, '')}, ${timeout}.`
               : ''
           }`
-        : html`${approvalStatusLabel(request.status)}${
+        : html`${approvalOutcomeLabel(request)}${
             request.resolved_at
               ? ` ${formatRelativeTime(request.resolved_at)}`
               : ''
@@ -2773,11 +2776,13 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                   ? approvedButDidNotRun(request)
                     ? 'The call did not run. The agent had stopped waiting.'
                     : 'The call did not run.'
-                  : receipt?.state === 'missing'
-                    ? data?.record.can_open
-                      ? 'Cannot tell yet. No result was recorded for this call.'
-                      : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
-                    : html`<span class="stroke"></span>`;
+                  : receipt?.state === 'missing' && localPromptOutcome(request)
+                    ? 'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.'
+                    : receipt?.state === 'missing'
+                      ? data?.record.can_open
+                        ? 'Cannot tell yet. No result was recorded for this call.'
+                        : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                      : html`<span class="stroke"></span>`;
     return [
       { id: 'asked', label: 'Asked by', body: asked },
       {
@@ -3434,7 +3439,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
    * decider comes from the workflow-history timeline, which carries the actor.
    */
   private renderResolvedHeader(request: ApprovalRequest) {
-    const label = approvalStatusLabel(request.status);
+    const label = approvalOutcomeLabel(request);
     const decider = this.decider();
     const elapsed = this.decisionElapsed(request);
     const parts: string[] = [
