@@ -476,7 +476,7 @@ def card(entry: dict[str, Any], setup: Setup) -> VerdictCard:
         if "not_set_up" in reasons:
             sentences.append("It is not set up in this account yet.")
         if not whole:
-            sentences.append("One part is missing. The agent names it below.")
+            sentences.append("One part is missing. The agent's answer names it.")
         if "other_plan" not in reasons and "no_permission" not in reasons:
             for item in chosen[:2]:
                 unset = "not_set_up" in setup.reasons(item)
