@@ -169,6 +169,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pages no longer slow down every few seconds on busy accounts. Summing up agent
+  activity failed when there was a lot of it, and the same heavy work was repeated
+  each time. The same limit could stop a large import of provider costs.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.
