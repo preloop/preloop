@@ -5,7 +5,12 @@ import {
   saveGovernanceChange,
   type GovernanceState,
 } from '../../utils/governance-change';
-import { approvalRouteLabel } from '../../utils/approval-route-label';
+import {
+  readRouteFacts,
+  routeChoiceLabel,
+  routesCollide,
+  type RouteFacts,
+} from '../../utils/approval-route-choice';
 import { onLiveReturn } from '../../utils/live-return';
 import { pageCrumb } from '../../components/page-crumb';
 import { pageFrameStyles } from '../../styles/page-frame';
@@ -607,6 +612,8 @@ export class AgentDetailView extends LitElement {
 
   @state()
   private approvalWorkflows: any[] = [];
+  /** Who each route asks; read only when two routes share a name. */
+  @state() private routeFacts: ReadonlyMap<string, RouteFacts> = new Map();
 
   @state()
   private availableModels: any[] = [];
@@ -2453,6 +2460,7 @@ export class AgentDetailView extends LitElement {
         this.toolCatalog = tools || [];
         this.mcpServers = servers || [];
         this.approvalWorkflows = workflows || [];
+        void this.loadRouteFacts();
         this.availableModels = models || [];
         this.editorContextAgentId = agentId;
         this.editorContextReadyGeneration = generation;
@@ -4606,9 +4614,19 @@ export class AgentDetailView extends LitElement {
     void this.saveGovernance();
   }
 
+  /** Tell routes with one name apart. Without the read the label says less. */
+  private async loadRouteFacts(): Promise<void> {
+    if (!routesCollide(this.approvalWorkflows)) return;
+    const routes = this.approvalWorkflows;
+    const facts = await readRouteFacts();
+    if (this.isConnected && routes === this.approvalWorkflows)
+      this.routeFacts = facts;
+  }
+
   private async refreshGovernanceWorkflows(): Promise<void> {
     try {
       this.approvalWorkflows = await getApprovalWorkflows();
+      void this.loadRouteFacts();
     } catch (error) {
       console.error('Failed to refresh approval routes:', error);
       this.error =
@@ -7313,7 +7331,7 @@ export class AgentDetailView extends LitElement {
                           ${this.approvalWorkflows.map(
                             (workflow: any) => html`
                               <sl-option value=${workflow.id}>
-                                ${approvalRouteLabel(workflow.name)}${
+                                ${routeChoiceLabel(workflow, this.approvalWorkflows, this.routeFacts)}${
                                   workflow.is_default
                                     ? ' (account default)'
                                     : ''

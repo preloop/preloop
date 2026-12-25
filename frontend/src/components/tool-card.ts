@@ -1,3 +1,4 @@
+import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
@@ -1729,7 +1730,7 @@ export class ToolCard extends LitElement {
                                           ${this.policies.map(
                                             (policy) => html`
                                               <sl-option value=${policy.id}
-                                                >${approvalRouteLabel(policy.name)}</sl-option
+                                                >${routeChoiceLabel(policy, this.policies)}</sl-option
                                               >
                                             `
                                           )}
@@ -1774,7 +1775,7 @@ export class ToolCard extends LitElement {
                                           ${this.policies.map(
                                             (policy) => html`
                                               <sl-option value=${policy.id}
-                                                >${approvalRouteLabel(policy.name)}</sl-option
+                                                >${routeChoiceLabel(policy, this.policies)}</sl-option
                                               >
                                             `
                                           )}
