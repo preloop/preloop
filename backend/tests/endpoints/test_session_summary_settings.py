@@ -31,6 +31,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.services.session_summary_queue import get_session_summary_queue
+from preloop.services.subject_governance import set_subject_governance
 from tests.endpoints.test_agent_sessions import _session
 
 URL = "/api/v1/runtime-sessions/settings/summaries"
@@ -291,6 +292,41 @@ def test_the_chosen_model_writes_and_a_deleted_one_falls_back(
     body = client.put(URL, json={"ai_model_id": None}).json()
     assert body["model_state"] == "default"
     assert body["chosen_model_name"] is None
+
+
+def test_an_allowlist_does_not_stop_the_chosen_summary_model(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    provider: Provider,
+    token: str,
+) -> None:
+    """The queued attempt keeps the exemption; the agent stays bound."""
+    chosen = _model(db_session, test_user.account_id, "small-model")
+    client.put(URL, json={"ai_model_id": str(chosen.id)})
+    key = crud_api_key.get_by_key(db_session, key=token)
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert key is not None and account is not None
+    meta = set_subject_governance(
+        account.meta_data,
+        subject_type="api_keys",
+        subject_id=str(key.id),
+        config={"allowed_models": ["main-model"]},
+    )
+    crud_account.update(db_session, db_obj=account, obj_in={"meta_data": meta})
+
+    assert _call(client, token) == 1
+    assert provider.summary_calls[-1]["model"].endswith("small-model")
+    assert [row.status_code for row in _summary_rows(db_session, test_user)] == [200]
+    refused = client.post(
+        "/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "model": "small-model",
+            "messages": [{"role": "user", "content": "Hello"}],
+        },
+    )
+    assert refused.status_code == 403
 
 
 def test_a_chosen_model_without_credentials_falls_back(

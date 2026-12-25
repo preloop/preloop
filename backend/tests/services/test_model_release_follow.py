@@ -632,8 +632,8 @@ def test_session_summary_is_not_bound_by_the_agents_model_rules(
     summary = service._generate_runtime_session_summary(
         summary_model=summary_model,
         existing_summary=None,
-        request_payload=None,
-        response_payload=None,
+        latest_request=None,
+        latest_response=None,
     )
 
     assert summary == "Fixed a test"
