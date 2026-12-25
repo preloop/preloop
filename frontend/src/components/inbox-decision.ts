@@ -1,3 +1,4 @@
+import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import type { ApprovalRuleContext } from '../types';
 import {
   approvalOutcomeLabel,
@@ -71,6 +72,8 @@ interface Vote {
 export interface ApprovalEvidence {
   request_id: string;
   agent: string;
+  /** False once the call can no longer seed a rule; missing on older servers. */
+  seeds_rule?: boolean;
   /** The person whose credential made the call, when one did. */
   requester?: string | null;
   tool: string;
@@ -530,6 +533,10 @@ export function ruleLink(
   const suggest =
     hasPermission(permissions, 'view_approvals') &&
     hasPermission(permissions, 'decide_approvals');
+  if (evidence.seeds_rule === false)
+    return direct && ruleFromCallHref(evidence)
+      ? { href: ruleForToolHref(evidence.request_id), label: RULE_FOR_TOOL }
+      : null;
   const href = direct || suggest ? ruleFromCallHref(evidence) : null;
   return href
     ? {

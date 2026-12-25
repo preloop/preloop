@@ -11,6 +11,7 @@ import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { editorProfile } from '../utils/rule-editor-review';
 import { canReviewToolRule } from '../utils/rule-authority';
+import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import { focusRulesPage } from './rule-navigation';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -176,6 +177,8 @@ export class WriteRule extends LitElement {
   private memberName = '';
   @state() private receipt = '';
   @state() private savedId = '';
+  /** The call cannot seed a rule. Asking again cannot change that. */
+  @state() private lostCase = false;
   @state() private dirty = false;
   private controller?: AbortController;
   private version = 0;
@@ -240,6 +243,8 @@ export class WriteRule extends LitElement {
   private get back(): string {
     if (this.caseId)
       return '/console/approvals/' + encodeURIComponent(this.caseId);
+    const toolOf = this.params.get('tool_of');
+    if (toolOf) return '/console/approvals/' + encodeURIComponent(toolOf);
     return this.params.has('back')
       ? ruleReturnHref(this.params)
       : '/console/rules';
@@ -329,6 +334,7 @@ export class WriteRule extends LitElement {
     this.memberName = '';
     this.receipt = '';
     this.savedId = '';
+    this.lostCase = false;
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -343,6 +349,7 @@ export class WriteRule extends LitElement {
     const rule = this.params.get('rule') || '';
     const tool = this.params.get('tool') || '';
     const source = this.params.get('source') || '';
+    const toolOf = this.params.get('tool_of') || '';
     const agent = this.params.get('agent_id') || undefined;
     if (!this.caseId && agent)
       this.data = { ...this.data, agent_id: agent, agent_only: true };
@@ -389,10 +396,12 @@ export class WriteRule extends LitElement {
         throw Error(
           'You cannot save a rule here. An account admin can review your access.'
         );
-      else if (tool || rule) {
+      else if (tool || rule || toolOf) {
         const filters: Record<string, string> = rule
           ? { rule_id: rule }
-          : { tool, source };
+          : toolOf
+            ? { tool_of: toolOf }
+            : { tool, source };
         const read = this.session.cache.read<Detail>(
           { resource: root + '/detail', filters },
           (s) =>
@@ -413,7 +422,11 @@ export class WriteRule extends LitElement {
         }
       }
     } catch (e) {
-      if (!signal.aborted) this.error = (e as Error).message;
+      if (!signal.aborted) {
+        this.error = (e as Error).message;
+        this.lostCase =
+          !!this.caseId && (e as { status?: number }).status === 404;
+      }
     } finally {
       if (!signal.aborted) {
         this.loading = false;
@@ -1481,7 +1494,7 @@ export class WriteRule extends LitElement {
       ?inert=${this.saving || this.settingPending}
       @setting-pending=${(e: CustomEvent<boolean>) => (this.settingPending = e.detail)}
     >
-      ${this.error ? html`<div role="alert">${this.error} ${!this.dirty && (this.manager || (this.caseId && !this.source)) ? html`<sl-button size="small" @click=${() => this.start()}>Retry</sl-button>` : nothing}</div>` : nothing}
+      ${this.error ? html`<div role="alert">${this.error} ${this.lostCase ? (canReviewToolRule(this.session.permissions) ? html`<a href=${ruleForToolHref(this.caseId)}>${RULE_FOR_TOOL}</a>` : nothing) : !this.dirty && (this.manager || (this.caseId && !this.source)) ? html`<sl-button size="small" @click=${() => this.start()}>Retry</sl-button>` : nothing}</div>` : nothing}
       ${this.canAcknowledge && this.receipt !== 'Proposal reviewed.' ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Mark proposal reviewed</sl-button>` : nothing}
       ${this.body()}
     </div>`;

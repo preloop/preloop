@@ -928,6 +928,39 @@ describe('inbox-decision', () => {
     }
   });
 
+  it('offers a blank rule for the tool once a call can no longer seed one', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    const permissions = ['view_approvals', 'manage_tools', 'manage_policies'];
+    setConsoleSession({ enabled: true, cache, permissions });
+    try {
+      const el = await mount(
+        row({ status: 'expired', seeds_rule: false }, { state: 'decided' })
+      );
+      const links = () => [
+        ...el.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+          'a[href*="rule-editor"], a[href*="rules/edit"]'
+        ),
+      ];
+      expect(links().map((a) => a.textContent)).to.deep.equal([
+        'Write a rule for this tool',
+      ]);
+      expect(links()[0].href).to.contain('tool_of=req-1');
+      // Someone who may only suggest has no decision to suggest again.
+      permissions.splice(1, 2, 'decide_approvals');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(links()).to.be.empty;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('drops a decision control with the membership that supplied it', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',

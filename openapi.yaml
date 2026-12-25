@@ -19526,8 +19526,13 @@ paths:
       tags:
       - Tools
       summary: Rule Detail
-      description: Resolve a saved rule against its source and show the actual first
+      description: 'Resolve a saved rule against its source and show the actual first
         hold.
+
+
+        ``tool_of`` names a held call instead of a tool, for a blank rule about the
+
+        tool of a call that can no longer seed one.'
       operationId: rule_detail_api_v1_console_rules_detail_get
       security:
       - bearerAuth: []
@@ -19555,6 +19560,15 @@ paths:
           type: string
           default: ''
           title: Source
+      - name: tool_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Of
       responses:
         '200':
           description: Successful Response
@@ -69223,6 +69237,9 @@ components:
         version:
           type: string
           title: Version
+        target_available:
+          type: boolean
+          title: Target Available
       type: object
       required:
       - subject_type
@@ -69234,6 +69251,7 @@ components:
       - receipts
       - gaps
       - version
+      - target_available
       title: BudgetRow
       description: One named subject and the server's own current-period measurement.
     BudgetSample:
@@ -105487,6 +105505,10 @@ components:
         propose_only:
           type: boolean
           title: Propose Only
+          default: false
+        blank:
+          type: boolean
+          title: Blank
           default: false
         href:
           type: string
