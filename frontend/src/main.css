@@ -4,6 +4,8 @@
 @import './styles/console-surfaces.css';
 /* The console mono face (JetBrains Mono, self-hosted woff2). */
 @import './styles/console-fonts.css';
+/* The marketing sans face (Inter, self-hosted woff2). */
+@import './styles/marketing-fonts.css';
 
 body {
   margin: 0;

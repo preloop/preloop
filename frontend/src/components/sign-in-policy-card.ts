@@ -10,6 +10,7 @@ import {
 import { REST_API_PREFIX } from '../api-path';
 import { storeMfaTokens } from '../services/mfa';
 import { confirmDialog } from './confirm-dialog';
+import { notOffered } from './read-failed';
 import consoleStyles from '../styles/console-styles.css?inline';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -47,6 +48,8 @@ export class SignInPolicyCard extends LitElement {
   /** On a page with its own primary, Save is a plain button. */
   @property({ type: Boolean }) quiet = false;
   @state() private available = false;
+  /** Nothing was ever read. A failed later page keeps the data it has. */
+  @state() private failed = false;
   @state() private data: Policy | null = null;
   @state() private policy: Policy['policy'] = 'off';
   @state() private windowMinutes = 0;
@@ -65,23 +68,28 @@ export class SignInPolicyCard extends LitElement {
     this.busy = true;
     try {
       const features = await getFeatures();
-      if (features.features.strong_sign_in_policy !== true) return;
+      if (features.features.strong_sign_in_policy !== true) {
+        this.failed = false;
+        return;
+      }
       const user = await getUserProfile();
       this.accountId = user.account_id;
       const response = await fetchWithAuth(
         `${this.url()}?offset=${offset}&limit=50`,
         { passive: true }
       );
-      if (response.status === 403 || response.status === 404) return;
-      this.available = true;
       if (!response.ok)
-        throw new Error('Could not load account sign-in policy.');
+        throw new ApiError(
+          'Could not load account sign-in policy.',
+          response.status
+        );
       this.setData(await response.json());
+      this.available = true;
+      this.failed = false;
     } catch (error) {
-      this.message =
-        error instanceof Error
-          ? error.message
-          : 'Could not load account sign-in policy.';
+      if (this.data)
+        this.message = 'The account sign-in policy could not be loaded.';
+      else this.failed = !notOffered(error);
     } finally {
       this.busy = false;
     }
@@ -202,9 +210,18 @@ export class SignInPolicyCard extends LitElement {
   }
 
   render() {
+    if (this.failed)
+      return html`<section class="card" aria-labelledby="sign-in-policy-title">
+        <h3 id="sign-in-policy-title" tabindex="-1">Account sign-in policy</h3>
+        <read-failed
+          message="The account sign-in policy could not be loaded."
+          .retry=${() => this.load()}
+          .focusAfter=${() => this.renderRoot.querySelector<HTMLElement>('#sign-in-policy-title')}
+        ></read-failed>
+      </section>`;
     if (!this.available) return nothing;
     return html`<section class="card" aria-labelledby="sign-in-policy-title">
-      <h3 id="sign-in-policy-title">Account sign-in policy</h3>
+      <h3 id="sign-in-policy-title" tabindex="-1">Account sign-in policy</h3>
       <p>
         Require members to use an authenticator app, passkey, or single sign-on.
       </p>

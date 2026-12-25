@@ -7,7 +7,7 @@ import { REST_API_PREFIX } from '../api-path';
  * discoverable credentials.
  */
 
-import { fetchWithAuth } from '../api';
+import { ApiError, fetchWithAuth } from '../api';
 
 export interface PasskeySummary {
   id: string;
@@ -251,7 +251,7 @@ export async function listPasskeys(): Promise<PasskeySummary[]> {
     REST_API_PREFIX + '/auth/webauthn/credentials'
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch passkeys');
+    throw new ApiError('Failed to fetch passkeys', response.status);
   }
   return response.json();
 }
@@ -281,7 +281,10 @@ export async function getPasskeyOnly(): Promise<PasskeyOnlyStatus> {
     REST_API_PREFIX + '/auth/webauthn/passkey-only'
   );
   if (!response.ok) {
-    throw new Error('Failed to load passkey sign-in setting');
+    throw new ApiError(
+      'Failed to load passkey sign-in setting',
+      response.status
+    );
   }
   return response.json();
 }
