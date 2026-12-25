@@ -122336,6 +122336,16 @@ components:
           - type: string
           - type: 'null'
           title: Name
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent
       type: object
       required:
       - kind

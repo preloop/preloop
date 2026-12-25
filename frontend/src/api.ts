@@ -2073,6 +2073,8 @@ export interface WorkerAnswerReceipt {
     kind: 'worker' | 'parent';
     session_id: string;
     name: string | null;
+    alias?: string | null;
+    agent?: string | null;
   };
   /** A note only when no managed agent can take a prompt for the session. */
   delivery: 'prompt' | 'note';

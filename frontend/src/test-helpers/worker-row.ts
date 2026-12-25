@@ -38,6 +38,7 @@ export function workerRow(
         kind: 'parent',
         session_id: 'parent-session',
         name: 'Release conductor',
+        agent: 'Example agent',
       },
       can_answer: true,
       ...evidence,

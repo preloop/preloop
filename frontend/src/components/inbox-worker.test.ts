@@ -50,6 +50,9 @@ describe('inbox-worker', () => {
     el: InboxWorker,
     selector: string
   ) => el.shadowRoot!.querySelector<T>(selector);
+  /** The line that says who reads the answer. */
+  const reader = (el: InboxWorker) =>
+    $(el, '#reader')?.textContent?.replace(/\s+/g, ' ').trim();
   const type = async (el: InboxWorker, text: string) => {
     const field = $<HTMLElement & { value: string }>(el, 'sl-textarea')!;
     field.value = text;
@@ -86,6 +89,7 @@ describe('inbox-worker', () => {
               kind: 'parent',
               session_id: 'parent-session',
               name: 'Release conductor',
+              agent: 'Example agent',
             },
             delivery: 'note',
             queued: false,
@@ -98,8 +102,8 @@ describe('inbox-worker', () => {
     expect($(el, '.question')!.textContent).to.equal(
       'Which branch?\nmain or release?'
     );
-    expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
-      'This worker has ended. Your answer goes to Release conductor, which can start it again.'
+    expect(reader(el)).to.equal(
+      'This worker has ended. Your answer goes to its parent, Example agent, session parent-s, which can start it again.'
     );
     const send = $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!;
     expect(send.disabled).to.equal(true);
@@ -110,7 +114,7 @@ describe('inbox-worker', () => {
     send.click();
     const { detail } = (await decided) as CustomEvent<InboxDecidedDetail>;
     expect(detail.text).to.equal(
-      'Answer sent to Release conductor. It is a note, read at the next step of that session.'
+      'Answer sent to its parent, Example agent, session parent-s. It is a note, read at the next step of that session.'
     );
     expect(detail.linkLabel).to.equal('Open session');
     expect(detail.href).to.contain('/parent-session');
@@ -166,14 +170,38 @@ describe('inbox-worker', () => {
         },
       })
     );
-    expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
+    expect(reader(el)).to.equal(
       'Your answer goes to worker docs-1, which is still running.'
     );
   });
 
+  it('links the parent by its agent above the answer, not by its first prompt', async () => {
+    const el = await mount(
+      workerRow({
+        answer_to: {
+          kind: 'parent',
+          session_id: '1a2b3c4d-0000-4000-8000-000000000000',
+          name: 'Read docs/START.md and begin',
+          alias: 'conductor',
+          agent: 'Example agent',
+        },
+      })
+    );
+    const link = $<HTMLAnchorElement>(el, '[data-link=reader]')!;
+    expect(link.textContent!.trim()).to.equal(
+      'its parent, conductor, Example agent, session 1a2b3c4d'
+    );
+    expect(link.getAttribute('href')).to.contain('/1a2b3c4d-0000');
+    expect(reader(el)).not.to.contain('START.md');
+    expect(
+      link.compareDocumentPosition($(el, 'sl-textarea')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+  });
+
   it('says how the answer will be read', async () => {
     const lead =
-      'This worker has ended. Your answer goes to Release conductor, which can start it again.';
+      'This worker has ended. Your answer goes to its parent, Example agent, session parent-s, which can start it again.';
     for (const [mode, queued, words] of [
       ['prompt', false, 'It starts a turn there.'],
       ['prompt', true, 'It is queued there as the next prompt.'],
@@ -182,9 +210,7 @@ describe('inbox-worker', () => {
       const el = await mount(
         workerRow({ answer_delivery: { mode, queued, reason: null } })
       );
-      expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
-        `${lead} ${words}`
-      );
+      expect(reader(el)).to.equal(`${lead} ${words}`);
     }
   });
 
@@ -216,7 +242,7 @@ describe('inbox-worker', () => {
     expect($(el, 'sl-textarea')).to.equal(null);
     expect($(el, '[data-send]')).to.equal(null);
     expect($(el, '[data-blocked]')!.textContent!.trim()).to.equal(
-      'No answer can reach Release conductor: The session has ended.'
+      'No answer can reach its parent, Example agent, session parent-s: The session has ended.'
     );
     expect($(el, 'code')!.textContent).to.equal('opencode --session example');
     // It can still be put away.
@@ -317,7 +343,9 @@ describe('inbox-worker', () => {
     const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
     expect(text).to.contain('Jane Doe answered');
     expect(text).to.contain('Use main');
-    expect(text).to.contain('Sent to Release conductor');
+    expect(text).to.contain(
+      'Sent to its parent, Example agent, session parent-s'
+    );
     expect($(el, 'sl-textarea, sl-button')).to.equal(null);
   });
 });

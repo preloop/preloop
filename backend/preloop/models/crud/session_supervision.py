@@ -792,6 +792,8 @@ class SessionLabel(NamedTuple):
     alias: str | None
     title: str | None
     ended_at: datetime | None
+    #: The managed agent the session runs as; None for any other principal.
+    agent: str | None = None
 
 
 def session_labels(
@@ -802,9 +804,18 @@ def session_labels(
         return {}
     session = models.RuntimeSession
     rows = db.execute(
-        select(session.id, session.alias, session.title, session.ended_at).where(
-            session.account_id == account_id, session.id.in_(session_ids)
-        )
+        select(
+            session.id,
+            session.alias,
+            session.title,
+            session.ended_at,
+            case(
+                (
+                    session.runtime_principal_type == "managed_agent",
+                    session.runtime_principal_name,
+                )
+            ),
+        ).where(session.account_id == account_id, session.id.in_(session_ids))
     )
     return {row.id: SessionLabel(*row) for row in rows}
 
