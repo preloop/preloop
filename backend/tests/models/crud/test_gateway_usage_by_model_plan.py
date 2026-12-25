@@ -35,7 +35,11 @@ MODELS = [f"00000000-0000-0000-0000-0000000000b{n}" for n in range(3)]
 
 
 def _captured_select(
-    db_session: Session, method: str = "get_gateway_usage_by_model", **kwargs: Any
+    db_session: Session,
+    method: str = "get_gateway_usage_by_model",
+    *,
+    expected_count: int | None = None,
+    **kwargs: Any,
 ) -> tuple[str, dict[str, Any]]:
     """Capture the executed aggregate including any leading visibility CTEs."""
     statements: list[tuple[str, dict[str, Any]]] = []
@@ -68,6 +72,8 @@ def _captured_select(
     finally:
         event.remove(bind, "before_cursor_execute", _record)
     assert statements, "aggregate was not issued"
+    if expected_count is not None:
+        assert len(statements) == expected_count
     return statements[0]
 
 
@@ -354,6 +360,13 @@ def test_generic_plan_is_index_only_on_the_covering_index(db_session, kwargs):
     statement, parameters = _captured_select(db_session, **kwargs)
     plan = _generic_plan(db_session, statement, parameters)
     assert any(f"Index Only Scan using {index}" in plan for index in COVERING), plan
+
+
+def test_model_totals_and_failures_share_one_statement(
+    db_session: Session,
+) -> None:
+    """The all-model cost breakdown needs only one database round trip."""
+    _captured_select(db_session, expected_count=1, limit=None)
 
 
 def test_index_predicate_is_spelled_with_literals(db_session):
