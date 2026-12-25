@@ -51,10 +51,13 @@ async def send_push_via_proxy(
             environment that issued the token, so the hosted instance can
             send it to the matching host. Omitted when unknown.
         subtitle: Optional second line of the notification.
-        **kwargs: Additional options (badge, sound, priority)
+        **kwargs: Additional options (badge, sound, priority, and for iOS
+            category and thread_id)
 
     Returns:
-        Dict with success status and details
+        Dict with success status and details. When the proxy could not
+        deliver, ``should_prune`` says whether it reported the token as dead.
+        It is False for a proxy that does not send a verdict.
     """
     if not is_push_proxy_configured():
         return {
@@ -94,7 +97,12 @@ async def send_push_via_proxy(
                     logger.debug("Push sent via proxy")
                     return {"success": True, "result": result.get("details")}
                 else:
-                    return {"success": False, "error": result.get("error")}
+                    return {
+                        "success": False,
+                        "error": result.get("error"),
+                        # Only an explicit verdict may cost a device its token.
+                        "should_prune": result.get("should_prune") is True,
+                    }
             elif response.status_code == 401:
                 return {"success": False, "error": "Invalid API key for push proxy"}
             elif response.status_code == 403:
