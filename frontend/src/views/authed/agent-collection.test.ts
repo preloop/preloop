@@ -609,6 +609,12 @@ describe('Agents and connections directories', () => {
       expect(
         list(root).querySelector('.sort')!.getClientRects().length
       ).to.equal(0);
+      // The card says whose agent it is and where it runs.
+      const whose = list(root).querySelector('.data .compact-summary')!;
+      expect(whose.checkVisibility()).to.equal(true);
+      expect(whose.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+        'Unassigned · Unknown device'
+      );
       button(root, 'Filters').click();
       await waitUntil(() => !!root.querySelector('[aria-label="Sort by"]'));
       expect(state.getBoundingClientRect().height).to.be.at.least(44);

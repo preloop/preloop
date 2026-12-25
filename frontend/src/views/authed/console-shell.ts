@@ -525,25 +525,8 @@ export class ConsoleShell extends LitElement {
         }
       }
 
-      /* New frame: the phone Menu sits in the top bar below 768 px only;
-         the rail and the sidebar carry their own. */
-      .frame-menu {
-        display: none;
-        place-items: center;
-        min-width: 44px;
-        min-height: 44px;
-        background: none;
-        border: 0;
-        color: inherit;
-        cursor: pointer;
-        font-size: 18px;
-      }
-      @media (max-width: 767px) {
-        .frame-new .frame-menu {
-          display: grid;
-        }
-      }
-      /* From 768 px one button hides and shows the sidebar or the rail. It
+      /* New frame: a phone opens Menu from the bar at the bottom, the only
+         Menu there. From 768 px one button hides and shows the sidebar or the rail. It
          stands over the corner both share with the top bar, so it does not
          move. Its centre is the middle of the 64 px rail and of the bar. */
       .frame-new {
@@ -3922,8 +3905,8 @@ export class ConsoleShell extends LitElement {
   }
 
   /**
-   * The new top bar's own pieces, slotted into today's header: the phone
-   * Menu, Find (plain results) and Add (existing forms).
+   * The new top bar's own pieces, slotted into today's header: Find (plain
+   * results) and Add (existing forms). The phone Menu is in the bottom bar.
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
@@ -3932,17 +3915,7 @@ export class ConsoleShell extends LitElement {
     const sessions = this._findSessions;
     const mapAvailable = navigation?.children.home?.includes('map') ?? false;
     const planAvailable = navigation?.children.home?.includes('plan') ?? false;
-    return html`<button
-        class="frame-menu"
-        slot="nav-toggle"
-        type="button"
-        aria-label="Menu"
-        aria-expanded=${this._drawerOpen ? 'true' : 'false'}
-        @click=${this._openDrawer}
-      >
-        <sl-icon name="list" aria-hidden="true"></sl-icon>
-      </button>
-      <console-find-dialog
+    return html`<console-find-dialog
         slot="find"
         .account=${currentConsoleSession()?.cache.scope.account ?? ''}
         @find-open=${(event: CustomEvent<string>) => {
