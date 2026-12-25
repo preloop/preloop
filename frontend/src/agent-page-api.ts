@@ -134,6 +134,7 @@ export function readAgentSessions(
       querySessions(
         {
           limit: 5,
+          nest: true,
           filters: {
             version: 2,
             agent_id: agentId,
@@ -164,6 +165,7 @@ export function readNewestSession(
       querySessions(
         {
           limit: 1,
+          nest: true,
           filters: { version: 2, agent_id: agentId, sort: 'last_activity' },
         },
         inner

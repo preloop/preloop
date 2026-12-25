@@ -125,6 +125,58 @@ def test_first_prompt_survives_topic_change(
     assert ids[3] not in prompts
 
 
+@pytest.mark.parametrize("transcript", [True, False])
+def test_withheld_opening_is_neither_shown_nor_found(
+    db_session: Session, family: dict[str, Any], transcript: bool
+) -> None:
+    """Nor does a later prompt or a copy of the text take its place."""
+    row, other = family["rows"][1:3]
+    activity = models.RuntimeSessionActivity
+    first = (
+        db_session.query(activity)
+        .filter_by(runtime_session_id=row.id, summary="First orchard request")
+        .one()
+    )
+    if not transcript:
+        db_session.query(activity).filter(
+            activity.runtime_session_id == row.id, activity.id != first.id
+        ).delete()
+        first.activity_type, first.summary = "user_prompt", None
+    for source_id, state, content in (
+        (str(first.id), "withheld", ""),
+        (str(uuid4()), "clear", "First orchard request"),
+    ):
+        db_session.add(
+            models.SessionSearchDocument(
+                account_id=row.account_id,
+                runtime_session_id=row.id,
+                source_kind="transcript_message",
+                source_id=source_id,
+                chunk_index=0,
+                occurred_at=family["now"].replace(tzinfo=UTC),
+                role="user",
+                redaction_state=state,
+                content=content,
+                content_hash=uuid4().hex,
+            )
+        )
+    db_session.flush()
+    ids = [str(row.id), str(other.id)]
+    assert session_discovery.opening_prompts(
+        db_session, account_id=str(row.account_id), session_ids=ids
+    ) == {str(other.id): "First orchard request"}
+    for query in ("orchard", "quasar"):
+        found = session_discovery.matching_opening_prompt_ids(
+            db_session,
+            session_query=db_session.query(models.RuntimeSession).filter(
+                models.RuntimeSession.id.in_(ids)
+            ),
+            query=query,
+            since=None,
+        )
+        assert found == ([other.id] if query == "orchard" else [])
+
+
 def test_title_admission_is_once_and_preserves_harness_title(
     db_session: Session, family: dict[str, Any]
 ) -> None:

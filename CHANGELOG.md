@@ -177,13 +177,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `Signup` analytics goal also fires after a signup with an OAuth provider. It
+  only fired on the email form.
+- Claude Code and Codex: the result of an approval now reaches only the agent
+  or subagent that asked, and names the tool and the call. Before, the next
+  agent of the same session to make a call could get it.
 - Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
   the authenticator app or the account sign-in policy cannot be loaded, the page
   says so and offers **Try again**. Before, one failed request hid the card until
   the page was opened again.
-- Claude Code and Codex: the result of an approval now reaches only the agent
-  or subagent that asked, and names the tool and the call. Before, the next
-  agent of the same session to make a call could get it.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.
@@ -304,6 +306,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: an agent limited by a tool set shows the tools that set leaves
   it, and its refused calls are counted. A refused call names the tool set.
 
+- New console, a session's **Live** tab: prompts typed in the terminal show, a
+  reply that repeats an earlier one shows on its own turn, and a turn without
+  recorded text says so. History limits and masking are those of Replay.
+
+- The log of a running flow keeps the line a person is reading in place. Lines
+  no longer come back at the top with the run's start time, each one shows when
+  the agent wrote it, and the count is right. Two identical lines are both kept.
+  Stopping a run no longer stores its log a second time.
+
+- New console, a session's **Live** tab: a tool call shows its command, file or
+  other arguments to people who may view the audit log, masked as they are
+  there, with a link to the audit event. Everyone else reads why they are not
+  shown. A native call is linked from now on; older ones say that the audit log
+  has no values for them.
+
+- New console, **Audit log**: calls, rule decisions and model requests of an
+  enrolled agent name the agent instead of "System", with its owner and key.
+  Model requests show tokens, and the cost to people who may see it. Rule
+  decisions from an agent's own hook record the agent from now on.
+  The Classic audit list names the agent too.
+
+- New console: a session's subagents are listed under it, at any depth, in
+  **Sessions**, on an agent's page and in **Working now** on Home. Each is named
+  by its task, the parent shows how many run and finished, and a subagent links
+  back to its parent. Counts say when subagents are inside.
+
+- New console: a session's header and **In this case** keep up with the turns,
+  the cost and the time while the page is open.
+
+- A session is no longer titled by, or found through, a first prompt whose text
+  is withheld.
+
 - New console: a session names the arguments of its tool calls and says that
   their values are not kept. A new
   account lands on its first steps even though it already has built-in rules.
@@ -403,6 +437,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook-triggered flows can require signed deliveries (#1415). Setting
+  `webhook_config.signing_secret` turns on HMAC-SHA256/512 verification of the
+  raw body, in a `timestamp` scheme compatible with Preloop's outbound event
+  webhooks or a raw `body` scheme. Failures return `401` and write a
+  `flow_webhook_rejected` audit row; a replayed delivery returns the first
+  execution with `"replayed": true`. `webhook_config.inputs` maps payload
+  paths to `{{inputs.<name>}}` prompt placeholders with defaults, and the
+  unmapped body is passed as untrusted data. Flows without these keys are
+  unchanged. See [Trigger a flow from a webhook](docs/webhook-triggers.md).
 - GitLab tracker flows can filter events by stable numeric project IDs
   with `trigger_config.gitlab_project_id`, even after a repository rename.
 

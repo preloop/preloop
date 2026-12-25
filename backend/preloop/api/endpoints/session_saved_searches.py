@@ -355,6 +355,8 @@ def _run(
             filters=QueryFilters.model_validate(saved.filters),
             find_scope=None,
             cursor=paging.cursor,
+            nest=paging.nest,
+            parent_id=None,
             limit=paging.limit if "limit" in paging.model_fields_set else 50,
             include_snippet_text=saved.include_snippet_text
             and saved.max_snippets_per_session > 0,

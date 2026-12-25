@@ -110,6 +110,8 @@ interface AuditEvent extends AuditLog {
   group: string;
   agent?: string;
   actor?: string;
+  /** Who owns the agent now, for a call with no person behind it. */
+  agent_owner?: string | null;
   decision?: string;
   decider?: string;
   via_agent: boolean;
@@ -696,9 +698,34 @@ export class AuditView extends AuthedElement {
   private actorFor(row: AuditEvent): string {
     // Preloop itself tells the reviewers; no person or agent sent this.
     if (!row.actor && this.isNotice(row)) return 'Preloop';
-    return (
-      row.actor || (row.user_id || row.approval ? 'Not recorded' : 'System')
-    );
+    if (row.actor) return row.actor;
+    const key = row.details?.api_key_name;
+    if (key) return 'Key ' + key;
+    // An agent or a person asked for these, whether or not it was recorded.
+    const asked =
+      row.user_id ||
+      row.approval ||
+      /^(tool_call|model_gateway_request|policy_)/.test(row.action);
+    return asked ? 'Not recorded' : 'System';
+  }
+
+  /** The person and the key behind an agent's own call. */
+  private behind(row: AuditEvent): unknown {
+    const key = row.details?.api_key_name;
+    return html`${row.agent_owner ? html`<div>Agent owner · ${row.agent_owner}</div>` : nothing}
+    ${key && row.actor ? html`<div>Key · ${key}</div>` : nothing}`;
+  }
+
+  /** On a line of its own: the column is too narrow for one more value. */
+  private spent(details: AuditEvent['details']): unknown {
+    const tokens = this._getEventTokens(details);
+    const cost = this._getEventCost(details);
+    if (tokens == null && cost == null) return nothing;
+    return html`<div class="spent">
+      ${tokens == null ? nothing : `${tokens.toLocaleString()} tok`}
+      ${tokens == null || cost == null ? nothing : '·'}
+      ${cost == null ? nothing : html`<span title=${formatUsdExact(cost)}>${formatUsd(cost)}</span>`}
+    </div>`;
   }
 
   private titleFor(row: AuditEvent): string {
@@ -823,9 +850,11 @@ export class AuditView extends AuthedElement {
       facts: [
         this.eventBadge(row),
         html`${(!this.isNotice(row) && row.decider) || this.actorFor(row)} ·
-        ${relativeTime(row.timestamp)}`,
+        ${relativeTime(row.timestamp)}
+        ${row.action === 'model_gateway_request' ? this.spent(row.details) : nothing}`,
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>
+        ${this.behind(row)}
         <div>
           Decision ·
           ${this.localOutcome(row) || row.decision || 'No decision recorded'}
@@ -924,6 +953,7 @@ export class AuditView extends AuthedElement {
               Actor · ${this.actorFor(row)} ·
               ${new Date(row.timestamp).toLocaleString()}
             </div>
+            ${this.behind(row)}
             <div>
               ${this.localOutcome(row) || (row.decision ? humaniseAction(row.decision) : 'No decision recorded')}
               ${row.decider ? 'by ' + row.decider : ''}
@@ -2018,6 +2048,18 @@ export class AuditView extends AuthedElement {
     return parseUTCDate(ts).toLocaleString();
   }
 
+  /** The agent an event recorded. The other identities are people and keys. */
+  private agentOf(details: AuditLog['details']): string | null {
+    const kind = details?.runtime_principal_type;
+    return (
+      details?.managed_agent_name ||
+      (kind && !['user', 'api_key', 'mcp_oauth'].includes(kind)
+        ? details?.runtime_principal_name
+        : null) ||
+      null
+    );
+  }
+
   private _formatActorLabel(event: AuditLog | SubEvent): string {
     if (
       event.details?.runtime_principal_name &&
@@ -2026,8 +2068,10 @@ export class AuditView extends AuthedElement {
     ) {
       return event.details.runtime_principal_name;
     }
-    const actor =
+    const person =
       'user_id' in event ? this._getUserDisplay(event.user_id) : 'System';
+    const actor =
+      person === 'System' ? (this.agentOf(event.details) ?? person) : person;
     const apiKeyName = event.details?.api_key_name;
     if (apiKeyName) {
       return actor === 'System'

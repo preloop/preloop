@@ -1971,6 +1971,11 @@ async def test_send_execution_command_stop_success(
     )
     mock_crud_flow.get.return_value = mock_flow
 
+    log_crud = mocker.patch(
+        "preloop.services.flow_execution_stop.crud_flow_execution_log",
+        new_callable=MagicMock,
+    )
+
     # Mock get_nats_client
     mock_nats_client = MagicMock()
     mock_get_nats_client = mocker.patch(
@@ -2013,9 +2018,13 @@ async def test_send_execution_command_stop_success(
     mock_get_nats_client.assert_called_once()
     mock_agent.stop.assert_called_once_with("test-session-123")
 
-    # One conditional status write. Logs are persisted via append_log.
+    # One conditional status write. The container's lines are stored at once.
     assert mock_crud_flow_execution.mark_stopped.call_count == 1
-    assert mock_crud_flow_execution.append_log.call_count == 2  # 2 log lines
+    [batch] = [call.args[1] for call in log_crud.append_logs.call_args_list]
+    assert [entry["payload"]["line"] for _, entry in batch] == [
+        "log line 1",
+        "log line 2",
+    ]
 
     # An operator's stop records no automatic reason.
     final_call = mock_crud_flow_execution.mark_stopped.call_args
