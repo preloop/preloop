@@ -737,6 +737,21 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(back.shadowRoot)).not.to.contain('PR reviewer');
   });
 
+  it('keeps nothing of a read that was under way when the price was withheld', async () => {
+    stubFetch(execution(), runCase());
+    const cache = await activate('viewer', ['view_flows', 'view_cost']);
+    const { view } = await mount();
+    const query = { resource: 'run-calls', filters: { id: 'exec-1' } };
+    await waitUntil(() => cache.peek(query));
+    cache.expire('run-calls');
+    const held = Promise.withResolvers<unknown>();
+    const { refresh } = cache.read(query, () => held.promise);
+    view['withholdUsage']();
+    held.resolve([{ cost: 4 }]);
+    await refresh;
+    expect(cache.peek(query)).to.equal(undefined);
+  });
+
   it('replaces the kept run with the live answer', async () => {
     const shown = execution({ status: 'WAITING_FOR_HUMAN', end_time: null });
     stubFetch(shown, runCase({ status: 'WAITING_FOR_HUMAN' }));
