@@ -15,6 +15,7 @@ from preloop.models import models
 from preloop.models.crud import crud_account, crud_role, oauth_mcp_connection
 from preloop.models.crud.approval_workflow import MEMBER_RULE
 from preloop.models.crud.tool_inventory import page
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 
 if TYPE_CHECKING:
     from preloop.services.policy.schema import PolicyToolSet
@@ -24,7 +25,13 @@ Member = tuple[UUID | None, str | None]
 
 
 def can_manage(db: Session, user: models.User) -> bool:
-    """Require a primary user, superuser or explicit account-management role."""
+    """Require a primary user, superuser or explicit account-management role.
+
+    The account authorizer can refuse any of them.
+    """
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+    if not authorize(context, "manage_account").allowed:
+        return False
     if user.is_superuser:
         return True
     account = crud_account.get(db, id=user.account_id)
