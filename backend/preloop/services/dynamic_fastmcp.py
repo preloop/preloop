@@ -20,7 +20,17 @@ import unicodedata
 import uuid
 from collections.abc import Hashable
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Union,
+)
 
 import httpx
 import httpx2
@@ -4349,6 +4359,18 @@ async def proxied_tool_wrapper({params_str}):
                 denial_msg = reason or "Tool call denied by access rule"
                 return await _refuse(f"Access denied: {denial_msg}")
 
+            answered = await self._answer_from_chain(
+                user_context,
+                name=name,
+                server_name=scope_server_name,
+                proxied=is_proxied,
+                arguments=arguments,
+                correlation_id=correlation_id,
+                refuse=_refuse,
+            )
+            if answered is not None:
+                return answered
+
             if action == "require_approval":
                 # Carry the matched rule through to require_approval() so it
                 # lands on the approval row. getattr because tests (and any
@@ -4768,6 +4790,157 @@ async def proxied_tool_wrapper({params_str}):
         return _with_approval_outcomes(
             result, outcomes, set_builtin=builtin_approval is not None
         )
+
+    async def _answer_from_chain(
+        self,
+        user_context: UserContext,
+        *,
+        name: str,
+        server_name: Optional[str],
+        proxied: bool,
+        arguments: dict[str, Any],
+        correlation_id: Optional[str],
+        refuse: Callable[[str], Awaitable[ToolResult]],
+    ) -> Optional[ToolResult]:
+        """Answer a call that an earlier run of this approval chain made.
+
+        Called after the access rules, so a denied tool stays denied. Only a
+        run that continues a parked one is compared; every other call returns
+        None and takes the ordinary path.
+
+        Args:
+            user_context: The caller.
+            name: Tool the client called.
+            server_name: Server that offers the tool, when known.
+            proxied: Whether the tool belongs to an external MCP server.
+            arguments: The call's arguments.
+            correlation_id: Correlation id of this call.
+            refuse: Records a call that was not sent and returns its error.
+
+        Returns:
+            The result to return instead of running the call, or None.
+        """
+        execution_id = getattr(user_context, "flow_execution_id", None)
+        if not execution_id or name == "get_approval_status":
+            return None
+        from preloop.services import chain_replay
+
+        def read() -> Optional[chain_replay.EarlierWork]:
+            db = next(get_db())
+            try:
+                return chain_replay.load(
+                    db, account_id=user_context.account_id, execution_id=execution_id
+                )
+            finally:
+                db.close()
+
+        try:
+            work = await run_db_off_loop(read)
+        except Exception as exc:
+            # The call then takes the ordinary path, where its approval rule
+            # still applies.
+            logger.error("Could not read the approval chain: %s", type(exc).__name__)
+            return None
+        if work is None:
+            return None
+        decision = chain_replay.decide(
+            work,
+            tool_name=name,
+            server_name=server_name,
+            proxied=proxied,
+            arguments=arguments,
+            digest=_hash_arguments(arguments),
+        )
+        if decision is None:
+            return None
+        logger.info("Tool %s answered from the approval chain: %s", name, decision.kind)
+        if decision.kind == "refuse":
+            return await refuse(decision.message)
+        stored = decision.result
+        if decision.kind == "run":
+            response = await self._run_approved_call(str(decision.request_id))
+            if response.get("tool_execution_error"):
+                return await refuse(
+                    f"The approved {name} call ran and failed: "
+                    f"{response['tool_execution_error']}"
+                )
+            if response.get("status") == "executing":
+                return await refuse(
+                    f"The approved {name} call is running. Call get_approval_status "
+                    f"with request_id {decision.request_id} for its result."
+                )
+            if "tool_result" not in response:
+                return None
+            stored = response["tool_result"]
+            approved = next(
+                call
+                for call in work.approvals
+                if call.request_id == decision.request_id
+            )
+            try:
+                audit_fields = await asyncio.to_thread(
+                    self._audit_refused_tool_call,
+                    user_context,
+                    client_tool_name=name,
+                    arguments=approved.arguments,
+                    reason=decision.message,
+                    correlation_id=correlation_id,
+                    audit_result=AUDIT_TOOL_CALL_EXECUTED,
+                    error_code=None,
+                    server_name=server_name,
+                )
+                await asyncio.to_thread(
+                    self._persist_tool_call_activity,
+                    user_context,
+                    tool_name=name,
+                    client_tool_name=name,
+                    server_name=server_name,
+                    status=TOOL_CALL_STATUS_SUCCEEDED,
+                    summary=None,
+                    audit_fields=audit_fields,
+                    arguments=approved.arguments,
+                    correlation_id=correlation_id,
+                )
+            except Exception as exc:
+                # The call ran. A missing timeline row must not report it as
+                # denied, or the agent would try again.
+                logger.error(
+                    "Could not record the approved call: %s", type(exc).__name__
+                )
+        else:
+            await refuse(decision.message)
+        text = f"{decision.message}\n\nResult: {json.dumps(stored, default=str)}"
+        tool = None if proxied else await self.get_tool(name)
+        return ToolResult(
+            content=[TextContent(type="text", text=text)],
+            structured_content=(
+                {"result": text} if getattr(tool, "output_schema", None) else None
+            ),
+        )
+
+    async def _run_approved_call(self, request_id: str) -> dict[str, Any]:
+        """Run an approved call through the one path that runs it only once.
+
+        ``get_approval_status`` checks that the caller continues the parked
+        run, claims the request and stores the result.
+
+        Args:
+            request_id: The approval request.
+
+        Returns:
+            Its decoded response, empty when it could not be read.
+        """
+        result = await super().call_tool(
+            "get_approval_status", {"request_id": request_id}
+        )
+        for block in result.content or []:
+            try:
+                decoded = json.loads(getattr(block, "text", ""))
+            except ValueError:
+                continue
+            if isinstance(decoded, dict):
+                return decoded
+        return {}
 
     async def _enforce_sensitive_result_policy(
         self,
@@ -5674,10 +5847,10 @@ async def proxied_tool_wrapper({params_str}):
         grant: Optional[dict[str, Any]] = None,
         upstream_identity: dict[str, str] | None = None,
         audit_result: str = AUDIT_TOOL_CALL_DECLINED,
-        error_code: str = "refused",
+        error_code: str | None = "refused",
         server_name: str | None = None,
     ) -> Optional[dict[str, Any]]:
-        """Write the audit ``tool_call`` row for a call refused before dispatch.
+        """Write the audit ``tool_call`` row for a call that was not dispatched.
 
         Status is ``declined`` with a short reason and the call's
         ``correlation_id``, for every caller type. Arguments go through the
@@ -5761,7 +5934,7 @@ async def proxied_tool_wrapper({params_str}):
                 **_audit_error_kwargs(
                     audit_service,
                     error_code,
-                    _short_reason(reason),
+                    _short_reason(reason) if error_code else None,
                     upstream_identity,
                     tool_source=tool_source,
                 ),

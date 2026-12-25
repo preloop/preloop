@@ -359,6 +359,30 @@ class TestFlowExecutionOrchestrator:
             assert resolved_prompt.endswith(FLOW_SUCCESS_INSTRUCTION)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("session_lost", [True, False])
+    async def test_a_continuation_without_its_session_reads_that_first(
+        self, session_lost: bool
+    ):
+        """The task text says "start by", so the warning has to come before it."""
+        from preloop.services.approval_park import COLD_CONTINUATION_LEAD
+
+        orchestrator = FlowExecutionOrchestrator(
+            db=MagicMock(spec=Session),
+            flow_id=uuid4(),
+            trigger_event_data={
+                "_answers": {"session_lost": session_lost},
+                "_answers_prompt": "RESUMED AFTER A HUMAN DECISION. Done.",
+            },
+            nats_client=MagicMock(),
+        )
+        orchestrator.flow = MagicMock(
+            git_clone_config=None, prompt_template="Start by adding a reaction."
+        )
+        resolved = await orchestrator._resolve_prompt()
+        assert resolved.startswith(COLD_CONTINUATION_LEAD) is session_lost
+        assert "RESUMED AFTER A HUMAN DECISION" in resolved
+
+    @pytest.mark.asyncio
     async def test_prompt_resolution_normal_uses_sentinel_instruction(self):
         """Test normal prompts retain both confirmation channels."""
         orchestrator = FlowExecutionOrchestrator(
@@ -379,6 +403,41 @@ class TestFlowExecutionOrchestrator:
         assert "/workspace/result.json" in resolved_prompt
         assert '"pass"' in resolved_prompt
         assert '"fail"' in resolved_prompt
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source", "asks_for_reaction"),
+        [("bitbucket", False), ("azure_devops", False), ("gitlab", True)],
+    )
+    async def test_reviewer_prompt_asks_for_reactions_only_where_they_exist(
+        self, source: str, asks_for_reaction: bool
+    ) -> None:
+        """No reaction call is requested on a tracker that ignores it."""
+        from pathlib import Path
+
+        import yaml
+
+        preset = yaml.safe_load(
+            (
+                Path(__file__).parents[1] / "presets" / "002-pull-request-reviewer.yaml"
+            ).read_text()
+        )
+        orchestrator = FlowExecutionOrchestrator(
+            db=MagicMock(spec=Session),
+            flow_id=uuid4(),
+            trigger_event_data={"source": source, "payload": {}},
+            nats_client=MagicMock(),
+        )
+        orchestrator.flow = MagicMock(
+            prompt_template=preset["prompt_template"],
+            prompt_customized=False,
+            git_clone_config={"review_publication": {"required": True}},
+        )
+        resolved = await orchestrator._resolve_prompt()
+
+        assert ('add_reaction="eyes"' in resolved) is asks_for_reaction
+        assert ("`add_reaction`" in resolved) is asks_for_reaction
+        assert "Submit findings with review_action" in resolved
 
     @pytest.mark.asyncio
     async def test_resume_prompt_includes_rebase_conflict_hint_before_success(self):

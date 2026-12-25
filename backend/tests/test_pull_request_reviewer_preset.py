@@ -623,3 +623,106 @@ def test_custom_review_criteria_keep_managed_writes(prompt: str, legacy: bool) -
     flow.prompt_template = template
     flow.source_preset_id = None
     assert not managed_github_reviewer(flow, event)
+
+
+def _reviewer_flow(template: str, **changes: object) -> MagicMock:
+    values: dict[str, object] = {
+        "prompt_template": template,
+        "prompt_customized": False,
+        "source_preset_id": "preset",
+        "git_clone_config": {"review_publication": {"required": True}},
+    }
+    return MagicMock(**{**values, **changes})
+
+
+@pytest.mark.parametrize("source", ["bitbucket", "bitbucket_dc", "azure_devops"])
+@pytest.mark.parametrize("customized", [False, True])
+def test_reviewer_sends_no_reactions_where_there_are_none(
+    prompt: str, source: str, customized: bool
+) -> None:
+    """A tool call that can only be ignored must not reach an approval rule."""
+    from preloop.services.review_publication import (
+        reactionless_review_prompt,
+        reactionless_reviewer,
+    )
+
+    template = "Our own criteria.\n" + prompt
+    flow = _reviewer_flow(template, prompt_customized=customized)
+    assert reactionless_reviewer(flow, {"source": source})
+    resolved = reactionless_review_prompt(flow)
+    assert "`add_reaction`" not in resolved and "`remove_reaction`" not in resolved
+    assert "PHASE 0:" not in resolved and "Step 8.1" not in resolved
+    assert "Never send add_reaction or remove_reaction" in resolved
+    assert "Our own criteria." in resolved
+    assert "PHASE 1:" in resolved and "Step 8.2: Record Completion" in resolved
+
+
+def test_rewritten_reaction_steps_are_kept_but_overruled(prompt: str) -> None:
+    from preloop.services.review_publication import reactionless_review_prompt
+
+    template = prompt.replace("PHASE 0:", "PHASE 0: Preserve this procedure.")
+    flow = _reviewer_flow(template, prompt_customized=True)
+    resolved = reactionless_review_prompt(flow)
+    assert "Preserve this procedure." in resolved
+    assert "Never send add_reaction or remove_reaction" in resolved
+
+
+@pytest.mark.parametrize("source", ["github", "gitlab", None])
+def test_trackers_with_reactions_keep_the_steps(
+    prompt: str, source: str | None
+) -> None:
+    from preloop.services.review_publication import reactionless_reviewer
+
+    assert not reactionless_reviewer(_reviewer_flow(prompt), {"source": source})
+    other = _reviewer_flow("Triage the pull request.")
+    assert not reactionless_reviewer(other, {"source": "bitbucket"})
+
+
+def test_reaction_steps_name_the_trackers_without_reactions(prompt: str) -> None:
+    for start, end in (("PHASE 0:", "PHASE 1:"), ("PHASE 8:", "**Step 8.2:")):
+        section = _norm(prompt.split(start, 1)[1].split(end, 1)[0])
+        assert "Bitbucket and Azure DevOps have no reactions here" in section
+
+
+def _calls(template: str) -> list[list[str]]:
+    """Argument names of every update_pull_request call the preset spells out."""
+    blocks = re.findall(
+        r"`update_pull_request`[^\n]*(?:with|arguments):\n((?:\s*- `\w+`:[^\n]*\n)+)",
+        template,
+    )
+    return [re.findall(r"- `(\w+)`:", block) for block in blocks]
+
+
+def test_only_the_verdict_call_carries_review_action(
+    prompt: str, template: str
+) -> None:
+    """A rule on args.review_action must select the verdict and nothing else."""
+    calls = _calls(template)
+    assert len(calls) == 4
+    verdicts = [call for call in calls if "review_action" in call]
+    assert verdicts == [
+        ["pull_request", "review_action", "review_body", "review_comments"]
+    ]
+    verdict_step = _norm(prompt.split("**Step 4.4:", 1)[1].split("PHASE 5:", 1)[0])
+    assert "Send the verdict in a call of its own" in verdict_step
+    assert "exactly `approve`, `request_changes` or `comment`" in verdict_step
+
+
+def test_documented_rule_holds_the_approval_and_nothing_else(template: str) -> None:
+    from preloop.services.policy_evaluator import evaluate_simple_expression
+
+    guide = (
+        PRESETS_DIR.parents[1] / "docs/guide/flows/pull-request-review.md"
+    ).read_text()
+    section = guide.split("## Hold the verdict for a person", 1)[1].split("\n## ", 1)[0]
+    rule = 'args.review_action == "approve"'
+    assert rule in section
+    held = [
+        call
+        for call in _calls(template)
+        for action in ("approve", "comment")
+        if evaluate_simple_expression(
+            rule, {name: action if name == "review_action" else "x" for name in call}
+        )
+    ]
+    assert held == [["pull_request", "review_action", "review_body", "review_comments"]]

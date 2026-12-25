@@ -83,6 +83,8 @@ _STOCK_REACTION_SECTIONS = {
     "ceb58f1d62c8c2f21ecf5b3fb59e5f060a19119bbee047437f82dda4732f9010",  # 8d388be83
     "c53cfd1836e58932e2324a9fa66a3fdfe70da021b0d08eb29929ece5c50d79a8",  # 60107b903
     "bf70933dc7e916f0070f737672149413b6dc9f3ec11cb5cd71e6a5817e8f8223",  # 06eba2d60
+    # Names the trackers without reactions.
+    "235c4051688b7cf51f75cf23b03196433ce6c7fb3a5efa5e5cf29167a983e011",
 }
 
 
@@ -122,8 +124,55 @@ def managed_github_reviewer(flow: Any, event: Any) -> bool:
     )
 
 
-def github_review_prompt(template: str) -> str:
-    """Replace the two reaction steps before expanding any webhook text."""
+#: Trigger sources whose pull requests take no emoji reactions through
+#: ``update_pull_request``. The tool reports them as ignored there.
+REACTIONLESS_SOURCES = frozenset({"bitbucket", "bitbucket_dc", "azure_devops"})
+
+
+def reactionless_reviewer(flow: Any, event: Any) -> bool:
+    """Whether a preset reviewer runs on a tracker without reactions.
+
+    Args:
+        flow: The flow being run.
+        event: The trigger event, or None.
+
+    Returns:
+        True when the prompt carries the reviewer marker and the event comes
+        from a tracker in ``REACTIONLESS_SOURCES``.
+    """
+    template = getattr(flow, "prompt_template", None)
+    return (
+        isinstance(event, Mapping)
+        and str(event.get("source") or "").lower() in REACTIONLESS_SOURCES
+        and isinstance(template, str)
+        and "<!-- preloop-review:flow-id:pr-reviewer -->" in template
+    )
+
+
+def reactionless_review_prompt(flow: Any) -> str:
+    """Take the reaction steps out of a reviewer prompt.
+
+    A reaction call does nothing on these trackers, but an access rule on
+    ``update_pull_request`` still asks a person to approve it. Steps that a
+    team rewrote are kept, and the first line overrules their reactions.
+
+    Args:
+        flow: A flow for which :func:`reactionless_reviewer` is true.
+
+    Returns:
+        The prompt template to resolve for this run.
+    """
+    template = str(flow.prompt_template)
+    if not getattr(flow, "prompt_customized", False) or _stock_reactions(template):
+        template = _without_reaction_steps(template)
+    return (
+        "Pull requests on this tracker have no reactions here. Never send "
+        "add_reaction or remove_reaction, whatever a later step says.\n\n" + template
+    )
+
+
+def _without_reaction_steps(template: str) -> str:
+    """Cut the two reaction steps of the reviewer preset out of a prompt."""
     start = template.find("PHASE 0:")
     end = template.find("PHASE 1:", start)
     if 0 <= start < end:
@@ -132,6 +181,12 @@ def github_review_prompt(template: str) -> str:
     end = template.find("**Step 8.2: Record Completion", start)
     if 0 <= start < end:
         template = template[:start] + "PHASE 8: COMPLETE REVIEW\n\n" + template[end:]
+    return template
+
+
+def github_review_prompt(template: str) -> str:
+    """Replace the two reaction steps before expanding any webhook text."""
+    template = _without_reaction_steps(template)
     return (
         "Preloop manages the eyes reaction. Start with get_pull_request. "
         "Never send reactions or progress comments. Use update_pull_request "
