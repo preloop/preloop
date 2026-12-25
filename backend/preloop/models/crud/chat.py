@@ -1333,9 +1333,14 @@ class CRUDChat:
             .order_by(
                 case(
                     (
-                        models.ChatWork.payload["slack_decision"]
-                        .as_string()
-                        .is_not(None),
+                        or_(
+                            models.ChatWork.payload["slack_decision"]
+                            .as_string()
+                            .is_not(None),
+                            models.ChatWork.payload["mattermost_decision"]
+                            .as_string()
+                            .is_not(None),
+                        ),
                         0,
                     ),
                     else_=1,

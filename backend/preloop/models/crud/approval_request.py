@@ -1444,6 +1444,42 @@ async def get_approval_request_async(
     return result.scalar_one_or_none()
 
 
+async def awaiting_decision_async(db: Session, request_id: UUID) -> bool:
+    """Async: Read from the database whether a person can still decide.
+
+    Selects columns, not the entity, so an instance the session loaded before
+    another session's vote cannot answer with its old status.
+
+    Args:
+        db: The async database session.
+        request_id: The ID of the approval request.
+
+    Returns:
+        True while the request is pending and its deadline has not passed. A
+        tools halt freezes the deadline, so the request stays open past it.
+    """
+    row = (
+        await db.execute(
+            select(
+                ApprovalRequest.status,
+                ApprovalRequest.expires_at,
+                ApprovalRequest.account_id,
+            ).where(ApprovalRequest.id == request_id)
+        )
+    ).one_or_none()
+    if row is None or row.status != "pending":
+        return False
+    if row.expires_at is None or row.expires_at > datetime.utcnow():
+        return True
+    from .account_halt import crud_account_halt
+
+    return await db.run_sync(
+        lambda sync_db: crud_account_halt.approval_frozen(
+            sync_db, row.account_id, row.expires_at
+        )
+    )
+
+
 async def get_approval_request_for_update_async(
     db: Session, request_id: UUID
 ) -> Optional[ApprovalRequest]:

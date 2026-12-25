@@ -42,8 +42,10 @@ from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
 from preloop.services.agent_permission_service import (
+    CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
     CLAUDE_CODE_PROMPTS_RELEASE_REASON,
     PermissionConfigTimeoutError,
+    PromptAnsweredBy,
     is_claude_code_prompt,
     request_agent_permission,
 )
@@ -804,6 +806,15 @@ class AgentPermissionCheckRequest(BaseModel):
         ),
     )
 
+    accepts_prompt_answers: bool = Field(
+        False,
+        description=(
+            "The hook reads prompt_answered_by, so a setting may answer Claude "
+            "Code's own prompt without a person. Without it such a call is left "
+            "to the terminal prompt."
+        ),
+    )
+
     evaluation_phase: Literal["permission_request", "pre_tool_use"] = Field(
         "permission_request",
         description=(
@@ -850,6 +861,16 @@ class AgentPermissionCheckResponse(BaseModel):
     )
     approval_outcome: ApprovalOutcome | None = Field(
         default=None, exclude_if=lambda outcome: outcome is None
+    )
+    prompt_answered_by: PromptAnsweredBy | None = Field(
+        default=None,
+        exclude_if=lambda by: by is None,
+        description=(
+            "Set when the claude_code_prompts setting answered Claude Code's own "
+            "prompt without a person: 'rule' (an allow rule a person wrote), "
+            "'ai_review' (the approval route's AI approved) or 'auto_approve'. "
+            "The hook passes on such an allow only when this is set."
+        ),
     )
     timed_out: bool = Field(
         default=False,
@@ -1386,7 +1407,7 @@ async def _agent_permission_check(
     # The rule decision keeps the arguments, the timeline only their names.
     # This id lets a reader of both see them together.
     call_id = str(uuid4())
-    decision, reason, request_id, timed_out = await request_agent_permission(
+    verdict = await request_agent_permission(
         base_url=_permission_check_base_url(),
         account_id=identity.account_id,
         user_id=identity.user_id,
@@ -1413,7 +1434,10 @@ async def _agent_permission_check(
         approval_request_id=payload.approval_request_id,
         flow_execution_id=identity.flow_execution_id,
         call_id=call_id,
+        accepts_prompt_answers=payload.accepts_prompt_answers,
+        runs_in_flow=bool(payload.flow_execution_id),
     )
+    decision, reason, request_id, timed_out = verdict
     parked = decision == "park"
     if parked:
         decision = "deny"
@@ -1503,6 +1527,8 @@ async def _agent_permission_check(
     reason_code = None
     if released and reason == CLAUDE_CODE_PROMPTS_RELEASE_REASON:
         reason_code = "claude_code_prompts_terminal"
+    elif released and reason == CLAUDE_CODE_PROMPTS_OLD_CLI_REASON:
+        reason_code = "claude_code_prompts_old_cli"
     elif released:
         reason_code = "approval_route_missing"
     elif reason == "Required approval route is unavailable":
@@ -1519,6 +1545,7 @@ async def _agent_permission_check(
         operator_note=operator_note,
         decided_by=decided_by,
         approval_outcome=outcome,
+        prompt_answered_by=getattr(verdict, "prompt_answered_by", None),
         parked=parked,
     )
 

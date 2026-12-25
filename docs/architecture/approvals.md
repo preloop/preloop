@@ -182,22 +182,42 @@ agent-visibility settings. Calls that skip approval keep their original result.
 Native permission checks and the hook expiry endpoint return the same
 `approval_outcome`. Claude Code and Codex PreToolUse carry it in
 `additionalContext`. PermissionRequest of both carries refusals in its denial
-message and delivers approvals on the next carrying PreToolUse hook for the
-same session.
+message and delivers approvals on the next carrying PreToolUse hook of the agent
+that asked. Subagents share the session id, so the CLI stores the hook's
+`agent_id` with the held outcome (none means the main agent) and hands it over
+only to a call with the same id, naming the tool and the call. An outcome whose
+agent makes no further call is dropped after 24 hours. Operator notes still go
+to the whole session.
 
 **Claude Code's own prompts.** A check with `source=claude_code` and
 `hook_event_name=PermissionRequest` means Claude Code itself is about to ask,
-after `PreToolUse` was satisfied. Deny rules still decide. Allow rules,
-remembered approvals and approval on timeout do not. An AI review is stored as
-advice and the request goes to a person, whatever the route's fallback is.
+after `PreToolUse` was satisfied. Deny rules still decide. By default allow rules,
+remembered approvals and approval on timeout do not, an AI review is stored as
+advice, and the request goes to a person, whatever the route's fallback is.
 `native_tool_approvals` does not apply: it is about calls that would otherwise
 run, and Claude Code stops for this one in any case. Ordinary calls are still
 approved automatically under `off`. The prompts have their own governance field,
-`claude_code_prompts` (`ask` or `terminal`), resolved the same way: flow or
+`claude_code_prompts` (`ask`, `rules`, `auto` or `terminal`), resolved the same way: flow or
 agent, then account default, then `ask`, because the hook exists only where
 somebody installed it. With `terminal` and no rule that requires approval, the
 endpoint creates no approval and returns `reason_code`
-`claude_code_prompts_terminal`. Approval readiness reports the choice and, in
+`claude_code_prompts_terminal`. With `rules`, a matching allow rule a person
+wrote answers, or the AI review of the agent's own route when it approves;
+the request is marked `ai_review_may_approve` for that. A deny or doubt from the
+AI goes to a person. Default rules that nobody edited do not count. With `auto`,
+the request is stored as approved with `auto_approved_reason`
+`claude_code_prompts_auto` and nobody is notified. In both, a deny rule refuses, a rule
+that requires approval asks a person, and an emergency stop refuses. In a flow
+they act as `ask`. A route that hands approvals to an external service still
+does so.
+
+The CLI sends `accepts_prompt_answers: true`, and the server names an answer
+nobody gave in `prompt_answered_by`: `rule`, `ai_review` or `auto_approve`. The
+CLI passes on exactly these values. To a CLI that does not send the field, the
+server returns no decision with `reason_code` `claude_code_prompts_old_cli`
+where the setting would have answered, so Claude Code asks in its terminal. An
+older server never sends `prompt_answered_by`, so a newer CLI accepts only a
+person's answer there. Approval readiness reports the choice and, in
 `claude_code_prompts_source`, what decided it. Governance updates that omit the
 field keep the stored value, so older clients do not reset it. The approval's rule context carries
 `approval_behavior: every_call` and `asked_locally_on_expiry`, so an expired
@@ -207,8 +227,9 @@ id in the same session proves that the call ran: `services/local_prompt_run.py`
 stores `local_run` in the rule context and writes an `approval_tool_executed`
 audit record with `answered_in: terminal`. The status stays `expired`. Without
 that proof every surface says that nobody answered in Preloop, never that the
-call did not run. The CLI passes on only a decision
-a named person made, or an explicit deny rule; every other answer is no decision.
+call did not run. The CLI passes on a decision
+a named person made, an explicit deny rule, or an answer named in
+`prompt_answered_by`; every other answer is no decision.
 
 **Pending broadcasts.** `create_and_notify` sends the live `approval_created` broadcast only once a request is known to wait for a person. A request that a standing or time-boxed bypass, or an AI decision, resolves immediately is broadcast only with its resolution, so live surfaces never show it as pending. The creation webhook is enqueued as before. Approval timestamps (`requested_at`, `resolved_at`, `expires_at`) leave the API and the broadcast with a UTC offset.
 

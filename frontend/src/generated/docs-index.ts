@@ -2782,6 +2782,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Before you start: run the chat worker',
       'Set up Slack',
       'Set up Mattermost',
+      'Decide from the message',
       'Existing slash-command connections',
       'Set up Discord',
       'Use chat commands',
