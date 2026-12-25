@@ -300,6 +300,8 @@ from preloop.services.model_content_policy import (
     wrap_stream_for_response_policy,
 )
 from preloop.services import operator_notes
+from preloop.services.gateway_note_placement import classify_request
+from preloop.services.gateway_upstream_identity import CLIENT_CLAUDE_CODE
 from preloop.services import runtime_session_summary as summary_job
 from preloop.services.session_summary_queue import get_session_summary_queue
 from preloop.services.secret_service import (
@@ -1596,6 +1598,9 @@ class OpenAIGatewayService:
     # retries included. None for client traffic.
     _call_deadline: Optional[float] = None
 
+    # Operator notes in the request in flight, until it is recorded.
+    _carried_notes: Optional[operator_notes.GatewayNotes] = None
+
     def __init__(
         self,
         db: Session,
@@ -2376,7 +2381,7 @@ class OpenAIGatewayService:
         messages: List[Dict[str, Any]],
         protocol: str,
     ) -> None:
-        """Append any pending operator note to this outbound request.
+        """Put this conversation's operator notes into this outbound request.
 
         Called once per protocol entry point, straight after the request
         policy has run. That is the single place per protocol where the body
@@ -2384,7 +2389,7 @@ class OpenAIGatewayService:
         nothing has gone upstream yet, so the note lands at a turn boundary
         and never inside a tool result or mid-stream.
 
-        Costs one indexed lookup when no note exists, which is almost always.
+        Costs two indexed lookups when no note exists, which is almost always.
         """
         # Private reviews cover only the supplied text. Leave pending notes for
         # the ordinary conversation, even when both share an agent credential.
@@ -2401,7 +2406,7 @@ class OpenAIGatewayService:
             and str(principal.get("id")) == str(execution_id)
             else {}
         )
-        operator_notes.deliver_gateway_notes(
+        self._carried_notes = operator_notes.deliver_gateway_notes(
             self.db,
             account_id=str(self.auth_context.account_id),
             managed_agent_id=self._resolve_managed_agent_id(),
@@ -2409,7 +2414,38 @@ class OpenAIGatewayService:
             protocol=protocol,
             payload=payload,
             messages=messages,
+            request_kind=classify_request(
+                payload,
+                claude_code=protocol == operator_notes.PROTOCOL_ANTHROPIC
+                and self._is_claude_code_request(payload),
+                has_parent_session=self._client_parent_session_id is not None,
+            ),
             **execution_target,
+        )
+
+    def _is_claude_code_request(self, payload: Dict[str, Any]) -> bool:
+        """Whether an Anthropic request says it comes from Claude Code."""
+        client = (getattr(self, "gateway_attribution", None) or {}).get("client")
+        return (
+            client == CLIENT_CLAUDE_CODE
+            or _session_id_from_anthropic_metadata(payload) is not None
+        )
+
+    def _settle_operator_notes(self, status_code: int) -> None:
+        """Tell the note store how the request that carried its notes ended.
+
+        A client that disconnected (499) says nothing about what the model
+        read. Its notes stay claimed, and the conversation's next request
+        repeats and settles them.
+        """
+        carried, self._carried_notes = self._carried_notes, None
+        if not carried or status_code == 499:
+            return
+        operator_notes.settle_gateway_notes(
+            self.db,
+            account_id=str(self.auth_context.account_id),
+            carried=carried,
+            answered=status_code < 400,
         )
 
     def _emit_gateway_request_started(
@@ -13113,6 +13149,8 @@ class OpenAIGatewayService:
         if it never happened. The wait is bounded so a stuck pool still
         returns the upstream response.
         """
+        if self._carried_notes and internal_purpose is None:
+            self._settle_operator_notes(status_code)
         deadline = time.monotonic() + _GATEWAY_USAGE_RECORD_POOL_WAIT_SECONDS
         attempts = 0
         usage_before = getattr(self, "last_usage_id", None)

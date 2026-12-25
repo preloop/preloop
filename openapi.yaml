@@ -96589,6 +96589,18 @@ components:
           - type: integer
           - type: 'null'
           title: Delivered Turn Index
+        delivery_request_kind:
+          anyOf:
+          - type: string
+            enum:
+            - main_conversation
+            - subagent
+            - unclassified
+          - type: 'null'
+          title: Delivery Request Kind
+          description: 'For a gateway delivery, the conversation whose model call
+            carried the note: the main one, a subagent addressed by its own session,
+            or unclassified when the client does not say.'
         acknowledged_turn_id:
           anyOf:
           - type: string

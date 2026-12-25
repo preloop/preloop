@@ -968,6 +968,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that connects late after an upgrade no longer logs "Plugin status
   reporting unavailable" as an error. It retries after five seconds, and logs
   one error with the kind of failure when the outage lasts.
+- An operator note sent through the model gateway now stays in the agent's
+  conversation. The gateway added it to one request only, so the agent saw it for
+  a single model call, or never when a title, search, compaction or subagent
+  request took it. It is now repeated at the same place in every later request of
+  the main conversation. The receipt says `delivered` only after a model answered
+  a request that carried the note; a failed request makes it `pending` again. The
+  new receipt field `delivery_request_kind` names the conversation that got it.
 
 ### Added
 
