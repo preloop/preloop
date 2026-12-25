@@ -74,6 +74,8 @@ export interface ApprovalWorkflow {
   approvals_required?: number;
   timeout_seconds?: number;
   timeout_decision?: 'decline' | 'approve';
+  /** False while nobody chose timeout_decision and it is only the default. */
+  timeout_decision_set?: boolean;
   escalation_user_ids?: string[];
   escalation_team_ids?: string[];
   ai_model?: string;
@@ -1407,7 +1409,7 @@ DENY if:
           <div class="form-field">
             <sl-select
               label="If nobody answers in time"
-              help-text="Approve lets the tool run when the timer ends unless an approver declines it first."
+              help-text=${`Approve lets the tool run when the timer ends unless an approver declines it first.${this.policy?.timeout_decision_set === false ? ' Nobody chose this yet, so Claude Code, Codex and Cursor ask at their own prompt instead. Saving this route turns that off.' : ''}`}
               .value=${this._timeoutDecision}
               @sl-change=${(event: Event) => {
                 this._timeoutDecision =

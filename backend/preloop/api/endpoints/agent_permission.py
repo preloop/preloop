@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List, Literal, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
@@ -61,6 +61,9 @@ from preloop.services.session_hook_events import (
     record_session_event,
 )
 from preloop.tools.native_defs import CODEX_EXEC_TOOLS
+
+if TYPE_CHECKING:
+    from preloop.services.fleet_work_refs import PushedRef
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +469,21 @@ def _record_native_tool_call(
             )
             timestamp = activity.timestamp.isoformat() if activity.timestamp else None
             activity_id = str(activity.id)
+            push = _native_push(payload)
+            if (
+                push is not None
+                and identity.flow_execution_id is None
+                and status_label in {"allowed", "approved"}
+            ):
+                from preloop.services.pushed_branches import record_push
+
+                record_push(
+                    db,
+                    account_id=activity.account_id,
+                    runtime_session_id=activity.runtime_session_id,
+                    activity_id=activity.id,
+                    push=push,
+                )
     except Exception:
         logger.warning("Recording the native tool call failed")
         return
@@ -542,15 +560,37 @@ def _native_work_ref(
     Only the parsed verb, object reference and repository are returned; the
     command line itself is never kept. Never raises.
     """
+    from preloop.services.fleet_work_refs import classify_shell_command
+
+    remote = payload.repository.remote if payload.repository is not None else None
+    return classify_shell_command(_shell_command(payload), remote=remote)
+
+
+def _shell_command(payload: "AgentPermissionCheckRequest") -> Any:
+    """Command line of a native shell call, None for any other tool."""
     if (payload.tool_name or "").strip().lower() not in SHELL_TOOL_NAMES:
         return None
     command = _shell_input(payload)
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
-    from preloop.services.fleet_work_refs import classify_shell_command
+    return command
 
-    remote = payload.repository.remote if payload.repository is not None else None
-    return classify_shell_command(command, remote=remote)
+
+def _native_push(payload: "AgentPermissionCheckRequest") -> Optional["PushedRef"]:
+    """The branch a native ``git push`` publishes. Never raises."""
+    from preloop.services.fleet_work_refs import classify_push
+
+    repository = payload.repository
+    if repository is None:
+        return None
+    root = repository.toplevel
+    nested = f"{root}/{repository.relative_path}" if repository.relative_path else None
+    return classify_push(
+        _shell_command(payload),
+        remote=repository.remote,
+        current_branch=payload.git_branch,
+        directories=(payload.cwd, root, nested if root else None),
+    )
 
 
 #: Longest working directory stored on a session; matches the column.
@@ -766,6 +806,13 @@ class AgentPermissionCheckRequest(BaseModel):
             "label which repository the call ran in."
         ),
     )
+    git_branch: Optional[str] = Field(
+        None,
+        description=(
+            "Branch checked out in the hook's cwd, sent with a git push so a "
+            "push that names no branch can be linked to its pull request."
+        ),
+    )
     agent_reasoning: Optional[str] = Field(
         None, description="Why the agent wants this call (shown to the approver)"
     )
@@ -819,6 +866,15 @@ class AgentPermissionCheckRequest(BaseModel):
             "The hook reads prompt_answered_by, so a setting may answer Claude "
             "Code's own prompt without a person. Without it such a call is left "
             "to the terminal prompt."
+        ),
+    )
+
+    accepts_local_prompt: bool = Field(
+        False,
+        description=(
+            "A person sits at the agent and the hook reads ask_locally: it can "
+            "put a call nobody answered in Preloop to the agent's own "
+            "permission prompt. Never sent by a headless or flow run."
         ),
     )
 
@@ -885,6 +941,16 @@ class AgentPermissionCheckResponse(BaseModel):
             "True when the deny is only the expiry of an unanswered approval "
             "request, not a human decision. It remains a denial; adapters must "
             "not replace required central approval with a local prompt."
+        ),
+    )
+    ask_locally: bool = Field(
+        default=False,
+        exclude_if=lambda asked: not asked,
+        description=(
+            "Only with timed_out: nobody answered in Preloop and the account "
+            "never chose what silence means, so the agent's own permission "
+            "prompt decides. The decision stays 'deny' for a hook that cannot "
+            "ask."
         ),
     )
     review_url: Optional[str] = Field(
@@ -1000,6 +1066,8 @@ async def agent_permission_check(
             else "approval_not_answered"
             if result.timed_out
             and is_claude_code_prompt(payload.source, payload.hook_event_name)
+            else "approval_handed_back"
+            if result.ask_locally
             else "approval_expired"
             if result.timed_out
             else "approval_denied"
@@ -1256,6 +1324,8 @@ async def _agent_permission_check(
         return AgentPermissionCheckResponse(
             decision="allow",
             native_hook_released=True,
+            # The CLI shows this notice once per session instead of per call.
+            reason_code="agent_lifecycle_released",
             reason=(
                 f"This agent is {lifecycle} in Preloop; "
                 "its local approval gate is released. "
@@ -1443,6 +1513,8 @@ async def _agent_permission_check(
         call_id=call_id,
         accepts_prompt_answers=payload.accepts_prompt_answers,
         runs_in_flow=bool(payload.flow_execution_id),
+        # A runner-hosted session has nobody at its prompt.
+        accepts_local_prompt=payload.accepts_local_prompt and not hosted_origin,
     )
     decision, reason, request_id, timed_out = verdict
     parked = decision == "park"
@@ -1542,8 +1614,15 @@ async def _agent_permission_check(
         reason_code = "approval_unavailable"
     elif reason and reason.startswith("Auto-approved by the approval rule of flow "):
         reason_code = "flow_approval_policy"
+    ask_locally = bool(
+        timed_out
+        and request_id
+        and payload.accepts_local_prompt
+        and await run_db_off_loop(lambda: _handed_to_agent(identity, request_id))
+    )
     return AgentPermissionCheckResponse(
         reason_code=reason_code,
+        ask_locally=ask_locally,
         native_hook_released=released,
         decision=decision,
         reason=reason,
@@ -1582,6 +1661,31 @@ def _native_approval_details(
     return None, None
 
 
+def _handed_to_agent(identity: PermissionIdentity, request_id: str) -> bool:
+    """Whether this approval expired and its agent asks instead.
+
+    An unreadable request is a denial, like every other doubt here.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from preloop.models.crud import crud_approval_request
+    from preloop.services.approval_window import handed_to_agent_on_expiry
+
+    try:
+        with get_session_factory()() as db:
+            row = crud_approval_request.get(
+                db, id=UUID(request_id), account_id=identity.account_id
+            )
+            return (
+                row is not None
+                and row.status == "expired"
+                and handed_to_agent_on_expiry(row.rule_context)
+            )
+    except (ValueError, SQLAlchemyError):
+        logger.warning("Could not read whether the agent asks instead")
+        return False
+
+
 class ApprovalExpireRequest(BaseModel):
     """Why the waiter gave up on an approval."""
 
@@ -1606,6 +1710,11 @@ class ApprovalExpireResponse(BaseModel):
     approver_comment: Optional[str] = None
     decided_by: Optional[str] = Field(
         None, description="Who decided, when a decision landed before the expiry"
+    )
+    ask_locally: bool = Field(
+        default=False,
+        exclude_if=lambda asked: not asked,
+        description="The expired call goes to the agent's own permission prompt",
     )
     approval_outcome: ApprovalOutcome | None = Field(
         None, exclude_if=lambda outcome: outcome is None
@@ -1682,6 +1791,9 @@ async def expire_approval_by_hook(
         status=updated.status,
         approver_comment=comment,
         decided_by=decided_by,
+        ask_locally=await run_db_off_loop(
+            lambda: _handed_to_agent(identity, str(approval_id))
+        ),
         approval_outcome=outcome,
     )
 

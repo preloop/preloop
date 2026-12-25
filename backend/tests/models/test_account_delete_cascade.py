@@ -60,6 +60,8 @@ OVERRIDES: dict[str, Callable[[Connection, dict[str, dict]], dict[str, Any]]] = 
     "upstream_connection": lambda conn, seeded: {"agent_id": None, "api_key_id": None},
     "upstream_assignment": lambda conn, seeded: {"api_key_id": None, "mode": "member"},
     "sso_provisioning_grant": lambda conn, seeded: {"team_membership_id": None},
+    # A call belongs to a session or to a flow run, never both.
+    "gateway_call_body": lambda conn, seeded: {"flow_execution_id": None},
     "scim_resource": lambda conn, seeded: {"kind": "Users", "mapping_id": None},
     "role_permission": lambda conn, seeded: {
         "permission_id": conn.execute(
@@ -259,7 +261,11 @@ def _check_fix(conn: Connection, table: Table, row: dict, message: str) -> bool:
     if not found:
         return False
     definition = conn.execute(
-        text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname=:n"),
+        # A partition repeats its parent's constraints under the same name.
+        text(
+            "SELECT DISTINCT pg_get_constraintdef(oid) FROM pg_constraint"
+            " WHERE conname=:n"
+        ),
         {"n": found.group(1)},
     ).scalar_one()
     for pattern in _CHECK_CHOICES:
@@ -351,7 +357,14 @@ def seeded_subaccount(
 ) -> Iterator[tuple[uuid.UUID, dict[str, dict], dict[str, str]]]:
     """Commit a parent, a subaccount, and one subaccount row per table."""
     metadata = MetaData()
-    metadata.reflect(db_engine)
+    with db_engine.connect() as conn:
+        partitions = set(
+            conn.execute(
+                text("SELECT relname FROM pg_class WHERE relispartition")
+            ).scalars()
+        )
+    # Rows reach a partition through the table it belongs to.
+    metadata.reflect(db_engine, only=lambda name, _: name not in partitions)
     account = metadata.tables["account"]
     parent_id, child_id = uuid.uuid4(), uuid.uuid4()
     reachable = _reachable(metadata)
@@ -462,8 +475,11 @@ def test_deleting_a_subaccount_seeded_in_every_table(
         "extension_enforcement_policy",
         "subscription_quota",
         "issuecomplianceresult",
+        "gateway_call_body",
     ):
         assert table in seeded, table
+    # The key that needs the deferral only counts when it points at a row.
+    assert seeded["gateway_call_body"]["tools_context_id"] is not None
 
     # A protected row on its own still cannot go while a CI identity uses it.
     with db_engine.connect() as conn, conn.begin():

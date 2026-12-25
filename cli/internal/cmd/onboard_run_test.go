@@ -1036,7 +1036,7 @@ func TestDeferredProbeRollbackUsesCanonicalOnboardingSelector(t *testing.T) {
 		}}
 	}
 	fake.run.runProbes([]AgentConfig{agent}, nil, nil)
-	if out := fake.out.String(); !strings.Contains(out, `Retry setup with: preloop agents onboard "Claude Code"`) {
+	if out := fake.out.String(); !strings.Contains(out, `then run: preloop agents onboard "Claude Code"`) {
 		t.Fatalf("retry must use the agent kind that resolves without local state:\n%s", out)
 	}
 }

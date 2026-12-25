@@ -227,9 +227,18 @@ class FleetCodeEvent(BaseModel):
     work_id: str | None = Field(
         default=None, description="Work item id when the reference is known."
     )
-    source: Literal["builtin", "cli", "github_mcp", "gitlab_mcp", "webhook"] | None = (
-        None
-    )
+    source: (
+        Literal[
+            "builtin",
+            "cli",
+            "github_mcp",
+            "gitlab_mcp",
+            "bitbucket_mcp",
+            "atlassian_mcp",
+            "webhook",
+        ]
+        | None
+    ) = None
 
 
 WorkAction = Literal[

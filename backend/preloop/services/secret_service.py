@@ -403,6 +403,9 @@ class SecretService:
                             db, secret_ref, payload, now
                         )
                     return secret_ref
+                standing_rejection = self._rejection_of_same_login(
+                    secret_ref, secret_value
+                )
                 secret_ref.name = name
                 secret_ref.backend_type = LOCAL_ENCRYPTED_BACKEND
                 secret_ref.secret_kind = secret_kind
@@ -410,7 +413,7 @@ class SecretService:
                 secret_ref.status = "active"
                 secret_ref.last_verified_at = now
                 self._mark_rotated(secret_ref, now)
-                secret_ref.meta_data = meta_data or {}
+                secret_ref.meta_data = {**(meta_data or {}), **standing_rejection}
                 if history:
                     secret_ref.meta_data = {
                         **secret_ref.meta_data,
@@ -464,6 +467,32 @@ class SecretService:
         ):
             return payload
         return None
+
+    @staticmethod
+    def _rejection_of_same_login(
+        secret_ref: SecretReference, value: str
+    ) -> Dict[str, Any]:
+        """Keep a rejection when a sync uploads the refused login again.
+
+        Claude Code's hook uploads the local login whenever it runs. Dropping
+        the rejection each time would announce one expired login repeatedly.
+        """
+        rejection = (secret_ref.meta_data or {}).get(UPSTREAM_AUTH_REJECTION_KEY)
+        if not isinstance(rejection, dict) or not secret_ref.encrypted_value:
+            return {}
+        try:
+            stored = json.loads(decrypt_value(secret_ref.encrypted_value))
+            incoming = json.loads(value)
+        except (ValueError, TypeError):
+            return {}
+        if (
+            isinstance(stored, dict)
+            and isinstance(incoming, dict)
+            and stored.get("access")
+            and stored.get("access") == incoming.get("access")
+        ):
+            return {UPSTREAM_AUTH_REJECTION_KEY: rejection}
+        return {}
 
     @staticmethod
     def _older_healthy_oauth_import(secret_ref: SecretReference, value: str) -> bool:

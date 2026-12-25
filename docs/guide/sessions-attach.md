@@ -228,7 +228,8 @@ The activity timeline leaves the replayed conversation out of model call
 items (`conversation_preview`, `tools`, `tool_activity`, `request`,
 `response` and `messages` in `metadata`). The full conversation of each call
 is on `GET /api/v1/runtime-sessions/{id}/gateway-events?history=full` and on
-the single gateway event detail.
+the single gateway event detail. Lists shorten a message to 2,000
+characters; the event detail has it in full.
 
 A hook-governed agent whose credential names the agent but no session (the
 durable credential `preloop agents onboard` writes) is attributed to the

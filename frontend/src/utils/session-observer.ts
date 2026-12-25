@@ -518,7 +518,11 @@ export function getGatewayEventUserRequest(
   const directUserMessage = [...messages]
     .reverse()
     .find((message) => message.role === 'user' && message.text);
-  return directUserMessage?.text?.trim() || null;
+  return (
+    directUserMessage?.text?.trim() ||
+    event.payload?.conversation_preview?.metadata?.last_user_excerpt?.trim() ||
+    null
+  );
 }
 
 export function formatCost(value: number | null | undefined): string {

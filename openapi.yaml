@@ -43578,12 +43578,12 @@ paths:
         \ of the execution\n    tail: Number of recent log lines to retrieve, or None\
         \ for all logs\n    skip: Number of logs to skip (for pagination)\n    limit:\
         \ Number of logs to return (for pagination)\n    exclude_model_calls: Leave\
-        \ out ``model_gateway_call`` rows. The\n        console reads those from the\
-        \ gateway-events endpoint and shows\n        them as cards; here each one\
-        \ is a large payload it already has.\n\nReturns:\n    Dictionary with:\n \
-        \   - logs: List of log lines\n    - source: Where logs were fetched from\
-        \ (\"container\" or \"database\")\n    - has_more: Boolean indicating if there\
-        \ are more logs (if paginated)"
+        \ out ``model_gateway_call`` rows, the\n        default. The gateway-events\
+        \ endpoint serves those. Pass ``false``\n        to get them here as well,\
+        \ each with its whole request and\n        response.\n\nReturns:\n    Dictionary\
+        \ with:\n    - logs: List of log lines\n    - source: Where logs were fetched\
+        \ from (\"container\" or \"database\")\n    - has_more: Boolean indicating\
+        \ if there are more logs (if paginated)"
       operationId: get_flow_execution_logs_api_v1_flows_executions__execution_id__logs_get
       security:
       - bearerAuth: []
@@ -43623,7 +43623,7 @@ paths:
         required: false
         schema:
           type: boolean
-          default: false
+          default: true
           title: Exclude Model Calls
       responses:
         '200':
@@ -61073,6 +61073,13 @@ components:
             Stored as the '_preloop_repository' marker inside tool_args, next to '_preloop_source',
             so approvals and the session timeline can label which repository the call
             ran in.
+        git_branch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Git Branch
+          description: Branch checked out in the hook's cwd, sent with a git push
+            so a push that names no branch can be linked to its pull request.
         agent_reasoning:
           anyOf:
           - type: string
@@ -61131,6 +61138,13 @@ components:
           description: The hook reads prompt_answered_by, so a setting may answer
             Claude Code's own prompt without a person. Without it such a call is left
             to the terminal prompt.
+          default: false
+        accepts_local_prompt:
+          type: boolean
+          title: Accepts Local Prompt
+          description: 'A person sits at the agent and the hook reads ask_locally:
+            it can put a call nobody answered in Preloop to the agent''s own permission
+            prompt. Never sent by a headless or flow run.'
           default: false
         evaluation_phase:
           type: string
@@ -61216,6 +61230,13 @@ components:
           description: True when the deny is only the expiry of an unanswered approval
             request, not a human decision. It remains a denial; adapters must not
             replace required central approval with a local prompt.
+          default: false
+        ask_locally:
+          type: boolean
+          title: Ask Locally
+          description: 'Only with timed_out: nobody answered in Preloop and the account
+            never chose what silence means, so the agent''s own permission prompt
+            decides. The decision stays ''deny'' for a hook that cannot ask.'
           default: false
         review_url:
           anyOf:
@@ -63700,6 +63721,11 @@ components:
           - type: 'null'
           title: Decided By
           description: Who decided, when a decision landed before the expiry
+        ask_locally:
+          type: boolean
+          title: Ask Locally
+          description: The expired call goes to the agent's own permission prompt
+          default: false
         approval_outcome:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
@@ -64993,6 +65019,13 @@ components:
           - type: string
           - type: 'null'
           title: Account Id
+        timeout_decision_set:
+          type: boolean
+          title: Timeout Decision Set
+          description: True once somebody chose timeout_decision. While no route of
+            the account has a choice, an unanswered native-tool approval of an interactive
+            agent goes back to the agent's own permission prompt.
+          default: false
         generated:
           anyOf:
           - type: boolean
@@ -81862,6 +81895,8 @@ components:
             - cli
             - github_mcp
             - gitlab_mcp
+            - bitbucket_mcp
+            - atlassian_mcp
             - webhook
           - type: 'null'
           title: Source
