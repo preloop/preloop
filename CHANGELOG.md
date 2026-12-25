@@ -70,6 +70,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
+- Block a model for an agent with `denied_models`, and turn automatic new
+  releases off with `follow_new_releases`, per agent or as account default.
+  Both are in the governance API. A block also holds back later releases until
+  you list one. `GET /api/v1/agents/{id}/governance` returns `model_access`,
+  which says why each model is allowed or blocked. The console does not show
+  these settings yet.
+- Codex: at session start Preloop moves the model it wrote to `config.toml` to
+  a newer release of the same family, if the agent may use it. A model you
+  edited stays. `preloop agents refresh` does the same for OpenCode, OpenClaw,
+  Gemini CLI, Hermes, Pi and DeepSeek Harness, and leaves models the agent may
+  not use out of their lists. Needs an updated CLI on the agent's machine.
+- The audit log records the first use of a new release that an agent followed,
+  and every change to its model rules.
 - Delivery Report on Jira and Bitbucket: closed Jira tickets show the verdict of
   the completion audit, and a line with a setup link names the Jira projects
   where the audit is not enabled. Jira keys in pull request titles link the
@@ -83,6 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating a flow from an implementation preset asks for the repository's test
   or lint command, with a suggestion, or for **Docs only for now**. A run
   blocked because no checks are set links to the form.
+- Budgets on estimated usage. A budget on a person or a team can count
+  **Estimated usage**, all usage at API prices, so an alert can fire for
+  subscription seats and Cursor. It only alerts and never refuses a request.
+  The console, the email and the API name the amount as an estimate. Metered
+  budgets are unchanged. Counting starts with the upgrade.
 
 ### Changed
 
@@ -244,6 +262,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same image Preloop Cloud has used since 16 December. Expect one image pull of
   about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
   guide gains a section on changed PDFs, and both guides name the current image.
+- An OpenAI, Codex or Gemini entry in an agent's allowed models now also allows
+  newer releases of that family, as Claude entries already did. An agent
+  allowed `openai/gpt-6.1-sol` can use `gpt-6.2-sol` without a change to its
+  list. Previews and other families stay refused. To keep one exact model,
+  enter its AI model ID, or set `follow_new_releases` to `false`.
+- A refused model request now says why, and lists the models that work instead.
+  Before: `Model 'x' is not in this agent's allowed models (y).` Now: `Model
+  'x' is not in this agent's allowed models. Allowed now: y.` plus the reason
+  and what to do. Update integrations that match the old sentence; the error
+  code `model_not_allowed` is unchanged.
 - The open-source installer waits until Preloop answers, with progress, before it
   prints the link. After 10 minutes (`PRELOOP_START_TIMEOUT`) it stops, says what
   to check and exits with an error. The `api` service has a health check.
@@ -251,6 +279,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It asks again until you type numbers, `all` or `none`.
 - A failed runner service command shows what `systemctl` or `launchctl` said, and
   the CLI installer prints the exact command that fixes `PATH` for your shell.
+
+- Model gateway calls take less database space. Text a call only resends is no
+  longer indexed again: session search finds text at the call that introduced it,
+  with up to 4,000 characters indexed per call. The provider's per-item usage
+  attribution, encrypted reasoning and reasoning signatures are no longer
+  stored. Existing rows are unchanged.
+- The scheduler logs database and table sizes with their growth every hour, and
+  exports them as metrics when OTLP export is on.
 
 ### Fixed
 
@@ -559,6 +595,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server batches them to the gateway and blank separators are dropped:
   with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
   (#2760). Older runners and servers keep the one-frame protocol.
+- A refused first use of a Claude or Codex model no longer adds that model to
+  the account. Codex first use now also runs the account's model access rule.
+- `preloop agents refresh`: `[1m]` no longer counts as part of a Claude
+  version, and previews are never picked as the newest release.
+- Session summaries work for agents with a list of allowed models. Preloop's own
+  summary call was judged against that list, so it was refused when the account's
+  default model was not on it. The agent's own requests stay limited.
 - Registration and sign-in say "Preloop is still starting, retrying" and retry by
   themselves while the server starts, instead of showing an HTTP error.
 - A session shows the decision a person made on a call to Preloop's own MCP

@@ -405,6 +405,81 @@ def test_budget_push_respects_its_switch_and_names_the_budget(
     assert push.call_args.kwargs["data"] == expected
 
 
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize(
+    "scope,kind,warn_at",
+    [
+        ("user", "warning", 40),
+        ("team", "warning", 40),
+        ("user", "test:1", 40),
+        ("team", "test:1", None),
+    ],
+)
+def test_estimate_budget_push_respects_the_switch_and_names_no_limit(
+    db_session: Session,
+    owner: models.User,
+    on: bool,
+    scope: str,
+    kind: str,
+    warn_at: Optional[float],
+) -> None:
+    """An alert on estimated usage is a budget push, but neither limit nor bill."""
+    prefs = crud_preferences.get_by_user(db_session, owner.id)
+    assert prefs is not None
+    prefs.enable_email = False
+    prefs.notify_when_needed = not on
+    prefs.notify_budgets = on
+    team = models.Team(account_id=owner.account_id, name="Platform")
+    db_session.add(team)
+    db_session.flush()
+    subject, name = (
+        (team.id, "Platform") if scope == "team" else (owner.id, owner.username)
+    )
+    policy = crud_budget_policy.create(
+        db_session,
+        obj_in=dict(
+            account_id=owner.account_id,
+            subject_type=f"{scope}_estimate",
+            subject_id=subject,
+            period=models.BudgetPeriod.monthly,
+            soft_limit_usd=warn_at,
+            reviewed_delivery=True,
+            notify_on_soft=True,
+            notification_user_ids=[owner.id],
+        ),
+    )
+    budget_notice.enqueue(
+        db_session,
+        policy,
+        start=datetime(2026, 12, 1, tzinfo=UTC),
+        spent=41.2,
+        projected=None,
+        kinds=[kind],
+    )
+    row = budget_notice.claim(db_session, now=datetime.now(UTC))
+    assert row is not None
+    with patch.object(budget_delivery, "send_push_to_owners", return_value=1) as push:
+        _, mobile = budget_delivery._deliver(db_session, row)
+    if not on:
+        assert mobile == "disabled"
+        push.assert_not_called()
+        return
+    assert mobile == "sent"
+    sent = push.call_args.kwargs
+    assert sent["preference"] == "notify_budgets"
+    assert "estimated usage" in sent["title"].lower()
+    assert "Basis: estimate" in sent["body"] and "not a bill" in sent["body"]
+    assert sent["data"] == {
+        "type": "budget",
+        "url": f"/console/spend/budgets?policy={policy.id}",
+        "budget_name": name,
+        "current_spend_usd": 41.2,
+        "policy_id": str(policy.id),
+        "account_id": str(owner.account_id),
+        "resets_at": "2027-01-01T00:00:00+00:00",
+    }
+
+
 @pytest.mark.parametrize("kind", ["approval", "question"])
 def test_test_push_names_the_account(kind: Any) -> None:
     """The diagnostic push has the shape of a real one."""

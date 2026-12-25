@@ -1,7 +1,7 @@
 """CRUD operations for ApiUsage model."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import math
@@ -885,7 +885,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         is_overhead = usage_purpose == REPLAY_VALIDATION_PURPOSE or (
             isinstance(usage_purpose, str) and usage_purpose.startswith("governance_")
         )
-        if estimated_cost and account_id and not is_overhead:
+        # A subscription call has no metered price. Its API-equivalent estimate
+        # reaches only the budgets whose basis is that estimate.
+        equivalent = (
+            (meta_data or {}).get("api_equivalent_cost")
+            if cost_source == "subscription"
+            else None
+        )
+        equivalent_cost = (
+            float(equivalent) if isinstance(equivalent, (int, float)) else 0.0
+        )
+        if (estimated_cost or equivalent_cost > 0) and account_id and not is_overhead:
             from .budget import record_spend_for_request
 
             try:
@@ -942,7 +952,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     subject_type=auth_subject_type,
                     subject_id=None,
                     model_alias=model_alias,
-                    estimated_cost=estimated_cost,
+                    estimated_cost=estimated_cost or 0.0,
+                    equivalent_cost=equivalent_cost,
                     timestamp=db_obj.timestamp,
                     subject_scopes=subject_scopes,
                 )
@@ -6160,6 +6171,81 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             db.commit()
             db.refresh(db_obj)
         return db_obj
+
+    def priced_import_bases(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        source: str,
+        conversation_ids: set[str],
+    ) -> set[tuple[str, str]]:
+        """Return ``(conversation_id, cost_basis)`` pairs already priced.
+
+        A billing export and a hook describe the same conversation twice. The
+        caller counts whichever arrived first.
+        """
+        if not conversation_ids:
+            return set()
+        rows = db.execute(
+            select(ApiUsage.conversation_id, ApiUsage.cost_basis)
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+                ApiUsage.provider_name == source,
+                ApiUsage.conversation_id.in_(conversation_ids),
+                ApiUsage.cost_basis.is_not(None),
+                ApiUsage.estimated_cost > 0,
+            )
+            .distinct()
+        )
+        return {(row.conversation_id, row.cost_basis) for row in rows}
+
+    def pushed_usage_days(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        source: str,
+        runtime_principal_id: str,
+        start: datetime,
+        end: datetime,
+    ) -> set[date]:
+        """Return the UTC days on which a hook priced this agent's usage.
+
+        Pushed records carry a ``cost_basis``; file imports do not. Whole days
+        are returned because a hook stamps a call when it reports it, so its
+        time never equals the one in a billing export.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            source: Usage source, such as ``cursor``.
+            runtime_principal_id: Agent the usage belongs to.
+            start: Earliest imported event, naive UTC.
+            end: Latest imported event, naive UTC.
+
+        Returns:
+            The covered days between the days of ``start`` and ``end``.
+        """
+        day = func.date(ApiUsage.timestamp)
+        return set(
+            db.scalars(
+                select(day)
+                .where(
+                    ApiUsage.account_id == account_id,
+                    ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+                    ApiUsage.provider_name == source,
+                    ApiUsage.runtime_principal_id == runtime_principal_id,
+                    ApiUsage.cost_basis.is_not(None),
+                    ApiUsage.estimated_cost > 0,
+                    ApiUsage.timestamp >= datetime.combine(start.date(), time.min),
+                    ApiUsage.timestamp
+                    < datetime.combine(end.date() + timedelta(days=1), time.min),
+                )
+                .distinct()
+            )
+        )
 
     def _imported_cost_sum(
         self, *, account_id: str, start_date: datetime, end_date: datetime

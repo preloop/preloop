@@ -9,8 +9,9 @@ Cursor dashboard Usage CSV export — into the cost ledger as
 Design invariants:
 
 - Imported rows NEVER mix with gateway-metered spend: every gateway
-  aggregation filters on ``action_type == 'model_gateway'`` and budget-bucket
-  accumulation is not performed for imported rows.
+  aggregation filters on ``action_type == 'model_gateway'`` and imported rows
+  never reach a metered budget bucket. They do count toward alert-only budgets
+  on estimated usage, which have buckets of their own.
 - Re-importing the same data is idempotent: each event carries a stable
   fingerprint and duplicate fingerprints are skipped.
 - No reverse-engineered vendor auth: input is either the caller's own
@@ -41,6 +42,7 @@ from preloop.models.crud import (
     crud_runtime_session,
     crud_runtime_session_activity,
 )
+from preloop.models.crud.budget import record_imported_estimates
 from preloop.models.models.managed_agent import ManagedAgent
 from preloop.models.models.runtime_session import RuntimeSession
 from preloop.schemas.usage_import import (
@@ -63,6 +65,11 @@ logger = logging.getLogger(__name__)
 
 #: Default agent kind resolved when the caller does not name an agent.
 DEFAULT_AGENT_KIND = "cursor"
+
+#: Sources whose usage counts toward budgets on estimated usage. Cursor's own
+#: models never pass through the gateway. Other harnesses may, and counting
+#: their pushed records as well would count one request twice.
+ESTIMATE_BUDGET_SOURCES = frozenset({"cursor"})
 
 #: Hard cap on CSV size accepted by the import endpoint (10 MiB).
 MAX_CSV_BYTES = 10 * 1024 * 1024
@@ -167,6 +174,88 @@ def event_fingerprint(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+class _EstimateTally:
+    """Collect one batch's usage for budgets on the API-equivalent estimate."""
+
+    def __init__(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        agent: ManagedAgent,
+        source: str,
+        conversation_ids: set[str],
+    ) -> None:
+        self._db = db
+        self._account_id = account_id
+        self._owner_id = (
+            agent.owner_user_id if source in ESTIMATE_BUDGET_SOURCES else None
+        )
+        self._usage: List[Tuple[datetime, Optional[str], float]] = []
+        self._bases = (
+            crud_api_usage.priced_import_bases(
+                db,
+                account_id=account_id,
+                source=source,
+                conversation_ids=conversation_ids,
+            )
+            if self._owner_id is not None
+            else set()
+        )
+
+    def add(
+        self,
+        *,
+        timestamp: datetime,
+        model: Optional[str],
+        cost_usd: Optional[float],
+        prompt_tokens: Optional[int],
+        completion_tokens: Optional[int],
+        conversation_id: Optional[str] = None,
+        cost_basis: Optional[str] = None,
+    ) -> None:
+        """Count one new record at its charge, else at the catalog price.
+
+        Usage a plan includes is reported at no charge, so it is priced from
+        its tokens. Usage with no charge and no known price is not counted. A
+        billing export and a hook can describe the same conversation: only the
+        basis that arrived first counts.
+        """
+        if self._owner_id is None:
+            return
+        amount = cost_usd or 0.0
+        if amount <= 0 and model and (prompt_tokens or completion_tokens):
+            try:
+                amount = (
+                    estimate_external_model_usage_cost(
+                        model,
+                        prompt_tokens=prompt_tokens or 0,
+                        completion_tokens=completion_tokens or 0,
+                    ).cost
+                    or 0.0
+                )
+            except Exception:  # noqa: BLE001 - pricing must never fail an ingest
+                logger.debug("No estimate for imported model %s", model, exc_info=True)
+        if amount <= 0:
+            return
+        if conversation_id and cost_basis:
+            other = "estimated" if cost_basis == "reconciled" else "reconciled"
+            if (conversation_id, other) in self._bases:
+                return
+            self._bases.add((conversation_id, cost_basis))
+        self._usage.append((timestamp, model, amount))
+
+    def write(self) -> None:
+        """Add the batch to the owner's buckets in the caller's transaction."""
+        if self._owner_id is not None and self._usage:
+            record_imported_estimates(
+                self._db,
+                account_id=UUID(str(self._account_id)),
+                user_id=self._owner_id,
+                usage=self._usage,
+            )
+
+
 def ingest_events(
     db: Session,
     *,
@@ -203,6 +292,27 @@ def ingest_events(
             f"Managed agent {agent.id} has no session_source_id; imported "
             "events cannot be fingerprinted for deduplication"
         )
+    tally = _EstimateTally(
+        db,
+        account_id=account_id,
+        agent=agent,
+        source=source,
+        conversation_ids=set(),
+    )
+    times = [_as_naive_utc(event.timestamp) for event in events]
+    # On these days the hook reported the calls as they happened.
+    hook_days = (
+        crud_api_usage.pushed_usage_days(
+            db,
+            account_id=account_id,
+            source=source,
+            runtime_principal_id=principal_id,
+            start=min(times),
+            end=max(times),
+        )
+        if times
+        else set()
+    )
     for event in events:
         timestamp = event.timestamp
         if timestamp.tzinfo is not None:
@@ -243,6 +353,15 @@ def ingest_events(
             skipped += 1
         else:
             imported += 1
+            if timestamp.date() not in hook_days:
+                tally.add(
+                    timestamp=timestamp,
+                    model=event.model,
+                    cost_usd=event.resolved_cost_usd(),
+                    prompt_tokens=event.prompt_tokens,
+                    completion_tokens=event.completion_tokens,
+                )
+    tally.write()
     if imported:
         # Imported events can land in closed windows: expire cached cost reads.
         crud_account.bump_cost_revision(db, account_id=account_id)
@@ -768,6 +887,13 @@ def ingest_push_records(
     ingest_endpoint = f"/usage/ingest/{source}"
     results: List[UsageIngestRecordResult] = []
     flow_links: Dict[UUID, Optional[HostFlowLink]] = {}
+    tally = _EstimateTally(
+        db,
+        account_id=account_id,
+        agent=agent,
+        source=source,
+        conversation_ids={r.conversation_id for r in records if r.conversation_id},
+    )
     for record, fingerprint in zip(records, fingerprints, strict=True):
         content_hash = push_record_content_hash(record)
         existing = existing_by_fp.get(fingerprint)
@@ -859,6 +985,15 @@ def ingest_push_records(
             )
             if row is not None:
                 existing_by_fp[fingerprint] = row
+                tally.add(
+                    timestamp=timestamp,
+                    model=record.model,
+                    cost_usd=cost_usd,
+                    prompt_tokens=record.input_tokens,
+                    completion_tokens=record.output_tokens,
+                    conversation_id=record.conversation_id,
+                    cost_basis=record.cost_basis,
+                )
                 if session is not None and record.transcript:
                     try:
                         with db.begin_nested():
@@ -900,6 +1035,7 @@ def ingest_push_records(
                 conflict=bool(stored_hash and stored_hash != content_hash),
             )
         )
+    tally.write()
     if any(not result.deduplicated for result in results):
         # Pushed records can land in closed windows: expire cached cost reads.
         crud_account.bump_cost_revision(db, account_id=account_id)
