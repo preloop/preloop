@@ -114,6 +114,9 @@ describe('agent page addresses and words', () => {
       tone: 'warn',
     });
     expect(caseDecision(row({ status: 'declined' })).tone).to.equal('bad');
+    expect(caseDecision(row({ status: 'expired' })).label).to.equal(
+      'Not answered'
+    );
     expect(caseSentence(row(), 'Example Agent')).to.equal(
       'Example Agent called read_customer on billing.'
     );

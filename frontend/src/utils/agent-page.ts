@@ -220,7 +220,7 @@ export function caseDecision(row: Pick<AgentRecentCase, 'status'>): {
     case 'pending':
       return { label: 'Held', tone: 'warn' };
     case 'expired':
-      return { label: 'Expired', tone: 'bad' };
+      return { label: 'Not answered', tone: 'bad' };
     case 'cancelled':
       return { label: 'Cancelled', tone: '' };
     default:
