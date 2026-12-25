@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -17,9 +18,13 @@ from preloop.utils import permissions
 @pytest.fixture
 def tracker_member(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Authenticate a synthetic account member without a database or forge."""
-    user = SimpleNamespace(account_id="test-account")
+    user = SimpleNamespace(id=uuid4(), account_id=uuid4(), is_active=True)
     db = Mock(spec=Session, is_active=True)
     db.in_transaction.return_value = False
+    # No owner or reviewer shortcut. The member holds the requested grant so
+    # the account authorizer can independently allow or deny it.
+    db.query.return_value.filter.return_value.first.return_value = None
+    db.scalar.return_value = True
 
     def get_db() -> Iterator[Session]:
         yield db
