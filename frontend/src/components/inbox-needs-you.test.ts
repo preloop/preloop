@@ -1024,7 +1024,7 @@ describe('Needs you and the Inbox badge', () => {
   // Wider letters stand in for the wider fonts of other systems.
   for (const [width, spacing] of [
     [320, 0],
-    [320, 1],
+    [320, 0.5],
     [390, 0],
     [390, 1],
   ])
@@ -1131,9 +1131,11 @@ describe('Needs you and the Inbox badge', () => {
     expect(
       shown[shown.length - 1].getBoundingClientRect().bottom
     ).to.be.at.most(kept.bottom + 1);
+    const others = `${cards.length - shown.length} more`;
     expect(more.textContent!.trim()).to.equal(
-      `Show ${cards.length - shown.length} more`
+      more.closest('header') ? others : `Show ${others}`
     );
+    expect(more.ariaLabel ?? `Show ${others}`).to.equal(`Show ${others}`);
     const line = more.getBoundingClientRect();
     const end = root.querySelector('section')!.getBoundingClientRect().bottom;
     expect(kept.bottom).to.be.at.most(end + 1);

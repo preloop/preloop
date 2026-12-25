@@ -2581,6 +2581,8 @@ export class InboxNeedsYou extends LitElement {
       this.fits !== undefined && this.beyond
         ? `Show ${this.beyond} more`
         : 'Show in full';
+    // Short in the header, which a narrow phone fills with the count.
+    const moreInHeader = this.moreInHeader && moreLabel !== 'Show in full';
     const header = html`${
       latest
         ? html`<span class="count held" role="status"
@@ -2604,8 +2606,13 @@ export class InboxNeedsYou extends LitElement {
       this.overflowing &&
       (this.fits === undefined || this.moreInHeader) &&
       !latest
-        ? html`<button class="link full" type="button" @click=${this.reveal}>
-            ${moreLabel}
+        ? html`<button
+            class="link full"
+            type="button"
+            aria-label=${moreLabel}
+            @click=${this.reveal}
+          >
+            ${moreInHeader ? `${this.beyond} more` : moreLabel}
           </button>`
         : nothing
     }
