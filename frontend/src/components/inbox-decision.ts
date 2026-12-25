@@ -13,6 +13,7 @@ import { visibleApprovalArguments } from '../utils/approval-identity';
 import {
   agentCallTitle,
   argumentsBesideTitle,
+  callCommand,
   commandLine,
   isGeneratedSummary,
   summaryAmounts,
@@ -1280,6 +1281,10 @@ export class InboxDecision extends LitElement {
     const summary = argumentSummary(args);
     if (!summary.hidden && !summary.shortened) return nothing;
     const command = commandLine(args);
+    // A command of a few lines stays on screen with its title.
+    const text = callCommand(args) ?? '';
+    if (command && text.length <= 240 && text.split('\n').length <= 3)
+      return nothing;
     return html`<p class="call">
       ${inboxToolLabel(evidence)}:
       <code>${command?.text ?? summary.line}</code>${

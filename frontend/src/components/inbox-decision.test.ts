@@ -1322,7 +1322,7 @@ describe('inbox-decision', () => {
       expect(short.shadowRoot!.querySelector('.review')).to.exist;
       expect(short.shadowRoot!.textContent).not.to.contain('npm test');
 
-      const command = 'npm run check && '.repeat(8) + 'npm test';
+      const command = 'npm run check && '.repeat(20) + 'npm test';
       const long = await open(prompt(command));
       expect(long.shadowRoot!.querySelector('.call')!.textContent).to.contain(
         'characters'
