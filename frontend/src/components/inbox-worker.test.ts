@@ -153,6 +153,22 @@ describe('inbox-worker', () => {
     expect(decided).to.equal(false);
   });
 
+  it('names a worker that still runs by its alias, not by its session', async () => {
+    const el = await mount(
+      workerRow({
+        running: true,
+        answer_to: {
+          kind: 'worker',
+          session_id: 'worker-session',
+          name: 'Refresh docs',
+        },
+      })
+    );
+    expect($(el, 'sl-textarea')!.getAttribute('help-text')).to.equal(
+      'Your answer goes to worker docs-1, which is still running.'
+    );
+  });
+
   it('warns when the question changes under a draft', async () => {
     const el = await mount(workerRow());
     await type(el, 'main');
@@ -176,7 +192,7 @@ describe('inbox-worker', () => {
     expect($(el, 'sl-textarea')).to.equal(null);
     expect($(el, '[data-send]')).to.equal(null);
     expect($(el, '[data-blocked]')!.textContent!.trim()).to.equal(
-      'Release conductor cannot take an answer: The session has ended.'
+      'No answer can reach Release conductor: The session has ended.'
     );
     expect($(el, 'code')!.textContent).to.equal('opencode --session example');
     // It can still be put away.
@@ -206,6 +222,10 @@ describe('inbox-worker', () => {
     const row = failed();
     const el = await mount(row);
     const text = el.shadowRoot!.textContent!;
+    // Line breaks are kept, so the template may not add any.
+    expect($(el, '.words')!.textContent).to.equal(
+      'The build could not finish.'
+    );
     for (const fact of [
       'The build could not finish.',
       'Refresh docs',

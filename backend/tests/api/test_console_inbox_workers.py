@@ -219,6 +219,54 @@ def test_paging_keeps_worker_rows_in_one_order(
     assert len(workers) == 6 and set(workers) == expected
 
 
+def test_requests_and_problems_split_worker_rows(
+    client: TestClient, add: Callable[..., Worker]
+) -> None:
+    """A question is a request and a failure a problem; neither is routed."""
+    question, _ = add("needs_owner")
+    failure, _ = add("failed")
+    assert set(items(client, group="requests")) == {key(question)}
+    assert set(items(client, group="problems")) == {key(failure)}
+    assert items(client, group="problems", kind="questions") == {}
+    assert items(client, routed="me") == {}
+    assert items(client, routed="others") == {}
+
+
+def test_own_work_members_do_not_learn_who_answered(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Names follow the rule of votes on approvals."""
+    worker = add("needs_owner")
+    assert answer(client, worker).status_code == 200
+    other = models.User(
+        account_id=test_user.account_id,
+        username="john",
+        email="john@example.com",
+        full_name="John Doe",
+        hashed_password="x",
+    )
+    db_session.add(other)
+    db_session.flush()
+    row = crud_attention_dismissal.get_active_for_account(
+        db_session, account_id=test_user.account_id, now=datetime.now(UTC)
+    )[0]
+    row.dismissed_by_user_id = other.id
+    db_session.flush()
+
+    def named() -> str | None:
+        found = items(client, state="decided")[key(worker[0])]
+        return found["evidence"]["answered_by"]
+
+    assert named() == "John Doe"
+    # Only the name rule changes here, not which workers are visible.
+    monkeypatch.setattr(api, "own_work_user_id", lambda *_: test_user.id)
+    assert named() is None
+
+
 def test_items_leave_when_they_stop_being_true(
     db_session: Session,
     client: TestClient,
@@ -439,6 +487,8 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
     after = client.get(COUNT).json()
     assert before["waiting"] - after["waiting"] == 1
     assert after["decided"] - before["decided"] == 1
+    ended = client.get(COUNT, params={"state": "decided"}).json()
+    assert ended["outcomes"]["worker_answers"] == 1
     [decided] = items(client, state="decided").values()
     assert decided["state"] == "decided" and decided["decided_at"]
     assert decided["evidence"]["comment"] == "Use main"

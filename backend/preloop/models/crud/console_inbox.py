@@ -2310,7 +2310,8 @@ def read_counts(
     requests), so a page can count it apart from notices. ``routed_to_me`` is
     the part of the waiting approvals and questions whose rule names the
     caller or one of their teams. ``outcomes`` splits the approvals and
-    questions within ``decided`` and is read only with ``history``.
+    questions within ``decided``, counts the answered workers beside them, and
+    is read only with ``history``.
     ``for_others`` counts what other people decide, in the state asked for, and
     is never part of the other numbers.
     """
@@ -2445,7 +2446,7 @@ def read_counts(
     ):
         by_kind[entry.kind] += 1
     if not status and not tool:
-        decided += len(
+        answered = len(
             _workers(
                 db,
                 user,
@@ -2457,6 +2458,9 @@ def read_counts(
                 now=moment,
             )
         )
+        decided += answered
+        if history:
+            outcomes["worker_answers"] = answered
     for tab in (WAITING, DECIDED):
         if tab == DECIDED and (kind not in (None, "access") or status or tool):
             continue

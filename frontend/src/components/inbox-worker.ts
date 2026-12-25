@@ -74,12 +74,17 @@ function workerHref(evidence: WorkerEvidence): string | null {
     : null;
 }
 
-/** The reader of an answer, by name, else by what it is to the worker. */
-function readerName(target: WorkerEvidence['answer_to']): string {
-  return (
-    target?.name ||
-    (target?.kind === 'worker' ? 'the worker' : 'the session that started it')
-  );
+/**
+ * The reader of an answer. The worker goes by its alias, as in the title of
+ * the row: its session is often named after the task.
+ */
+function readerName(
+  evidence: WorkerEvidence,
+  target: WorkerEvidence['answer_to'] = evidence.answer_to
+): string {
+  return target?.kind === 'worker'
+    ? `worker ${evidence.worker}`
+    : target?.name || 'the session that started it';
 }
 
 function refusal(error: unknown): string {
@@ -253,7 +258,7 @@ export class InboxWorker extends LitElement {
           id: row.id,
           approved: true,
           text:
-            `Answer sent to ${readerName(receipt.delivered_to)}.` +
+            `Answer sent to ${readerName(evidence, receipt.delivered_to)}.` +
             (receipt.delivery === 'note'
               ? ' It is read at the next step of that session.'
               : ''),
@@ -331,7 +336,7 @@ export class InboxWorker extends LitElement {
 
   /** Where the answer will go, said before anything is typed. */
   private destination(evidence: WorkerEvidence): string {
-    const name = readerName(evidence.answer_to);
+    const name = readerName(evidence);
     return evidence.answer_to?.kind === 'worker'
       ? evidence.running
         ? `Your answer goes to ${name}, which is still running.`
@@ -368,7 +373,7 @@ export class InboxWorker extends LitElement {
           : html`<p class="note" data-blocked>
                 ${
                   blocked
-                    ? `${readerName(evidence.answer_to)} cannot take an answer: ${blocked.message ?? 'the session has ended.'}`
+                    ? `No answer can reach ${readerName(evidence)}: ${blocked.message ?? 'the session has ended.'}`
                     : evidence.answer_to
                       ? 'You may read this question, but not send text to sessions.'
                       : 'No session you can write to is left to read an answer.'
@@ -435,14 +440,15 @@ export class InboxWorker extends LitElement {
           <dt>
             ${evidence.answered_by ? `${evidence.answered_by} answered` : 'Answer'}
           </dt>
-          <dd class="words">
-            ${evidence.comment ?? 'The text is no longer stored.'}
-          </dd>
+          <dd
+            class="words"
+            .textContent=${evidence.comment ?? 'The text is no longer stored.'}
+          ></dd>
         </div>
         <div class="fact">
           <dt>Sent to</dt>
           <dd>
-            ${evidence.answer_to ? readerName(evidence.answer_to) : 'A session that no longer exists'}${
+            ${evidence.answer_to ? readerName(evidence) : 'A session that no longer exists'}${
               at
                 ? html` ·
                     <time datetime=${at} title=${formatLocalDateTime(at)}
@@ -475,9 +481,13 @@ export class InboxWorker extends LitElement {
           >${formatLocalDateTime(ended)} · ${formatRelativeTime(ended)}</time
         >`,
       ]);
-    return html`<p class="words">
-        ${evidence.summary || (evidence.worker_state === 'failed' ? 'The worker stopped without saying why.' : 'The worker ended without recording a result.')}
-      </p>
+    const words =
+      evidence.summary ||
+      (evidence.worker_state === 'failed'
+        ? 'The worker stopped without saying why.'
+        : 'The worker ended without recording a result.');
+    // The worker's own line breaks are kept, so none may come from here.
+    return html`<p class="words" .textContent=${words}></p>
       ${this.renderReport({ ...evidence, summary: null })}
       <dl>
         ${facts.map(
