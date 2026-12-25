@@ -461,6 +461,8 @@ def build_composed(
         fragments["discovery"] = _discovery(
             base_url, connection_id, hook_fail_mode, enrollment_key or ""
         )
+        if "local_setup" in chosen:
+            fragments["discovery"]["env"]["PRELOOP_ORG_LOCAL_SETUP"] = connection_id
     if "overlay" in chosen and overlay is not None:
         fragments["overlay"] = _overlay(overlay, discovery=discovery, warnings=warnings)
     if "telemetry" in chosen:
@@ -511,6 +513,8 @@ def compose_connection_block(
 ) -> tuple[ComposedBlock, datetime | None]:
     """Build the same current block for an admin preview or a reporting device."""
     chosen = connection.block_sections if sections is None else sections
+    if connection.bootstrap_mode != "auto":
+        chosen = [section for section in chosen if section != "local_setup"]
     keys = claude_org_devices.active_enrollment_keys(db, connection=connection)
     current = next((key for key in keys if key.expires_at is None), None)
     telemetry_key = None

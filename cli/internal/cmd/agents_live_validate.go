@@ -356,7 +356,7 @@ func runGatewayLiveValidationFrom(
 		validationErr = requestErr
 	}
 	if searchErr != nil {
-		result["live_validation_lookup_error"] = searchErr.Error()
+		recordUsageLookupFailure(result, searchErr)
 		if validationErr == nil {
 			validationErr = searchErr
 		} else {
@@ -582,7 +582,7 @@ func liveValidationStatusKeepsGatewayConfig(validationResult map[string]interfac
 		return false
 	}
 	status, _ := validationResult["live_validation_status"].(string)
-	return status == "upstream_transient" || status == "timeout" || status == "credential_repair_required"
+	return status == "usage_pending" || status == "upstream_transient" || status == "timeout" || status == "credential_repair_required"
 }
 
 // liveValidationUpstreamNote explains an upstream-side refusal to the operator,
@@ -593,6 +593,8 @@ func liveValidationUpstreamNote(validationResult map[string]interface{}) string 
 	}
 	status, _ := validationResult["live_validation_status"].(string)
 	switch status {
+	case "usage_pending":
+		return "gateway request succeeded, usage confirmation is pending"
 	case "timeout":
 		return "the live validation probe timed out; model routing and credentials remain unverified"
 	case "throttled":
@@ -1616,6 +1618,9 @@ func printDeferredLiveValidationLine(
 			return
 		}
 		switch status {
+		case "usage_pending":
+			fmt.Fprintf(output, "  %s: gateway request succeeded. Usage confirmation is pending.\n", name)
+			return
 		case "throttled", "upstream_unavailable", "upstream_transient", "timeout":
 			// Keep the nuanced status wording for inconclusive upstream outcomes.
 			label := "failed"
@@ -1731,6 +1736,8 @@ func liveValidationSummaryReason(result deferredLiveValidationResult) string {
 			return "the provider rejected the imported login; refresh the login and run preloop agents onboard " + quotedName
 		}
 		return "gateway validation failed: " + firstErrorLine(result.Err) + "; repair: " + subscriptionReconnectCommand(result.Agent)
+	case "usage_pending":
+		return "gateway request succeeded, usage confirmation pending"
 	case "timeout":
 		return "live validation inconclusive (request timed out); model routing retained; " + revalidate
 	case "throttled":

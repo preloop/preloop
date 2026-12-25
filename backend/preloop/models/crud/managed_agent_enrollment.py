@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
@@ -65,6 +66,94 @@ def _utc_now() -> datetime:
 
 class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
     """CRUD helpers for managed-agent enrollment records."""
+
+    def confirm_pending_receipt(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        agent_id: str,
+        enrollment_id: str,
+        checked_at: datetime,
+        marker: str,
+        alias: str,
+        principal: str,
+    ) -> Optional[ManagedAgentEnrollment]:
+        """Confirm only the current probe, using recent indexed agent traffic."""
+        usage, key = models.ApiUsage, models.ApiKey
+        doc = models.GatewayUsageSearchDocument
+        now = _utc_now().replace(tzinfo=None)
+        recent = (
+            db.query(usage.id, usage.timestamp, usage.status_code)
+            .join(key, key.id == usage.api_key_id)
+            .filter(
+                usage.account_id == account_id,
+                key.account_id == account_id,
+                key.context_data.op("->>")(literal_column("'managed_agent_id'"))
+                == agent_id,
+                key.is_active.is_(True),
+                key.expires_at.is_(None) | (key.expires_at > now),
+                usage.action_type == "model_gateway",
+                usage.model_alias == alias,
+                usage.runtime_principal_id == principal,
+                usage.timestamp >= now - timedelta(minutes=15),
+                usage.status_code >= 200,
+                usage.status_code < 300,
+            )
+            .order_by(usage.timestamp.desc())
+            .limit(100)
+            .subquery()
+        )
+        hit = (
+            db.query(recent)
+            .join(doc, doc.api_usage_id == recent.c.id)
+            .filter(doc.searchable_text.regexp_match(r"\m" + re.escape(marker) + r"\M"))
+            .first()
+        )
+        if hit is None:
+            return None
+        row = self.get_for_agent(
+            db,
+            account_id=account_id,
+            agent_id=agent_id,
+            enrollment_id=enrollment_id,
+            for_update=True,
+        )
+        if (
+            row is None
+            or row.status != "validation_inconclusive"
+            or row.last_validated_at != checked_at
+            or row.last_restored_at is not None
+            or (row.validation_result or {}).get("live_validation_status")
+            != "usage_pending"
+            or hit.timestamp
+            < (row.last_applied_at or row.created_at).replace(tzinfo=None)
+            or self.get_latest_for_agent_by_type(
+                db,
+                account_id=account_id,
+                agent_id=agent_id,
+                enrollment_type=row.enrollment_type,
+            )
+            is not row
+        ):
+            return None
+        return self.mark_validated(
+            db,
+            account_id=account_id,
+            agent_id=agent_id,
+            enrollment_id=enrollment_id,
+            status="validated",
+            commit=False,
+            validation_result={
+                "live_validation_passed": True,
+                "live_validation_status": "passed",
+                "live_validation_request_logged": True,
+                "live_validation_api_usage_id": str(hit.id),
+                "live_validation_status_code": hit.status_code,
+                "live_validation_logged_at": hit.timestamp.isoformat(),
+                "live_validation_lookup_error": None,
+            },
+        )
 
     def gateway_verified_enrollments(
         self, db: Session, *, account_id: str, enrollment_ids: list[str]

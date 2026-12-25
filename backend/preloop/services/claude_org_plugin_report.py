@@ -37,6 +37,7 @@ from preloop.models import models
 from preloop.models.crud import crud_claude_org_device
 from preloop.schemas.agent_discovery import DiscoveryReportRequest
 from preloop.schemas.claude_org_device import (
+    LocalSetupTarget,
     PluginBlockRef,
     PluginBootstrapInstruction,
     PluginDecisionsRef,
@@ -284,8 +285,31 @@ def respond(
     action = bootstrap_action(connection, device, now)
     if not discovery and action == "start":
         action = "none"
+    target = None
+    if (
+        connection.enabled
+        and discovery
+        and mode == "auto"
+        and action == "none"
+        and {"discovery", "local_setup"}.issubset(connection.block_sections or [])
+        and device.identity_state == "verified"
+        and device.member_user_id
+        and device.bootstrap_state == "enrolled"
+        and device.runner_id
+        and not device.stateless
+        and not device.offboard_requested_at
+        and device.account_id == connection.account_id
+        and device.connection_id == connection.id
+    ):
+        target = LocalSetupTarget(
+            account_id=device.account_id,
+            member_id=device.member_user_id,
+            connection_id=connection.id,
+            runner_id=device.runner_id,
+        )
     return PluginReportResult(
         policy=PluginPolicy(
+            local_setup=target,
             discovery=discovery,
             fail_mode=connection.hook_fail_mode,
             decision_max_age_s=connection.decision_max_age_seconds,

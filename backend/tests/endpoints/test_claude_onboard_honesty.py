@@ -208,3 +208,60 @@ def test_offboard_revokes_credential_metadata_and_audits(
         row["revoked_at"]
         for row in client.get(f"/api/v1/agents/{agent_id}/credentials").json()
     ] == timestamps
+
+
+def test_pending_usage_confirms_only_matching_live_attempt(
+    client: Any, db_session: Session, test_user: models.User
+) -> None:
+    """A late receipt for this key can confirm the pending attempt exactly once."""
+    agent_id, token = _seed_pauseable_agent(
+        client, db_session, test_user, source_id="pending-receipt"
+    )
+    row = _failed_enrollment(db_session, test_user, agent_id)
+    marker = "preloop-validation-1234567890123456789"
+    key = crud_api_key.get_by_key(db_session, key=token)
+    usage = models.ApiUsage(
+        account_id=test_user.account_id,
+        api_key_id=key.id,
+        endpoint="/anthropic/v1/messages",
+        method="POST",
+        status_code=200,
+        duration=0.01,
+        action_type="model_gateway",
+        runtime_principal_id="pending-receipt",
+        model_alias="example/model",
+        timestamp=datetime.now(UTC),
+    )
+    db_session.add(usage)
+    db_session.flush()
+    scope = dict(
+        account_id=str(test_user.account_id),
+        agent_id=agent_id,
+        enrollment_id=str(row.id),
+    )
+    crud_managed_agent_enrollment.mark_validated(
+        db_session,
+        **scope,
+        status="validation_inconclusive",
+        validation_result={"live_validation_status": "usage_pending"},
+    )
+    kwargs: dict[str, Any] = dict(
+        **scope,
+        checked_at=row.last_validated_at,
+        alias="example/model",
+        principal="pending-receipt",
+    )
+    confirm = crud_managed_agent_enrollment.confirm_pending_receipt
+    assert confirm(db_session, **kwargs, marker=marker) is None
+    db_session.add(
+        models.GatewayUsageSearchDocument(
+            api_usage_id=usage.id, searchable_text=marker, content_hash="a" * 64
+        )
+    )
+    db_session.flush()
+    assert confirm(db_session, **kwargs, marker=marker[:-1]) is None
+    assert confirm(db_session, **kwargs, marker=marker + "0") is None
+    assert confirm(db_session, **kwargs, marker=marker) is row
+    assert row.status == "validated"
+    assert row.validation_result["live_validation_passed"] is True
+    assert confirm(db_session, **kwargs, marker=marker) is None

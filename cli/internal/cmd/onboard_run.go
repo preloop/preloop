@@ -458,7 +458,7 @@ func (r *onboardRun) plan() onboardPlan {
 		}
 		state, err := r.planAgent(agent, opts)
 
-		if !opts.NoModelRouting && r.modelLoginUnavailable(agent, opts, state, err) {
+		if !opts.NoModelRouting && (state == nil || !state.organizationRouting) && r.modelLoginUnavailable(agent, opts, state, err) {
 			id := onboardAgentID(agent)
 			if !r.sel.AllowModelFallback {
 				plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: id, loginErr: err})

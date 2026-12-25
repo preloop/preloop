@@ -3180,6 +3180,8 @@ export class AgentsView extends LitElement {
     if (!agent.live_validation_supported) return 'No live check';
     if (agent.live_validation_status === 'passed') return 'Live validated';
     if (agent.live_validation_status === 'failed') return 'Live check failed';
+    if (agent.live_validation_status === 'usage_pending')
+      return 'Gateway responded, usage unverified';
     if (agent.live_validation_status === 'timeout')
       return 'Live check timed out, unverified';
     if (agent.live_validation_status === 'throttled')

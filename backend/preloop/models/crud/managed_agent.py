@@ -2840,6 +2840,11 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         else:
             base_query = base_query.filter(self.model.account_id == account_id)
 
+        if page_ids is None:
+            from .claude_org_seat import visible_agent_identity
+
+            base_query = base_query.filter(visible_agent_identity(account_id))
+
         name = (
             NameSearch(self.model.display_name, query) if query and name_only else None
         )

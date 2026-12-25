@@ -54,7 +54,32 @@ the choice for the enrolled agent and compares again when the local identity
 changes. A matching account reuses the stored login. When the CLI cannot read
 either identity, it reports that and follows the existing model selection.
 
+## Local setup through Claude organization settings
+
+A Claude Team seat and an inventory report alone do not authorize local setup.
+In Preloop, invite the member as **Developer** or give them equivalent access
+to manage their agents and report discovery. Verify the seat and enable
+discovery, automatic installation and **Set up approvals and Agent Control on
+verified devices**. Copy the updated managed settings into Claude Code.
+The member needs Node.js 20+ and a Preloop CLI login for the same account
+(`preloop login` once). Start a new interactive Claude Code session with the
+updated CLI. Restart Claude Code after setup to load the hooks. For live
+steering, launch with `preloop claude`.
+
+The session hook checks the current policy and the device and member identities.
+It uses the member's login to install a device credential, local MCP, native
+approval hooks and Agent Control. It leaves model credentials alone. Existing
+local setups, opted-out devices, custom Claude configuration directories and
+policies blocking local changes require manual review. Disabling automatic setup
+stops future installations. Offboard an existing local agent separately.
+
 ## Organization-managed routing
+
+When the cached organization route matches this Preloop instance, onboarding
+defaults to keeping it. A matching setting alone does not prove a successful
+request. If a local gateway probe succeeds but its usage receipt is delayed,
+Preloop keeps the configuration unverified and checks accounting again in the
+background for about a minute. These checks do not send another model request.
 
 When onboarding finds a non-empty Claude remote policy cache, it shows the
 organization route before changing model routing. The review includes the JSON directly. Instances that

@@ -1065,7 +1065,7 @@ func runCodexLiveValidation(
 		validationErr = requestErr
 	}
 	if searchErr != nil {
-		result["live_validation_lookup_error"] = searchErr.Error()
+		recordUsageLookupFailure(result, searchErr)
 		if validationErr == nil {
 			validationErr = searchErr
 		} else {
@@ -1107,6 +1107,15 @@ func mostLikelyManagedAPIKeyID(credentials []managedAgentCredentialSummary) stri
 	return ""
 }
 
+var errValidationReceiptPending = errors.New("gateway request succeeded but the usage receipt is still unverified")
+
+func recordUsageLookupFailure(result map[string]any, err error) {
+	result["live_validation_lookup_error"] = err.Error()
+	if errors.Is(err, errValidationReceiptPending) {
+		result["live_validation_status"] = "usage_pending"
+	}
+}
+
 func waitForManagedValidationUsage(
 	client *api.Client,
 	runtimePrincipalID string,
@@ -1140,9 +1149,14 @@ func waitForManagedValidationUsage(
 					return &item, nil
 				}
 			}
+		} else {
+			var failure *api.APIError
+			if errors.As(err, &failure) && failure.StatusCode >= 400 && failure.StatusCode < 500 && failure.StatusCode != 408 && failure.StatusCode != 429 {
+				return nil, fmt.Errorf("gateway usage search refused the lookup (HTTP %d)", failure.StatusCode)
+			}
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out waiting for gateway usage search to index validation token %q", validationToken)
+			return nil, errValidationReceiptPending
 		}
 		time.Sleep(1 * time.Second)
 	}

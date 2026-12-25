@@ -5,7 +5,8 @@
  * so a label never means one thing in one place and another elsewhere
  * (#3356). Labels are projections of stored roles, never stored themselves.
  */
-export type RoleLabelId = 'admin' | 'member' | 'approver' | 'viewer';
+export type RoleLabelId =
+  'admin' | 'member' | 'approver' | 'developer' | 'viewer';
 
 export interface RoleLabel {
   id: RoleLabelId;
@@ -21,6 +22,13 @@ export const ROLE_LABELS: readonly RoleLabel[] = [
     name: 'Admin',
     meaning: 'Manages people and rules. Billing depends on owner rights.',
     assignment: 'Owner or admin',
+  },
+  {
+    id: 'developer',
+    name: 'Developer',
+    meaning:
+      'Connects and manages their own agents and reports device inventory.',
+    assignment: 'Own agents',
   },
   {
     id: 'member',
