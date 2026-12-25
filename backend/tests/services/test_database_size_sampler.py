@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -13,6 +14,7 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud.database_size import (
     DatabaseSize,
     RelationSize,
@@ -59,18 +61,37 @@ def test_growth_is_per_day_and_leaves_out_unknown_tables() -> None:
     """A table that was not listed before has no growth figure."""
     sampler = DatabaseSizeSampler()
     assert sampler.latest() is None
-    sampler.add(_size(1_000, calls=100), now=NOW)
+    sampler.restore([(NOW, _size(1_000, calls=100))])
     assert sampler.growth_per_day() == (None, {})
-    sampler.add(_size(1_600, calls=400, new=50), now=NOW + timedelta(hours=12))
+    sampler.restore(
+        [
+            (NOW, _size(1_000, calls=100)),
+            (NOW + timedelta(hours=12), _size(1_600, calls=400, new=50)),
+        ]
+    )
     assert sampler.growth_per_day() == (1_200.0, {"calls": 600.0})
 
 
-def test_growth_uses_the_last_day_only() -> None:
-    """Samples older than the window are dropped."""
+def test_growth_uses_the_last_day_only(db_session: Session) -> None:
+    """A missing day breaks the series, including after a restart."""
+    from preloop.models.crud.database_size import read_history, take_snapshot
+
     sampler = DatabaseSizeSampler()
-    for hours, total in ((0, 0), (12, 10_000), (36, 10_500)):
-        sampler.add(_size(total), now=NOW + timedelta(hours=hours))
-    assert sampler.growth_per_day() == (500.0, {})
+    take_snapshot(db_session, NOW)
+    second = take_snapshot(db_session, NOW + timedelta(days=2))
+    assert second is not None
+    sampler.restore(read_history(db_session))
+    assert sampler.growth_per_day() == (None, {})
+    third = take_snapshot(db_session, NOW + timedelta(days=3))
+    assert third is not None
+    third.total_bytes = second.total_bytes + 500
+    third.budget_bytes = second.budget_bytes + 80
+    third.gateway_calls = 2
+    db_session.flush()
+    sampler.restore(read_history(db_session))
+    assert sampler.growth_per_day()[0] == 500
+    latest = sampler.latest()
+    assert latest and latest.bytes_per_call == 40
 
 
 def test_gauges_export_size_and_growth(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,8 +101,16 @@ def test_gauges_export_size_and_growth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
     sampler = DatabaseSizeSampler()
     sampler_module.register_gauges(sampler)
-    sampler.add(_size(1_000, calls=100), now=NOW)
-    sampler.add(_size(1_500, calls=300), now=NOW + timedelta(days=1))
+    sampler.restore([(NOW, _size(1_000, calls=100))])
+    sampler.restore(
+        [
+            (NOW, _size(1_000, calls=100)),
+            (
+                NOW + timedelta(days=1),
+                replace(_size(1_500, calls=300), gateway_calls=10, bytes_per_call=20),
+            ),
+        ]
+    )
 
     data = reader.get_metrics_data()
     assert data is not None
@@ -92,6 +121,9 @@ def test_gauges_export_size_and_growth(monkeypatch: pytest.MonkeyPatch) -> None:
         for metric in scope.metrics
     }
     assert points == {
+        "preloop.database.sample_time": [({}, (NOW + timedelta(days=1)).timestamp())],
+        "preloop.database.gateway.calls": [({}, 10)],
+        "preloop.database.gateway.bytes_per_call": [({}, 20)],
         "preloop.database.size": [({}, 1_500)],
         "preloop.database.table.size": [
             ({"table": "calls", "part": "heap"}, 297),
@@ -113,16 +145,89 @@ def test_a_sample_logs_sizes_and_a_failure_does_not_raise(
     monkeypatch.setattr(sampler_module, "get_db_session", lambda: iter([db]))
     monkeypatch.setattr(sampler_module, "_sampler", DatabaseSizeSampler())
     monkeypatch.setattr(sampler_module, "_gauges_registered", True)
-    read = MagicMock(return_value=_size(1_000, calls=100))
-    monkeypatch.setattr(sampler_module, "read_database_size", read)
+    read = MagicMock(return_value=[(NOW, _size(1_000, calls=100))])
+    monkeypatch.setattr(sampler_module, "read_history", read)
     monkeypatch.setattr(sampler_module.logger, "propagate", True)
     with caplog.at_level(logging.INFO, logger=sampler_module.__name__):
-        sampler_module.sample_database_size()
+        sampler_module.refresh_database_gauges()
         read.side_effect = RuntimeError("postgresql://user:hunter2@db")
-        sampler_module.sample_database_size()
+        sampler_module.refresh_database_gauges()
 
     assert "total_bytes=1000" in caplog.text
     assert "'table': 'calls'" in caplog.text
     assert "Database size sample failed: RuntimeError" in caplog.text
     assert "hunter2" not in caplog.text
     assert db.close.call_count == 2
+
+
+def test_daily_snapshot(db_session: Session) -> None:
+    """Persist once, include small budget tables and expire the 401st day."""
+    from preloop.models.crud import database_size as sizes
+
+    first = sizes.take_snapshot(db_session, NOW)
+    assert first is not None
+    assert len(first.relations) == 30
+    assert first.budget_bytes == read_database_size(db_session, limit=1).budget_bytes
+    assert first.budget_bytes > 0
+    assert sizes.take_snapshot(db_session, NOW + timedelta(hours=1)) is None
+    assert sizes.take_snapshot(db_session, NOW + timedelta(days=399))
+    assert len(sizes.latest_snapshots(db_session)) == 2
+    assert sizes.take_snapshot(db_session, NOW + timedelta(days=400))
+    assert db_session.get(type(first), first.id) is None
+
+
+def test_daily_ratio() -> None:
+    """Report signed net growth only for adjacent samples with calls."""
+    from preloop.models.crud.database_size import daily_ratio
+
+    assert daily_ratio(100, 160, 3) == 20
+    assert daily_ratio(160, 100, 3) == -20
+    assert daily_ratio(100, 160, 0) is None
+    assert daily_ratio(None, 160, 3) is None
+
+
+def test_gateway_day(db_session: Session, test_user: models.User) -> None:
+    """Include failures and unowned calls, excluding imports and the next day."""
+    from preloop.models.crud.database_size import gateway_calls_for_day
+
+    for offset, action, account in (
+        (-86400, "model_gateway", test_user.account_id),
+        (-1, "model_gateway", None),
+        (0, "model_gateway", test_user.account_id),
+        (-86401, "model_gateway", None),
+        (-1, "imported_usage", test_user.account_id),
+        (-1, None, None),
+    ):
+        db_session.add(
+            models.ApiUsage(
+                account_id=account,
+                action_type=action,
+                timestamp=NOW.replace(tzinfo=None) + timedelta(seconds=offset),
+                duration=0,
+                endpoint="/example",
+                method="POST",
+                status_code=500,
+            )
+        )
+    db_session.flush()
+    assert gateway_calls_for_day(db_session, NOW) == 2
+
+
+def test_retry_enriches_existing_snapshot(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redelivery can finish a failed count without resampling the catalog."""
+    from preloop.models.crud import database_size as sizes
+
+    count = MagicMock(side_effect=[TimeoutError(), 3])
+    monkeypatch.setattr(sizes, "gateway_calls_for_day", count)
+    with pytest.raises(TimeoutError):
+        sizes.record_daily_storage(db_session)
+    original = sizes.latest_snapshots(db_session)[0]
+    assert original.gateway_calls is None
+    read = MagicMock(side_effect=AssertionError("duplicate catalog read"))
+    monkeypatch.setattr(sizes, "read_database_size", read)
+    sizes.record_daily_storage(db_session)
+    sizes.record_daily_storage(db_session)
+    assert original.gateway_calls == 3
+    assert count.call_count == 2

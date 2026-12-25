@@ -63,10 +63,17 @@ async def test_scheduler_registers_an_early_bounded_job(
     first = job.kwargs["next_run_time"] - datetime.now(timezone.utc)
     assert timedelta(0) < first <= timedelta(minutes=1)
 
-    # Read-only monitoring shares the scheduler, on its own hourly job.
+    # One UTC snapshot per day, with independent gauge refreshes.
     size_job = jobs["database_size_sample"]
     assert size_job.kwargs["max_instances"] == 1
-    assert size_job.kwargs["trigger"].interval == timedelta(hours=1)
+    assert "sample_database_size" in tasks.DISPATCHABLE_TASKS
+    now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    assert size_job.kwargs["trigger"].get_next_fire_time(None, now) == datetime(
+        2026, 1, 2, tzinfo=timezone.utc
+    )
+    assert jobs["database_size_gauges"].kwargs["trigger"].interval == timedelta(
+        minutes=5
+    )
 
 
 @pytest.mark.asyncio
