@@ -1051,7 +1051,13 @@ def _reports(db: Session, account_id: UUID) -> Step:
                 "/console/trackers",
                 facts,
             )
-        return Step("reports", TODO, "Not scheduled.", "/console/reports", facts)
+        return Step(
+            "reports",
+            TODO,
+            "Not scheduled.",
+            "/console/reports/delivery",
+            facts,
+        )
     latest = (
         delivery_schedule.report_query(db, account_id, {})
         .with_entities(run.id, run.status, run.result)
@@ -1064,7 +1070,7 @@ def _reports(db: Session, account_id: UUID) -> Step:
             "reports",
             WAITING,
             "Schedule saved. No report yet.",
-            "/console/reports",
+            "/console/reports/delivery",
             facts,
         )
     href = f"/console/reports/delivery/{latest.id}"
