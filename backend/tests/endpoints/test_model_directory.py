@@ -504,3 +504,62 @@ def test_failing_means_the_models_own_traffic_fails_now(
     # What failed in the window stays a figure of its own.
     assert rows["recovered"]["failures"] == 1
     assert rows["refused"]["failures"] == 0 and rows["refused"]["requests"] == 2
+
+
+def test_a_failure_somebody_answered_is_no_open_work(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Rows, counts and filters read one status, and a new failure reopens it."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+    from tests.endpoints.test_ai_models_overview import _make_usage
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def fail(name: str, hours: int) -> None:
+        row = _make_usage(
+            db_session, test_user, model=registered[name], alias=name, estimated_cost=0
+        )
+        row.status_code = 500
+        row.timestamp = now - timedelta(hours=hours)
+        db_session.flush()
+
+    def answer(name: str, fingerprint: str) -> None:
+        crud_attention_dismissal.upsert(
+            db_session,
+            account_id=test_user.account_id,
+            item_id=f"model:{name}",
+            fingerprint=fingerprint,
+            reason="fixed",
+            dismissed_by_user_id=test_user.id,
+        )
+
+    registered = {
+        name: register(db_session, test_user, name)
+        for name in ("open", "answered", "expected", "again")
+    }
+    for name in registered:
+        fail(name, 5)
+    answer("answered", f"last:{(now - timedelta(hours=5)).isoformat()}+00:00")
+    answer("expected", "*")
+    answer("again", f"last:{(now - timedelta(hours=5)).isoformat()}")
+    fail("again", 1)
+
+    health = {row["name"]: row["health"] for row in client.get(PATH).json()["items"]}
+    assert health == {
+        "open": "Failing",
+        "answered": "Acknowledged",
+        "expected": "Acknowledged",
+        "again": "Failing",
+    }
+    count = client.get(PATH, params={"count_only": True}).json()
+    assert count["health"] == {"Failing": 2, "Acknowledged": 2}
+    for state, names in (
+        ("Failing", {"open", "again"}),
+        ("Acknowledged", {"answered", "expected"}),
+    ):
+        rows = client.get(PATH, params={"health": state}).json()["items"]
+        assert {row["name"] for row in rows} == names
+    [group] = client.get(PATH, params={"group": True}).json()["items"]
+    assert group["health"] == "Failing" and group["failures"] == 2

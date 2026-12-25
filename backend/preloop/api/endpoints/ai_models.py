@@ -30,6 +30,7 @@ from preloop.models.crud.ai_model import (
     SubscriptionCredentialConflictError,
 )
 from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud import (
     crud_account,
     crud_flow,
@@ -100,6 +101,7 @@ from preloop.services.model_directory import (
     USAGE_SORTS,
     DirectoryCount,
     DirectoryPage,
+    acknowledged,
     directory,
     registration,
     shared_registration,
@@ -826,6 +828,24 @@ def get_model_directory(
                 covered=covered.get(key, False),
             )
         )
+    # A failure somebody answered is no open work: rows, counts and filters all
+    # read this one status, so they cannot disagree.
+    failing = {row.id: row for row in rows if row.health == "Failing"}
+    if failing and available:
+        dismissals = {
+            row.item_id: row
+            for row in crud_attention_dismissal.get_active_for_account(
+                db, account_id=account.id
+            )
+            if row.item_id.startswith("model:")
+        }
+        for model in registrations:
+            row = failing.get(str(model.id))
+            # A broken sign-in is still broken, whoever has seen it.
+            if row is not None and row.credentials != "Repair":
+                groups = usage.get(row.id, {}).get("failure_groups", [])
+                if acknowledged(_alias_failures(groups, asked_since=False), dismissals):
+                    row.health = "Acknowledged"
     result = directory(
         rows,
         group=group,
