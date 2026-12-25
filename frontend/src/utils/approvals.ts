@@ -199,6 +199,20 @@ export const RUNS_WHEN_ASKED =
 /** The chip of an approved call that has not run. */
 export const NOT_RUN_YET_LABEL = 'Approved, not run yet';
 
+/** The chip of an approved call whose agent had gone. */
+export const DID_NOT_RUN_LABEL = 'Approved, did not run';
+
+/** The state of an approved call that has not run, or null. */
+export function approvedCallLabel(facts: {
+  status: string;
+  did_not_run?: boolean;
+  awaiting_poll?: boolean;
+}): string | null {
+  if (facts.status !== 'approved') return null;
+  if (facts.did_not_run) return DID_NOT_RUN_LABEL;
+  return facts.awaiting_poll ? NOT_RUN_YET_LABEL : null;
+}
+
 export const CALL_RUNNING = 'The call is running.';
 
 /** How a call ended, for a request that was let through. */
@@ -347,6 +361,29 @@ export function approvalOutcomeLabel(request: LocalPromptFacts): string {
       ? 'Allowed in the terminal'
       : 'Not answered in Preloop';
   return approvalStatusLabel(request.status);
+}
+
+/** The outcome of a request with what became of its call, as in the Inbox. */
+export function approvalStateLabel(
+  request: LocalPromptFacts &
+    Pick<ApprovalRequest, 'tool_name' | 'rule_context' | 'awaiting_poll'>
+): string {
+  return (
+    approvedCallLabel({
+      status: request.status,
+      did_not_run: approvedButDidNotRun(request as ApprovalRequest),
+      awaiting_poll: callRunsWhenAsked(request as ApprovalRequest),
+    }) ?? approvalOutcomeLabel(request)
+  );
+}
+
+/** Amber when an approved call has not run; the status colour otherwise. */
+export function approvalStateVariant(
+  request: Parameters<typeof approvalStateLabel>[0]
+): ReturnType<typeof approvalStatusVariant> {
+  return approvalStateLabel(request) === approvalOutcomeLabel(request)
+    ? approvalStatusVariant(request.status)
+    : 'warning';
 }
 
 /** Attribute decisions only to affirmative evidence stored on the request. */

@@ -249,7 +249,9 @@ export class InboxSummary extends LitElement {
   private renderBanners(): unknown {
     const failures = this.stats?.chat_delivery_failures ?? [];
     const native =
-      this.nativeWarning || this.stats?.has_native_delivery_warning;
+      // Only people who decide can be reached, so only they can set it up.
+      hasPermission(currentConsoleSession()?.permissions, 'decide_approvals') &&
+      (this.nativeWarning || this.stats?.has_native_delivery_warning);
     return html`${
       failures.length
         ? html`<div class="banner danger" role="alert" data-chat-delivery>

@@ -41,10 +41,12 @@ import { reducedMotionStyles } from '../styles/reduced-motion';
 import { Router } from '../router';
 import {
   DID_NOT_RUN,
+  DID_NOT_RUN_LABEL,
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
 } from '../utils/approvals';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import { shortValue } from '../utils/rule-page-draft';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
 import './question-answer-panel';
@@ -174,8 +176,6 @@ export function decidedText(
 export const STOPPED_WAITING =
   'The agent stopped waiting, so this call will not run';
 
-const DID_NOT_RUN_LABEL = 'Approved, did not run';
-
 const RUNS_LATER = 'Runs when the agent asks again';
 
 /** Who took part in a decision, as far as this reader may know. */
@@ -229,11 +229,20 @@ export function decidedTitle(row: InboxRow): string {
   );
 }
 
-/** Who decided, then the arguments that tell two calls apart. */
+/** How much of a reason a closed row shows; the case has all of it. */
+const REASON_LENGTH = 80;
+
+/** Who decided and why, then the arguments that tell two calls apart. */
 export function decidedLine(row: InboxRow): string {
   const evidence = row.evidence as unknown as ApprovalEvidence;
   const question = row.kind === 'questions';
-  const parts = [decidedBy(evidence, question)];
+  const by = decidedBy(evidence, question);
+  const why = evidence.status === 'declined' ? evidence.comment?.trim() : '';
+  const parts = [
+    by && why
+      ? `${by}: “${shortValue(why.replace(/\s+/g, ' '), REASON_LENGTH)}”`
+      : by,
+  ];
   if (evidence.status === 'pending')
     parts.push(
       `You ${evidence.my_vote ? 'approved' : 'denied'}. Waiting on others`
@@ -404,6 +413,9 @@ const names = (text: string, name: string): boolean =>
  * agent supplied is its own text.
  */
 export function requestTitle(row: InboxRow): string {
+  // One flow can fail for several reasons, each a row of its own.
+  if (row.kind === 'failures' && row.evidence.flow && row.detail)
+    return `${row.title}: ${row.detail.toLowerCase()}`;
   const evidence = row.evidence as unknown as ApprovalEvidence;
   if (
     row.kind !== 'approvals' ||
@@ -1435,8 +1447,8 @@ export class InboxDecision extends LitElement {
   }
 
   /**
-   * Approve, Deny, Open case and Add a reason. The closed rows of Home and
-   * the Inbox put the decision last at the right edge; the DOM follows, so
+   * Deny, Approve, Open case and Add a reason, in one order everywhere. The
+   * closed rows of Home and the Inbox put the decision last at the right edge; the DOM follows, so
    * focus order matches what is on screen.
    */
   private renderActions(evidence: ApprovalEvidence): unknown {
@@ -1494,7 +1506,7 @@ export class InboxDecision extends LitElement {
     return this.compact
       ? html`<span class="links">${open}${this.renderMore(evidence)}</span
           ><span class="decide">${why}${deny}${approve}</span>`
-      : html`${approve}${deny}${open}${draft}${this.renderReasonLink(evidence)}`;
+      : html`${deny}${approve}${open}${draft}${this.renderReasonLink(evidence)}`;
   }
 
   render(): unknown {

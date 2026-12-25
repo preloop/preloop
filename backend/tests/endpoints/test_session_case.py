@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import null
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -92,6 +93,30 @@ def test_session_case_names_asked_by_rules_result_cost_and_record(
     record = case["record"]
     assert record["can_open"] and not record["missing"]
     assert record["events"][0]["action"] == "runtime_session_ended"
+
+
+def test_session_case_says_when_an_approved_call_has_not_run(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The held calls carry what became of them, as the Inbox shows it."""
+    runtime = _session(db_session, test_user)
+    expected = {}
+    for context, state in (
+        ({"caller_stopped_at": "2026-12-16T09:00:00Z"}, (True, False)),
+        ({"mcp_execution": "poll"}, (False, True)),
+    ):
+        row = _request(
+            db_session, test_user.account_id, status="approved", rule_context=context
+        )
+        row.runtime_session_id = runtime.id
+        row.tool_result = null()
+        expected[str(row.id)] = state
+    db_session.commit()
+
+    rows = client.get(CASE + str(runtime.id)).json()["rules"]["rows"]
+    assert {
+        row["id"]: (row["did_not_run"], row["awaiting_poll"]) for row in rows
+    } == expected
 
 
 def test_a_run_session_links_back_to_the_run_that_started_it(

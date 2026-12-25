@@ -48,6 +48,7 @@ from preloop.models.crud import (
     crud_account,
     crud_api_key,
     crud_api_usage,
+    crud_approval_request,
     crud_work_case,
 )
 from preloop.models.crud.console_inbox import InboxAccess, request_askers, rule_text
@@ -1123,6 +1124,8 @@ class SessionRuleRow(BaseModel):
     server_name: Optional[str] = None
     rule_name: Optional[str] = None
     status: str
+    did_not_run: bool = False
+    awaiting_poll: bool = False
     requested_at: Optional[datetime] = None
     href: str
 
@@ -1368,7 +1371,9 @@ def read_session_case(
     )
     rules.other = rules.total - rules.pending - rules.approved - rules.declined
     if may_approvals:
+        states = crud_approval_request.call_states(db, held.rows)
         for item in held.rows:
+            did_not_run, awaiting_poll = states.get(item.id, (False, False))
             context = item.rule_context if isinstance(item.rule_context, dict) else {}
             rule_name = context.get("rule_name")
             rules.rows.append(
@@ -1378,6 +1383,8 @@ def read_session_case(
                     server_name=item.server_name,
                     rule_name=str(rule_name)[:120] if rule_name else None,
                     status=str(item.status),
+                    did_not_run=did_not_run,
+                    awaiting_poll=awaiting_poll,
                     requested_at=_aware(item.requested_at),
                     href=f"/console/approvals/{item.id}",
                 )

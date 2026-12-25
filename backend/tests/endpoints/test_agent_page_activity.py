@@ -194,6 +194,28 @@ def test_cases_newest_first_with_approver_and_cursor(
     assert [case["id"] for case in approved["cases"]] == [str(older.id)]
 
 
+def test_cases_say_when_an_approved_call_has_not_run(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """An approval alone does not mean that the call ran."""
+    agent, _ = _agent(db_session, test_user)
+    expected = {}
+    for ago, context, state in (
+        (1, {"mcp_execution": "inline"}, (False, False)),
+        (2, {"caller_stopped_at": "2026-12-16T09:00:00Z"}, (True, False)),
+        (3, {"mcp_execution": "poll"}, (False, True)),
+    ):
+        row = _case(db_session, test_user, agent, status="approved", ago_minutes=ago)
+        row.rule_context = context
+        expected[str(row.id)] = state
+    db_session.commit()
+
+    cases = client.get(URL.format(agent_id=agent.id)).json()["cases"]
+    assert {
+        case["id"]: (case["did_not_run"], case["awaiting_poll"]) for case in cases
+    } == expected
+
+
 def test_other_accounts_agent_is_not_found(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

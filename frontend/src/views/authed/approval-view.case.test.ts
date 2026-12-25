@@ -1060,6 +1060,67 @@ describe('ApprovalView in the new console', () => {
     expect(text(frame.shadowRoot)).to.include('The call did not run.');
   });
 
+  it('offers the rule, not a request, to someone who can edit rules', async () => {
+    const refusal = (links: ApprovalCase['links'], state: string | null) =>
+      caseOf({
+        status: 'declined',
+        own_refusal: true,
+        access_request_state: state as ApprovalCase['access_request_state'],
+        rule_draft: {
+          tool_name: 'create_refund',
+          server_name: 'payments',
+          propose_only: false,
+          fields: ['amount'],
+          href: '/console/rule-editor?from_approval=req-1',
+        },
+        links,
+        receipt: { state: 'not_run', status: null, summary: null },
+      });
+    const primary = async (data: ApprovalCase) => {
+      stubFetch(request({ status: 'declined' }), data);
+      const { view } = await mount();
+      const button = view.shadowRoot!.querySelector(
+        'work-case > [slot="actions"][variant="primary"]'
+      )!;
+      const found = [button.textContent!.trim(), button.getAttribute('href')];
+      view.remove();
+      fetchStub.restore();
+      return found;
+    };
+    const rule = {
+      kind: 'rule',
+      id: 't-1',
+      label: 'Refunds over 100',
+      href: '/console/rules?tool=t-1',
+    };
+    expect(await primary(refusal([rule], null))).to.deep.equal([
+      'Open the rule',
+      '/console/rules?tool=t-1',
+    ]);
+    expect(await primary(refusal([], null))).to.deep.equal([
+      'Create a rule from this call',
+      '/console/rules/edit?from_approval=req-1',
+    ]);
+    expect((await primary(refusal([rule], 'pending')))[0]).to.equal(
+      'View access request'
+    );
+  });
+
+  it('gives the reason next to Denied', async () => {
+    stubFetch(
+      request({
+        status: 'declined',
+        approver_comment: 'The amount is too high.',
+        resolved_at: new Date().toISOString(),
+      }),
+      caseOf({ status: 'declined' })
+    );
+    const { frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="approval"]'))
+    ).to.match(/Denied .*\. Reason: “The amount is too high\.”/);
+  });
+
   it('opens a decided request in the audit log and says when no receipt came back', async () => {
     stubFetch(
       request({ status: 'approved', resolved_at: new Date().toISOString() }),

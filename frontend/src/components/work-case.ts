@@ -183,6 +183,8 @@ export class WorkCase extends LitElement {
         border: none;
         padding: 0;
         margin: 0 0 6px;
+        justify-self: start;
+        text-align: start;
         min-height: 24px;
         color: var(--console-link-color);
         font: inherit;

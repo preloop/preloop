@@ -2804,7 +2804,13 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             request.resolved_at
               ? ` ${formatRelativeTime(request.resolved_at)}`
               : ''
-          }.`;
+          }.${
+            request.status === 'declined' && request.approver_comment?.trim()
+              ? html` <span data-testid="case-reason"
+                  >Reason: “${request.approver_comment.trim()}”</span
+                >`
+              : nothing
+          }`;
     const unasked =
       request.status === 'approved' && request.auto_approved_reason
         ? ` ${approvalDecisionCause(request).description}`
@@ -3031,6 +3037,16 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         .then(() => showToast('Link copied.', 'success'));
     };
     const auditHref = data?.record.can_open ? data.record.href : null;
+    const requested =
+      !!data?.access_request_state && data.access_request_state !== 'withdrawn';
+    // Who may edit rules changes the rule and has nobody to ask.
+    const draft = data?.rule_draft?.propose_only === false && data.rule_draft;
+    const heldBy = data?.links?.find((link) => link.kind === 'rule');
+    const editRule = !draft
+      ? null
+      : heldBy?.href
+        ? { href: heldBy.href, label: 'Open the rule' }
+        : { href: draft.href, label: 'Create a rule from this call' };
     const primary = decidable
       ? html`${
             command || (this.hiddenCallLines && !isQuestion)
@@ -3076,27 +3092,36 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             @click=${this.handleApprove}
             >Approve</sl-button
           >`
-      : data?.own_refusal
+      : data?.own_refusal && !requested && editRule
         ? html`<sl-button
             slot="actions"
             size="small"
             variant="primary"
-            href=${consoleHref(`/console/settings/access-grants?request=approval:${request.id}`)}
-            >${data.access_request_state && data.access_request_state !== 'withdrawn' ? 'View access request' : 'Ask for access'}</sl-button
+            data-testid="case-edit-rule"
+            href=${consoleHref(editRule.href)}
+            >${editRule.label}</sl-button
           >`
-        : auditHref && !parts.isPending
+        : data?.own_refusal
           ? html`<sl-button
               slot="actions"
               size="small"
               variant="primary"
-              href=${auditHref}
-              >Open in Audit log</sl-button
+              href=${consoleHref(`/console/settings/access-grants?request=approval:${request.id}`)}
+              >${requested ? 'View access request' : 'Ask for access'}</sl-button
             >`
-          : !(parts.isPending && isQuestion)
-            ? html`<sl-button slot="actions" size="small" @click=${copyLink}
-                >Copy link</sl-button
+          : auditHref && !parts.isPending
+            ? html`<sl-button
+                slot="actions"
+                size="small"
+                variant="primary"
+                href=${auditHref}
+                >Open in Audit log</sl-button
               >`
-            : nothing;
+            : !(parts.isPending && isQuestion)
+              ? html`<sl-button slot="actions" size="small" @click=${copyLink}
+                  >Copy link</sl-button
+                >`
+              : nothing;
     return html`<work-case
       kind="approval"
       crumb="Inbox"

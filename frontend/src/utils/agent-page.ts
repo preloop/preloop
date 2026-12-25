@@ -9,6 +9,7 @@
  */
 import type { SessionState } from '../session-reader-api';
 import type { AgentRangeWindow, AgentRecentCase } from '../agent-page-api';
+import { approvedCallLabel } from './approvals';
 
 export type AgentPageTab =
   'activity' | 'access' | 'rules' | 'cost' | 'extensions';
@@ -208,10 +209,14 @@ export function allSessionsHref(
 export type CaseTone = 'ok' | 'warn' | 'bad' | '';
 
 /** The decision word of a case and its chip tone. */
-export function caseDecision(row: Pick<AgentRecentCase, 'status'>): {
+export function caseDecision(
+  row: Pick<AgentRecentCase, 'status' | 'did_not_run' | 'awaiting_poll'>
+): {
   label: string;
   tone: CaseTone;
 } {
+  const notRun = approvedCallLabel(row);
+  if (notRun) return { label: notRun, tone: 'warn' };
   switch (row.status) {
     case 'approved':
       return { label: 'Approved', tone: 'ok' };

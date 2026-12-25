@@ -268,6 +268,8 @@ export interface SessionCase {
       server_name: string | null;
       rule_name: string | null;
       status: string;
+      did_not_run?: boolean;
+      awaiting_poll?: boolean;
       requested_at: string | null;
       href: string;
     }>;

@@ -447,7 +447,7 @@ describe('Inbox, the routed queue', () => {
     const buttons = Array.from(
       decision.shadowRoot!.querySelectorAll('sl-button')
     ).map((b) => b.textContent!.trim());
-    expect(buttons).to.deep.equal(['Approve', 'Deny']);
+    expect(buttons).to.deep.equal(['Deny', 'Approve']);
     expect(
       root(view).querySelector('sl-button[variant="primary"]')!.textContent
     ).to.contain('Review next');

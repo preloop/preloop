@@ -588,6 +588,21 @@ describe('inbox-decision', () => {
     });
   });
 
+  it('tells two failures of one flow apart by their cause', () => {
+    const failed = (detail: string) =>
+      requestTitle({
+        ...row(),
+        kind: 'failures',
+        title: 'Nightly flow failed 12 times',
+        detail,
+        evidence: { flow: 'Nightly flow' },
+      });
+    expect(failed('Budget')).to.equal('Nightly flow failed 12 times: budget');
+    expect(failed('Time limit')).to.equal(
+      'Nightly flow failed 12 times: time limit'
+    );
+  });
+
   describe('a decided row', () => {
     const by = (extra: Record<string, unknown>, question = false) =>
       decidedBy(row(extra).evidence as unknown as ApprovalEvidence, question);
@@ -629,6 +644,25 @@ describe('inbox-decision', () => {
       expect(
         by({ status: 'declined', votes: [{ username: 'A', approved: true }] })
       ).to.equal('');
+    });
+
+    it('gives the reason of a denial, cut to one line', () => {
+      const line = (comment: string, status = 'declined') =>
+        decidedLine(
+          row(
+            {
+              status,
+              comment,
+              votes: [{ mine: true, approved: status === 'approved' }],
+            },
+            { state: 'decided' }
+          )
+        );
+      expect(line('The amount is\n too high')).to.match(
+        /^Denied by you: “The amount is too high” · /
+      );
+      expect(line('x'.repeat(300))).to.contain('x'.repeat(79) + '…”');
+      expect(line('Fine', 'approved')).not.to.contain('Fine');
     });
 
     it('keeps the arguments that tell two calls apart', () => {

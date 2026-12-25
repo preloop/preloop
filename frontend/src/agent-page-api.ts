@@ -32,6 +32,8 @@ export interface AgentRecentCase {
   server_name: string | null;
   summary: string | null;
   status: string;
+  did_not_run?: boolean;
+  awaiting_poll?: boolean;
   approver: string | null;
   approver_hidden: boolean;
   decided_by_rule: boolean;

@@ -40,7 +40,7 @@ export class RunInvestigation extends LitElement {
   // A new summary for the same id supersedes both cached and pending splits.
   private spend = new WeakMap<
     RuntimeSessionSummary,
-    RuntimeSessionModelUsage[] | null
+    RuntimeSessionModelUsage[] | 'failed' | null
   >();
   private refused = new WeakSet<RuntimeSessionSummary>();
   @state() private originRun?: string;
@@ -298,12 +298,12 @@ export class RunInvestigation extends LitElement {
       sessionCostWithheld(row) ||
       this.refused.has(row) ||
       spend.has(row) ||
-      !hasPermission(this.permissions, 'view_cost') ||
-      !/^[a-zA-Z0-9_-]+$/.test(id)
+      !hasPermission(this.permissions, 'view_cost')
     )
       return;
     spend.set(row, null);
     try {
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('Not a session id');
       const detail = await getAccountRuntimeSessionDetail(id);
       if (
         this.hideCost ||
@@ -323,19 +323,21 @@ export class RunInvestigation extends LitElement {
         spend.set(row, detail.usage_by_model);
       }
     } catch {
-      spend.delete(row);
+      spend.set(row, 'failed');
     }
     if (this.spend === spend) this.requestUpdate();
   }
 
   private modelSpend(row: RuntimeSessionSummary) {
     const models = this.spend.get(row);
-    if (models === null) return html`<p role="status">Loading model spend…</p>`;
-    if (!models)
+    // Nothing was read yet, or the read is on its way. Neither is a failure.
+    if (!models) return html`<p role="status">Loading model spend…</p>`;
+    if (models === 'failed')
       return html`<p>
         Model spend unavailable.
         <button
           @click=${() => {
+            this.spend.delete(row);
             void this.loadSpend(row);
             this.requestUpdate();
           }}
@@ -448,27 +450,29 @@ export class RunInvestigation extends LitElement {
         showSpend
           ? sessionCostWithheld(row) || this.refused.has(row)
             ? html`${requests}<span>Spend · Withheld</span>`
-            : html`<details
-                @toggle=${(event: Event) => {
-                  if ((event.currentTarget as HTMLDetailsElement).open) {
-                    void this.loadSpend(row);
-                    this.requestUpdate();
-                  }
-                }}
-              >
-                <summary>
-                  Spend ·
-                  ${amount === null ? 'Unknown' : formatCost(amount) + ' est.'}
-                </summary>
-                Estimated session usage · ${row.total_requests ?? 'Unknown'}
-                requests · ${row.failed_requests ?? 'Unknown'} failed
-                ${this.modelSpend(row)}
-                <a
-                  @click=${this.rememberLink}
-                  href=${consoleHref('/console/cost/spend?tab=sessions')}
-                  >All session spend</a
+            : row.total_requests === 0
+              ? html`<span>No model use recorded</span>`
+              : html`<details
+                  @toggle=${(event: Event) => {
+                    if ((event.currentTarget as HTMLDetailsElement).open) {
+                      void this.loadSpend(row);
+                      this.requestUpdate();
+                    }
+                  }}
                 >
-              </details>`
+                  <summary>
+                    Spend ·
+                    ${amount === null ? 'Unknown' : formatCost(amount) + ' est.'}
+                  </summary>
+                  Estimated session usage · ${row.total_requests ?? 'Unknown'}
+                  requests · ${row.failed_requests ?? 'Unknown'} failed
+                  ${this.modelSpend(row)}
+                  <a
+                    @click=${this.rememberLink}
+                    href=${consoleHref('/console/cost/spend?tab=sessions')}
+                    >All session spend</a
+                  >
+                </details>`
           : requests
       }
     </article>`;

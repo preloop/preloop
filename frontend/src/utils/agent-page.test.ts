@@ -109,6 +109,13 @@ describe('agent page addresses and words', () => {
 
   it('words cases with the outcome and who decided', () => {
     expect(caseDecision(row()).label).to.equal('Approved');
+    expect(caseDecision(row({ did_not_run: true }))).to.deep.equal({
+      label: 'Approved, did not run',
+      tone: 'warn',
+    });
+    expect(caseDecision(row({ awaiting_poll: true })).label).to.equal(
+      'Approved, not run yet'
+    );
     expect(caseDecision(row({ status: 'pending' }))).to.deep.equal({
       label: 'Held',
       tone: 'warn',

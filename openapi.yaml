@@ -61307,6 +61307,14 @@ components:
         status:
           type: string
           title: Status
+        did_not_run:
+          type: boolean
+          title: Did Not Run
+          default: false
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         approver:
           anyOf:
           - type: string
@@ -110676,6 +110684,14 @@ components:
         status:
           type: string
           title: Status
+        did_not_run:
+          type: boolean
+          title: Did Not Run
+          default: false
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         requested_at:
           anyOf:
           - type: string

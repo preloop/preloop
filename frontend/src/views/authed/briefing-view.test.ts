@@ -558,7 +558,9 @@ describe('Home in the new frame', () => {
           expect(shadow.querySelectorAll('article[data-id]')).to.have.length(3);
           if (kept.scrollHeight > kept.clientHeight) {
             await waitUntil(() => shadow.querySelector('button.full'));
-            expect(kept.tabIndex).to.equal(0);
+            // Whole cards with a line for the rest, or a place that scrolls.
+            if (!shadow.querySelector('button.more'))
+              expect(kept.tabIndex).to.equal(0);
             shadow.querySelector<HTMLButtonElement>('button.full')!.click();
             await strip(view).updateComplete;
             await waitUntil(() => !shadow.querySelector('.kept-body'));

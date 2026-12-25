@@ -243,6 +243,9 @@ export function needsYouLabel(shown: number, total: number): string {
   return shown < total ? `${shown} of ${total} waiting` : `${total} waiting`;
 }
 
+/** The least height of the line that says how many cards are left out. */
+const MORE_LINE = 28;
+
 /** Placeholder rows while the routed count is still unknown. */
 const UNKNOWN_SHAPES = ['agent', 'agent', 'agent'];
 
@@ -373,6 +376,13 @@ export class InboxNeedsYou extends LitElement {
   @state() private place?: number;
   /** The kept place holds more than it shows. */
   @state() private overflowing = false;
+  /**
+   * How tall the whole cards are that fit into the kept place. Undefined when
+   * all of them fit, or when not even the first one does and the place scrolls.
+   */
+  @state() private fits?: number;
+  /** Cards the kept place leaves out, behind "N more". */
+  @state() private beyond = 0;
   private counted = false;
   /** Only unchanged rows may keep their old positions until Show latest. */
   @state() private pending?: Slot[];
@@ -501,6 +511,14 @@ export class InboxNeedsYou extends LitElement {
         border-radius: var(--sl-border-radius-large);
         font-size: var(--console-text-meta);
       }
+      /* Nothing here asks for an answer, so nothing here is amber. */
+      header.notices {
+        background: var(--console-surface);
+        border-color: var(--console-hairline);
+      }
+      header.notices .dot {
+        background: var(--console-meta-color);
+      }
       .dot {
         flex: none;
         width: 6px;
@@ -590,6 +608,21 @@ export class InboxNeedsYou extends LitElement {
       }
       .scroll-cue[data-end] {
         visibility: hidden;
+      }
+      /* Whole cards only: what does not fit waits behind "N more". */
+      .kept-body.whole {
+        flex: none;
+        overflow: hidden;
+      }
+      .kept-body [data-beyond] {
+        visibility: hidden;
+      }
+      .kept > .more {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding-inline: var(--sl-spacing-medium);
+        text-align: start;
+        font-size: var(--console-text-meta);
       }
       .policy-place {
         overflow: auto;
@@ -1100,6 +1133,7 @@ export class InboxNeedsYou extends LitElement {
     this.collapsed = false;
     this.place = undefined;
     this.overflowing = false;
+    this.fits = undefined;
     this.pending = undefined;
     this.requestUpdate();
     await this.updateComplete;
@@ -1127,6 +1161,7 @@ export class InboxNeedsYou extends LitElement {
     this.collapsed = false;
     this.place = undefined;
     this.overflowing = false;
+    this.fits = undefined;
     this.pending = undefined;
     this.policyHeight = undefined;
     this.policyId = undefined;
@@ -1293,6 +1328,7 @@ export class InboxNeedsYou extends LitElement {
     // The kept height was for the card. It must not stay behind empty.
     this.place = undefined;
     this.overflowing = false;
+    this.fits = undefined;
     if (this.missed) this.catchUp();
   }
 
@@ -1665,14 +1701,71 @@ export class InboxNeedsYou extends LitElement {
     this.checkOverflow();
   }
 
+  /**
+   * End the kept place after the last card that fits completely, so no card
+   * is cut in the middle of a line. False when everything fits, when the
+   * first card alone is too tall, or when the card in use would be left out:
+   * then the place scrolls.
+   */
+  private wholeCards(kept: HTMLElement | null): boolean {
+    const blocks = kept
+      ? [...kept.children]
+          .flatMap((el) => (el.matches('.rows') ? [...el.children] : [el]))
+          .filter((el) => el.getBoundingClientRect().height > 0)
+      : [];
+    let fits: number | undefined;
+    let left: Element[] = [];
+    if (kept && blocks.length) {
+      // Measured from the first line, wherever a scrolled place stands.
+      const top = kept.getBoundingClientRect().top - kept.scrollTop;
+      const end = (el: Element) => el.getBoundingClientRect().bottom - top;
+      const room =
+        kept.parentElement!.getBoundingClientRect().bottom -
+        top -
+        kept.scrollTop;
+      if (end(blocks[blocks.length - 1]) > room + 1) {
+        const whole = blocks.filter((el) => end(el) <= room - MORE_LINE);
+        left = blocks.slice(whole.length);
+        if (
+          whole.some((el) => el.matches('article')) &&
+          !left.some((el) => el.matches(':focus-within'))
+        )
+          fits = end(whole[whole.length - 1]);
+        else left = [];
+      }
+    }
+    for (const el of blocks)
+      el.toggleAttribute('data-beyond', left.includes(el));
+    this.fits = fits;
+    this.beyond = left.filter((el) => el.matches('article')).length;
+    if (fits === undefined) return false;
+    kept!.scrollTop = 0;
+    this.overflowing = true;
+    return true;
+  }
+
   private checkOverflow(): void {
     const kept = this.renderRoot.querySelector<HTMLElement>('.kept-body');
+    if (this.wholeCards(kept)) return;
     const cue = this.renderRoot.querySelector('.scroll-cue');
     // The cue itself must not keep an otherwise fitting queue scrollable.
     const extra = kept ? kept.scrollHeight - kept.clientHeight : 0;
     this.overflowing = extra > (cue?.clientHeight ?? 0);
     if (kept && cue)
       cue.toggleAttribute('data-end', extra - kept.scrollTop <= 1);
+  }
+
+  /** Only notices wait: no request, handed step, discovery or rule review. */
+  private get onlyNotices(): boolean {
+    return (
+      this.decisions === 0 &&
+      this.total > 0 &&
+      !this.failed &&
+      !this.asides?.steps &&
+      !this.asides?.discoveries &&
+      !this.policies.visible &&
+      !this.rows.some((row) => REQUEST_KINDS.has(row.kind))
+    );
   }
 
   /**
@@ -2282,9 +2375,11 @@ export class InboxNeedsYou extends LitElement {
         aria-busy="true"
         style=${kept ? `height:${this.place}px;overflow:hidden` : nothing}
       >
-        <header>
+        <header class=${this.onlyNotices ? 'notices' : nothing}>
           <span class="dot" aria-hidden="true"></span>
-          <h2 data-skeleton-facts>Needs you</h2>
+          <h2 data-skeleton-facts>
+            ${this.onlyNotices ? 'Problems' : 'Needs you'}
+          </h2>
         </header>
         ${this.policies.render('summary')}
         <div class="rows">
@@ -2461,7 +2556,7 @@ export class InboxNeedsYou extends LitElement {
           >`
     }
     ${
-      kept && this.overflowing && !latest
+      kept && this.overflowing && this.fits === undefined && !latest
         ? html`<button class="link full" type="button" @click=${this.reveal}>
             Show in full
           </button>`
@@ -2483,32 +2578,41 @@ export class InboxNeedsYou extends LitElement {
       class=${kept ? 'kept' : nothing}
       style=${kept ? `height:${this.place}px` : nothing}
     >
-      <header>
+      <header class=${this.onlyNotices ? 'notices' : nothing}>
         <span class="dot" aria-hidden="true"></span>
-        <h2 id="needs-you">Needs you</h2>
+        <h2 id="needs-you">${this.onlyNotices ? 'Problems' : 'Needs you'}</h2>
         ${header}
         <a href="/console/inbox">Open Inbox</a>
       </header>
       ${
         kept
           ? html`<div
-                class="kept-body"
+                class=${this.fits === undefined ? 'kept-body' : 'kept-body whole'}
+                style=${this.fits === undefined ? nothing : `height:${this.fits}px`}
                 role="region"
                 aria-label="Items that need you"
-                tabindex=${this.overflowing ? '0' : nothing}
+                tabindex=${this.overflowing && this.fits === undefined ? '0' : nothing}
                 @scroll=${this.checkOverflow}
               >
                 ${body}
               </div>
               ${
-                this.overflowing
-                  ? html`<sl-icon
-                      class="scroll-cue"
-                      library="system"
-                      name="chevron-down"
-                      aria-hidden="true"
-                    ></sl-icon>`
-                  : nothing
+                this.fits !== undefined
+                  ? html`<button
+                      class="link full more"
+                      type="button"
+                      @click=${this.reveal}
+                    >
+                      ${this.beyond ? `Show ${this.beyond} more` : 'Show in full'}
+                    </button>`
+                  : this.overflowing
+                    ? html`<sl-icon
+                        class="scroll-cue"
+                        library="system"
+                        name="chevron-down"
+                        aria-hidden="true"
+                      ></sl-icon>`
+                    : nothing
               }`
           : body
       }

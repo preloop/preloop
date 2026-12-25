@@ -298,6 +298,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console on a phone: agent cards show owner and device, there is one
   **Menu**, **Emergency stop** needs no scrolling, and a session's replay stays
   within the page.
+- The reason for a denial stands next to **Denied** on the case page and in the
+  Decided list. The agent page, a session and Classic also say **Approved, not run
+  yet** or **Approved, did not run** when an approved call has not run.
+- New console, Home: requests are no longer cut in the middle of a line; **Show N
+  more** opens the rest. With notices only, the heading is **Problems**, without
+  the warning colour, and a failure title names its cause.
+- New console: **Deny** comes before **Approve** on every page. After a denial of
+  their own call, people who can edit rules get the rule instead of **Ask for
+  access**.
+- A run without model use says so, instead of an error with **Retry**. The counts
+  of subagents add up.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - A model call refused by a spending limit is recorded, so the refusal shows in

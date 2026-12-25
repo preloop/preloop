@@ -1000,6 +1000,28 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             func.coalesce(model.rule_context["caller_stopped_at"].astext, "") == "",
         )
 
+    def call_states(self, db: Session, rows: Any) -> dict[Any, tuple[bool, bool]]:
+        """Which of these approved calls never ran, or wait for their agent.
+
+        Args:
+            db: Database session.
+            rows: Requests the caller may read, with id and status loaded.
+
+        Returns:
+            ``(did_not_run, awaiting_poll)`` by request id, for approved rows.
+        """
+        ids = [row.id for row in rows if row.status == "approved"]
+        if not ids:
+            return {}
+        return {
+            row.id: (bool(row.did_not_run), bool(row.awaiting_poll))
+            for row in db.query(
+                self.model.id,
+                self.did_not_run().label("did_not_run"),
+                self.awaiting_poll().label("awaiting_poll"),
+            ).filter(self.model.id.in_(ids))
+        }
+
     def released(self) -> Any:
         """Approved calls that went on to run.
 

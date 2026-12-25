@@ -17,6 +17,7 @@ import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
+import { approvedCallLabel } from '../utils/approvals';
 import { agentMarkdownCss } from '../utils/markdown';
 import { readRunOutput } from '../utils/run-output';
 import './session-model-spend';
@@ -37,7 +38,11 @@ const HELD_WORDS: Record<string, string> = {
 };
 
 /** Held-call chip; literal variants keep the chip palette reviewable. */
-function heldChip(status: string) {
+function heldChip(row: SessionCase['rules']['rows'][number]) {
+  const { status } = row;
+  const notRun = approvedCallLabel(row);
+  if (notRun)
+    return html`<sl-badge pill variant="warning">${notRun}</sl-badge>`;
   const label = HELD_WORDS[status] ?? status;
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
@@ -262,7 +267,7 @@ export class SessionCaseBlocks extends LitElement {
                         <a href=${row.href}
                           >${row.tool_name}${row.rule_name ? ' · ' + row.rule_name : ''}</a
                         >
-                        ${heldChip(row.status)}
+                        ${heldChip(row)}
                       </li>`
                   )}
                 </ul>`

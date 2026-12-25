@@ -663,6 +663,10 @@ export class ConsoleWindowedList<
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
       }
+      /* A chip that fills its cell must not end in a clipped "…". */
+      .fact:has(sl-badge) {
+        text-overflow: clip;
+      }
       .fact.wrap .line {
         display: block;
         white-space: nowrap;
