@@ -770,6 +770,7 @@ export class ArtifactsView extends AuthedElement {
                   /></label>
                   <label
                     >Layout<select
+                      class="page-select"
                       .value=${this.filters.layout}
                       @change=${(e: Event) => this.applyFilters({ layout: (e.target as HTMLSelectElement).value as 'gallery' | 'list' })}
                     >
