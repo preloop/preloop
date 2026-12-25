@@ -10044,7 +10044,13 @@ export async function createUser(
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errorData, 'Failed to create user'));
+    const detail = errorData?.detail;
+    throw new ApiError(
+      extractErrorMessage(errorData, 'Failed to create user'),
+      response.status,
+      detail?.code,
+      detail
+    );
   }
   return response.json();
 }

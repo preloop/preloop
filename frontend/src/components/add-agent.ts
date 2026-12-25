@@ -170,6 +170,8 @@ export class AddAgent extends LitElement {
   @state() private writes = new Set<string>();
   /** Tools their server does not mark, which this person treats as reads. */
   @state() private trusted = new Set<string>();
+  /** Names of chosen tools that a newer read of the servers took away. */
+  @state() private dropped: string[] = [];
   @state() private allowWrites = false;
   @state() private workflows: Workflow[] = [];
   @state() private workflowId = '';
@@ -575,7 +577,7 @@ export class AddAgent extends LitElement {
         people.unshift({ id: profile.id, name: 'You' });
       this.owners = people;
       if (!this.owner) this.owner = profile.id;
-      this.tools = selectableTools(Array.isArray(rows) ? rows : []);
+      this.showTools(selectableTools(Array.isArray(rows) ? rows : []));
       // Without a marked read, only held calls can be offered.
       if (
         this.canWrite &&
@@ -590,6 +592,44 @@ export class AddAgent extends LitElement {
       if (this.live) this.loading = false;
     }
     if (this.canWrite) void this.loadWorkflows();
+  }
+
+  /**
+   * Show a newer list of tools. A choice stays only while the server marks the
+   * tool as it did when it was chosen; anything else is dropped by name.
+   */
+  private showTools(tools: SelectableTool[]): void {
+    const names = new Map(this.tools.map((tool) => [tool.id, tool.name]));
+    const marks = new Map(tools.map((tool) => [tool.id, tool.read_only]));
+    const fits = {
+      reads: (mark?: boolean | null) => mark === true,
+      writes: (mark?: boolean | null) => mark === false || mark === null,
+      trusted: (mark?: boolean | null) => mark === null,
+    };
+    const gone = new Set<string>();
+    for (const kind of ['reads', 'writes', 'trusted'] as const) {
+      const kept = [...this[kind]].filter((id) => {
+        if (fits[kind](marks.get(id))) return true;
+        gone.add(names.get(id) ?? id);
+        return false;
+      });
+      if (kept.length < this[kind].size) this[kind] = new Set(kept);
+    }
+    this.tools = tools;
+    this.dropped = [...gone];
+    if (gone.size) this.review = null;
+  }
+
+  /** After a refused review: whether a chosen tool is marked otherwise now. */
+  private async marksChanged(): Promise<boolean> {
+    try {
+      const rows = await getTools();
+      if (!this.live || !Array.isArray(rows)) return false;
+      this.showTools(selectableTools(rows));
+      return this.dropped.length > 0;
+    } catch {
+      return false;
+    }
   }
 
   private async loadWorkflows(): Promise<void> {
@@ -737,6 +777,18 @@ export class AddAgent extends LitElement {
       if (generation !== this.reviewGeneration || !this.live) return;
       if ((error as Error).name === 'AbortError') return;
       this.review = null;
+      if (
+        error instanceof AgentAccessError &&
+        [404, 409, 422].includes(error.status) &&
+        (await this.marksChanged())
+      ) {
+        if (generation !== this.reviewGeneration || !this.live) return;
+        // Back to the list: only the person can choose again.
+        this.error = '';
+        this.step = 1;
+        return;
+      }
+      if (generation !== this.reviewGeneration || !this.live) return;
       this.error =
         error instanceof AgentAccessError
           ? error.message
@@ -787,6 +839,7 @@ export class AddAgent extends LitElement {
     if (this.step === 0 && this.identityReady) this.step = 1;
     else if (this.step === 1 && this.toolsReady) {
       this.review = null;
+      this.dropped = [];
       this.step = 2;
       await this.loadReview();
     } else if (this.step === 2) await this.create();
@@ -1378,7 +1431,16 @@ export class AddAgent extends LitElement {
         tools are available yet.
         <a href="/console/tools?add_server=1">Connect a server</a>
       </p>`;
-    return html`<fieldset>
+    return html`${
+        this.dropped.length
+          ? html`<p role="status" data-dropped>
+              No longer chosen: ${this.dropped.join(', ')}. The server marks
+              ${this.dropped.length === 1 ? 'it' : 'them'} differently now, or
+              no longer offers ${this.dropped.length === 1 ? 'it' : 'them'}.
+            </p>`
+          : nothing
+      }
+      <fieldset>
         <legend>Access</legend>
         <div class="choice">
           <label
