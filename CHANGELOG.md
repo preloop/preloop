@@ -340,6 +340,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   named `target` no longer changes what a held call looks like.
 - Push notifications write out characters that hide or reverse text, for example
   `\u{202E}`.
+- Self-hosted servers that push through the hosted push proxy: iPhone and iPad
+  notifications now carry their action buttons and are grouped by subject, and
+  an Android phone that Google reports as gone is removed. The last part needs a
+  proxy that returns the verdict; without it the phone stays registered.
 - A second iPhone, iPad or Android phone no longer takes the push notifications
   away from the first. Each device keeps its own registration, a changed push
   token replaces only that device's old one, and logging out also revokes the key

@@ -5057,6 +5057,7 @@ class ApprovalService:
                         priority="high",
                         apns_environment=apns_env,
                         category=device_payload["aps"].get("category"),
+                        thread_id=device_payload["aps"].get("thread-id"),
                     )
 
                     if result.get("success"):
@@ -5120,12 +5121,11 @@ class ApprovalService:
 
                 if result.get("success"):
                     sent_count += 1
-                elif fcm_available and result.get(
-                    "should_prune", result.get("invalid_token")
-                ):
+                elif result.get("should_prune", result.get("invalid_token")):
                     # Token is dead (unregistered, malformed, or minted by
-                    # a different Firebase project). Drop it instead of
-                    # retrying it on every future approval forever.
+                    # a different Firebase project), as said by Firebase or
+                    # by the push proxy. Drop it instead of retrying it on
+                    # every future approval forever.
                     invalid_tokens.append((user_id, token, "android"))
                     logger.warning("Pruning dead Android push token")
                     _record_failure(
@@ -5703,6 +5703,7 @@ class ApprovalService:
                         data=payload["data"],
                         apns_environment=apns_env,
                         category=payload["aps"].get("category"),
+                        thread_id=payload["aps"].get("thread-id"),
                     )
                     if result.get("success"):
                         sent_count += 1

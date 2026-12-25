@@ -311,6 +311,8 @@ async def _send_one(
             )
 
         if proxy_available:
+            # The same action buttons and grouping as a real push.
+            aps = payload.get("aps", {}) if platform == "ios" else {}
             result = await send_push_via_proxy(
                 platform=platform,
                 device_token=token,
@@ -319,6 +321,8 @@ async def _send_one(
                 data=data,
                 priority="high",
                 apns_environment=apns_environment,
+                category=aps.get("category"),
+                thread_id=aps.get("thread-id"),
             )
             return DeviceSendResult(
                 platform=platform,
