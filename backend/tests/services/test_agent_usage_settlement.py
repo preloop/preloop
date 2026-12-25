@@ -446,7 +446,6 @@ def _prepare_direct_chat(
     snapshot = GatewayModelSnapshot.from_model(model)
     stub = monkeypatch.setattr
     absent = Mock(return_value=None)
-    stub(budget.crud_account, "get", absent)
     stub(budget.crud_subscription, "get_active_for_account", absent)
     stub(budget, "is_hosted_instance", lambda: False)
     stub(crud_resource_share, "shared_agent_governance", Mock(return_value={}))

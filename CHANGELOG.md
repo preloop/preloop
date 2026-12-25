@@ -858,6 +858,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some routes, so an agent asked its user to sign in again.
 - Codex on a model that uses a Claude subscription is told that only Claude Code
   can use it and what to choose instead.
+- Home activity, the Inventory tools tab and the gateway section no longer
+  answer 500 at random. A query part without a name could take the name of
+  another part of the same query, which then failed to compile.
 
 ### Added
 
