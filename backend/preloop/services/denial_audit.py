@@ -46,6 +46,7 @@ REASONS = {
     "approval_denied": "The approval was declined, cancelled or could not be granted.",
     "approval_expired": "The approval expired or the permission check timed out.",
     "approval_not_answered": "Nobody answered in Preloop. Claude Code may have asked in its terminal.",
+    "approval_handed_back": "Nobody answered in Preloop in time. The agent asked at its own permission prompt.",
     "approval_pending": "The execution is paused pending approval.",
 }
 
@@ -128,7 +129,7 @@ def write_denial(
     redacted, _ = redact_text(scrub_secrets(target))
     target = "".join(char for char in (redacted or "unknown") if char.isprintable())
     # Nobody refused an unanswered prompt, so no tool's prompt counts as one.
-    asked_locally = reason_code == "approval_not_answered"
+    asked_locally = reason_code in {"approval_not_answered", "approval_handed_back"}
     if command is not None or asked_locally:
         from preloop.models.crud import crud_audit_log
         from preloop.services.sensitive_data.storage import (
@@ -176,6 +177,7 @@ def write_denial(
                 "approval_pending": "pending_approval",
                 "approval_expired": "expired",
                 "approval_not_answered": "expired",
+                "approval_handed_back": "expired",
                 "approval_denied": "declined",
             }.get(reason_code, "denied"),
             details={
@@ -183,7 +185,7 @@ def write_denial(
                 "tool_name": target,
                 "tool_args": arguments,
                 "rule_matched": message,
-                # Claude Code decides an unanswered prompt itself, so Preloop
+                # The agent decides an unanswered prompt itself, so Preloop
                 # neither refused the call nor knows whether it ran.
                 **(
                     {"asked_locally": True}

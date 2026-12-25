@@ -38,6 +38,7 @@ from preloop.services.analytics_history import (
     require_session_history,
     restrict_history_window,
 )
+from preloop.services.gateway_call_body import last_user_excerpt
 from preloop.services.litellm_routing import to_litellm_model
 from preloop.services.model_credentials import (
     build_aux_kwargs,
@@ -1219,7 +1220,8 @@ class RuntimeSessionExplorerService:
                 for message in reversed(messages)
                 if message["role"] == "user" and message["text"]
             ),
-            None,
+            # Only an excerpt is left when the call that sent it is gone.
+            last_user_excerpt(payload),
         )
         model = payload.get("model_alias") or payload.get("requested_model")
         endpoint = payload.get("endpoint_kind") or payload.get("endpoint") or "request"

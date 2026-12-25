@@ -47,7 +47,8 @@ _ORIGIN_KEYS = {"origin", "provider", "category", "upstream_status", "request_id
 _EXPECTED_401_MESSAGE = (
     "Upstream provider openrouter rejected the provider credential configured "
     "for this model (HTTP 401). Provider message: User not found. This is not "
-    "a rejection of your Preloop credentials."
+    "a rejection of your Preloop credentials. Replace the model's API key in "
+    "the Preloop console."
 )
 
 

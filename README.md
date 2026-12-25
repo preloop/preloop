@@ -82,6 +82,7 @@ metadata:
 approval_routes:
   - name: "deploy-approval"
     timeout_seconds: 600
+    timeout_decision: decline
     approvals_required: 1
 
 tools:

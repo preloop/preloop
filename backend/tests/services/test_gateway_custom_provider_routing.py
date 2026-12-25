@@ -61,9 +61,46 @@ def test_unknown_provider_without_endpoint_keeps_name():
     # No endpoint to route to - keep the name so the litellm error stays
     # attributable instead of silently hitting api.openai.com.
     assert (
-        OpenAIGatewayService._to_litellm_model(_model("kimi-for-coding", "k3"))
-        == "kimi-for-coding/k3"
+        OpenAIGatewayService._to_litellm_model(_model("acme-models", "k3"))
+        == "acme-models/k3"
     )
+
+
+@pytest.mark.parametrize(
+    ("provider", "identifier", "endpoint", "expected"),
+    [
+        # The provider has one public address, so none needs to be stored.
+        ("kimi-for-coding", "k3", "", "openai/k3"),
+        ("kimi-coding", "k3", "", "openai/k3"),
+        ("kimi-for-coding", "kimi-for-coding/k3", "", "openai/k3"),
+        # A LiteLLM name says where the model is served.
+        ("litellm", "openrouter/z-ai/glm-5", "", "openrouter/z-ai/glm-5"),
+        ("litellm", "litellm/openrouter/z-ai/glm-5", "", "openrouter/z-ai/glm-5"),
+        # A LiteLLM proxy resolves the whole name itself.
+        (
+            "litellm",
+            "openrouter/z-ai/glm-5",
+            "https://llm.example.com/v1",
+            "openai/openrouter/z-ai/glm-5",
+        ),
+        ("litellm_proxy", "team-model", "https://llm.example.com", "openai/team-model"),
+    ],
+)
+def test_agent_configured_names_reach_a_provider(
+    provider: str, identifier: str, endpoint: str, expected: str
+) -> None:
+    """LiteLLM must accept the name; it refused these with "LLM Provider NOT..."."""
+    import litellm
+
+    from preloop.services.litellm_routing import model_api_base
+
+    model = _model(provider, identifier, endpoint)
+    routed = OpenAIGatewayService._to_litellm_model(model)
+    assert routed == expected
+    base = model_api_base(model)
+    assert litellm.get_llm_provider(routed, api_base=base or None)[1]
+    if provider.startswith("kimi"):
+        assert base == "https://api.kimi.com/coding/v1"
 
 
 def test_prefixed_identifier_passes_through():

@@ -206,6 +206,94 @@ def test_onboarded_claude_renews_expired_subscription(
         )
 
 
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        # The provider did not answer the refresh: the sign-in is still good.
+        ({}, 503),
+        ({"status_code": 429}, 503),
+        ({"status_code": 503}, 502),
+        # The provider rejected the grant: only a new sign-in helps.
+        ({"status_code": 400, "code": "invalid_grant"}, 401),
+        # Claude Code renews a copied login itself.
+        ({"code": "missing_refresh_token"}, 503),
+    ],
+)
+def test_refresh_failure_after_enrolment_asks_for_sign_in_only_when_needed(
+    failure: dict[str, object], status: int
+) -> None:
+    """A passing refresh problem must not read as a broken login (401)."""
+    from preloop.services.openai_gateway import _refresh_failure_error
+
+    error = _refresh_failure_error(
+        "anthropic", CredentialRefreshError("failed", provider="anthropic", **failure)
+    )
+    assert error.status_code == status
+    assert (error.retry_after_seconds is not None) == (status == 503)
+    assert ("reconnect" in error.message) == (status == 401)
+
+
+def test_claude_subscription_model_tells_codex_what_to_use_instead(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Codex on a Claude subscription model gets a clear 400, never a 500."""
+    agent_id, api_key = _seed_pauseable_agent(
+        client, db_session, test_user, source_id="codex-on-claude"
+    )
+    model = crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Subscription model",
+            "provider_name": "anthropic",
+            "model_identifier": "claude-sonnet-4-5",
+            "credential_type": "oauth_anthropic_claude_code",
+            "credential_payload": {
+                "access": "synthetic-access",
+                "expires": 4102444800000,
+            },
+            "meta_data": {
+                "gateway": {
+                    "enabled": True,
+                    "model_alias": "anthropic/claude-sonnet-4-5",
+                }
+            },
+        },
+        account_id=test_user.account_id,
+    )
+    crud_managed_agent_ai_model_binding.replace_for_agent(
+        db_session,
+        account_id=str(test_user.account_id),
+        agent_id=agent_id,
+        bindings=[
+            {
+                "config_key": "model",
+                "gateway_alias": "anthropic/claude-sonnet-4-5",
+                "ai_model_id": model.id,
+            }
+        ],
+    )
+    response = client.post(
+        "/openai/v1/responses",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": "anthropic/claude-sonnet-4-5",
+            "instructions": "Be brief.",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Hello"}],
+                }
+            ],
+            "store": False,
+        },
+    )
+    assert response.status_code == 400
+    message = response.json()["error"]["message"]
+    assert "only Claude Code can use" in message
+    assert "API key" in message
+
+
 def test_messages_endpoint_returns_anthropic_shape(app, client, db_session, test_user):
     """POST /anthropic/v1/messages should return minimal Anthropic-compatible shape."""
     crud_ai_model.create_with_account(

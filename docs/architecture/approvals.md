@@ -80,7 +80,7 @@ Preloop includes comprehensive infrastructure for managing tool configurations a
 
 - **`ApprovalWorkflow`**: Defines rules for when and how tool executions require approval
   - `approval_type` selects the delivery mechanism (`manual`, `slack`, `mattermost`, `webhook`)
-  - `timeout_decision` sets what happens when the request expires (`decline` by default, or `approve`)
+  - `timeout_decision` sets what happens when the request expires (`decline` by default, or `approve`). `timeout_decision_set` tells a chosen value from the default
   - Optional webhook integration for external approval systems
   - Supports route-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`, `close_on_decline`)
 
@@ -259,6 +259,19 @@ that proof every surface says that nobody answered in Preloop, never that the
 call did not run. The CLI passes on a decision
 a named person made, an explicit deny rule, or an answer named in
 `prompt_answered_by`; every other answer is no decision.
+
+**Unanswered native calls.** The CLI sends `accepts_local_prompt: true` when a
+person sits at the agent and the hook event can prompt: Claude Code `PreToolUse`
+(not in `dontAsk`, `bypassPermissions`, print mode or the SDK), Codex
+`PermissionRequest`, and Cursor's shell and MCP hooks. Unless the call belongs to
+a flow or a runner session, names a protected tool, or any route of the account has
+`timeout_decision_set`, the request is stored with `asked_locally_on_expiry` and
+`asked_locally_by`. Nothing else about it changes: rules, remembered approvals,
+votes and AI review decide as before. When it expires, the check and the expiry
+endpoint still answer `deny` with `timed_out`, and add `ask_locally: true`. The
+hook then returns `ask`, or no decision for Codex. A hook that does not know the
+field denies. The refusal record uses `approval_handed_back` instead of
+`approval_expired`, and both audit rows carry `asked_locally`.
 
 **Pending broadcasts.** `create_and_notify` sends the live `approval_created` broadcast only once a request is known to wait for a person. A request that a standing or time-boxed bypass, or an AI decision, resolves immediately is broadcast only with its resolution, so live surfaces never show it as pending. The creation webhook is enqueued as before. Approval timestamps (`requested_at`, `resolved_at`, `expires_at`) leave the API and the broadcast with a UTC offset.
 

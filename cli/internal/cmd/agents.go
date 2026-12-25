@@ -1040,6 +1040,7 @@ func init() {
 	agentsEnrollCmd.Flags().BoolP("force", "f", false, "alias for --yes")
 	agentsEnrollCmd.Flags().Bool("live-validate", true, "after onboarding, run a supported direct gateway route/accounting probe (application behavior unverified) (default: true; pass --skip-live-validate or --live-validate=false to opt out)")
 	agentsEnrollCmd.Flags().Bool("skip-live-validate", false, "do not run a direct gateway route/accounting probe after onboarding (overrides --live-validate)")
+	agentsEnrollCmd.Flags().Bool("keep-on-failure", false, "keep the Preloop configuration when the test request fails (default: ask at a terminal, otherwise restore the previous configuration)")
 	agentsEnrollCmd.Flags().StringSlice("tags", []string{}, "add key-value tags to the enrolled agent (e.g., --tags ext=true,env=prod)")
 	agentsEnrollCmd.Flags().Bool("no-usage-hooks", false, "Cursor only: do not install the usage hooks that store conversations as runtime sessions with a token estimate (installed by default)")
 	agentsEnrollCmd.Flags().Bool("no-sidecar", false, "Codex CLI and OpenCode: do not install and start the remote control sidecar service (run preloop codex|opencode sidecar enable later)")
@@ -1474,6 +1475,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	forceManual, _ := cmd.Flags().GetBool("manual")
 	manualOutputDir, _ := cmd.Flags().GetString("manual-output")
 	storedLogin, _ := cmd.Flags().GetBool("stored-login")
+	keepOnFailure, _ := cmd.Flags().GetBool("keep-on-failure")
 	noCredentialImport, _ := cmd.Flags().GetBool("no-credential-import")
 	autoApprove := isAutoApprove(cmd) || dryRun
 	input := bufio.NewReader(os.Stdin)
@@ -1526,6 +1528,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		AutoApprove:            autoApprove,
 		LiveValidate:           liveValidate,
 		SkipLiveValidate:       skipLiveValidate,
+		KeepOnFailure:          keepOnFailure,
 		Approvals:              approvals,
 		HumanItems:             humanItems,
 		NoUsageHooks:           noUsageHooks,
@@ -2180,7 +2183,7 @@ func runAgentsValidate(cmd *cobra.Command, args []string) error {
 			}
 			if liveErr != nil {
 				fmt.Printf("  live_validation_error: %v\n", liveErr)
-				if !liveValidationOutcomeKeepsGatewayConfig(liveResult) {
+				if !liveValidationOutcomeInconclusive(liveResult) {
 					status = "validation_failed"
 				}
 				result["live_validation_error"] = liveErr.Error()

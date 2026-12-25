@@ -247,6 +247,58 @@ describe('session-live-transcript', () => {
     expect(text(card)).to.include('inventory.json');
   });
 
+  it('reads the whole of a reply and an opened result the page shortened', async () => {
+    const recorded = turn(1, { answer: null });
+    const reply = `Start ${'of the report. '.repeat(250)}End`;
+    const result = `First ${'line of output. '.repeat(250)}Last`;
+    const cut = (value: string) =>
+      `${value.slice(0, 900)}\n[... truncated ${value.length - 1800} chars ...]\n${value.slice(-900)}`;
+    const event = (id: string, answer: string, output: string) => ({
+      id,
+      timestamp: recorded.timestamp,
+      payload: {
+        conversation_preview: {
+          messages: [
+            {
+              position: 1,
+              role: 'assistant',
+              source: 'response',
+              text: answer,
+            },
+          ],
+        },
+        tools: [
+          { kind: 'call', call_id: 'abc', name: 'read', text: 'a.txt' },
+          { kind: 'result', call_id: 'abc', text: output },
+        ],
+      },
+    });
+    respond = (url) =>
+      url.pathname.endsWith('/gateway-events')
+        ? json({
+            logs: [
+              event('with-reply', cut(reply), 'ok'),
+              event('with-result', '', cut(result)),
+            ],
+          })
+        : url.pathname.endsWith('/gateway-events/with-reply')
+          ? json(event('with-reply', reply, 'ok'))
+          : url.pathname.endsWith('/gateway-events/with-result')
+            ? json(event('with-result', '', result))
+            : json(page([recorded]));
+    const reads = () =>
+      urls.filter((url) => /gateway-events\/with-/.test(url.pathname)).length;
+    const el = await mount();
+    await waitUntil(() => text(el).includes(reply));
+    expect(reads()).to.equal(1);
+
+    const card = el.shadowRoot!.querySelector('session-tool-card')!;
+    card.shadowRoot!.querySelector('summary')!.click();
+    await waitUntil(() => text(card).includes(result));
+    expect(reads()).to.equal(2);
+    expect(text(card)).not.to.contain('truncated');
+  });
+
   it('retains the recorded reply and result across overlapping pages', async () => {
     const first = turn(1, { answer: null });
     const second = turn(2, { answer: null });

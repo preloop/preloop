@@ -18,6 +18,7 @@ SOURCES = {
         "PROVIDER_PREFIX",
         "BEDROCK_PROVIDERS",
         "OPENAI_COMPATIBLE_PROVIDERS",
+        "PUBLIC_PROVIDER_ENDPOINTS",
     ),
     "ai_model_provider.py": (
         "OPENAI_COMPATIBLE_PROVIDERS",
