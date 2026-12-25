@@ -21,6 +21,7 @@ import type { ResourceAction } from '../../components/resource-actions';
 import type {
   ConsoleColumn,
   ConsoleRow,
+  ListScroll,
 } from '../../components/console-windowed-list';
 import '../../components/token-figures';
 import '../../table/column-picker';
@@ -229,6 +230,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     readTablePreferences(COLUMN_LIST)?.columnVisibility ?? {};
   private summaryTicket = 0;
 
+  @state() private reading = false;
   private get offered(): AgentColumn[] {
     const sorts = (this.directory?.totals as unknown as Options | undefined)
       ?.usage_sort;
@@ -372,6 +374,16 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       ${notGoverned(s)}
     </aside>`;
   }
+  /**
+   * On a phone the header and the notice take half the screen. Reading down
+   * the list puts them away; the top of the list brings them back.
+   */
+  private readingDown = (event: CustomEvent<ListScroll>): void => {
+    const { top, spare } = event.detail;
+    // A short list would lose its scroll range with the space it gains.
+    if (!this.reading && top > 40 && spare > 400) this.reading = true;
+    else if (this.reading && top <= 0) this.reading = false;
+  };
   private emit(value: string): void {
     this.dispatchEvent(new CustomEvent('agents-action', { detail: value }));
   }
@@ -634,22 +646,20 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           : nothing
       }
       ${this.filters.group ? html`<small>${agentKindLabel(r.agent_kind)} · ${groups?.[r.agent_kind] ?? ''}</small>` : nothing}`,
-      // A narrow row has room for two columns. Whose agent it is and where it
-      // runs are what tells two of them apart, so they stay under the name.
+      // A narrow row has room for two columns. Whose agent it is, where it
+      // runs, when it was last seen and what it cost are what tells two of
+      // them apart, so they stay under the name.
       compactSummary: html`${
-        this.columns.slice(1, 3).some((c) => c.id === 'owner')
-          ? nothing
-          : html`<span style="display: block; white-space: normal"
-              >${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}
-              · ${r.device || 'Unknown device'}</span
-            >`
-      }${
-        usage && hasLegacyZero(usage)
-          ? html`<span style="display: block; white-space: normal"
-              >${cost.text}</span
-            >`
-          : nothing
-      }`,
+          this.columns.slice(1, 3).some((c) => c.id === 'owner')
+            ? nothing
+            : html`<span style="display: block; white-space: normal"
+                >${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}
+                · ${r.device || 'Unknown device'}</span
+              >`
+        }<span style="display: block; white-space: normal" data-recency
+          >Seen
+          ${when(r.seen)}${usage && spend.kind !== 'withheld' ? html` · <span title=${cost.title}>${cost.text}</span>` : nothing}</span
+        >`,
       facts: this.columns.slice(1).map((c) => facts[c.id]),
       actions: html`<section>
         <span class="full"
@@ -723,6 +733,8 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     const columns = this.columns;
     return html`<div
       class="page inventory"
+      ?data-reading=${this.reading}
+      @list-scroll=${this.readingDown}
       style=${`--agent-columns: ${columns.map((c) => c.width).join(' ')} 5rem`}
     >
       <view-header

@@ -207,6 +207,9 @@ export abstract class AgentCollection<
         .inventory {
           --console-narrow-sort: none;
         }
+        .inventory[data-reading] > :is(view-header, .notice) {
+          display: none;
+        }
         .inventory .phone {
           display: block;
         }

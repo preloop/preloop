@@ -45,6 +45,12 @@ export interface ListAnchor {
   focus?: string;
 }
 
+/** Where the list stands, and how far it can scroll, in pixels. */
+export interface ListScroll {
+  top: number;
+  spare: number;
+}
+
 export interface ConsoleRow {
   id: string;
   name: string;
@@ -347,6 +353,16 @@ export class ConsoleWindowedList<
   protected handleScroll(): void {
     this.windowRows();
     const body = this.scroller!;
+    this.dispatchEvent(
+      new CustomEvent<ListScroll>('list-scroll', {
+        bubbles: true,
+        composed: true,
+        detail: {
+          top: body.scrollTop,
+          spare: body.scrollHeight - body.clientHeight,
+        },
+      })
+    );
     if (
       body.scrollTop > 0 &&
       body.scrollTop + body.clientHeight >= body.scrollHeight - 100
