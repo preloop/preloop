@@ -273,8 +273,9 @@ class TestContainerAgentExecutor:
         assert logs[0] == "Log line 1"
         assert logs[1] == "Log line 2"
         assert logs[2] == "Log line 3"
+        # One more line than asked: it shows whether the read cut a burst.
         mock_container.log.assert_called_once_with(
-            stdout=True, stderr=True, timestamps=True, tail=3
+            stdout=True, stderr=True, timestamps=True, tail=4
         )
 
     @pytest.mark.asyncio
