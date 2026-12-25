@@ -287,6 +287,10 @@ type managedEnrollmentOptions struct {
 	// recommended way to opt out from automation that should never make a real
 	// model gateway request after onboarding.
 	SkipLiveValidate bool
+	// KeepOnFailure keeps the Preloop configuration when the test request
+	// fails (``--keep-on-failure``). Without it a person at a terminal is
+	// asked, and an unattended run restores the previous configuration.
+	KeepOnFailure bool
 	// SkipConfirmation suppresses interactive prompts inside the enrollment
 	// flow itself (e.g. tag editing). It used to also suppress the live
 	// validation prompt, which made bulk and discover-driven onboarding
@@ -707,66 +711,17 @@ type liveValidationRollbackError struct {
 }
 
 func (e *liveValidationRollbackError) Error() string {
-	message := "live validation failed"
-	if cause := liveValidationCause(e.Err); cause != "" {
-		message += ": " + cause
+	cause := liveValidationCause(e.Err)
+	if cause == "" {
+		cause = "the test request through Preloop did not pass"
 	}
 	return fmt.Sprintf(
-		"%s; onboarding failed for %s. To fix: %s, then re-run: preloop agents onboard %s",
-		message,
+		"onboarding failed for %s: %s. To fix: %s, then re-run: preloop agents onboard %s",
 		e.AgentName,
-		liveValidationFix(e.Err),
+		cause,
+		liveValidationFix(e.AgentSelector, e.Err),
 		shellQuoteAgentName(e.AgentSelector),
 	)
-}
-
-// liveValidationCause extracts the readable cause from a live validation
-// error. Gateway errors embed a JSON body; its error.message is the part a
-// person can act on.
-//
-// Args:
-//
-//	err: the live validation error, or nil.
-//
-// Returns:
-//
-//	string: the cause, or "" when err is nil.
-func liveValidationCause(err error) string {
-	if err == nil {
-		return ""
-	}
-	line := firstErrorLine(err)
-	if start := strings.Index(line, "{"); start >= 0 {
-		var body struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(line[start:]), &body) == nil && body.Error.Message != "" {
-			return strings.TrimSpace(body.Error.Message)
-		}
-	}
-	return strings.TrimSpace(line)
-}
-
-// liveValidationFix names what to change before re-running onboarding.
-//
-// Args:
-//
-//	err: the live validation error, or nil.
-//
-// Returns:
-//
-//	string: a short instruction.
-func liveValidationFix(err error) string {
-	cause := strings.ToLower(liveValidationCause(err))
-	switch {
-	case strings.Contains(cause, "legacy") || strings.Contains(cause, "upgrade to an active model"):
-		return "the provider retired this model, so choose a current model (or sign in with `claude auth login` to route your claude.ai subscription)"
-	case strings.Contains(cause, "access denied") || strings.Contains(cause, "status 401") || strings.Contains(cause, "status 403"):
-		return "check the provider credentials Claude Code uses"
-	}
-	return "fix the cause above"
 }
 
 func (e *liveValidationRollbackError) Unwrap() error {
@@ -1010,12 +965,11 @@ func runCodexLiveValidation(
 	requestPayload := buildCodexLiveValidationPayload(managedModelAlias, prompt)
 
 	gatewayClient := api.NewGatewayProbeClient(baseURL, token)
+	gatewayClient.SetTimeout(120 * time.Second)
 	var gatewayResponse map[string]interface{}
-	requestErr := gatewayClient.Post(
-		"/openai/v1/responses",
-		requestPayload,
-		&gatewayResponse,
-	)
+	probeAttempts, requestErr := postGatewayProbeWithRetry(func() error {
+		return gatewayClient.Post("/openai/v1/responses", requestPayload, &gatewayResponse)
+	})
 
 	apiKeyID := managedAPIKeyIDForToken(detail.Credentials, token)
 	var searchHit *gatewayUsageSearchItem
@@ -1031,10 +985,12 @@ func runCodexLiveValidation(
 	}
 
 	passed := requestErr == nil && searchErr == nil && searchHit != nil && searchHit.StatusCode < 400
+	liveValidationStatus, failureReason := classifyLiveValidation(agent, passed, requestErr)
 	result := mergeStringMaps(validationResult, map[string]interface{}{
 		"live_validation_attempted":      true,
+		"live_validation_attempts":       probeAttempts,
 		"live_validation_passed":         passed,
-		"live_validation_status":         "failed",
+		"live_validation_status":         liveValidationStatus,
 		"live_validation_token":          validationToken,
 		"live_validation_prompt":         prompt,
 		"live_validation_model_alias":    managedModelAlias,
@@ -1042,8 +998,8 @@ func runCodexLiveValidation(
 		"live_validation_runtime_source": runtimePrincipalIDForAgent(agent),
 		"live_validation_endpoint":       "/openai/v1/responses",
 	})
-	if passed {
-		result["live_validation_status"] = "passed"
+	if failureReason != "" {
+		result["live_validation_failure_reason"] = failureReason
 	}
 	if responseID := codexProbeResponseID(gatewayResponse); responseID != "" {
 		result["live_validation_response_id"] = responseID

@@ -486,6 +486,21 @@ for report fields and coverage semantics.
 
 Spend-level onboarding runs a direct gateway route/accounting probe by default; skip it with `--skip-live-validate`. The probe reads managed configuration but does not launch the application or verify that it consumed that configuration. Application behavior remains unverified.
 
+If the request gets no answer, onboarding does not report success. It says why,
+names the next step and restores the agent's previous configuration. At a
+terminal it first asks whether to keep the Preloop configuration anyway; the
+default is no. Unattended runs restore it without asking unless you pass
+`--keep-on-failure`. A configuration kept this way is reported as incomplete;
+check it again with `preloop agents validate <agent> --live`.
+
+The test request covers the agents whose model calls Preloop routes: Claude Code
+(API key or subscription login), Codex CLI, Gemini CLI, OpenCode, OpenClaw,
+Hermes, Pi, DeepSeek Harness and Claude Desktop. Cursor, Copilot CLI and other
+MCP-only agents keep their own model connection, and `preloop agents create`
+only issues a key for an agent you configure yourself, so there is no route to
+test for them. Run `preloop models smoke <alias>` to test a model for a custom
+agent.
+
 During onboarding (including unattended setup) and normal enrolled use, Preloop
 can ask Claude Code to renew a confirmed expired subscription login automatically.
 If the login has a refresh grant and a verifiable account, Claude Code may send

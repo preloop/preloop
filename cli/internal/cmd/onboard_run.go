@@ -1099,14 +1099,10 @@ func (r *onboardRun) runProbes(enrolled []AgentConfig, outcomes []agentOnboardin
 			}
 			detailText := "test request through the gateway"
 			if result.Err != nil {
-				detailText += ": " + firstErrorLine(result.Err)
+				detailText += ": " + liveValidationCause(result.Err)
 			}
 			r.emit(stepEvent{Agent: name, Step: stepProbe, Status: stepStatusFailed, Detail: detailText})
-			if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
-				writeWrapped(r.output, "      ", "      ", "Retry setup with: preloop agents onboard "+shellQuoteAgentName(result.Agent.Name), r.caps.Width)
-			} else {
-				writeWrapped(r.output, "      ", "      ", "Check again with: preloop agents validate "+shellQuoteAgentName(name)+" --live", r.caps.Width)
-			}
+			writeWrapped(r.output, "      ", "      ", failedProbeNextStep(result), r.caps.Width)
 		}
 	}
 	for i := range receipts {

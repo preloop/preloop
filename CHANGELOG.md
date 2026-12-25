@@ -205,6 +205,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same image Preloop Cloud has used since 16 December. Expect one image pull of
   about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
   guide gains a section on changed PDFs, and both guides name the current image.
+- `preloop agents onboard` proves the route before it reports success. When the
+  test request through the gateway fails for any reason, including a rate limit,
+  a billing refusal, a provider outage or a timeout, it says why, names the one
+  next step and restores the agent's previous configuration. At a terminal it
+  asks whether to keep the Preloop configuration anyway; `--keep-on-failure`
+  answers yes for scripts. Before, a rate limit, a billing refusal, an outage or
+  a timeout left the agent on a route that had never answered. Codex CLI now
+  retries like the other agents, and Claude Desktop is tested before its managed
+  configuration is installed.
 
 ### Fixed
 
