@@ -141,6 +141,118 @@ def _reports(account: UUID, since: datetime) -> Any:
     )
 
 
+FINGERPRINT = "^[a-f0-9]{64}$"
+
+
+def _visible_candidates(db: Session, user: models.User) -> Any:
+    """Join the governed agent, and keep what this person may see of it."""
+    c, a = models.DiscoveredAgentCandidate, models.ManagedAgent
+    account = user.account_id
+    return (
+        select()
+        .select_from(c)
+        .outerjoin(
+            a,
+            and_(
+                a.id == c.managed_agent_id,
+                a.account_id == account,
+                agent_directory._agent_scope(db, user),
+            ),
+        )
+        .where(
+            c.account_id == account,
+            c.status != "ignored",
+            or_(c.managed_agent_id.is_(None), a.id.is_not(None)),
+        )
+    )
+
+
+def known_machines(
+    db: Session,
+    user: models.User,
+    *,
+    roster: bool,
+    observed: Any = None,
+    candidates: Any = None,
+) -> Any:
+    """List every machine any source knows, whether or not it ever reported.
+
+    Devices and Home both count this set, so their totals agree. A caller that
+    already reduced its reports or candidates passes them instead of a second
+    read.
+
+    Args:
+        db: Database session.
+        user: The person whose visibility applies.
+        roster: Whether machines only expected by the roster may be named.
+        observed: Fingerprints of the retained reports, if already read.
+        candidates: Fingerprints of the visible candidates, if already read.
+
+    Returns:
+        A CTE with one ``fp`` column.
+    """
+    account = user.account_id
+    o, runner, org = (
+        models.DiscoveryObservation,
+        models.FlowRunner,
+        models.ClaudeOrgDevice,
+    )
+    if observed is None:
+        observed = select(o.workstation_fingerprint).where(
+            o.account_id == account,
+            o.received_at
+            >= datetime.now(UTC) - timedelta(days=CANDIDATE_RETENTION_DAYS),
+        )
+    if candidates is None:
+        candidates = _visible_candidates(db, user).add_columns(
+            models.DiscoveredAgentCandidate.workstation_fingerprint
+        )
+    sources = [
+        select(runner.workstation_fingerprint.label("fp")).where(
+            runner.account_id == account, runner.workstation_fingerprint.is_not(None)
+        ),
+        observed,
+        candidates,
+        select(func.coalesce(org.workstation_fingerprint, org.plugin_device_ref)).where(
+            org.account_id == account, org.identity_state != "rejected"
+        ),
+    ]
+    for model in (models.DiscoveryDevice, models.ExtensionPolicyDelivery):
+        sources.append(
+            select(model.workstation_fingerprint).where(model.account_id == account)
+        )
+    installed = models.DiscoveredExtension
+    sources.append(
+        select(installed.workstation_fingerprint).where(
+            installed.account_id == account, installed.present
+        )
+    )
+    if roster:
+        expected = models.ExpectedDevice
+        sources.append(
+            select(expected.device_ref_hash).where(expected.account_id == account)
+        )
+    found = union(*sources).subquery()
+    return select(found.c.fp).where(found.c.fp.op("~")(FINGERPRINT)).cte()
+
+
+def reporting_machines(db: Session, account: UUID) -> int:
+    """Count machines that reported in the window the Devices page names."""
+    since = datetime.now(UTC) - timedelta(days=WINDOW_DAYS)
+    o = _reports(account, since).c
+    return int(
+        db.scalar(
+            select(func.count()).where(
+                o.reporter.is_not(None),
+                o.observed_at >= since,
+                o.received_at >= since,
+                o.fp.op("~")(FINGERPRINT),
+            )
+        )
+        or 0
+    )
+
+
 def _devices(
     db: Session,
     user: models.User,
@@ -175,7 +287,8 @@ def _devices(
     a = models.ManagedAgent
     owners_visible = discovery_rule.eligible(db, user, "view_users")
     candidates = (
-        select(
+        _visible_candidates(db, user)
+        .add_columns(
             c.workstation_fingerprint.label("fp"),
             func.count()
             .filter(c.managed_agent_id.is_(None), c.status == "new")
@@ -189,20 +302,6 @@ def _devices(
             func.count(a.owner_user_id.distinct())
             .filter(true() if owners_visible else a.owner_user_id == user.id)
             .label("owners"),
-        )
-        .select_from(c)
-        .outerjoin(
-            a,
-            and_(
-                a.id == c.managed_agent_id,
-                a.account_id == account,
-                agent_directory._agent_scope(db, user),
-            ),
-        )
-        .where(
-            c.account_id == account,
-            c.status != "ignored",
-            or_(c.managed_agent_id.is_(None), a.id.is_not(None)),
         )
         .group_by(c.workstation_fingerprint)
         .cte()
@@ -220,23 +319,13 @@ def _devices(
         .cte()
         .c
     )
-    keys = [
-        select(runners.fp),
-        select(o.fp),
-        select(candidates.fp),
-        select(d.workstation_fingerprint).where(d.account_id == account),
-        select(models.DiscoveredExtension.workstation_fingerprint).where(
-            models.DiscoveredExtension.account_id == account,
-            models.DiscoveredExtension.present,
-        ),
-        select(models.ExtensionPolicyDelivery.workstation_fingerprint).where(
-            models.ExtensionPolicyDelivery.account_id == account,
-        ),
-        select(bootstrap.fp).where(bootstrap.fp.is_not(None)),
-    ]
-    if roster:
-        keys.append(select(e.device_ref_hash).where(e.account_id == account))
-    fp = union(*keys).cte().c.fp
+    fp = known_machines(
+        db,
+        user,
+        roster=roster,
+        observed=select(o.fp),
+        candidates=select(candidates.fp),
+    ).c.fp
     known = select(e.id).where(e.account_id == account).correlate(None).exists()
     expected = case((known, e.id.is_not(None))) if roster else false()
     reporting = and_(
@@ -308,7 +397,7 @@ def _devices(
         query = query.outerjoin(
             e, and_(e.account_id == account, e.device_ref_hash == fp)
         )
-    return query.where(fp.op("~")("^[a-f0-9]{64}$")).cte()
+    return query.cte()
 
 
 def _with_settings(

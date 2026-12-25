@@ -71,6 +71,22 @@ describe('Home Inventory body', () => {
     );
   });
 
+  it('counts all known machines, and says how many reported and since when', async () => {
+    const el = await fixture<BriefingInventory>(
+      html`<briefing-inventory
+        .selection=${{ tab: 'devices', sort: 'last-seen', direction: 'desc' }}
+        .data=${env({ counts: { devices: 41 }, first: 'devices', sorts: { devices: ['last-seen'] }, reported: { machines: 9, days: 7 } })}
+      ></briefing-inventory>`
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-includes]')?.textContent
+    ).to.equal('All known machines. 9 of 41 reported in the last 7 days.');
+    const seen = COLUMNS.devices.find((c) => c.label === 'Last seen')!;
+    expect(seen.value({ id: 'm', name: 'Machine', last_seen: null })).to.equal(
+      'No report'
+    );
+  });
+
   it('keeps a pinned empty tab and refuses an unavailable sort instead of opening a populated tab', async () => {
     const el = await fixture<BriefingInventory>(
       html`<briefing-inventory

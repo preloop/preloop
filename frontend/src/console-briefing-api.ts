@@ -267,6 +267,8 @@ export interface GatewayDetails {
 export interface InventoryDetails {
   counts?: Partial<Record<InventoryTab, number | null>>;
   first?: InventoryTab | null;
+  /** Machines that sent a report in the last days, of the devices counted. */
+  reported?: { machines: number; days: number };
   sorts?: Partial<Record<InventoryTab, string[]>>;
   tab?: InventoryTab;
   sort?: string;
