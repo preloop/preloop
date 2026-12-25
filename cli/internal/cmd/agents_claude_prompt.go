@@ -8,10 +8,14 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -134,14 +138,27 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	stop := make(chan struct{})
 	defer close(stop)
 
+	local := watchClaudePromptLocally(event, stop)
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stopped)
 	var result checkResult
 	select {
 	case result = <-checked:
-	case <-claudePromptAnsweredLocally(event, stop):
-		closeClaudePromptApproval(baseURL, cred.Token, req.ApprovalRequestID)
+	case <-local.answered:
+		closeClaudePromptApproval(baseURL, cred.Token, req.ApprovalRequestID, local.id())
+		return noClaudePromptDecision("")
+	case <-stopped:
+		// Claude Code ends the hook when the person answers No, or leaves.
+		closeClaudePromptApproval(baseURL, cred.Token, req.ApprovalRequestID, local.id())
 		return noClaudePromptDecision("")
 	}
 	if result.err == nil {
+		if id := local.id(); result.resp.TimedOut && id != "" {
+			// Claude Code asks next. Naming the call lets the server see from
+			// the PostToolUse report whether it ran.
+			expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, 0, id)
+		}
 		return claudePromptDecision(result.resp)
 	}
 	waited := 0
@@ -150,7 +167,7 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	}
 	// Nobody waits for this approval any more, so no surface may offer it. An
 	// answer that landed first still counts.
-	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited)
+	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited, local.id())
 	if last.ApprovalOutcome != nil && (last.Status == "approved" || last.Status == "declined") {
 		decision := "deny"
 		if last.Status == "approved" {
@@ -259,26 +276,38 @@ func writeClaudePromptDecision(out io.Writer, decision hookDecision) error {
 
 // closeClaudePromptApproval expires an approval that was answered locally. The
 // approval may still be being created, so a refusal is retried briefly.
-func closeClaudePromptApproval(baseURL, token, approvalID string) {
+func closeClaudePromptApproval(baseURL, token, approvalID, toolUseID string) {
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Second)
 		}
-		if expireApprovalOnServer(baseURL, token, approvalID, 0).Status != "" {
+		if expireApprovalOnServer(baseURL, token, approvalID, 0, toolUseID).Status != "" {
 			return
 		}
 	}
 }
 
-// claudePromptAnsweredLocally is closed once the transcript holds a result for
+// claudePromptWatch follows the call a prompt is about in the transcript.
+type claudePromptWatch struct {
+	answered chan struct{}
+	toolUse  atomic.Value
+}
+
+// id is Claude Code's id of the call, or "" while it is not known for certain.
+func (w *claudePromptWatch) id() string {
+	id, _ := w.toolUse.Load().(string)
+	return id
+}
+
+// watchClaudePromptLocally closes answered once the transcript holds a result for
 // the call this prompt is about: a local answer, or Claude Code's own
 // countdown. Claude Code does not stop the hook in either case. The channel
 // stays open when the transcript cannot be read or does not show the call.
-func claudePromptAnsweredLocally(event map[string]interface{}, stop <-chan struct{}) <-chan struct{} {
-	answered := make(chan struct{})
+func watchClaudePromptLocally(event map[string]interface{}, stop <-chan struct{}) *claudePromptWatch {
+	watch := &claudePromptWatch{answered: make(chan struct{})}
 	path := claudePromptTranscript(event)
 	if path == "" {
-		return answered
+		return watch
 	}
 	go func() {
 		ticker := time.NewTicker(claudePromptPollInterval)
@@ -289,8 +318,9 @@ func claudePromptAnsweredLocally(event map[string]interface{}, stop <-chan struc
 			scan.advance()
 			if id == "" {
 				id = scan.pendingCall(firstStringField(event, "tool_name"), event["tool_input"])
+				watch.toolUse.Store(id)
 			} else if scan.uses[id].done {
-				close(answered)
+				close(watch.answered)
 				return
 			}
 			select {
@@ -300,7 +330,7 @@ func claudePromptAnsweredLocally(event map[string]interface{}, stop <-chan struc
 			}
 		}
 	}()
-	return answered
+	return watch
 }
 
 // claudePromptTranscript is the transcript the pending call is written to. A
@@ -485,6 +515,16 @@ type claudePromptRoute struct {
 	WorkflowName   string `json:"workflow_name"`
 	WorkflowID     string `json:"workflow_id"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
+	// IssueCodes says what the server found missing. Older servers name a
+	// route they would create, so a name alone is not a route.
+	IssueCodes []string `json:"issue_codes"`
+}
+
+// usable reports whether a route exists that can hold a prompt.
+func (r claudePromptRoute) usable() bool {
+	return firstNonEmptyString(r.RouteID, r.WorkflowID) != "" &&
+		!slices.Contains(r.IssueCodes, "approval_route_missing") &&
+		!slices.Contains(r.IssueCodes, "approval_unavailable")
 }
 
 // writeClaudePromptRoute says whether forwarded prompts will be asked, which
@@ -523,8 +563,8 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 	}
 	name := firstNonEmptyString(route.RouteName, route.WorkflowName)
 	id := firstNonEmptyString(route.RouteID, route.WorkflowID)
-	if name == "" && id == "" {
-		say("Not asked in Preloop: no approval route is set up, so the prompt stays in the terminal. Add one at %s/console/inbox/approval-routes", base)
+	if !route.usable() {
+		say("Not asked in Preloop: no approval route is set up, so the prompt stays in the terminal. Add one at %s/console/inbox/approval-routes?edit_workflow=new", base)
 		return
 	}
 	timeout := route.TimeoutSeconds
@@ -574,7 +614,7 @@ func printClaudePromptNotice(out io.Writer, agent AgentConfig, client *api.Clien
 	if value := strings.TrimSpace(os.Getenv(claudeSkipRemovalPromptEnv)); value != "" && value != "0" {
 		effect = "is set here and stops working while this hook is installed: Claude Code asks about dangerous removals again"
 	}
-	fmt.Fprintf(out, "  Claude Code's own prompts are now also asked in Preloop. %s %s. To keep these prompts in the terminal only: %s --no-claude-prompts\n", //nolint:errcheck
+	fmt.Fprintf(out, "  The hook for Claude Code's own prompts is installed. %s %s. To keep these prompts in the terminal only: %s --no-claude-prompts\n", //nolint:errcheck
 		claudeSkipRemovalPromptEnv, effect, approvalsEnableCommand(agent))
 	writeClaudePromptRoute(out, client, baseURL, agentID)
 }

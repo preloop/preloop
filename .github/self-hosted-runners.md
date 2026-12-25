@@ -461,7 +461,7 @@ and dispatches on other refs use hosted capacity. The initial selector and fixed
 jobs always run on GitHub-hosted Ubuntu. Windows installers, Defender and Pester tests,
 and Windows and macOS parity legs need their corresponding operating systems.
 
-The tests-only rerun that follows a pull request approval picks fresh routes
+The tests-only rerun that follows approval of a dependency or CI change picks fresh routes
 for its backend shards, so they can use the private pool like a first attempt.
 Retries of failed jobs, and full reruns, use hosted runners. JavaScript CodeQL
 always runs hosted because its queries need more heap than the shared local
@@ -470,7 +470,7 @@ runners allow.
 ### Main and nightly CI
 
 A main push starts a hosted settle job in `ci.yml`. It waits at least
-`CI_MAIN_SETTLE_MINUTES` minutes after the latest push (default 8, range
+`CI_MAIN_SETTLE_MINUTES` minutes after the latest push (default 15, range
 1–60) and checks that no other main CI workload is active. A newer push
 supersedes the previous waiter. The new waiter cancels an older executing
 main push unless at least 70% of its workload jobs have finished with no
@@ -484,8 +484,16 @@ for settled main CI.
 
 The selector diffs the entire batch against the last successful main push
 in its ancestry. It selects the full inventory when no green ancestor can be
-verified. Approval requests a full backend run on the PR merge
-candidate unless a maintainer has opted in to automatic merge below. Main can reuse its backend results when the GitHub job history
+verified. Pull requests, including stacked ones, run the tests selected from
+their own diff plus smoke tests and the whole-codebase checks listed as
+`GUARDS` in `scripts/ci_select.py`. Approval requests a full backend run on the
+PR merge candidate only for changes that match `approval_full` in
+`.github/ci-policy.json` (dependencies, CI and the shared test setup), unless a
+maintainer has opted in to automatic merge below. Migrations, `config.py` and
+nested `conftest.py` files are not in that list, although main runs the whole
+inventory for them: a problem outside the selected tests shows up on main, not
+at approval. Add `ci:full` to run every
+test on any other PR. Main can reuse its backend results when the GitHub job history
 proves every shard passed on the same merged tree. When the input
 tree differs, main uses transitive backend impact, including all direct PR
 matches. Changes to migrations keep whole-inventory selection because the test
@@ -663,7 +671,8 @@ permission, approval on the exact head, resolved review threads, successful
 PR CI and GitHub's live check rollup and mergeability. Drafts, holds, forks
 and conflicts block the merge. Each dispatch merges at most one PR.
 
-Opt in before approval to avoid the approval-time backend rerun. Adding the
+For a dependency or CI change, opt in before approval to avoid the
+approval-time backend rerun. Adding the
 label leaves checks already in progress alone. Once the head is green, moving
 main only triggers a fresh mergeability check. The new combined tree can
 therefore reach main before its own tests have run. Main push CI still applies.

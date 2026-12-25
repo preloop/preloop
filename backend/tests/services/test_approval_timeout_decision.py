@@ -253,9 +253,10 @@ async def test_expired_question_reads_as_handed_back_when_asked_locally(
     change = update.await_args.args[1]
     detail = record.await_args.kwargs["detail"]
     assert change.status == "expired"
-    assert ("went back to Claude Code" in detail) is asked_locally
+    assert ("Nobody answered in Preloop" in detail) is asked_locally
     if asked_locally:
         assert change.approver_comment == detail
+        assert "may have asked in its terminal" in detail
 
 
 @pytest.mark.asyncio

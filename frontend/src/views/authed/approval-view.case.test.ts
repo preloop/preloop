@@ -957,6 +957,48 @@ describe('ApprovalView in the new console', () => {
     );
   });
 
+  for (const [ran, chip, result] of [
+    [
+      false,
+      'Not answered in Preloop',
+      'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.',
+    ],
+    [true, 'Allowed in the terminal', 'The call ran.'],
+  ] as const)
+    it(`does not say that a prompt answered in the terminal did not run: ${chip}`, async () => {
+      const at = new Date().toISOString();
+      stubFetch(
+        request({
+          status: 'expired',
+          resolved_at: at,
+          rule_context: {
+            source: 'agent_permission_hook',
+            decision: 'require_approval',
+            asked_locally_on_expiry: true,
+            ...(ran && { local_run: { at, status: 'executed' } }),
+          },
+        }),
+        caseOf({
+          status: 'expired',
+          can_decide: false,
+          receipt: ran
+            ? {
+                state: 'received',
+                status: 'executed',
+                summary: null,
+                ran_at: at,
+              }
+            : { state: 'missing', status: null, summary: null },
+        })
+      );
+      const { frame } = await mount();
+      expect(frame.chip).to.equal(chip);
+      const words = text(frame.shadowRoot);
+      expect(words).to.include(result);
+      expect(words).not.to.include('Timed out');
+      expect(words).not.to.include('did not run');
+    });
+
   it('names the asker as the Inbox does, and the route when no rule was kept', async () => {
     stubFetch(
       request({ managed_agent_name: null }),

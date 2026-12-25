@@ -690,7 +690,7 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 	if waited > maxApprovalWorkflowTimeoutSeconds {
 		waited = maxApprovalWorkflowTimeoutSeconds
 	}
-	expired := expireApprovalOnServer(base, token, approvalID, waited)
+	expired := expireApprovalOnServer(base, token, approvalID, waited, "")
 	switch expired.Status {
 	case "approved", "declined":
 		// Answered just before the expiry: the decision wins.
@@ -732,8 +732,12 @@ type approvalExpireResult struct {
 // expireApprovalOnServer posts the expiry and returns the approval afterwards
 // (status "expired", or the decision that landed first). Errors return a
 // zero result.
-func expireApprovalOnServer(baseURL, token, approvalID string, waitedSeconds int) approvalExpireResult {
-	body, _ := json.Marshal(map[string]interface{}{"reason": "hook_deadline", "waited_seconds": waitedSeconds})
+func expireApprovalOnServer(baseURL, token, approvalID string, waitedSeconds int, toolUseID string) approvalExpireResult {
+	fields := map[string]interface{}{"reason": "hook_deadline", "waited_seconds": waitedSeconds}
+	if toolUseID != "" && len(toolUseID) <= 200 {
+		fields["tool_use_id"] = toolUseID // ignored by older servers
+	}
+	body, _ := json.Marshal(fields)
 	httpReq, err := http.NewRequest(http.MethodPost, baseURL+fmt.Sprintf(approvalHookExpirePathFormat, url.PathEscape(approvalID)), bytes.NewReader(body))
 	if err != nil {
 		return approvalExpireResult{}
