@@ -699,12 +699,6 @@ export class ConsoleWindowedList<
       .fact:has(sl-badge) {
         text-overflow: clip;
       }
-      .fact.wrap .line {
-        display: block;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
       .compact-summary {
         display: none;
       }

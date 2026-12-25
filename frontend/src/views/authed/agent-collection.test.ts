@@ -583,6 +583,40 @@ describe('Agents and connections directories', () => {
     session.cache.dispose();
     await waitUntil(() => !root.querySelector('copilot-activity-panel'));
   });
+  it('reads the whole device and owner of an agent in the table', async () => {
+    api = mockApi({
+      profile: spendProfile,
+      routes: [
+        page(
+          agents,
+          rows.map((row, i) => ({
+            ...row,
+            owner: 'Jane Doe-Example of Engineering',
+            device: `MacBook-Pro-of-Jane-Doe-in-the-example-office-${i}`,
+          }))
+        ),
+        { path: summary, body: { types: [], definitions: 3 } },
+      ],
+    });
+    await loadShoelaceTokens();
+    await setViewport({ width: 1200, height: 844 });
+    try {
+      const root = await inventory();
+      await waitUntil(() => list(root).querySelector('.data small'));
+      const cell = [
+        ...list(root).querySelectorAll('.data td.fact:has(> small)'),
+      ].find((f) => f.textContent!.includes('MacBook'))!;
+      for (const part of [cell, ...cell.querySelectorAll('span, small')])
+        expect(part.scrollWidth, part.className).to.be.at.most(
+          Math.max(part.clientWidth, cell.clientWidth) + 1
+        );
+      expect(
+        getComputedStyle(cell.querySelector('small')!).whiteSpace
+      ).to.equal('normal');
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
+  });
   it('says on a phone when an agent was seen and what it cost, and gives the list the screen', async () => {
     const now = new Date(Date.now() - 5 * 60000).toISOString();
     api = mockApi({

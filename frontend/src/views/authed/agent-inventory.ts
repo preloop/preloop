@@ -597,11 +597,10 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         ? statusChip('pending')
         : statusChip(r.state === 'active' && a ? a.activity_status : r.state),
       connection: info,
-      owner: html`<span class="line" title=${r.owner || 'Unassigned'}
+      // Both wrap: two machines may differ only at the end of their names.
+      owner: html`<span
           >${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}</span
-        ><small class="line" title=${r.device || ''}
-          >${r.device || 'Unknown device'}</small
-        >`,
+        ><small>${r.device || 'Unknown device'}</small>`,
       seen: when(r.seen),
       requests: count(usage?.total_requests),
       tokens: count(usage?.token_usage?.total_tokens),

@@ -1023,9 +1023,15 @@ export class DeviceCoverage extends LitElement {
         coverageChip(label, variant),
         this.reportText(row),
         this.sourceText(row),
+        // The device page names them under People.
         row.owners
-          ? plural(row.owners, 'linked agent owner')
-          : 'No linked agent owner',
+          ? html`<a
+              href=${href}
+              title="Owners of the agents linked to this machine"
+              @pointerdown=${pressConsoleLink}
+              >${plural(row.owners, 'owner')}</a
+            >`
+          : 'No owner linked',
         agents,
         ext.total
           ? `${ext.total}${ext.needs_decision ? ` · ${ext.needs_decision} to decide` : ''}`
