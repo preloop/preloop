@@ -778,11 +778,7 @@ class DynamicMCPServer:
                     tool_configuration_id=config.id if config else None,
                     approval_workflow=policy,
                     tool_name=tool_name,
-                    tool_args={
-                        key: value
-                        for key, value in tool_args.items()
-                        if key != "_preloop_origin"
-                    },
+                    tool_args=dict(tool_args),
                     agent_reasoning=agent_reasoning_for(tool_args),
                     execution_id=caller.execution_id,
                     managed_agent_id=caller.managed_agent_id,

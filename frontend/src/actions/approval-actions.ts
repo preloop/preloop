@@ -61,13 +61,14 @@ export function denyConfirmation(call: {
   };
 }
 
-/** A question is answered in its own panel, not approved or denied. */
+/**
+ * A question is answered in its own panel, not approved or denied.
+ *
+ * Only the server's word and the tool name count. An `is_question` argument
+ * is the agent's, and is drawn like any other argument.
+ */
 export function isApprovalQuestion(request: ApprovalRequest): boolean {
-  return (
-    request.is_question === true ||
-    request.tool_name === 'ask_user' ||
-    request.tool_args?.is_question === true
-  );
+  return request.is_question === true || request.tool_name === 'ask_user';
 }
 
 /**

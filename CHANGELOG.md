@@ -406,6 +406,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An agent can no longer hide part of a call from the person who approves it. A
+  call with an argument name that Preloop reserves (`_preloop_*` and a few
+  others) is refused with a message that names the argument. An `is_question`
+  argument no longer turns a call into a question. The console shows every
+  argument that is not Preloop's own, also below a file diff, and an argument
+  named `target` no longer changes what a held call looks like.
+- Push notifications write out characters that hide or reverse text, for example
+  `\u{202E}`.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - Creating an account for an invited person is refused when the invitation was

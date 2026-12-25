@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import './approval-request-content';
 import { diffLines, toDiffLines, type DiffLine } from '../utils/line-diff';
 
 /** One before/after pair pulled out of a tool call's arguments. */
@@ -69,6 +70,56 @@ export function fileEditsFromArgs(
   }
 
   return [];
+}
+
+const PATH_KEYS = ['file_path', 'filePath', 'path', 'notebook_path'];
+
+/** The keys a before/after pair is read from. */
+function pairKeys(entry: Record<string, unknown>): string[] {
+  return [
+    ['old_string', 'oldText'],
+    ['new_string', 'newText'],
+  ].flatMap((names) =>
+    names.filter((name) => asString(entry[name]) !== undefined).slice(0, 1)
+  );
+}
+
+/**
+ * The arguments a diff does not show.
+ *
+ * The shape of the arguments decides whether a call is drawn as a diff, and
+ * the agent chooses that shape. Whatever the diff leaves out is still part of
+ * what the approver allows, so it is drawn under the diff.
+ */
+export function argumentsBesideDiff(
+  args: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  if (!args || fileEditsFromArgs(args).length === 0) return {};
+  const shown = new Set<string>();
+  const pathKey = PATH_KEYS.find((key) => asString(args[key]) !== undefined);
+  if (pathKey && args[pathKey]) shown.add(pathKey);
+
+  if (pairOf(args)) {
+    pairKeys(args).forEach((key) => shown.add(key));
+  } else if (
+    Array.isArray(args.edits) &&
+    fileEditsFromArgs({ edits: args.edits }).length > 0
+  ) {
+    // An entry with anything but its pair keeps the whole list visible.
+    const complete = args.edits.every(
+      (entry) =>
+        !!entry &&
+        typeof entry === 'object' &&
+        pairOf(entry) !== null &&
+        Object.keys(entry).length === pairKeys(entry).length
+    );
+    if (complete) shown.add('edits');
+  } else {
+    shown.add('content');
+  }
+  return Object.fromEntries(
+    Object.entries(args).filter(([key]) => !shown.has(key))
+  );
 }
 
 /** Longest diff or argument block shown before it collapses. */
@@ -261,6 +312,16 @@ export class ArgsDiff extends LitElement {
       padding: 0.25rem 1rem;
     }
 
+    .beside {
+      margin-top: 1rem;
+    }
+
+    .beside-label {
+      margin-bottom: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--console-meta-color);
+    }
+
     .empty {
       padding: 0 1rem;
       font-family: var(--sl-font-sans);
@@ -373,6 +434,7 @@ export class ArgsDiff extends LitElement {
     const budget = { left: plan.visible };
 
     const path = edits.find((edit) => edit.path)?.path;
+    const beside = argumentsBesideDiff(this.args);
     return html`
       <div class="toolbar">
         <span class="path">${path ?? ''}</span>
@@ -399,7 +461,18 @@ export class ArgsDiff extends LitElement {
                   this.renderEdit(edit, index, edits.length, budget)
                 )}
               </div>
-              ${this.renderExpand(plan)}`
+              ${this.renderExpand(plan)}
+              ${
+                Object.keys(beside).length > 0
+                  ? html`<div class="beside" data-testid="args-beside-diff">
+                      <div class="beside-label">Other arguments</div>
+                      <approval-request-content
+                        ?full=${this.full}
+                        .args=${beside}
+                      ></approval-request-content>
+                    </div>`
+                  : nothing
+              }`
       }
     `;
   }

@@ -2246,6 +2246,7 @@ async def evaluate_policy_async(
     upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
     native_check_tool_source: Optional[str] = None,
+    server_args: Optional[Dict[str, Any]] = None,
 ) -> PolicyDecision:
     """Async version of evaluate_policy.
 
@@ -2259,6 +2260,10 @@ async def evaluate_policy_async(
     rules) is then recorded as allow, with the evaluated result in
     details. Callers that still create an approval leave it unset, so
     that row stays require_approval. The returned decision is unchanged.
+
+    ``server_args`` repeats the fields of ``tool_args`` the server stamped, so
+    an approval the tool registry raises here keeps them apart from what the
+    agent sent.
     """
     writes: list[Callable[[Session], None]] = []
     denial_token = _record_policy_denials.set(record_denials)
@@ -2487,11 +2492,13 @@ async def evaluate_policy_async(
         if defaults is not None and defaults.require_approval_for_new_tools:
             from preloop.services.tool_registry import observe
 
+            stamps = server_args or {}
             decision = await observe(
                 db=db,
                 account_id=account_id,
                 tool_name=tool_name,
-                tool_args=tool_args,
+                tool_args={k: v for k, v in tool_args.items() if k not in stamps},
+                server_args=dict(stamps),
                 server_id=mcp_server_id or getattr(tool_config, "mcp_server_id", None),
                 server_label=server_label,
                 server_name=server_name,
