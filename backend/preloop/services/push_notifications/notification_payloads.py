@@ -142,6 +142,38 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
     return payload
 
 
+def budget_push_data(
+    *,
+    budget_name: Optional[str] = None,
+    resets_at: Optional[datetime] = None,
+    policy_id: Optional[str] = None,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fields that name one budget and open it, for every budget push.
+
+    Args:
+        budget_name: Name of the budget, as the console shows it.
+        resets_at: When the period ends; None when it never does.
+        policy_id: Budget to open.
+        account_id: Account in which the budget can be opened.
+
+    Returns:
+        The given fields. FCM turns every value into text, so a missing one
+        is left out instead of arriving as "None".
+    """
+    data: Dict[str, Any] = {}
+    if budget_name:
+        data["budget_name"] = budget_name
+    if resets_at:
+        data["resets_at"] = resets_at.isoformat()
+    if policy_id:
+        data["policy_id"] = policy_id
+        data["url"] = f"/console/spend/budgets?policy={policy_id}"
+    if account_id:
+        data["account_id"] = account_id
+    return data
+
+
 class NotificationPayloadBuilder:
     """Builder for APNs notification payloads.
 
@@ -157,8 +189,32 @@ class NotificationPayloadBuilder:
         limit_usd: float,
         current_spend_usd: float,
         body: str,
+        subtitle: Optional[str] = None,
+        budget_name: Optional[str] = None,
+        resets_at: Optional[datetime] = None,
+        policy_id: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Build payload for budget soft/hard limit alerts."""
+        """Build payload for budget soft/hard limit alerts.
+
+        Optional values are left out of the payload when not given.
+
+        Args:
+            limit_type: 'soft' or 'hard'.
+            subject_type: What the budget applies to.
+            period: Budget period name.
+            limit_usd: The limit that was reached.
+            current_spend_usd: Spend in the current period.
+            body: Notification body.
+            subtitle: Replaces the default "subject and period" line.
+            budget_name: Name of the budget, as the console shows it.
+            resets_at: When the period ends; None when it never does.
+            policy_id: Budget to open.
+            account_id: Account in which the budget can be opened.
+
+        Returns:
+            APNs payload dictionary.
+        """
         title = f"Budget {limit_type.capitalize()} Limit Exceeded"
         custom_data = {
             "type": "budget_limit_exceeded",
@@ -167,12 +223,18 @@ class NotificationPayloadBuilder:
             "period": period,
             "limit_usd": limit_usd,
             "current_spend_usd": current_spend_usd,
+            **budget_push_data(
+                budget_name=budget_name,
+                resets_at=resets_at,
+                policy_id=policy_id,
+                account_id=account_id,
+            ),
         }
         return {
             "aps": {
                 "alert": {
                     "title": title,
-                    "subtitle": f"{subject_type} · {period}",
+                    "subtitle": subtitle or f"{subject_type} · {period}",
                     "body": body,
                 },
                 "sound": "default",

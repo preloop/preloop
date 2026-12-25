@@ -212,7 +212,7 @@ def test_metadata_read_leaves_out_request_and_response_bodies(
     assert payload["total_tokens"] == 100
 
 
-def test_logs_can_leave_out_model_calls_and_send_each_line_once(
+def test_logs_leave_out_model_calls_and_send_each_line_once(
     client, db_session, test_user
 ):
     """The logs read the execution page makes is lines, once each (#1586)."""
@@ -220,11 +220,9 @@ def test_logs_can_leave_out_model_calls_and_send_each_line_once(
     _seed(db_session, execution, calls=2, lines_after_each=2)
 
     everything = client.get(
-        f"/api/v1/flows/executions/{execution.id}/logs?tail=10"
+        f"/api/v1/flows/executions/{execution.id}/logs?tail=10&exclude_model_calls=false"
     ).json()
-    lines = client.get(
-        f"/api/v1/flows/executions/{execution.id}/logs?tail=10&exclude_model_calls=true"
-    ).json()
+    lines = client.get(f"/api/v1/flows/executions/{execution.id}/logs?tail=10").json()
 
     assert {log["type"] for log in everything["logs"]} == {
         "agent_log_line",

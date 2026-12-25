@@ -1090,7 +1090,11 @@ func TestExtractHermesModelSelection_StructuredMapping(t *testing.T) {
 
 func TestSplitHermesModelRef_PrefersExplicitProviderHint(t *testing.T) {
 	provider, model := splitHermesModelRef("anthropic/claude-opus-4.6", "openrouter")
-	if provider != "openrouter" || model != "claude-opus-4.6" {
+	if provider != "openrouter" || model != "anthropic/claude-opus-4.6" {
+		t.Fatalf("OpenRouter knows the model by its vendor-prefixed id, got provider=%q model=%q", provider, model)
+	}
+	provider, model = splitHermesModelRef("openai/gpt-5.4", "openai-codex")
+	if provider != "openai-codex" || model != "gpt-5.4" {
 		t.Fatalf("expected explicit provider hint to win, got provider=%q model=%q", provider, model)
 	}
 }

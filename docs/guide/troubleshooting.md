@@ -68,12 +68,9 @@ Windows limitations, see [Windows](../operations/windows-wsl2.md).
 
 ### Agent has an "unverified" badge in the console
 
-Onboarding sends a direct gateway route/accounting probe using managed configuration. It does not launch the application or prove that application traffic uses the gateway. Two outcomes leave the agent enrolled without successful probe evidence:
+Onboarding sends one real, tiny request through the gateway with the agent's own credentials and model. It does not launch the application or prove that application traffic uses the gateway. If that request fails, onboarding says why and restores the agent's previous configuration. The badge appears when the Preloop configuration was kept anyway (`--keep-on-failure`, or your answer at the prompt), or when the check was skipped.
 
-- **Live check throttled**: the provider rate-limited the verification call.
-- **Upstream refused**: the credential authenticated and reached the provider, but the provider rejected the call (billing/quota). This is inconclusive gateway evidence, so the configured route is retained.
-
-Retry the direct probe with the same command in either case. Even a successful probe leaves application behavior unverified:
+Retry the direct probe once the cause is fixed. Even a successful probe leaves application behavior unverified:
 
 ```bash
 preloop agents validate <agent> --live

@@ -37,6 +37,8 @@ settings to Preloop's OpenAI-compatible gateway. It then installs
 `hermes gateway restart` so the running process reloads what was written.
 
 Use `--skip-live-validate` only when you cannot reach the control plane.
+If the test request fails, your previous Hermes configuration is restored;
+`--keep-on-failure` keeps the Preloop one instead.
 `--model` selects which account model the gateway rewrite should pin.
 
 Plugin-only (native tool approvals and the Talk channel, no model or MCP

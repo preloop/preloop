@@ -32,30 +32,22 @@ import type {
 import type { LiveToolCall } from './live-session';
 import { normalizeToolCalls } from './live-session';
 import { isHarnessSideRequestEvent } from './harness-side-request';
+import { hasTruncationMarker, isShortenedFormOf } from './event-details';
 
 export {
   HARNESS_SIDE_REQUEST_PREFIXES,
   isHarnessSideRequest,
 } from './harness-side-request';
 
-/**
- * Markers the server writes when it shortens stored text: the middle cut of
- * a gateway call row ("[... truncated 1234 chars ...]") and the older tail
- * cut ("... [truncated 1234 bytes]").
- */
-export const TRUNCATION_MARKER_RE =
-  /\[\.\.\. truncated \d+ chars \.\.\.\]|\.\.\. \[truncated \d+ bytes\]/;
-
-/** True when stored text carries a server truncation marker. */
-export function hasTruncationMarker(text: unknown): boolean {
-  return typeof text === 'string' && TRUNCATION_MARKER_RE.test(text);
-}
+export { TRUNCATION_MARKER_RE, hasTruncationMarker } from './event-details';
 
 export type TranscriptStepKind =
   'tool_call' | 'tool_result' | 'system' | 'injected' | 'intermediate';
 
 export interface TranscriptStep {
   activityId?: string | null;
+  /** Gateway event the text came from, to read its full form. */
+  eventId?: string;
   key: string;
   kind: TranscriptStepKind;
   label: string;
@@ -251,7 +243,9 @@ export const INJECTED_SEGMENT_PATTERNS: Array<{
   {
     id: 'system_reminder',
     label: 'System reminder',
-    test: (text) => text.includes('<system-reminder>'),
+    // A shortened text can have lost the opening tag.
+    test: (text) =>
+      text.includes('<system-reminder>') || text.includes('</system-reminder>'),
   },
   {
     id: 'caveat',
@@ -524,6 +518,32 @@ export function compareTranscriptActivity(
   );
 }
 
+/** Look up the fullest stored form of a message at one position. */
+function fullTexts(
+  events: FlowGatewayEvent[]
+): (position: number, role: string, text: string) => string {
+  const candidates = new Map<string, Set<string>>();
+  for (const event of events) {
+    previewMessages(event).forEach((message, index) => {
+      const key = `${message.position ?? index}::${(message.role || 'message').toLowerCase()}`;
+      const texts = candidates.get(key) ?? new Set<string>();
+      texts.add((message.text || '').trim());
+      candidates.set(key, texts);
+    });
+  }
+  return (position, role, text) => {
+    if (!hasTruncationMarker(text)) return text;
+    let fullest = text;
+    for (const candidate of candidates.get(`${position}::${role}`) ?? [])
+      if (
+        candidate.length > fullest.length &&
+        isShortenedFormOf(text, candidate)
+      )
+        fullest = candidate;
+    return fullest;
+  };
+}
+
 export function buildConversation(
   events: FlowGatewayEvent[],
   activity: RuntimeSessionActivityItem[] = []
@@ -557,6 +577,7 @@ export function buildConversation(
   const atoms: Atom[] = [];
   let order = 0;
   const seenSignatures = new Set<string>();
+  const fullTextOf = fullTexts(gatewayEvents);
 
   for (const event of gatewayEvents) {
     const scan = collectRawToolResultPrefixes(event);
@@ -577,9 +598,16 @@ export function buildConversation(
     const sideRequest = isHarnessSideRequestEvent(event);
 
     previewMessages(event).forEach((message, messageIndex) => {
-      const text = (message.text || '').trim();
-      if (!text && !message.redacted) return;
       const role = (message.role || 'message').toLowerCase();
+      // A delta page (history=delta) leaves replayed messages out, so the
+      // array index is not the position; the server sends it explicitly.
+      const position =
+        typeof message.position === 'number' ? message.position : messageIndex;
+      // One message can be stored whole in one call and shortened in the
+      // next. The fullest form stands for all of them.
+      const storedText = (message.text || '').trim();
+      const text = fullTextOf(position, role, storedText);
+      if (!text && !message.redacted) return;
       const source = (message.source || 'request').toLowerCase();
       // Growing-prefix delta: render a message only the first time it
       // appears across the session's accumulated request histories. The
@@ -591,10 +619,6 @@ export function buildConversation(
       // request replays as history at that same position. (An event-id
       // component would defeat the dedup outright: every request replays
       // the whole history.)
-      // A delta page (history=delta) leaves replayed messages out, so the
-      // array index is not the position; the server sends it explicitly.
-      const position =
-        typeof message.position === 'number' ? message.position : messageIndex;
       const signature = `${position}::${role}::${text}`;
       if (text && seenSignatures.has(signature)) return;
       if (text) seenSignatures.add(signature);
@@ -602,10 +626,13 @@ export function buildConversation(
       const key = `${event.id}:m:${messageIndex}`;
       const base = {
         key,
+        eventId: event.id,
         text,
         timestamp: event.timestamp || null,
         redacted: Boolean(message.redacted),
-        truncated: Boolean(message.truncated) || hasTruncationMarker(text),
+        truncated:
+          (text === storedText && Boolean(message.truncated)) ||
+          hasTruncationMarker(text),
         toolCallIds: message.tool_call_ids,
       };
 
@@ -708,7 +735,12 @@ export function buildConversation(
         return;
       }
 
-      const injected = text ? matchInjectedSegment(text) : null;
+      const injected = text
+        ? matchInjectedSegment(
+            // Set only on a shortened message that contained a reminder.
+            message.typed_text ? `<system-reminder>${text}` : text
+          )
+        : null;
       if (injected) {
         stats.injectedCount += 1;
         atoms.push({

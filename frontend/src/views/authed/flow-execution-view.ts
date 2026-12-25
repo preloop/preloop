@@ -99,6 +99,7 @@ import {
   formatUTCDateTime,
   parseUTCDate,
 } from '../../utils/date';
+import { EventDetails } from '../../utils/event-details';
 import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
 import {
@@ -1460,6 +1461,11 @@ export class FlowExecutionView extends LitElement {
   @state()
   private transcriptEvents: FlowGatewayEvent[] = [];
 
+  /** Full content of the shortened events the reader opened. */
+  private readonly eventDetails = new EventDetails(this, (eventId) =>
+    this.readTranscriptEvent(eventId)
+  );
+
   @state()
   private transcriptLoading = false;
 
@@ -1786,6 +1792,7 @@ export class FlowExecutionView extends LitElement {
       this.flow = null;
       this.logs = [];
       this.gatewayEvents = [];
+      this.eventDetails.clear();
       this.transcriptEvents = [];
       this.hostSessions = null;
 
@@ -3104,6 +3111,19 @@ export class FlowExecutionView extends LitElement {
     if (this.transcriptTotal !== null) this.transcriptTotal += 1;
   }
 
+  private async readTranscriptEvent(
+    eventId: string
+  ): Promise<FlowGatewayEvent> {
+    const event: FlowGatewayEvent = await getFlowExecutionGatewayEvent(
+      this.executionId || '',
+      eventId,
+      this.detailRead?.signal
+    );
+    if (!this.matchesRun(event) || event.id !== eventId)
+      throw new Error('The event belongs to another run');
+    return event;
+  }
+
   async handleGatewayEventExpand(eventId: string) {
     if (!this.executionId || !eventId || this.access?.signal.aborted) return;
     const generation = this.executionGeneration;
@@ -3193,6 +3213,7 @@ export class FlowExecutionView extends LitElement {
     this.gatewayEventsLoaded = false;
     this.gatewayEventsTruncated = false;
     this.gatewayEventsBounded = false;
+    this.eventDetails.clear();
     this.transcriptEvents = [];
     this.transcriptLoading = false;
     this.transcriptLoadingMore = false;
@@ -5085,6 +5106,8 @@ ${execution.model_output_summary}</pre>
         ${this.renderTranscriptPageNote()}
         <session-chat-view
           .events=${this.transcriptEvents}
+          .eventDetails=${this.eventDetails.byId}
+          @session-event-detail-requested=${this.eventDetails.onRequest}
           .loading=${
             // Until the first page lands there is no conversation to build,
             // and claiming "nothing captured" in that gap would be a lie.

@@ -30,6 +30,7 @@ from preloop.models import models
 from preloop.models.crud.approval_workflow import (
     reusable_workflow_async,
     subject_workflow_async,
+    timeout_decision_chosen_async,
 )
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
@@ -46,7 +47,9 @@ from preloop.services.approval_readiness import (
 )
 from preloop.services.approval_window import (
     AI_REVIEW_MAY_APPROVE,
+    ASKED_LOCALLY_BY,
     ASKED_LOCALLY_ON_EXPIRY,
+    is_timeout_protected_tool,
 )
 from preloop.services.approval_workflow_service import (
     AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
@@ -131,6 +134,34 @@ def is_claude_code_prompt(source: str | None, hook_event_name: str | None) -> bo
         True for Claude Code's own permission prompt.
     """
     return source == "claude_code" and hook_event_name == "PermissionRequest"
+
+
+def host_can_ask(
+    source: str | None, hook_event_name: str | None, evaluation_phase: str
+) -> bool:
+    """Whether this hook event can put a call to the agent's own prompt.
+
+    A hook answer that the agent ignores would run the tool unasked, so only
+    events whose agent documents a prompt count: Claude Code's ``PreToolUse``
+    and Cursor's shell and MCP hooks take ``ask``, and Codex goes on to its own
+    approval when ``PermissionRequest`` returns no decision.
+
+    Args:
+        source: Originating agent adapter.
+        hook_event_name: Harness event that carried the call.
+        evaluation_phase: Phase the hook asked for.
+
+    Returns:
+        True when an unanswered approval may go back to this agent.
+    """
+    if source == "codex_cli":
+        return evaluation_phase == "permission_request"
+    if source == "claude_code":
+        return hook_event_name == "PreToolUse"
+    return source == "cursor" and hook_event_name in (
+        "beforeShellExecution",
+        "beforeMCPExecution",
+    )
 
 
 def _managed_agent_governance_field(managed_agent_id: uuid.UUID, field: str):
@@ -902,6 +933,7 @@ async def request_agent_permission(
     call_id: Optional[str] = None,
     accepts_prompt_answers: bool = False,
     runs_in_flow: bool = False,
+    accepts_local_prompt: bool = False,
 ) -> Tuple[str, str, Optional[str], bool]:
     """Decide whether an agent's native tool call may proceed.
 
@@ -967,6 +999,12 @@ async def request_agent_permission(
         runs_in_flow: The hook says the call belongs to a flow run, even when
             the run could not be verified. Its prompts are never answered
             without a person.
+        accepts_local_prompt: The hook says a person sits at the agent and
+            that it can put an unanswered call to the agent's own prompt. The
+            verdict stays a denial with ``timed_out``; the request's rule
+            context (``asked_locally_by``) tells the caller to hand it back.
+            Ignored for flows, protected tools and any account that chose a
+            timeout decision.
         tool_origin: Harness-observed MCP origin excludes native read defaults.
         evaluation_phase: ``pre_tool_use`` checks central native rules before
             the host permission decision, skipping no-rule automatic escalation.
@@ -1338,6 +1376,26 @@ async def request_agent_permission(
                         "approval_behavior": "every_call",
                         ASKED_LOCALLY_ON_EXPIRY: True,
                         **({AI_REVIEW_MAY_APPROVE: True} if prompt_ai else {}),
+                    }
+                elif (
+                    accepts_local_prompt
+                    and host_can_ask(source, hook_event_name, evaluation_phase)
+                    and not (
+                        flow_id
+                        or flow_execution_id
+                        or flow_policy_label
+                        or runs_in_flow
+                        or approvals_off
+                    )
+                    and not is_timeout_protected_tool(tool_name)
+                    and not await timeout_decision_chosen_async(db, account_id)
+                ):
+                    # Nobody decided that silence means no. If the approval
+                    # expires, the person at the agent answers instead.
+                    rule_context = {
+                        **rule_context,
+                        ASKED_LOCALLY_ON_EXPIRY: True,
+                        ASKED_LOCALLY_BY: source,
                     }
                 approval = await service.create_and_notify(
                     account_id=account_id,

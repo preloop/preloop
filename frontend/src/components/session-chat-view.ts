@@ -53,6 +53,12 @@ import type {
   TranscriptStepGroupItem,
 } from '../utils/transcript';
 import { buildConversation, hasTruncationMarker } from '../utils/transcript';
+import {
+  TOOL_DETAIL_REQUESTED,
+  requestEventDetail,
+  requestToolDetails,
+  withFullContent,
+} from '../utils/event-details';
 import { noteAuthorLabel } from '../utils/note-author';
 import {
   buildSessionTurns,
@@ -215,7 +221,7 @@ export class SessionChatView extends LitElement {
     | { type: 'tool'; key: string; tool: SessionTool }
     | { type: 'approval'; key: string; request: ApprovalRequest }
   > {
-    const tools = sessionTools(this.events, this.activity, {
+    const tools = sessionTools(this.fullEvents, this.activity, {
       useArgumentSummary: !isNewConsole(),
     });
     const items: Array<
@@ -306,6 +312,16 @@ export class SessionChatView extends LitElement {
   }
   @property({ attribute: false })
   events: FlowGatewayEvent[] = [];
+
+  /**
+   * Events read in full, by id. A page has long texts shortened; opening one
+   * asks the host for its event with `session-event-detail-requested`.
+   */
+  @property({ attribute: false })
+  eventDetails: Record<string, FlowGatewayEvent> = {};
+
+  /** `events` with the full texts of `eventDetails` put back. */
+  private fullEvents: FlowGatewayEvent[] = [];
 
   @property({ attribute: false })
   activity: RuntimeSessionActivityItem[] = [];
@@ -866,6 +882,14 @@ export class SessionChatView extends LitElement {
     `,
   ];
 
+  constructor() {
+    super();
+    this.addEventListener(
+      TOOL_DETAIL_REQUESTED,
+      requestToolDetails(this, () => this.fullEvents)
+    );
+  }
+
   willUpdate(changed: PropertyValues<this>): void {
     if (changed.has('sessionId'))
       this.approvalState = {
@@ -880,8 +904,13 @@ export class SessionChatView extends LitElement {
     if (changed.has('sessionId') && changed.get('sessionId') !== undefined) {
       this.atBottom = true;
     }
-    if (changed.has('events') || changed.has('activity')) {
-      this.conversation = buildConversation(this.events, this.activity);
+    if (
+      changed.has('events') ||
+      changed.has('activity') ||
+      changed.has('eventDetails')
+    ) {
+      this.fullEvents = withFullContent(this.events, this.eventDetails);
+      this.conversation = buildConversation(this.fullEvents, this.activity);
       // Screen readers get the agent's reply, not the whole thread: the last
       // message is the only thing that changed for the person listening.
       const messages = this.conversation.items.filter(
@@ -1174,20 +1203,30 @@ export class SessionChatView extends LitElement {
     return parsed.toLocaleTimeString();
   }
 
-  private toggleMessage(key: string): void {
+  private toggleMessage(item: TranscriptMessageItem): void {
     this.pauseSticking();
     const next = new Set(this.expandedMessageKeys);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
+    if (next.has(item.key)) next.delete(item.key);
+    else {
+      next.add(item.key);
+      this.requestFullText(item.text, item.event?.id);
+    }
     this.expandedMessageKeys = next;
   }
 
-  private toggleStep(key: string): void {
+  private toggleStep(step: TranscriptStep): void {
     this.pauseSticking();
     const next = new Set(this.expandedStepKeys);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
+    if (next.has(step.key)) next.delete(step.key);
+    else {
+      next.add(step.key);
+      this.requestFullText(step.text, step.eventId);
+    }
     this.expandedStepKeys = next;
+  }
+
+  private requestFullText(text: string, eventId: string | undefined): void {
+    if (eventId && hasTruncationMarker(text)) requestEventDetail(this, eventId);
   }
 
   /**
@@ -1210,14 +1249,16 @@ export class SessionChatView extends LitElement {
 
   private renderClampedText(
     text: string,
-    key: string,
+    item: TranscriptMessageItem,
     limit: number,
     expanded: boolean,
     className: string,
     markdown = false
   ) {
-    const isLong = text.length > limit;
-    const shown = isLong && !expanded ? `${text.slice(0, limit)}…` : text;
+    const isLong =
+      text.length > limit || Boolean(item.event && hasTruncationMarker(text));
+    const shown =
+      text.length > limit && !expanded ? `${text.slice(0, limit)}…` : text;
     return html`
       ${markdown ? agentText(shown, className) : html`<pre class=${className}>${shown}</pre>`}
       ${
@@ -1226,7 +1267,7 @@ export class SessionChatView extends LitElement {
               <button
                 class="inline-toggle"
                 type="button"
-                @click=${() => this.toggleMessage(key)}
+                @click=${() => this.toggleMessage(item)}
               >
                 ${expanded ? 'Show less' : 'Show full message'}
               </button>
@@ -1332,7 +1373,7 @@ export class SessionChatView extends LitElement {
         </div>
         ${this.renderClampedText(
           displayText,
-          item.key,
+          item,
           MESSAGE_PREVIEW_CHARS,
           this.expandedMessageKeys.has(item.key),
           'bubble-text',
@@ -1479,12 +1520,13 @@ export class SessionChatView extends LitElement {
               : nothing
           }
           ${
-            displayText.length > STEP_PREVIEW_CHARS
+            displayText.length > STEP_PREVIEW_CHARS ||
+            (step.eventId && hasTruncationMarker(step.text))
               ? html`
                   <button
                     class="inline-toggle"
                     type="button"
-                    @click=${() => this.toggleStep(step.key)}
+                    @click=${() => this.toggleStep(step)}
                   >
                     ${expanded ? 'Show less' : 'Show all'}
                   </button>
@@ -1695,6 +1737,10 @@ ${
     return html`<sl-details
       class="session-context"
       data-testid="session-context"
+      @sl-show=${() =>
+        context.forEach((item) =>
+          this.requestFullText(item.text, item.event?.id)
+        )}
     >
       <span slot="summary"
         >Session context · ${context.length}

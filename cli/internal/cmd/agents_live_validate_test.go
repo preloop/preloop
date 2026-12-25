@@ -686,7 +686,7 @@ func TestPrintDeferredLiveValidationLine_StatusVariants(t *testing.T) {
 			},
 			contains: []string{
 				"Claude Code",
-				"throttled",
+				"limiting requests right now",
 				"rate_limit_error",
 				"preloop agents validate \"Claude Code\" --live",
 			},
@@ -955,38 +955,6 @@ func TestLiveValidationStatusThrottled(t *testing.T) {
 	}
 }
 
-// A throttled live validation must never roll the managed gateway config
-// back: the 429 proved the credential authenticated and the request reached
-// the upstream. This is the regression test for the onboarding loop where a
-// rate-limited probe silently restored direct model access.
-func TestRecoverDeferredGatewayValidationFailure_SkipsRollbackWhenThrottled(t *testing.T) {
-	var buf bytes.Buffer
-	recoverDeferredGatewayValidationFailure(&buf, deferredLiveValidationResult{
-		Agent: AgentConfig{Name: "Claude Code"},
-		Outcome: &managedLiveValidationOutcome{
-			Attempted: true,
-			Passed:    false,
-			ValidationResult: map[string]interface{}{
-				"live_validation_status": "throttled",
-			},
-		},
-		Err: &api.APIError{
-			StatusCode: http.StatusTooManyRequests,
-			Body:       "throttling_error",
-		},
-	})
-	rendered := buf.String()
-	if !strings.Contains(rendered, "rate-limited") {
-		t.Fatalf("expected throttle note in output, got %q", rendered)
-	}
-	if !strings.Contains(rendered, "keeping the Preloop gateway configuration") {
-		t.Fatalf("expected keep-config note in output, got %q", rendered)
-	}
-	if strings.Contains(rendered, "Restored") {
-		t.Fatalf("expected no restore to run for throttled outcome, got %q", rendered)
-	}
-}
-
 func TestIsUpstreamBillingValidationError(t *testing.T) {
 	if isUpstreamBillingValidationError(nil) {
 		t.Fatal("nil must not be a billing error")
@@ -1193,8 +1161,8 @@ func TestApplyLiveValidationOutcomesToSummary(t *testing.T) {
 	if outcomes[0].Reason == "" {
 		t.Fatal("throttled validation must populate the summary Reason column")
 	}
-	if !strings.Contains(outcomes[0].Reason, "unverified") {
-		t.Fatalf("throttled reason should say traffic is unverified, got %q", outcomes[0].Reason)
+	if !strings.Contains(outcomes[0].Reason, "test request failed: the model provider is limiting requests") {
+		t.Fatalf("throttled reason should say what happened, got %q", outcomes[0].Reason)
 	}
 	if !strings.Contains(outcomes[0].Reason, "preloop agents validate") {
 		t.Fatalf("reason should include the re-verify command, got %q", outcomes[0].Reason)
@@ -1218,7 +1186,7 @@ func TestLiveValidationSummaryReason_FailureIncludesDetail(t *testing.T) {
 		},
 		Err: errors.New("HTTP 404: Requested model not found\nmore detail"),
 	})
-	if !strings.Contains(reason, "live validation failed") {
+	if !strings.Contains(reason, "test request failed") {
 		t.Fatalf("expected failure wording, got %q", reason)
 	}
 	if !strings.Contains(reason, "Requested model not found") {
@@ -1360,61 +1328,6 @@ func TestPostGatewayProbeWithRetry_TransientUpstream(t *testing.T) {
 	})
 }
 
-func TestLiveValidationStatusKeepsGatewayConfig(t *testing.T) {
-	cases := []struct {
-		status string
-		want   bool
-	}{
-		{"throttled", true},
-		{"upstream_unavailable", true},
-		{"upstream_transient", true},
-		{"failed", false},
-		{"passed", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		got := liveValidationStatusKeepsGatewayConfig(
-			map[string]interface{}{"live_validation_status": tc.status},
-		)
-		if got != tc.want {
-			t.Fatalf("status %q: keeps-gateway-config = %v, want %v", tc.status, got, tc.want)
-		}
-	}
-	if liveValidationStatusKeepsGatewayConfig(nil) {
-		t.Fatal("nil validation result must not keep gateway config")
-	}
-}
-
-// A transient upstream 5xx that survived the retry budget must NOT roll the
-// managed gateway config back in the deferred (parallel) recovery path:
-// rolling back leaves “validate --live“ permanently unable to succeed
-// (live_validation_skip_reason: managed model gateway provider is not
-// configured), which is the exact trap of issue #110.
-func TestRecoverDeferredGatewayValidationFailure_KeepsConfigOnTransient(t *testing.T) {
-	var buf bytes.Buffer
-	recoverDeferredGatewayValidationFailure(&buf, deferredLiveValidationResult{
-		Agent: AgentConfig{Name: "Claude Code"},
-		Outcome: &managedLiveValidationOutcome{
-			Attempted: true,
-			Passed:    false,
-			ValidationResult: map[string]interface{}{
-				"live_validation_status": "upstream_transient",
-			},
-		},
-		Err: &api.APIError{StatusCode: http.StatusBadGateway, Body: "bad gateway"},
-	})
-	rendered := buf.String()
-	if !strings.Contains(rendered, "keeping the Preloop gateway configuration") {
-		t.Fatalf("expected keep-config note in output, got %q", rendered)
-	}
-	if !strings.Contains(rendered, "preloop agents validate") {
-		t.Fatalf("expected re-runnable validate hint, got %q", rendered)
-	}
-	if strings.Contains(rendered, "Restored") || strings.Contains(rendered, "reverted") {
-		t.Fatalf("expected no rollback for transient outcome, got %q", rendered)
-	}
-}
-
 // After a rollback the “validate --live“ hint is a dead end (the managed
 // gateway provider is gone from the config), so every user-facing hint must
 // point at re-running onboarding instead.
@@ -1442,6 +1355,20 @@ func TestPrintDeferredLiveValidationLine_RolledBackPointsAtOnboard(t *testing.T)
 	}
 }
 
+func TestLiveValidationStatusInconclusive(t *testing.T) {
+	for status, want := range map[string]bool{
+		"throttled": true, "upstream_unavailable": true, "upstream_transient": true, "timeout": true,
+		"credential_repair_required": false, "failed": false, "passed": false, "": false,
+	} {
+		if got := liveValidationStatusInconclusive(map[string]interface{}{"live_validation_status": status}); got != want {
+			t.Fatalf("status %q: inconclusive = %v, want %v", status, got, want)
+		}
+	}
+	if liveValidationStatusInconclusive(nil) {
+		t.Fatal("nil validation result must not be inconclusive")
+	}
+}
+
 func TestLiveValidationSummaryReason_TransientKeepsValidateHint(t *testing.T) {
 	reason := liveValidationSummaryReason(deferredLiveValidationResult{
 		Agent: AgentConfig{Name: "OpenCode"},
@@ -1454,7 +1381,7 @@ func TestLiveValidationSummaryReason_TransientKeepsValidateHint(t *testing.T) {
 		},
 		Err: &api.APIError{StatusCode: http.StatusServiceUnavailable, Body: "unavailable"},
 	})
-	if !strings.Contains(reason, "transient upstream 5xx") {
+	if !strings.Contains(reason, "wait a few minutes") {
 		t.Fatalf("expected transient wording, got %q", reason)
 	}
 	if !strings.Contains(reason, "preloop agents validate OpenCode --live") {
@@ -1475,10 +1402,10 @@ func TestLiveValidationSummaryReason_RollbackPointsAtOnboard(t *testing.T) {
 		},
 		Err: errStringForTest("HTTP 401 bad credential"),
 	})
-	if !strings.Contains(reason, "model routing reverted") {
+	if !strings.Contains(reason, "previous configuration restored") {
 		t.Fatalf("expected loud rollback wording, got %q", reason)
 	}
-	if !strings.Contains(reason, "re-run: preloop agents onboard Hermes") {
+	if !strings.Contains(reason, "run: preloop agents onboard Hermes") {
 		t.Fatalf("expected onboard re-run hint, got %q", reason)
 	}
 	if strings.Contains(reason, "validate") {

@@ -7272,7 +7272,7 @@ export async function getFlowExecutionLogs(
     tail?: number;
     skip?: number;
     limit?: number;
-    /** Leave out model call rows (read from the gateway-events endpoint). */
+    /** `false` adds model call rows, which the gateway-events endpoint has. */
     excludeModelCalls?: boolean;
     signal?: AbortSignal;
   }
@@ -7288,7 +7288,8 @@ export async function getFlowExecutionLogs(
     params.append('skip', options.skip.toString());
   if (options?.limit !== undefined)
     params.append('limit', options.limit.toString());
-  if (options?.excludeModelCalls) params.append('exclude_model_calls', 'true');
+  if (options?.excludeModelCalls !== undefined)
+    params.append('exclude_model_calls', String(options.excludeModelCalls));
 
   const queryString = params.toString();
   const url = `${REST_API_PREFIX}/flows/executions/${executionId}/logs${queryString ? `?${queryString}` : ''}`;

@@ -1482,28 +1482,21 @@ class Settings(BaseSettings):
     model_gateway_max_preview_chars: int = Field(
         32768,
         description=(
-            "Maximum characters retained per message in model gateway content "
-            "previews (the transcript/chat reads these). 4096 truncated large "
-            "tool results (e.g. retrieved-context blobs) so the session log "
-            "showed cut-off content; 32768 captures full content for typical "
-            "messages. Tune via MODEL_GATEWAY_MAX_PREVIEW_CHARS; the tradeoff is "
-            "stored-preview size. (Full request payloads are stored separately "
-            "and untruncated; a cleaner follow-up is to read those directly.)"
+            "Maximum characters retained per message of a model gateway call, "
+            "in live events and in the stored content. Lists show at most 2000 "
+            "characters per message and read the rest from the stored content "
+            "when a message is opened. Tune via "
+            "MODEL_GATEWAY_MAX_PREVIEW_CHARS; the tradeoff is storage."
         ),
     )
     model_gateway_activity_max_body_chars: int = Field(
         8192,
         description=(
             "Maximum characters retained per string inside the request and "
-            "response bodies embedded in runtime_session_activity metadata "
-            "(JSONB). This is deliberately tighter than "
-            "MODEL_GATEWAY_MAX_PREVIEW_CHARS because the UI never renders "
-            "these bodies in full: the transcript reads conversation_preview, "
-            "and the only direct consumers take a 300-character substring for "
-            "the activity preview or read request.tools. A gateway request "
-            "that returned a binary body once produced a 533KB activity row, "
-            "which is a database bloat and query-latency problem independent "
-            "of encoding. Tune via MODEL_GATEWAY_ACTIVITY_MAX_BODY_CHARS."
+            "response bodies of live gateway events. The stored bodies in "
+            "gateway_call_body keep the larger of this and "
+            "MODEL_GATEWAY_MAX_PREVIEW_CHARS, because an opened message is "
+            "read from them. Tune via MODEL_GATEWAY_ACTIVITY_MAX_BODY_CHARS."
         ),
     )
     model_gateway_activity_max_stored_bytes: int = Field(
@@ -1550,8 +1543,9 @@ class Settings(BaseSettings):
     gateway_activity_body_retention_enabled: bool = Field(
         False,
         description=(
-            "Strip message content from model_gateway_call rows older than "
-            "the account's plan history window, in the same hourly pass. "
+            "Remove the message content of model gateway calls older than "
+            "the account's plan history window (flow executions: its evidence "
+            "retention), in the same hourly pass. "
             "Token counts, cost and timing are kept. Off by default because "
             "it is irreversible (GATEWAY_ACTIVITY_BODY_RETENTION_ENABLED)."
         ),

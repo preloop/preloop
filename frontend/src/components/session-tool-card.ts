@@ -20,6 +20,10 @@ import './repository-chip';
 import './talk-diff-view';
 import { editDiffFromTool } from '../utils/talk-control';
 import type { ToolRow } from '../utils/session-turns';
+import {
+  TOOL_DETAIL_REQUESTED,
+  hasTruncationMarker,
+} from '../utils/event-details';
 
 /** How a native hook's recorded decision reads in a tool header. */
 const NATIVE_DECISION_LABELS: Record<
@@ -354,6 +358,26 @@ export class SessionToolCard extends LitElement {
 
   private toggle(): void {
     this.expanded = !this.expanded;
+    if (this.expanded) this.requestFullContent();
+  }
+
+  /** Ask for the whole arguments and result when the page has them cut. */
+  private requestFullContent(): void {
+    const { row, call, tool } = this;
+    const callId = row ? row.callId : call ? call.id : tool?.callId;
+    const texts = row
+      ? [row.argumentsText, row.resultText]
+      : call
+        ? [call.argumentsText, call.resultText]
+        : [tool?.arguments, tool?.result];
+    if (!callId || !texts.some((text) => hasTruncationMarker(text))) return;
+    this.dispatchEvent(
+      new CustomEvent(TOOL_DETAIL_REQUESTED, {
+        detail: { callId },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private formatTime(value: string | null): string {
@@ -492,7 +516,10 @@ ${text}</pre>`
               type="button"
               data-testid="tool-more"
               aria-expanded=${this.showAllLines ? 'true' : 'false'}
-              @click=${() => (this.showAllLines = !this.showAllLines)}
+              @click=${() => {
+                this.showAllLines = !this.showAllLines;
+                if (this.showAllLines) this.requestFullContent();
+              }}
             >
               ${this.showAllLines ? 'Show fewer lines' : `+ ${row.hiddenLineCount} lines`}
             </button>`
@@ -515,8 +542,10 @@ ${text}</pre>`
     if (!captured) return nothing;
     return html`<details
       class="captured"
-      @toggle=${(event: Event) =>
-        (this.expanded = (event.target as HTMLDetailsElement).open)}
+      @toggle=${(event: Event) => {
+        this.expanded = (event.target as HTMLDetailsElement).open;
+        if (this.expanded) this.requestFullContent();
+      }}
     >
       <summary>
         ${captured.name} ·

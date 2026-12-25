@@ -66,11 +66,21 @@ class SecretReference(Base):
 
     @property
     def upstream_auth_rejection(self) -> Optional[Dict[str, Any]]:
-        """The provider's standing rejection of this stored API key, if any."""
+        """The provider's standing rejection of this credential, if any."""
         if not isinstance(self.meta_data, dict):
             return None
         rejection = self.meta_data.get(UPSTREAM_AUTH_REJECTION_KEY)
         if not isinstance(rejection, dict) or not rejection.get("last_rejected_at"):
+            return None
+        if rejection.get("unconfirmed"):
+            # The enrolled machine may still renew this login by itself.
+            return None
+        if (
+            rejection.get("credential_kind") == "subscription"
+            and self.status == "error"
+        ):
+            # The refresh failure stored on the secret says the same, with the
+            # provider's own code.
             return None
         return rejection
 
