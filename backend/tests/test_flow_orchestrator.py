@@ -359,6 +359,30 @@ class TestFlowExecutionOrchestrator:
             assert resolved_prompt.endswith(FLOW_SUCCESS_INSTRUCTION)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("session_lost", [True, False])
+    async def test_a_continuation_without_its_session_reads_that_first(
+        self, session_lost: bool
+    ):
+        """The task text says "start by", so the warning has to come before it."""
+        from preloop.services.approval_park import COLD_CONTINUATION_LEAD
+
+        orchestrator = FlowExecutionOrchestrator(
+            db=MagicMock(spec=Session),
+            flow_id=uuid4(),
+            trigger_event_data={
+                "_answers": {"session_lost": session_lost},
+                "_answers_prompt": "RESUMED AFTER A HUMAN DECISION. Done.",
+            },
+            nats_client=MagicMock(),
+        )
+        orchestrator.flow = MagicMock(
+            git_clone_config=None, prompt_template="Start by adding a reaction."
+        )
+        resolved = await orchestrator._resolve_prompt()
+        assert resolved.startswith(COLD_CONTINUATION_LEAD) is session_lost
+        assert "RESUMED AFTER A HUMAN DECISION" in resolved
+
+    @pytest.mark.asyncio
     async def test_prompt_resolution_normal_uses_sentinel_instruction(self):
         """Test normal prompts retain both confirmation channels."""
         orchestrator = FlowExecutionOrchestrator(

@@ -3285,6 +3285,68 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .all()
         )
 
+    def list_completed_work(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        execution_ids: Sequence[UUID],
+        actions: Sequence[str],
+        limit: int = 200,
+    ) -> list[RuntimeSessionActivity]:
+        """Successful calls of these runs that did one of ``actions``.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the runs.
+            execution_ids: Flow executions to read.
+            actions: ``work_ref`` actions to keep, for example ``commented``.
+            limit: Most rows to return.
+
+        Returns:
+            Activity rows, newest first.
+        """
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.flow_execution_id.in_(list(execution_ids)),
+                self.model.activity_type == "tool_call",
+                self.model.status == "succeeded",
+                self.model.metadata_["work_ref"]["action"].astext.in_(list(actions)),
+            )
+            .order_by(self.model.timestamp.desc(), self.model.id)
+            .limit(limit)
+            .all()
+        )
+
+    def refused_call_digests(
+        self, db: Session, *, account_id: Any, execution_id: UUID
+    ) -> set[str]:
+        """Argument digests of the calls that were refused in one run.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the run.
+            execution_id: The flow execution.
+
+        Returns:
+            Stored digests; a call recorded without one is left out.
+        """
+        digest = self.model.metadata_["arguments_hash"].astext
+        rows = (
+            db.query(digest)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.flow_execution_id == execution_id,
+                self.model.activity_type == "tool_call",
+                self.model.status == "refused",
+                digest.is_not(None),
+            )
+            .distinct()
+        )
+        return {str(row[0]) for row in rows}
+
     def session_of_hooked_call(
         self,
         db: Session,

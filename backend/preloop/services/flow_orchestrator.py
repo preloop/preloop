@@ -1812,19 +1812,12 @@ class FlowExecutionOrchestrator:
         if not self.execution_log or not self.flow:
             return None
         try:
-            from preloop.models.crud import crud_runtime_session_activity
             from preloop.services.review_completion import (
                 describe_incomplete_review,
                 summarize_review_progress,
             )
 
-            activities = (
-                crud_runtime_session_activity.list_tool_calls_for_flow_execution(
-                    self.db,
-                    account_id=self.flow.account_id,
-                    flow_execution_id=self.execution_log.id,
-                )
-            )
+            activities = self._chain_tool_calls(self.flow.account_id)
             confirmed = (
                 isinstance(merged_result, dict)
                 and str(merged_result.get("status") or "").lower() == "success"
@@ -2926,7 +2919,7 @@ class FlowExecutionOrchestrator:
         # naming the request it answers. Bounded, and framed as data.
         answers_prompt = (self.trigger_event_data or {}).get("_answers_prompt")
         if isinstance(answers_prompt, str) and answers_prompt.strip():
-            resolved_prompt += "\n\n" + answers_prompt[:8000]
+            resolved_prompt += "\n\n" + answers_prompt[:12000]
 
         # Same shape, same honest limitation, for a run resumed because the
         # flows it started with run_flow have finished: one row per child with
@@ -2975,6 +2968,12 @@ class FlowExecutionOrchestrator:
         resolved_prompt = resolved_prompt + _success_instruction_for_prompt(
             resolved_prompt, native_result=native_result
         )
+
+        from preloop.services.approval_park import continuation_lead
+
+        lead = continuation_lead(self.trigger_event_data)
+        if lead:
+            resolved_prompt = f"{lead}\n\n{resolved_prompt}"
 
         logger.info("Prompt resolution complete")
         return resolved_prompt
@@ -8548,6 +8547,31 @@ class FlowExecutionOrchestrator:
             return False
         return review_publication_required(getattr(flow, "git_clone_config", None))
 
+    def _chain_tool_calls(self, account_id: Any) -> List[Any]:
+        """Tool calls of this run and of the parked runs it continues.
+
+        A run resumed after an approval finishes the task of the runs before
+        it, so a review they delivered counts for it.
+
+        Args:
+            account_id: Account that owns the flow.
+
+        Returns:
+            Activity rows, oldest first.
+        """
+        from preloop.models.crud import crud_runtime_session_activity
+
+        run_id = self.execution_log.id
+        earlier = crud_flow_execution.park_ancestor_ids(self.db, execution_id=run_id)
+        rows: List[Any] = []
+        for execution_id in (*reversed(earlier), run_id):
+            rows.extend(
+                crud_runtime_session_activity.list_tool_calls_for_flow_execution(
+                    self.db, account_id=account_id, flow_execution_id=execution_id
+                )
+            )
+        return rows
+
     def _apply_review_publication_gate(
         self, final_status: str, agent_result: Dict[str, Any], merged_result: Any
     ) -> tuple[str, Dict[str, Any], Any]:
@@ -8592,13 +8616,7 @@ class FlowExecutionOrchestrator:
                 )
 
             def list_review_activity() -> Any:
-                from preloop.models.crud import crud_runtime_session_activity
-
-                return crud_runtime_session_activity.list_tool_calls_for_flow_execution(
-                    self.db,
-                    account_id=account_id,
-                    flow_execution_id=self.execution_log.id,
-                )
+                return self._chain_tool_calls(account_id)
 
             outcome = evaluate_review_publication(
                 receipts,

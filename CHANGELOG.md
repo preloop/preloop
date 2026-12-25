@@ -769,6 +769,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cost per issue and per pull request, and the Delivery Report, count every
   part of a run that was parked and resumed, once each. If the cost of a part
   is not recorded, coverage says `partial` instead of `complete`.
+- A run that continues after an approval without its agent session no longer
+  asks for the approved call again. The call runs once with the approved
+  arguments, a verdict or comment that is already posted is not posted twice,
+  and the run is told what was done before the pause.
 
 ### Added
 

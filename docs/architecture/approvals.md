@@ -330,7 +330,31 @@ releases the lease of a parked, resuming or about-to-park row
 (`crud_flow_execution.holds_park`) and never ends the run. No harness can
 inject a value as the return of a tool call in a session that was killed, so
 the answer arrives as the next turn,
-naming the request id and repeating the question. An expired window resumes the
+naming the request id and repeating the question.
+
+A container run that was stopped before its session was saved, or that uses
+native structured results (the schema cannot be kept on a resumed session),
+starts cold. `_answers.session_lost` records it, the prompt opens by saying
+that the task is partly done, and it lists what the parked runs posted and the
+arguments of the approved call. The server does not rely on the agent reading
+that. `services/chain_replay.py` compares each MCP call of a continuation with
+the work of the runs before it, after the access rules, so a denied tool stays
+denied:
+
+| The call | What happens |
+| --- | --- |
+| Is the approved call, or the same verdict or post with other words, and has not run | The approved arguments run once through `get_approval_status`. No new request opens. |
+| Is a verdict that was already posted, or an identical post | It is not sent. The agent is told, with the stored result when there is one. |
+| Is another post on the same target, or an approved call that already ran | It is answered once. The same call sent again takes the normal path and its rules. |
+| Failed after approval, or is anything else | Normal path. |
+
+For tools of an external MCP server only identical arguments match an approved
+call. An approval can be used by every later run of the same chain. Review
+publication receipts and tool activity of the chain count for its last run.
+When the last run ends, every parked run of the chain ends with it, and the
+recovery pass closes rows whose continuation ended without closing them.
+
+An expired window resumes the
 run with an explicit `expired` answer so the agent finishes gracefully rather
 than the platform reporting a missing result. `ExecutionMonitor` sweeps parked
 rows once a minute for expiry, for decisions whose resume dispatch was lost, and

@@ -334,6 +334,30 @@ class TestResumeDetails:
         # The documented fallback contract: payload.answers[<request_id>]
         assert details["payload"]["answers"]["req-1"]["answer"] == "waived"
 
+    def test_a_restored_session_is_told_to_continue(self):
+        details = approval_park.build_resume_details(_parked_row(), self._answer())
+        assert "Continue from where you stopped" in details["_answers_prompt"]
+        assert approval_park.continuation_lead(details) is None
+
+    def test_a_lost_session_is_not_told_to_continue_where_it_stopped(self):
+        """The new session remembers nothing, so the prompt must not say so."""
+        details = approval_park.build_resume_details(
+            _parked_row(cli_session=None), self._answer()
+        )
+        assert "Continue from where you stopped" not in details["_answers_prompt"]
+        assert "Do not start the task over" in details["_answers_prompt"]
+        lead = approval_park.continuation_lead(details)
+        assert lead is not None and "PARTLY DONE" in lead
+
+    @pytest.mark.parametrize("native, restorable", [(True, False), (False, True)])
+    def test_native_structured_results_cannot_restore_a_session(
+        self, native: bool, restorable: bool
+    ):
+        parked = _parked_row(
+            trigger_event_details={"_native_result": {"value": native}}
+        )
+        assert approval_park._session_can_be_restored(parked) is restorable
+
     def test_answers_are_always_in_the_payload_even_on_native_resume(self):
         details = approval_park.build_resume_details(_parked_row(), self._answer())
         assert details["payload"]["answers"]["req-1"]["status"] == "approved"
