@@ -125,7 +125,7 @@ paths:
 
         403 on every refresh, so it is only in their manifest when they can read
 
-        it.'
+        it. Usage nudges exist only with the billing plugin.'
       operationId: overview_shell_api_v1_overview_shell_get
       responses:
         '200':

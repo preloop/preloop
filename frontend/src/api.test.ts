@@ -2715,7 +2715,7 @@ describe('api', () => {
     }
 
     it('reads the envelope: nudges, window and ladder', async () => {
-      fetchStub.resolves(
+      fetchStub.callsFake(async () =>
         body({
           nudges: [
             {
@@ -2748,6 +2748,32 @@ describe('api', () => {
       expect(payload.bands).to.deep.equal([0.5, 0.8, 1.0]);
     });
 
+    const nudgeCalls = () =>
+      fetchStub
+        .getCalls()
+        .filter((call) => String(call.args[0]).includes('/billing/nudges'))
+        .length;
+
+    it('does not ask an install without the billing plugin', async () => {
+      for (const features of [{}, { billing: false }]) {
+        invalidateApiCaches();
+        fetchStub.callsFake(async () => body({ edition: 'oss', features }));
+        expect(await getUsageNudges()).to.deep.equal(NO_USAGE_NUDGES);
+      }
+      expect(nudgeCalls()).to.equal(0);
+
+      invalidateApiCaches();
+      fetchStub.callsFake(async (url) =>
+        body(
+          String(url).endsWith('/features')
+            ? { edition: 'cloud', features: { billing: true } }
+            : { nudges: [], threshold: 0.5 }
+        )
+      );
+      expect((await getUsageNudges()).threshold).to.equal(0.5);
+      expect(nudgeCalls()).to.equal(1);
+    });
+
     it('answers with nothing on OSS, where the route does not exist', async () => {
       fetchStub.resolves(body({ detail: 'Not Found' }, 404));
       expect(await getUsageNudges()).to.deep.equal(NO_USAGE_NUDGES);
@@ -2774,7 +2800,7 @@ describe('api', () => {
     });
 
     it('drops envelope fields that are the wrong shape', async () => {
-      fetchStub.resolves(
+      fetchStub.callsFake(async () =>
         body({
           nudges: 'many',
           analytics_window: 90,
@@ -2789,7 +2815,7 @@ describe('api', () => {
       // The shape this endpoint carried before the window and the ladder
       // joined it, so the order the two repositories deploy in cannot
       // silently empty the banner.
-      fetchStub.resolves(
+      fetchStub.callsFake(async () =>
         body([
           {
             key: 'max_agents',
@@ -2818,11 +2844,11 @@ describe('api', () => {
         await getUsageNudges();
         clock.tick(59_000);
         await getUsageNudges();
-        expect(fetchStub.callCount).to.equal(1);
+        expect(nudgeCalls()).to.equal(1);
 
         clock.tick(1_000);
         await getUsageNudges();
-        expect(fetchStub.callCount).to.equal(2);
+        expect(nudgeCalls()).to.equal(2);
       } finally {
         clock.restore();
       }
@@ -2835,19 +2861,21 @@ describe('api', () => {
       invalidateApiCaches();
       await getUsageNudges();
 
-      expect(fetchStub.callCount).to.equal(2);
+      expect(nudgeCalls()).to.equal(2);
     });
 
     it('drops an answer that arrives after the cache was cleared', async () => {
       let release: (response: Response) => void = () => undefined;
-      fetchStub.callsFake(
-        () =>
-          new Promise((resolve) => {
-            release = resolve;
-          })
+      fetchStub.callsFake((url) =>
+        String(url).endsWith('/features')
+          ? Promise.resolve(body({ features: { billing: true } }))
+          : new Promise((resolve) => {
+              release = resolve;
+            })
       );
 
       const pending = getUsageNudges();
+      await waitUntil(() => nudgeCalls() === 1);
       invalidateApiCaches();
       release(body({ nudges: [{ key: 'stale' }] }));
       await pending;
@@ -2856,7 +2884,7 @@ describe('api', () => {
       const next = await getUsageNudges();
 
       expect(next.nudges).to.deep.equal([]);
-      expect(fetchStub.callCount).to.equal(2);
+      expect(nudgeCalls()).to.equal(2);
     });
 
     it('asks again after a plan change', async () => {
@@ -2866,7 +2894,7 @@ describe('api', () => {
       window.dispatchEvent(new CustomEvent(BILLING_SUBSCRIPTION_CHANGED));
       await getUsageNudges();
 
-      expect(fetchStub.callCount).to.equal(2);
+      expect(nudgeCalls()).to.equal(2);
     });
   });
 

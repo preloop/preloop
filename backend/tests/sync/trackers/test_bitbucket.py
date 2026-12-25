@@ -1,7 +1,7 @@
 """Tests for the Bitbucket Cloud tracker client."""
 
 import json
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import unquote
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -287,6 +287,37 @@ async def test_get_projects_groups_by_bitbucket_project() -> None:
     assert transformed["slug"] == "ws/repo"
     assert transformed["meta_data"]["project_name"] == "Platform"
     assert transformed["meta_data"]["default_branch"] == "main"
+
+
+@pytest.mark.parametrize(
+    ("project", "workspace", "group"),
+    [
+        ({"key": "PROJ", "name": "Untitled project"}, {"name": "Example Co"}, None),
+        ({"key": "PROJ", "name": "untitled Project "}, {"slug": "example"}, None),
+        ({"key": "PROJ", "name": "Untitled project"}, None, "ws"),
+        (None, {"name": "Example Co"}, None),
+        ({"key": "PRJ"}, {"name": "Example Co"}, "PRJ"),
+        ({"key": "PRJ", "name": "Platform"}, {"name": "Example Co"}, "Platform"),
+    ],
+)
+async def test_bitbuckets_default_project_is_named_after_the_workspace(
+    project: Optional[dict[str, str]],
+    workspace: Optional[dict[str, str]],
+    group: Optional[str],
+) -> None:
+    """The name "Untitled project" is Bitbucket's own placeholder, not a name."""
+    repo = {"uuid": "{r-1}", "name": "repo", "slug": "repo", "full_name": "ws/repo"}
+    repo.update(project=project, workspace=workspace)
+    tracker = BitbucketTracker(
+        "t",
+        "tok",
+        {"workspace": "ws"},
+        transport=httpx.MockTransport(lambda r: ok({"values": [repo]})),
+    )
+    expected = group or next(iter((workspace or {}).values()))
+    [found] = await tracker.get_projects("ws")
+    assert found["group"] == expected
+    assert found["meta_data"]["project_name"] == expected
 
 
 async def test_issue_methods_are_unsupported() -> None:

@@ -4,7 +4,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -356,6 +356,29 @@ async def test_shell_reads_update_status_only_for_instance_admins(
         "/api/v1/flows/executions?limit=10&status=PENDING&status=STARTING"
         "&status=INITIALIZING&status=RUNNING"
     ) in manifest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("features", "listed"),
+    [({}, False), ({"billing": False}, False), ({"billing": True}, True)],
+)
+async def test_shell_reads_nudges_only_with_the_billing_plugin(
+    features: dict[str, bool], listed: bool
+) -> None:
+    """Without the plugin there is no such route, and asking it answered 404."""
+    from preloop.api.endpoints.overview import overview_shell
+
+    request = Request({"type": "http", "app": FastAPI(), "headers": [], "client": None})
+    manager = Mock()
+    manager.get_enabled_features.return_value = {"features": features}
+    with patch(
+        "preloop.api.endpoints.overview.get_plugin_manager", return_value=manager
+    ):
+        shell = await overview_shell(request, Mock(is_superuser=False))
+    manifest = json.loads(await anext(shell.body_iterator))["paths"]
+    await shell.body_iterator.aclose()
+    assert ("/api/v1/billing/nudges" in manifest) is listed
 
 
 def test_gateway_refresh_manifest_keeps_only_its_four_reads() -> None:

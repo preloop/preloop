@@ -60,6 +60,7 @@ import {
 import { formatRelativeTime, formatLocalDateTime } from '../../utils/date';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
 import type { CompliancePromptMetadata } from '../../types';
+import { projectPath } from '../../utils/tracker-scope';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import {
@@ -2707,7 +2708,7 @@ export class TrackerWork extends LitElement {
           href=${can('view_issues') ? href : this.path + '?tab=connection'}
           ><span class="name">${row.name}</span
           ><span class="sub"
-            >${this.sort === 'group' || row.group ? [row.organization, row.group].filter(Boolean).join(' / ') + ' · ' : nothing}${row.open_issues === undefined ? row.identifier : row.open_issues + ' open issues'}</span
+            >${this.sort === 'group' || row.group ? projectPath(row.organization, row.group) + ' · ' : nothing}${row.open_issues === undefined ? row.identifier : row.open_issues + ' open issues'}</span
           ></a
         >
         ${chip(row.state, hookLabel(row))}<button

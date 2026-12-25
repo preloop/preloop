@@ -30,6 +30,10 @@ READ_TIMEOUT_SECONDS = 2.0
 WRITE_TIMEOUT_SECONDS = 2.0
 HEARTBEAT_SECONDS = 30
 STALE_SECONDS = 120
+#: A worker that is still starting can miss the short connect deadline, so the
+#: first misses are retried soon and only a lasting outage is an error.
+RETRY_SECONDS = 5
+FAILURES_BEFORE_ERROR = 3
 JOB_IDS = {
     "provider_billing_ingest_job": "ingest_provider_billing",
     "subscription_reconcile_job": "reconcile_stripe_subscriptions",
@@ -166,7 +170,13 @@ async def _connection() -> AsyncIterator[Any]:
 
 
 async def _heartbeat(worker_id: str, role: str, subjects: list[str]) -> None:
-    """Retry reporting independently; observability never gates task processing."""
+    """Retry reporting independently; observability never gates task processing.
+
+    A single miss is normal: startup work holds the event loop past the connect
+    deadline, and an upgrade restarts the message bus. The log says so once when
+    it lasts, with the kind of failure, and once when reporting is back.
+    """
+    failures = 0
     while True:
         try:
             async with _connection() as js:
@@ -193,10 +203,20 @@ async def _heartbeat(worker_id: str, role: str, subjects: list[str]) -> None:
                         await report(
                             stores[0], worker_id, role, subjects, processes=stores[1]
                         )
+                    if failures >= FAILURES_BEFORE_ERROR:
+                        logger.info("Plugin status reporting is back")
+                    failures = 0
                     await asyncio.sleep(HEARTBEAT_SECONDS)
-        except Exception:
-            logger.error("Plugin status reporting unavailable; processing continues")
-            await asyncio.sleep(HEARTBEAT_SECONDS)
+        except Exception as exc:
+            failures += 1
+            if failures == FAILURES_BEFORE_ERROR:
+                logger.error(
+                    "Plugin status reporting unavailable (%s); processing continues",
+                    type(exc).__name__,
+                )
+            await asyncio.sleep(
+                RETRY_SECONDS if failures < FAILURES_BEFORE_ERROR else HEARTBEAT_SECONDS
+            )
 
 
 async def run_with_status(

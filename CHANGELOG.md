@@ -734,6 +734,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workspace volumes of finished agent runs are removed on Docker Compose after
   `WORKSPACE_SNAPSHOT_TTL_HOURS`. The cleanup ran in a service without the
   Docker socket, so they were kept for good.
+- An install without the billing plugin no longer requests
+  `/api/v1/billing/nudges`, which answered 404 on every console page.
+- Repositories in the project Bitbucket creates by default are grouped under the
+  workspace's name instead of "Untitled project".
+- A worker that connects late after an upgrade no longer logs "Plugin status
+  reporting unavailable" as an error. It retries after five seconds, and logs
+  one error with the kind of failure when the outage lasts.
 
 ### Added
 

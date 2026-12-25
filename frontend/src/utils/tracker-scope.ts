@@ -121,10 +121,13 @@ export function groupProjectsByOrganization(
  * Split an organization's projects by their `group` (for Bitbucket, the
  * project a repository belongs to). Groups keep first-seen order; projects
  * without a group come last under an empty name. Returns a single unnamed
- * group when nothing is grouped, so callers can render a flat list.
+ * group when nothing is grouped, so callers can render a flat list. The same
+ * goes for a single group named after `organization`: repositories in
+ * Bitbucket's default project carry their workspace's name.
  */
 export function groupProjectsByGroup<T extends { group?: string | null }>(
-  projects: T[]
+  projects: T[],
+  organization?: string
 ): Array<{ name: string; projects: T[] }> {
   const groups = new Map<string, T[]>();
   for (const project of projects) {
@@ -137,5 +140,15 @@ export function groupProjectsByGroup<T extends { group?: string | null }>(
     .filter(([name]) => name)
     .map(([name, items]) => ({ name, projects: items }));
   const ungrouped = groups.get('');
+  if (!ungrouped && named.length === 1 && named[0].name === organization) {
+    return [{ name: '', projects }];
+  }
   return ungrouped ? [...named, { name: '', projects: ungrouped }] : named;
+}
+
+/** Join organization, group and project names, without repeating a name. */
+export function projectPath(...names: Array<string | null | undefined>) {
+  return names
+    .filter((name, index) => name && name !== names[index - 1])
+    .join(' / ');
 }

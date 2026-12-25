@@ -1501,6 +1501,12 @@ export function invalidateUsageNudges(): void {
 }
 
 async function fetchUsageNudges(): Promise<UsageNudges> {
+  // Only the billing plugin has the route. Asking an install without it
+  // answered 404 on every console page. A server that does not say is asked.
+  const features = await getFeatures().catch(() => null);
+  if (features?.features && features.features.billing !== true) {
+    return NO_USAGE_NUDGES;
+  }
   try {
     const response = await fetchWithAuth(REST_API_PREFIX + '/billing/nudges', {
       passive: true,

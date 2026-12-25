@@ -89,6 +89,8 @@ logger = logging.getLogger(__name__)
 HTTP_TIMEOUT_SECONDS = 30.0
 PAGE_LENGTH = 100
 MAX_PAGES = 50
+#: What Bitbucket calls the project it creates with every workspace.
+DEFAULT_PROJECT_NAME = "Untitled project"
 _FORBIDDEN_SUFFIXES = ("/merge", "/decline")
 _ISSUES_UNSUPPORTED = (
     "Bitbucket trackers sync repositories and pull requests only. "
@@ -562,8 +564,22 @@ class BitbucketTracker(BaseTracker):
             logger.info("Bitbucket workspace lookup skipped: %s", type(exc).__name__)
         return [{"id": self.workspace, "name": name}]
 
+    def _group_name(self, repo: Dict[str, Any], project: Dict[str, Any]) -> str:
+        """Name the group of a repository the way its owner would.
+
+        Bitbucket creates a project called "Untitled project" with every
+        workspace and puts repositories in it until someone makes another. That
+        name says nothing, so the workspace's name stands in for it.
+        """
+        name = str(project.get("name") or project.get("key") or "").strip()
+        if name and name.casefold() != DEFAULT_PROJECT_NAME.casefold():
+            return name
+        workspace = repo.get("workspace") or {}
+        return str(workspace.get("name") or workspace.get("slug") or self.workspace)
+
     def _repository_to_project(self, repo: Dict[str, Any]) -> Dict[str, Any]:
         project = repo.get("project") or {}
+        group = self._group_name(repo, project)
         uuid = normalize_uuid(repo.get("uuid")) or repo.get("full_name")
         return {
             "id": uuid,
@@ -571,13 +587,13 @@ class BitbucketTracker(BaseTracker):
             "name": repo.get("name") or repo.get("slug") or uuid,
             "description": repo.get("description") or "",
             "url": ((repo.get("links") or {}).get("html") or {}).get("href", ""),
-            "group": project.get("name") or project.get("key"),
+            "group": group,
             "meta_data": {
                 "full_name": repo.get("full_name"),
                 "slug": repo.get("slug"),
                 "uuid": repo.get("uuid"),
                 "project_key": project.get("key"),
-                "project_name": project.get("name"),
+                "project_name": group,
                 "default_branch": (repo.get("mainbranch") or {}).get("name"),
                 "is_private": repo.get("is_private"),
             },
