@@ -1,4 +1,10 @@
-import { expect, fixture, fixtureCleanup, html } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon, { SinonSandbox } from 'sinon';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import './preloop-flow-form.ts';
@@ -105,6 +111,34 @@ describe('PreloopFlowForm per-run limits', () => {
     const payload = await submit(element);
     expect(payload).to.not.have.property('max_budget');
     expect(payload).to.not.have.property('max_iterations');
+  });
+
+  it('holds the token limit that a stopped run names', async () => {
+    const element = await mount({ max_total_tokens: 9000 });
+    expect(control(element, 'max_total_tokens').value).to.equal('9000');
+    await enter(element, 'max_total_tokens', '18000');
+    expect((await submit(element))?.max_total_tokens).to.equal(18000);
+    await enter(element, 'max_total_tokens', '0');
+    expect(await submit(element)).to.equal(null);
+  });
+
+  it('opens at the limit a link names', async () => {
+    const before = location.href;
+    history.replaceState(null, '', '?edit=true&setting=max_iterations');
+    try {
+      const element = await mount({ id: 'flow-1' });
+      const details = control(element, 'max_iterations').closest(
+        'sl-details'
+      ) as HTMLElement & { open: boolean };
+      await waitUntil(() => details.open);
+      await waitUntil(
+        () =>
+          element.shadowRoot!.activeElement ===
+          control(element, 'max_iterations')
+      );
+    } finally {
+      history.replaceState(null, '', before);
+    }
   });
 
   it('submits a newly entered limit', async () => {

@@ -101,7 +101,11 @@ def _run_settings(flow: models.Flow) -> dict[str, Any]:
     schedule = cast(dict[str, Any], flow.schedule_config or {})
     return {
         "timeout_seconds": flow.timeout_seconds,
-        **{field: limits.get(key) for field, key in FLOW_LIMIT_FIELDS.items()},
+        # The settings a proposal can change; it has no token limit field.
+        **{
+            field: limits.get(FLOW_LIMIT_FIELDS[field])
+            for field in ("max_budget", "max_iterations")
+        },
         "interval_every": schedule.get("every")
         if schedule.get("type") == "interval"
         else None,

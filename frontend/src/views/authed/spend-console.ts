@@ -60,6 +60,7 @@ import {
   readSpend,
   bindSpendScope,
   countSpendGroups,
+  type SpendGroupCount,
   formatShare,
   formatTrend,
   formatUsd,
@@ -208,19 +209,24 @@ export function datesLabel(dates: SpendDates): string {
   return names[0] === names[1] ? names[0] : names.join(' to ');
 }
 
-/** `1–50 of 348 people`; the count arrives on its own and may lag. */
+/** `1–50 of 348 people`, or `36 agents · 1–38 of 38 rows`; the count arrives on its own and may lag. */
 export function rangeLabel(
   offset: number,
   shown: number,
-  count: number | null,
-  plural: string
+  count: SpendGroupCount | number | null,
+  plural: string,
+  one = plural
 ): string {
+  const total = typeof count === 'number' ? count : (count?.count ?? null);
+  const named = typeof count === 'number' ? count : (count?.named ?? null);
   if (!shown)
-    return count === null ? '' : `0 of ${count.toLocaleString()} ${plural}`;
+    return total === null ? '' : `0 of ${total.toLocaleString()} ${plural}`;
   const span = `${offset + 1}–${offset + shown}`;
-  return count === null
-    ? `${span} ${plural}`
-    : `${span} of ${count.toLocaleString()} ${plural}`;
+  if (total === null) return `${span} ${plural}`;
+  // "No agent" and "Flow runs" are rows, not agents.
+  return named === total
+    ? `${span} of ${total.toLocaleString()} ${plural}`
+    : `${named!.toLocaleString()} ${named === 1 ? one : plural} · ${span} of ${total.toLocaleString()} rows`;
 }
 
 /** Variant of the state chip. Unpriced and partial are never shown as free. */
@@ -788,7 +794,7 @@ export class SpendConsole extends LitElement {
   @state() private attention: Region<SpendAttention> = { status: 'loading' };
   @state() private groups: Region<SpendGroups> = { status: 'loading' };
   @state() private countFailed = false;
-  @state() private count: number | null = null;
+  @state() private count: SpendGroupCount | null = null;
   @state() private selection = readSelection(location.search);
   @state() private openKey: string | undefined;
   @state() private work: Region<SpendWork> = { status: 'loading' };
@@ -1667,7 +1673,7 @@ export class SpendConsole extends LitElement {
               >
               <div class="pager" aria-live="polite">
                 <span
-                  >${rangeLabel(offset, shown, this.count, info.plural)}
+                  >${rangeLabel(offset, shown, this.count, info.plural, info.label.toLowerCase())}
                   ${this.countFailed ? html`Count unavailable. <button @click=${() => this.loadCount(this.groupGeneration)}>Retry</button>` : nothing}</span
                 >
                 <button
@@ -1793,6 +1799,15 @@ export class SpendConsole extends LitElement {
     </section>`;
   }
 
+  /** The same period, split by the flows whose runs share one row here. */
+  private byFlowHref(): string {
+    const params = new URLSearchParams(location.search);
+    for (const key of ['q', 'page', 'agent', 'flow', 'flow_id', 'model'])
+      params.delete(key);
+    params.set('group', 'flow');
+    return consoleHref(`/console/spend?${params}`);
+  }
+
   private renderGroupRow(group: SpendGroup) {
     const id = group.key ?? '';
     const open = this.openKey === id;
@@ -1807,7 +1822,19 @@ export class SpendConsole extends LitElement {
           >
             ${group.label}
           </button>
-          ${group.note ? html`<small>${group.note}</small>` : nothing}
+          ${
+            group.note
+              ? html`<small
+                  >${group.note}
+                  ${
+                    this.selection.dimension === 'agent' &&
+                    group.key === 'flow_runs'
+                      ? html`<a href=${this.byFlowHref()}>See spend by flow</a>`
+                      : nothing
+                  }</small
+                >`
+              : nothing
+          }
           <span class="narrow-line"
             ><strong>${amount}${group.amount === null ? '' : ' est.'}</strong>
             Share ${share}

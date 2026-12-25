@@ -89,6 +89,10 @@ DECISION_KINDS = ("approvals", "questions", "access")
 # only guards a runaway account.
 GROUP_LIMIT = 5000
 FAILURE_WINDOW = timedelta(days=7)
+#: Notices about things that keep happening. A request waits, so the oldest
+#: comes first; a failure that stopped a week ago must not lead one that grows.
+GROWING_KINDS = ("limits", "failures")
+COUNT_CAP = 10**6
 DECIDED_STATES = ("approved", "declined", "expired", "cancelled")
 URGENCY_PRIORITY = {"now": 0, "today": 0, "whenever": 1}
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -114,16 +118,26 @@ class InboxEntry:
     state: str = WAITING
     # A snooze hides later fingerprints of the same item until it ends.
     snooze_any: bool = False
+    # When it last happened and how often, for a notice that groups events.
+    # ``requested`` is when it began.
+    latest: datetime | None = None
+    count: int = 0
 
     def key(self, state: str) -> tuple[Any, ...]:
         """Return the stable order key for the tab this row belongs to."""
         if state == DECIDED:
             stamp = self.decided_at or self.requested
             return (-_epoch(stamp), self.id)
+        since = _epoch(self.requested)
+        if self.kind in GROWING_KINDS:
+            # Newest hour first and the most frequent first within it, so the
+            # order does not change with every new event.
+            hours = _epoch(self.latest or self.requested) // 3_600_000_000
+            since = -(hours * COUNT_CAP + min(self.count, COUNT_CAP - 1))
         return (
             self.priority,
             _epoch(self.deadline or FAR_FUTURE),
-            _epoch(self.requested),
+            since,
             self.id,
         )
 
@@ -135,6 +149,7 @@ class InboxEntry:
             "priority": self.priority,
             "deadline": _iso(self.deadline),
             "requested_at": _iso(self.requested),
+            "latest_at": _iso(self.latest or self.requested),
             "decided_at": _iso(self.decided_at),
             "revision": self.revision,
             "eligible": self.eligible,
@@ -971,15 +986,15 @@ def _failure_entries(
     if not access.view_flows:
         return []
     from preloop.plugins import account_hooks
-    from preloop.services.flow_failure_category import (
-        FAILURE_STATUSES,
-        failure_category_label,
-    )
+    from preloop.models.crud.flow_execution import failure_cause_expression
+    from preloop.services.flow_failure_category import FAILURE_STATUSES
     from preloop.services.member_scope import own_work_user_id
+    from preloop.services.run_limits import cause_label, describe_limit
 
     run, flow = models.FlowExecution, models.Flow
     since = (now - FAILURE_WINDOW).replace(tzinfo=None)
-    cause: Any = func.coalesce(run.failure_category, "unknown")
+    # The key the grouped runs view filters on, so the link shows this group.
+    cause: Any = failure_cause_expression()
     started: Any = run.start_time
     owner = own_work_user_id(db, user)
     allowed = [flow.account_id == user.account_id]
@@ -1000,6 +1015,7 @@ def _failure_entries(
             run.id,
             run.flow_id,
             flow.name,
+            flow.builtin_agent,
             cause.label("cause"),
             run.start_time,
             func.row_number()
@@ -1026,16 +1042,30 @@ def _failure_entries(
             func.max(ranked.start_time),
             func.min(ranked.start_time),
             func.array_agg(ranked.id).filter(ranked.position == 1)[1],
+            ranked.builtin_agent,
         )
-        .group_by(ranked.flow_id, ranked.name, ranked.cause)
+        .group_by(ranked.flow_id, ranked.name, ranked.cause, ranked.builtin_agent)
         .order_by(func.max(ranked.start_time).desc())
         .limit(GROUP_LIMIT + 1)
     ).all()
+    # The value of the limit is only in the newest run's own message.
+    stopped = {
+        row.id: describe_limit(row.failure_category, row.error_message)
+        for row in db.execute(
+            select(run.id, run.failure_category, run.error_message).where(
+                run.id.in_([row[6] for row in rows]),
+                or_(
+                    run.failure_category == "timeout",
+                    cause.like("limit!_%", escape="!"),
+                    cause == "provider_rate_limit",
+                ),
+            )
+        )
+    }
     entries = []
-    for flow_id, name, category, count, newest, oldest, newest_run in bounded(
-        rows, GROUP_LIMIT, coverage
-    ):
-        label = failure_category_label(category)
+    for row in bounded(rows, GROUP_LIMIT, coverage):
+        flow_id, name, category, count, newest, oldest, newest_run, builtin = row
+        label = cause_label(category)
         entries.append(
             InboxEntry(
                 id=f"failure:{flow_id}:{category}",
@@ -1043,6 +1073,8 @@ def _failure_entries(
                 priority=PRIORITY["failures"],
                 deadline=None,
                 requested=_aware(oldest) or now,
+                latest=_aware(newest),
+                count=int(count),
                 revision=f"{count}:{_epoch(newest)}",
                 eligible=True,
                 title=f"{name} failed {count} time{'s' if count != 1 else ''}",
@@ -1055,6 +1087,10 @@ def _failure_entries(
                     "first_at": _iso(oldest),
                     "newest_at": _iso(newest),
                     "execution_id": str(newest_run),
+                    # Runs leaves the built-in agents out, so a link to that
+                    # list would show none of these.
+                    "builtin": bool(builtin),
+                    "limit": stopped.get(newest_run),
                     "can_edit_limits": access.view_cost and access.manage_budgets,
                 },
                 # The newest failure changes the fingerprint: a new failure of
@@ -1387,6 +1423,8 @@ def price_gap_entries(
             priority=PRIORITY["limits"],
             deadline=None,
             requested=gap.first_at,
+            latest=gap.last_at,
+            count=gap.requests,
             revision=str(gap.requests),
             eligible=True,
             title=f"{gap.alias} needs a price",

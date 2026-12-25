@@ -126,7 +126,13 @@ describe('Needs you and the Inbox badge', () => {
       }) as InboxRow;
     const failing = (i: number) => ({
       ...row(i),
-      evidence: { flow_id: `flow-${i}`, flow: `Nightly sync ${i}`, count: 5 },
+      evidence: {
+        flow_id: `flow-${i}`,
+        flow: `Nightly sync ${i}`,
+        cause: 'tool_error',
+        count: 5,
+        ...(i === 3 ? { builtin: true, execution_id: 'run-3' } : {}),
+      },
     });
     const budget = {
       ...row(9),
@@ -173,6 +179,14 @@ describe('Needs you and the Inbox badge', () => {
     expect(text('flows')).to.equal(
       'Failing: Nightly sync 1 (tool error), Nightly sync 2 (tool error), Nightly sync 3 (tool error) and 1 more. Runs by cause'
     );
+    // Each name opens the runs it counts; built-in agents are not in Runs.
+    const links = [
+      ...el.shadowRoot!.querySelectorAll('[data-trouble="flows"] a'),
+    ].map((a) => a.getAttribute('href'));
+    expect(links[0]).to.equal(
+      '/console/runs?group=cause&status=failed&range=7d&flow_id=flow-1&cause=tool_error'
+    );
+    expect(links[2]).to.equal('/console/runs/run-3');
     expect(text('budgets')).to.equal(
       'Budgets: Orders bot, weekly (past its warning).'
     );
@@ -438,6 +452,46 @@ describe('Needs you and the Inbox badge', () => {
       el.shadowRoot!.querySelectorAll('inbox-notice[compact]')
     ).to.have.length(1);
     expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(1);
+  });
+
+  it('gives a grouped failure one age, the one its sentence names', async () => {
+    const newest = new Date(Date.now() - 45 * 60000).toISOString();
+    const failing = {
+      ...row(1),
+      id: 'failure:f1:timeout',
+      kind: 'failures' as const,
+      title: 'Review flow failed 4 times',
+      detail: 'Timed out',
+      requested_at: new Date(Date.now() - 6 * 86400000).toISOString(),
+      latest_at: newest,
+      evidence: {
+        flow_id: 'f1',
+        flow: 'Review flow',
+        cause: 'tool_error',
+        count: 4,
+        newest_at: newest,
+        execution_id: 'run-1',
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 1, decided: 0, mine: 0, by_kind: { failures: 1 } }
+          : { items: [failing], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const notice = el.shadowRoot!.querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const ages = [
+      el.shadowRoot!.querySelector('.title time')!,
+      notice.shadowRoot!.querySelector('p.short time')!,
+    ].map((time) => [time.getAttribute('datetime'), time.textContent!.trim()]);
+    expect(ages[0]).to.deep.equal(ages[1]);
+    expect(ages[0][0]).to.equal(newest);
   });
 
   it('dates the last failure from the failed request, independently of later activity', async () => {

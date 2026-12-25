@@ -376,6 +376,28 @@ const CONFIG_NAMES: Record<string, string> = {
   fleet_finding: 'a fleet finding',
 };
 
+/** Why the gateway refused a model request. Unknown stays unknown. */
+function refusalText(reason: string | undefined): string {
+  switch (reason) {
+    case 'model_not_allowed':
+      return 'this model is not allowed';
+    case 'limit_turns':
+      return 'the run reached its turn limit';
+    case 'limit_tokens':
+      return 'the run reached its token limit';
+    case 'limit_spend':
+      return 'the run reached its spend limit';
+    case 'limit_budget':
+      return 'a budget was reached';
+    case 'limit_hosted':
+      return 'the limit for hosted models was reached';
+    case 'limit_unpriced':
+      return 'a budget needs a price for the model';
+    default:
+      return 'the reason was not recorded';
+  }
+}
+
 /** Use only the server's scoped identities and projected object labels. */
 function auditSentence(item: ActivityItem, actor: string): string {
   const subject = item.subject || 'audit';
@@ -395,7 +417,7 @@ function auditSentence(item: ActivityItem, actor: string): string {
     case 'policy_require_approval':
       return `${by}A rule required approval for ${object || 'a call'}`;
     case 'model_gateway_request':
-      return `${by}Model request${object ? ' for ' + object : ''} ${item.status === 'budget_denied' ? 'blocked by budget' : status || 'recorded'}`;
+      return `${by}Model request${object ? ' for ' + object : ''} ${item.status === 'budget_denied' ? 'blocked: ' + refusalText(item.denied_by) : status || 'recorded'}`;
     case 'auth.login.failed':
     case 'sso.login.failed':
       return by + 'Sign-in failed';

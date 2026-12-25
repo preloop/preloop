@@ -1,3 +1,4 @@
+import { failedRunsHref } from '../utils/failure-category';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -1457,12 +1458,14 @@ export class InboxNeedsYou extends LitElement {
 
   /** Time left before a deadline, or how long the item has waited. */
   private when(row: InboxRow): unknown {
+    // The text of a grouped notice says when it last happened. So does this.
+    const at = row.latest_at ?? row.requested_at;
     const requests = row.evidence.requests;
     if (row.evidence.price_gap && typeof requests === 'number') {
       const fact = `${requests.toLocaleString()} unpriced ${requests === 1 ? 'request' : 'requests'}`;
       return html`<time
-        datetime=${row.requested_at ?? ''}
-        title=${row.requested_at ? formatLocalDateTime(row.requested_at) : ''}
+        datetime=${at ?? ''}
+        title=${at ? formatLocalDateTime(at) : ''}
         >${fact}</time
       >`;
     }
@@ -1482,11 +1485,9 @@ export class InboxNeedsYou extends LitElement {
       >`;
     }
     if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
-    if (!row.requested_at) return nothing;
-    return html`<time
-      datetime=${row.requested_at}
-      title=${formatLocalDateTime(row.requested_at)}
-      >${formatRelativeTime(row.requested_at)}</time
+    if (!at) return nothing;
+    return html`<time datetime=${at} title=${formatLocalDateTime(at)}
+      >${formatRelativeTime(at)}</time
     >`;
   }
 
@@ -1849,7 +1850,13 @@ export class InboxNeedsYou extends LitElement {
     });
     const flows = new Map<
       string,
-      { name: string; causes: string[]; runs: number }
+      {
+        name: string;
+        causes: string[];
+        keys: string[];
+        runs: number;
+        latest?: string;
+      }
     >();
     const budgets: InboxRow[] = [];
     for (const row of rows) {
@@ -1859,9 +1866,14 @@ export class InboxNeedsYou extends LitElement {
         const entry = flows.get(id) ?? {
           name: String(flow),
           causes: [],
+          keys: [],
+          latest: row.evidence.builtin
+            ? `/console/runs/${encodeURIComponent(String(row.evidence.execution_id))}`
+            : undefined,
           runs: 0,
         };
         entry.causes.push(row.detail.toLowerCase());
+        entry.keys.push(String(row.evidence.cause ?? ''));
         entry.runs += Number(row.evidence.count) || 0;
         flows.set(id, entry);
       } else if (row.kind === 'limits' && policy_id && !test) budgets.push(row);
@@ -1880,7 +1892,7 @@ export class InboxNeedsYou extends LitElement {
               .map(
                 ([id, flow], i) =>
                   html`${i ? ', ' : ''}<a
-                      href=${`/console/runs?group=cause&status=failed&range=7d&flow_id=${encodeURIComponent(id)}`}
+                      href=${flow.latest ?? failedRunsHref(id, flow.keys.length === 1 ? flow.keys[0] : '')}
                       >${flow.name}</a
                     >
                     (${flow.causes.slice(0, 2).join(', ')})`

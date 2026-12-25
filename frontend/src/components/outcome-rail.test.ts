@@ -210,6 +210,16 @@ describe('Your plan rail', () => {
     expect(view.shadowRoot!.querySelector('section')).to.equal(null);
   });
 
+  it('asks for no choice once everything is done without one', async () => {
+    const done = rail([step('server', 'done'), step('rule', 'done')]);
+    done.target = { key: 'server_id', label: 'Server', revision: 'r' };
+    const view = await mount(done);
+    expect(view.shadowRoot!.querySelector('.summary')!.textContent).to.contain(
+      'is verified'
+    );
+    expect(view.shadowRoot!.querySelector('plan-target')).to.equal(null);
+  });
+
   it('lets a ready step open before an earlier waiting one', () => {
     expect(
       nextStep([step('team', 'waiting'), step('agents', 'todo')])!.key

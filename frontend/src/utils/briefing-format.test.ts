@@ -306,7 +306,23 @@ describe('Home row words', () => {
       );
       expect(
         phrase('model_gateway_request', 'budget_denied', 'small-model')
-      ).to.include('small-model blocked by budget');
+      ).to.include('small-model blocked: the reason was not recorded');
+      for (const [reason, said] of [
+        ['model_not_allowed', 'this model is not allowed'],
+        ['limit_turns', 'the run reached its turn limit'],
+        ['limit_budget', 'a budget was reached'],
+      ])
+        expect(
+          activitySentence({
+            id: 'b',
+            kind: 'audit',
+            at,
+            status: 'budget_denied',
+            subject: 'model_gateway_request',
+            object_name: 'small-model',
+            denied_by: reason,
+          } as ActivityItem)
+        ).to.include('small-model blocked: ' + said);
       const refused = {
         id: 'r',
         kind: 'tool',

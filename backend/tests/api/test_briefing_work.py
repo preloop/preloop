@@ -1,6 +1,7 @@
 """Mixed activity, scoped case evidence and separate delivery attribution."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -178,6 +179,73 @@ def test_digest_puts_exceptions_first_and_folds_routine(
     # A filter or a later page is the list itself, never a digest.
     assert "digest" not in client.get(path + "?kind=tool").json()["details"]
     assert "digest" not in client.get(path + "?filter=errors").json()["details"]
+
+
+def test_digest_says_what_became_of_each_held_call(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """One approved, one denied and one waiting call are not three blocked calls."""
+    _save(client, new_console=True)
+    workflow = _seed(db_session, test_user, "workflow")
+    stamp = datetime.now(UTC)
+    requests = {}
+    for state in ("approved", "declined", "pending"):
+        request = models.ApprovalRequest(
+            account_id=test_user.account_id,
+            approval_workflow_id=workflow.id,
+            status=state,
+            tool_name="send_report",
+            tool_args={},
+            correlation_id=f"call-{state}",
+        )
+        db_session.add(request)
+        db_session.flush()
+        requests[state] = str(request.id)
+        # The caller stopped waiting, twice, before anybody decided.
+        for seconds in (5, 6):
+            _audit(
+                db_session,
+                test_user.account_id,
+                "tool_call",
+                "declined",
+                stamp - timedelta(seconds=seconds),
+                {"correlation_id": f"call-{state}"},
+                "send_report",
+            )
+    db_session.flush()
+    data = client.get(ROOT + "activity").json()
+    found = {
+        row["approval_id"]: (row["status"], row["count"])
+        for row in data["details"]["digest"]["exceptions"]
+    }
+    assert found == {
+        requests["declined"]: ("declined", 1),
+        requests["pending"]: ("pending", 1),
+    }
+    assert {
+        (row["approval_id"], row["status"])
+        for row in data["items"]
+        if row["kind"] == "tool"
+    } == {(uid, state) for state, uid in requests.items()}
+
+    # Only the denied call is an error: in the first paint, in the full count,
+    # and in the list the number opens. Its caller tried twice.
+    def errors(read: dict[str, Any]) -> tuple[int, int]:
+        details = read["details"]
+        return (
+            details["counts"]["errors"],
+            sum(n or 0 for n in details["histogram"]["errors"]),
+        )
+
+    lean = client.get(ROOT + "activity", headers={"X-Preloop-Lean-Activity": "1"})
+    assert lean.json()["details"]["totals_deferred"]
+    listed = client.get(ROOT + "activity?filter=errors").json()
+    assert errors(data) == errors(lean.json()) == errors(listed) == (2, 2)
+    assert [
+        (row["approval_id"], row["status"], row["count"])
+        for row in listed["items"]
+        if row["kind"] == "tool"
+    ] == [(requests["declined"], "declined", 2)]
 
 
 def test_digest_never_names_a_hidden_agent(

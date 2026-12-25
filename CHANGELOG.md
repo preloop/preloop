@@ -193,6 +193,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Budgets: when the account settings refuse a change, the entries stay in the
   form with the reason. Before, the whole page was replaced and they were lost.
 - Models > Providers: the **Filters** button on a phone counts **Without a price**.
+- A run that stopped at a limit names the limit: turns, tokens, time, the run's
+  own spending limit, a budget, or the provider's rate limit. Home, Inbox and
+  the run page link to the setting that stopped it, and **Fix and run again**
+  offers that same limit. When the limit was not recorded, the text says so. A
+  model an agent may not use is no longer called a budget block. The flow form
+  and API also take a token limit per run (`max_total_tokens`).
+- **Spend** grouped by agent counts agents only. Flow runs are one row with a link to
+  spend by flow, and the rows still add up to the total.
+- Inbox and Home show failures and limits that still happen before old, quiet
+  ones, with one age on each item.
+- **Onboard**, **Open failed runs** and the other links on Home open the same
+  rows and period the number counted, with the runs already on show.
+  **Spend > Gateway** can show **1 year** for this.
+- Home activity says how each held call ended (approved, denied or still
+  waiting) instead of calling all of them blocked. A call approved after its
+  caller gave up is no longer counted as an error.
+- The account menu no longer goes missing after Home loads.
+- **Your plan** counts the steps an account has already done, also when it has
+  several servers or flows and none was chosen for the plan.
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.

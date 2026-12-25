@@ -109,6 +109,7 @@ const FIELD_LABELS: Record<string, string> = {
   notifications: 'Notifications',
   custom_commands: 'Custom commands',
   max_iterations: 'Turn limit',
+  max_total_tokens: 'Token limit',
   max_budget: 'Spend limit',
   timeout_seconds: 'Time limit',
   is_enabled: 'Enabled',

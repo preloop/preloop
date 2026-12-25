@@ -565,8 +565,52 @@ def test_unselected_inventory_requires_a_real_choice(
     one = review_flow(db_session, test_user)
     assert first()["href"] == f"/console/flows/{one.id}"
     review_flow(db_session, test_user)
-    assert first()["facts"] == {"reason": "choose"}
+    # Two flows are saved, so that step is done; no flow is named for them.
+    assert (first()["state"], first()["facts"]) == ("done", {})
     assert first()["href"] is None
+    steps = client.get(PLAN).json()["rails"][0]["steps"]
+    assert steps[-1]["facts"] == {"reason": "choose"}
+
+
+def test_a_mature_account_counts_what_it_already_did(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Several servers and none chosen: the steps done anywhere are done."""
+    client.put(OUTCOMES, json={"choices": ["approve"]})
+    server(db_session, test_user, scanned=True)
+    target = server(db_session, test_user, scanned=True)
+
+    def read() -> dict[str, Any]:
+        return client.get(PLAN).json()["rails"][0]
+
+    before = read()
+    assert before["progress"]["verified"] == 1
+    assert [step["facts"] for step in before["steps"][1:]] == [{"reason": "choose"}] * 3
+    call = held_call(db_session, test_user, target=target)
+    call.status = "approved"
+    # A colleague connected the agent, not the person who reads the plan.
+    agent_key(db_session, colleague(db_session, test_user))
+    db_session.flush()
+    rail = read()
+    assert rail["progress"] == {"verified": 4, "skipped": 0, "total": 4}
+    assert "name" not in rail["target"]
+    # Nobody chose a server, so no step points at one.
+    assert {step["href"] for step in rail["steps"]} == {None}
+    preview = client.get(PLAN + "/preview").json()["rails"]
+    assert [r["progress"] for r in preview if r["outcome"] == "approve"] == [
+        rail["progress"]
+    ]
+
+
+def test_a_flow_that_ran_speaks_for_the_account(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The oldest flow never ran; a newer one did, so a first run exists."""
+    client.put(OUTCOMES, json={"choices": ["automate"]})
+    review_flow(db_session, test_user)
+    run(db_session, review_flow(db_session, test_user), "SUCCEEDED")
+    [rail] = client.get(PLAN).json()["rails"]
+    assert [step["state"] for step in rail["steps"]] == ["done"] * 3
 
 
 def test_single_inventory_names_its_target_without_asking(

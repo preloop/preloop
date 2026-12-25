@@ -86,7 +86,7 @@ export default {
     "sort": "live started last_activity cost requests"
   },
   "agents": {
-    "state": "active suspended decommissioned discovered ignored",
+    "state": "active suspended decommissioned discovered onboarded ignored",
     "kinds": "claude_code claude_desktop codex openclaw gemini_cli geminicli opencode pi deepseek hermes cursor windsurf vscode copilot_cli antigravity devin desktop_agent custom api",
     "source": "cli desktop_agent manual discovered managed discovery runtime_plugin mcp_config api mdm cli_managed_config",
     "coverage": "reported missing",
@@ -250,7 +250,7 @@ export default {
   },
   "runs": {
     "group": "flow outcome cause all",
-    "cause": "runner_conflict runner_error launch_payload_too_large model_transient model_auth model_quota provider_billing budget_exceeded default_limit_reached repeated_upstream_failure model_config context_truncated_suspected no_confirmation agent_no_progress publication_missing publication_failed result_schema_invalid result_selection_failed review_binding_mismatch review_not_inspected review_degenerate setup_failed verification_failed verification_blocked repository_access tool_error agent_error model_stream_idle approval_denied approval_timeout approval_unavailable hook_binding_invalid resume_failed gateway_bypassed timeout cancelled unknown agent_tool_loop flow_config runner_unavailable ci_authorization agent_reported_failure orchestrator_error execution_error model_policy precheck_failed none ",
+    "cause": "runner_conflict runner_error launch_payload_too_large model_transient model_auth model_quota provider_billing budget_exceeded default_limit_reached repeated_upstream_failure model_config context_truncated_suspected no_confirmation agent_no_progress publication_missing publication_failed result_schema_invalid result_selection_failed review_binding_mismatch review_not_inspected review_degenerate setup_failed verification_failed verification_blocked repository_access tool_error agent_error model_stream_idle approval_denied approval_timeout approval_unavailable hook_binding_invalid resume_failed gateway_bypassed timeout cancelled unknown agent_tool_loop flow_config runner_unavailable ci_authorization agent_reported_failure orchestrator_error execution_error model_policy precheck_failed limit_turns limit_tokens limit_spend limit_budget limit_hosted limit_unpriced limit_unknown provider_rate_limit none ",
     "status": "* waiting running succeeded failed cancelled skipped",
     "exact_status": "RUNNING PENDING WAITING_FOR_HUMAN SUCCEEDED FAILED TIMEOUT STOPPED CANCELLED SKIPPED",
     "skipped": "hidden",
@@ -266,7 +266,7 @@ export default {
     "sort": "amount name"
   },
   "gateway": {
-    "range": "24h 7d 30d 90d",
+    "range": "24h 7d 30d 90d 1y",
     "result": "allowed failed rate_limited unpriced"
   },
   "budgets": {

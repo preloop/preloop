@@ -362,15 +362,57 @@ def run_outcome_expression() -> ColumnElement[str]:
     )
 
 
+def failure_cause_expression() -> ColumnElement[str]:
+    """SQL form of :func:`preloop.services.run_limits.cause_key`.
+
+    The message is read only for the few categories that need it.
+    """
+    from preloop.services import run_limits
+
+    category, message = FlowExecution.failure_category, FlowExecution.error_message
+    return case(
+        (
+            category.in_(run_limits.LIMIT_CATEGORIES),
+            case(
+                *[
+                    (message.op("~*")(pattern), literal(key))
+                    for key, pattern in run_limits.LIMIT_PATTERNS
+                ],
+                else_=literal(run_limits.LIMIT_UNKNOWN),
+            ),
+        ),
+        (
+            and_(
+                category == run_limits.FAILURE_CATEGORY_MODEL_TRANSIENT,
+                message.op("~*")(run_limits.RATE_LIMIT_PATTERN),
+            ),
+            literal(run_limits.PROVIDER_RATE_LIMIT),
+        ),
+        else_=func.coalesce(category, literal("unknown")),
+    )
+
+
 def run_cause_expression() -> ColumnElement[str]:
-    """SQL cause key: the category of a failed run, ``unknown`` or ``none``."""
+    """SQL cause key: why a run failed, ``unknown`` or ``none``."""
     return case(
         (
             FlowExecution.status.in_(RUN_OUTCOME_STATUSES["failed"]),
-            func.coalesce(FlowExecution.failure_category, literal("unknown")),
+            failure_cause_expression(),
         ),
         else_=literal("none"),
     )
+
+
+def _cause_clause(cause: str) -> ColumnElement[bool]:
+    """Match one cause. A link saved before limits were named still works."""
+    from preloop.services.run_limits import LIMIT_CATEGORIES
+
+    if cause in LIMIT_CATEGORIES:
+        return and_(
+            FlowExecution.status.in_(RUN_OUTCOME_STATUSES["failed"]),
+            FlowExecution.failure_category == cause,
+        )
+    return run_cause_expression() == cause
 
 
 @dataclass(frozen=True)
@@ -388,7 +430,7 @@ class RunGroupFilter:
         tracker_id: Only runs of flows triggered by this tracker.
         exact_status: Legacy status within an outcome bucket.
         active_only: Limit a Stop preview to live attempts.
-        cause: Stored failure category, including unknown.
+        cause: Cause key of a failed run, including unknown.
         outcomes: Outcome buckets to keep; empty keeps all.
         include_skipped: Keep pre-check skips.
         started_after: Inclusive lower bound on ``start_time``.
@@ -454,7 +496,7 @@ def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]
     if run_filter.active_only:
         clauses.append(FlowExecution.status.in_(STOPPABLE_RUN_STATES))
     if run_filter.cause:
-        clauses.append(run_cause_expression() == run_filter.cause)
+        clauses.append(_cause_clause(run_filter.cause))
     if run_filter.exact_status:
         states = (
             ("TIMEOUT", "TIMED_OUT")

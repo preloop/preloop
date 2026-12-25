@@ -224,6 +224,7 @@ export interface Flow {
   custom_commands?: FlowCustomCommands;
   timeout_seconds?: number | null;
   max_iterations?: number | null;
+  max_total_tokens?: number | null;
   max_budget?: number | null;
   /**
    * The ceilings a run of this flow is held to right now: the flow's own

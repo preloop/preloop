@@ -146,6 +146,8 @@ export interface ActivityItem {
   object_name?: string | null;
   /** The tool set that refused this call. */
   tool_set?: string;
+  /** Why the gateway refused this model request, when it did. */
+  denied_by?: string;
   estimated_cost?: number | null;
   audit_id: string | null;
   terminal_location?: Pick<

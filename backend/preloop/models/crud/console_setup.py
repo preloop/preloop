@@ -629,7 +629,11 @@ def _first_decision(
 def _pick_flow(
     db: Session, account_id: UUID, target: models.Flow | None = None
 ) -> Step:
-    flow = models.Flow
+    flow, run = models.Flow, models.FlowExecution
+    # With none chosen, a flow that already ran speaks for the account.
+    worked = (
+        select(run.id).where(run.flow_id == flow.id, run.status == "SUCCEEDED").exists()
+    )
     row: Any = db.execute(
         select(flow.id, flow.trigger_event_source)
         .where(
@@ -640,7 +644,7 @@ def _pick_flow(
             flow.builtin_agent.is_(False),
             flow.id == target.id if target else true(),
         )
-        .order_by(flow.created_at, flow.id)
+        .order_by(worked.desc(), flow.created_at, flow.id)
         .limit(1)
     ).first()
     if row:
@@ -1124,6 +1128,44 @@ def rail(
             read = partial(READS[key], db, account_id, target)
         steps.append(_checked(db, key, permission, can, read))
     return steps
+
+
+def unchosen_rail(
+    db: Session, account_id: UUID, outcome: str, can: Can, label: str
+) -> list[Step]:
+    """Count what the account already has while no resource is chosen.
+
+    An account with several servers, rules and decisions has done these steps,
+    whichever server the plan will follow. A done step names no resource and
+    links to none: nobody chose one, and the caller may not see it.
+
+    Args:
+        db: Active session.
+        account_id: The account.
+        outcome: ``approve``, ``review``, ``govern`` or ``automate``.
+        can: Whether the caller holds a permission.
+        label: What there is to choose, for example ``Server``.
+
+    Returns:
+        The rail's steps. One that is not done anywhere waits for the choice.
+    """
+    return [
+        Step(
+            step.key,
+            DONE,
+            "A review was posted." if step.key == "posted" else step.evidence,
+        )
+        if step.state == DONE
+        else step
+        if step.state == UNKNOWN
+        else Step(
+            step.key,
+            WAITING,
+            f"Choose a {label.lower()} to check progress.",
+            facts={"reason": "choose"},
+        )
+        for step in rail(db, account_id, outcome, can)
+    ]
 
 
 # A plan without the team choice counts only the step each chosen outcome

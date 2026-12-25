@@ -712,7 +712,11 @@ def test_spend_group_does_not_name_a_private_execution(
     groups = "/cost/spend/groups"
     page = _read(client, groups, dimension="agent", range="7d")
     assert page["total_usd"] == 2
-    assert {g["label"] for g in page["groups"] if g["key"]} == {"visible"}
+    # The visible run is with the flow runs; the private one is not counted there.
+    assert {(g["key"], g["label"], g["amount"]) for g in page["groups"]} == {
+        ("flow_runs", "Flow runs", 1.0),
+        (None, "No agent", 1.0),
+    }
     assert (
         _read(
             client, groups + "/count", dimension="agent", range="7d", search="hidden"

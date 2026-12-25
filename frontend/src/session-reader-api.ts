@@ -176,6 +176,7 @@ async function request<T>(
     method,
     signal,
     cache: 'no-store',
+    readOnly: path === '/sessions/query',
     ...(body === undefined
       ? {}
       : {

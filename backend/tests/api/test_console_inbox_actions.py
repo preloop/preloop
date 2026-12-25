@@ -448,8 +448,28 @@ def test_hidden_callers_are_not_named(
             {"status_code": 403, "meta_data": {"error_detail": REFUSED_BY_LIST}},
             "model_not_allowed",
         ),
-        ({"status_code": 429, "error_class": "budget_exceeded"}, "budget"),
-        ({"status_code": 403, "meta_data": {"budget_denied": True}}, "budget"),
+        # One class covers budgets and a run's own limits; the detail says which.
+        (
+            {
+                "status_code": 429,
+                "error_class": "budget_exceeded",
+                "meta_data": {"error_detail": "Model gateway budget exceeded: x"},
+            },
+            "budget",
+        ),
+        (
+            {
+                "status_code": 429,
+                "error_class": "budget_exceeded",
+                "meta_data": {"error_detail": "execution turn ceiling reached: 4"},
+            },
+            "limit_turns",
+        ),
+        ({"status_code": 429, "error_class": "budget_exceeded"}, "limit_unknown"),
+        (
+            {"status_code": 403, "meta_data": {"budget_denied": True}},
+            "limit_unknown",
+        ),
         ({"status_code": 401, "error_class": "upstream_auth"}, "credential"),
         ({"status_code": 429, "error_class": "upstream_quota_exhausted"}, "quota"),
         ({"status_code": 429, "error_class": "upstream_rate_limited"}, "rate_limited"),
@@ -555,10 +575,57 @@ def test_flow_failure_names_the_newest_run(
     fail(db_session, target, "budget_exceeded", ago=timedelta(hours=2))
     newest = fail(db_session, target, "budget_exceeded")
     fail(db_session, target, "timeout", ago=timedelta(minutes=1))
-    row = rows(db_session, test_user, f"failure:{target.id}:budget_exceeded")[0]
+    row = rows(db_session, test_user, f"failure:{target.id}:limit_unknown")[0]
     assert row["evidence"]["execution_id"] == str(newest.id)
     assert row["evidence"]["can_edit_limits"] is True
     assert row["evidence"]["first_at"] < row["evidence"]["newest_at"]
+
+
+def test_what_keeps_happening_comes_before_what_stopped(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An old failure with two runs led a new one with hundreds."""
+    quiet = flow(db_session, test_user, "Quiet")
+    fail(db_session, quiet, "timeout", ago=timedelta(days=6))
+    fail(db_session, quiet, "timeout", ago=timedelta(days=5))
+    growing = flow(db_session, test_user, "Growing")
+    fail(db_session, growing, "timeout", ago=timedelta(days=6, hours=20))
+    fail(db_session, growing, "timeout", ago=timedelta(0))
+    found = rows(db_session, test_user, "failure:")
+    assert [row["evidence"]["flow_id"] for row in found] == [
+        str(growing.id),
+        str(quiet.id),
+    ]
+    for row in found:
+        assert row["latest_at"] == row["evidence"]["newest_at"]
+        assert row["requested_at"] == row["evidence"]["first_at"]
+
+
+def test_within_an_hour_the_most_frequent_leads() -> None:
+    """The order holds while events arrive, and the cursor follows it."""
+    at = datetime(2026, 3, 4, 10, 5, tzinfo=UTC)
+
+    def entry(name: str, count: int, minutes: int) -> crud.InboxEntry:
+        return crud.InboxEntry(
+            id=name,
+            kind="failures",
+            priority=4,
+            deadline=None,
+            requested=at - timedelta(days=3),
+            revision="",
+            eligible=True,
+            title=name,
+            detail="",
+            latest=at + timedelta(minutes=minutes),
+            count=count,
+        )
+
+    entries = [entry("few", 2, 50), entry("many", 900, 0), entry("old", 5000, -90)]
+    entries.sort(key=lambda item: item.key(crud.WAITING))
+    assert [item.id for item in entries] == ["many", "few", "old"]
+    for item in entries:
+        key = item.key(crud.WAITING)
+        assert crud.decode_cursor(crud.encode_cursor(key), crud.WAITING) == key
 
 
 def test_order_limits_failures_setup(

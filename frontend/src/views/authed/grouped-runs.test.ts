@@ -914,6 +914,35 @@ describe('Runs grouped behind the personal switch', () => {
     ).to.equal(true);
   });
 
+  it('shows the runs a link names, not one closed group', async () => {
+    for (const [query, path] of [
+      [
+        '?group=flow&status=failed&range=7d&flow_id=flow-a',
+        '/flow/flow-a/runs',
+      ],
+      [
+        '?group=cause&status=failed&range=7d&flow_id=flow-a&cause=limit_turns',
+        '/cause/limit_turns/runs',
+      ],
+    ]) {
+      calls = [];
+      history.replaceState(null, '', location.pathname + query);
+      const view = await mount(true);
+      await waitUntil(() => calls.some((url) => url.pathname.endsWith(path)));
+      const sent = calls.find((url) =>
+        url.pathname.endsWith(path)
+      )!.searchParams;
+      expect(sent.get('flow_id')).to.equal('flow-a');
+      expect(sent.getAll('status')).to.deep.equal(['failed']);
+      const age = Date.now() - Date.parse(sent.get('started_after')!);
+      expect(Math.round(age / 864e5)).to.equal(7);
+      if (path.startsWith('/flow'))
+        await waitUntil(() => page(view)?.shadowRoot?.querySelector('.member'));
+      else expect(page(view)!.shadowRoot!.textContent).to.include('turn limit');
+      view.remove();
+    }
+  });
+
   it('hides data on access loss, including an open review', async () => {
     const view = await mount(true);
     await waitUntil(() =>
@@ -1164,7 +1193,7 @@ describe('Runs grouped behind the personal switch', () => {
       page(view)?.shadowRoot?.querySelector('button.toggle')
     );
     const root = page(view)!.shadowRoot!;
-    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    // The link names one flow, so its runs are already on show.
     await waitUntil(() => root.querySelector('.member'));
     stub.callsFake(async (input: string, init: RequestInit) => {
       const url = new URL(input, location.origin);

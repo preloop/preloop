@@ -438,6 +438,8 @@ def _groups(
         note: Optional[str] = None
         if row["key"] is None:
             note = "Usage with no owner in this grouping. It stays in the total."
+        elif dimension == "agent" and row["key"] == crud.FLOW_RUNS_KEY:
+            note = "Runs of your flows, not an agent. They stay in the total."
         if state == "Unpriced":
             note = "No rate for these requests, so they are not ranked."
         elif state == "Partial":
@@ -548,13 +550,19 @@ def count_groups(
         session_scope=session_scope,
     )
     needle = (search or "").casefold()
-    count = sum(
-        needle
+    found = [
+        key
+        for key, label in labels
+        if needle
         in (label or (_UNASSIGNED[dimension] if key is None else str(key))).casefold()
         or needle in (key or "").casefold()
-        for key, label in labels
+    ]
+    others = (None, crud.FLOW_RUNS_KEY) if dimension == "agent" else (None,)
+    return SpendGroupCount(
+        dimension=dimension,
+        count=len(found),
+        named=sum(key not in others for key in found),
     )
-    return SpendGroupCount(dimension=dimension, count=count)
 
 
 def list_work(

@@ -20,6 +20,7 @@ import {
   plural,
   priorDelta,
   trendLabel,
+  rollingRange,
 } from '../utils/briefing-format';
 import { formatCount, formatCountExact } from '../utils/count-format';
 import { callersText, causeText, statusText } from '../utils/inbox-wording';
@@ -725,7 +726,8 @@ export class BriefingGateway extends LitElement {
             Date.parse(data.as_of) - Date.parse(g.at ?? '') < 7 * 24 * 3600_000
         )
           ? html`<a href="/console/inbox?kind=failures">Fix in Inbox</a>`
-          : html`<a href="/console/spend/gateway?result=failed&range=90d"
+          : html`<a
+              href=${`/console/spend/gateway?result=failed&range=${rollingRange(data.range)}`}
               >Open failed requests</a
             >`
       }

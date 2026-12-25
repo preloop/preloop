@@ -5755,6 +5755,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       'notifications',
       'custom_commands',
       'max_iterations',
+      'max_total_tokens',
       'max_budget',
       'is_preset',
       'is_enabled',

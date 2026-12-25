@@ -1,3 +1,4 @@
+import { failureCategoryLabel } from '../../utils/failure-category';
 import { disclose } from '../../console-motion';
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pinControl } from '../../components/pin-view';
@@ -726,7 +727,7 @@ export class ConsoleRunsPage extends LitElement {
       }
     });
     const loaded = this.start(
-      place?.open ?? null,
+      place ? place.open : this.namedGroup(),
       place?.pages ?? 1,
       place?.groupPages ?? 1
     );
@@ -853,6 +854,15 @@ export class ConsoleRunsPage extends LitElement {
     return this.renderRoot.querySelector<HTMLElement>(
       `[data-anchor="${CSS.escape(name)}"] a, a[data-anchor="${CSS.escape(name)}"], button[data-anchor="${CSS.escape(name)}"], [data-anchor="${CSS.escape(name)}"] button`
     );
+  }
+
+  /**
+   * The one group a link names: its flow, or its cause. A link that says
+   * "open these runs" shows the runs, not one closed line about them.
+   */
+  private namedGroup(): string | null {
+    const { by, flow, cause } = this.state;
+    return (by === 'flow' ? flow : by === 'cause' ? cause : '') || null;
   }
 
   private keyFilters(extra: object = {}) {
@@ -2206,7 +2216,7 @@ export class ConsoleRunsPage extends LitElement {
       ]);
     if (state.cause)
       activeChips.push([
-        state.cause.replace(/_/g, ' '),
+        failureCategoryLabel(state.cause),
         () => this.change({ cause: '' }),
       ]);
     if (state.after || state.before)
