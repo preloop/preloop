@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 from uuid import uuid4
 
@@ -20,7 +21,7 @@ from preloop.agents.opencode import OpenCodeAgent
 
 HOSTED_CODEX_IMAGE = (
     "ghcr.io/preloop/preloop-codex-universal@sha256:"
-    "191dc7e2ef84b7a05c2b3d6403df59c9b2e51e890b0853eae1935ccc4417dd78"
+    "7c25e2f1f6e9c760bd4d88eddaa0edf626d593312ffc5fd44f87fbc18e1e8d05"
 )
 
 
@@ -319,3 +320,14 @@ async def test_hosted_codex_ignores_private_runner_image_key(monkeypatch) -> Non
     with patch.object(agent, "_get_docker_client", AsyncMock(return_value=docker)):
         await agent._start_docker_container(_launch_context())
     assert docker.containers.create.call_args.kwargs["config"]["Image"] == PERL_IMAGE
+
+
+def test_guides_name_the_default_hosted_codex_image() -> None:
+    """The guides and the default image pin cannot drift apart."""
+    from pathlib import Path
+
+    docs = Path(__file__).resolve().parents[3] / "docs" / "guide" / "flows"
+    for name in ("environments-and-recovery.md", "pull-request-review.md"):
+        text = (docs / name).read_text(encoding="utf-8")
+        pinned = set(re.findall(r"preloop-codex-universal@sha256:[0-9a-f]{64}", text))
+        assert pinned == {HOSTED_CODEX_IMAGE.removeprefix("ghcr.io/preloop/")}, name
