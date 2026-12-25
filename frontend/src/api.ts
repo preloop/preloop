@@ -2191,12 +2191,15 @@ export async function getCostTimeseries(params: {
   startDate: string;
   endDate: string;
   granularity: CostSeriesGranularity;
+  includeSubscriptionFees?: boolean;
 }): Promise<CostTimeseriesResponse> {
   const query = new URLSearchParams({
     start_date: params.startDate,
     end_date: params.endDate,
     granularity: params.granularity,
   });
+  if (params.includeSubscriptionFees)
+    query.set('include_subscription_fees', 'true');
   const url = `${REST_API_PREFIX}/cost/timeseries?${query}`;
   return cachedCostRead(url, params.endDate, async () => {
     const response = await fetchWithAuth(url);

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from itertools import groupby
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session, aliased, defer
 
 from preloop.models import models
 from preloop.services.provider_plans import PLANS, match_label
+from preloop.services.subscription_fees import FeeLine, dates, fee_lines
 
 from . import provider_seat_quota
 from .audit_log import crud_audit_log
@@ -778,3 +780,75 @@ def seats_for_billing(
     ):
         result.setdefault(member.subscription_id, {})[member.id] = member
     return result
+
+
+def fees_for_range(
+    db: Session, account_id: UUID, start: datetime, end: datetime
+) -> list[FeeLine]:
+    """Load one account's charges and assignees in a single bounded round trip.
+
+    Args:
+        db: Caller-owned session.
+        account_id: Account whose plan prices are visible.
+        start: First included instant, UTC.
+        end: Exclusive upper bound, UTC.
+
+    Returns:
+        Unrounded fee lines including explicit gaps for unknown prices.
+    """
+    first, stop = dates(start, end)
+    sub, seat, user = (
+        models.ProviderSubscription,
+        models.ProviderSubscriptionSeat,
+        models.User,
+    )
+    query = (
+        select(sub, seat, user.username)
+        .select_from(sub)
+        .outerjoin(
+            seat, and_(seat.subscription_id == sub.id, seat.account_id == account_id)
+        )
+        .outerjoin(
+            user, and_(user.id == seat.assigned_user_id, user.account_id == account_id)
+        )
+        .where(
+            sub.account_id == account_id,
+            or_(sub.started_on.is_(None), sub.started_on < stop),
+            or_(sub.ended_on.is_(None), sub.ended_on >= first),
+        )
+        .order_by(sub.id, seat.id)
+    )
+    charges: list[FeeLine] = []
+    for plan, group in groupby(db.execute(query), key=lambda row: row[0]):
+        seats = []
+        names = {}
+        for _, member, name in group:
+            if member is not None:
+                seats.append(member)
+                if member.assigned_user_id and name:
+                    names[member.assigned_user_id] = name
+        charges.extend(fee_lines(plan, seats, names, first, stop))
+    return charges
+
+
+def covers_copilot_organization(
+    db: Session, account_id: UUID, organization: str, start: datetime, end: datetime
+) -> bool:
+    """Whether an overlapping Copilot plan names this same organization."""
+    sub = models.ProviderSubscription
+    first, stop = dates(start, end)
+    return (
+        db.scalar(
+            select(sub.id)
+            .where(
+                sub.account_id == account_id,
+                sub.provider == "github_copilot",
+                sub.plan_key.in_(("copilot_business", "copilot_enterprise")),
+                func.lower(sub.external_ref) == organization.strip().lower(),
+                or_(sub.started_on.is_(None), sub.started_on < stop),
+                or_(sub.ended_on.is_(None), sub.ended_on >= first),
+            )
+            .limit(1)
+        )
+        is not None
+    )

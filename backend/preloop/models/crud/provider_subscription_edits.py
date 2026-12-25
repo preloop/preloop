@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.services.provider_plans import PLANS
 
+from preloop.models.crud import crud_account
 from .audit_log import crud_audit_log
 from .provider_subscription import _lock_account
 
@@ -72,6 +73,7 @@ def _save(
             details=details,
             commit=False,
         )
+        crud_account.bump_cost_revision(db, account_id=actor.account_id)
         db.commit()
         return key
     except IntegrityError as exc:
