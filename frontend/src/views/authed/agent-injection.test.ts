@@ -31,8 +31,9 @@ function eligibility() {
     rollout: true,
     reason: 'available',
     revision: 'first',
-    daily_usd: 1,
-    remaining_usd: 1,
+    daily_usd: 1 as number | null,
+    remaining_usd: 1 as number | null,
+    model_capped: true,
     model: 'Example model',
     tools: ['preloop_find_operations'],
     held: ['person.invite'],
@@ -275,6 +276,32 @@ describe('Hosted agent owner controls', () => {
     expect(root.textContent).to.include('Agent settings saved');
     expect(fetch.callCount).to.equal(3);
   });
+  for (const source of ['own', 'built_in'])
+    it(`${source === 'own' ? 'turns on without a cap for' : 'still needs a cap for'} the ${source} model`, async () => {
+      Object.assign(state, {
+        model_capped: source !== 'own',
+        daily_usd: null,
+        remaining_usd: null,
+      });
+      const root = await mount();
+      await waitUntil(() => !!root.querySelector('[data-settings]'));
+      root.querySelector<HTMLElement>('[data-settings]')!.click();
+      await nextFrame();
+      const dialog = root.querySelector('dialog')!;
+      const submit = (): void =>
+        dialog.querySelector<HTMLElement>('[data-save]')!.click();
+      submit();
+      await nextFrame();
+      if (source === 'built_in') {
+        expect(dialog.textContent).to.include('Set a daily cap before');
+        expect(writes).to.have.length(0);
+        return;
+      }
+      submit();
+      await waitUntil(() => !dialog.open);
+      expect(writes[0]).to.include({ enabled: true, daily_usd: null });
+      expect(root.textContent).to.include('None on your own key');
+    });
   it('preserves a saved pair without implicitly adding dry runs', async () => {
     state.tools = ['preloop_find_operations', 'preloop_call'];
     const root = await mount();

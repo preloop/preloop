@@ -4624,6 +4624,43 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         return [dict(row._mapping) for row in rows]
 
+    def get_execution_spend_by_model(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        execution_ids: Sequence[uuid.UUID],
+    ) -> Sequence[Any]:
+        """Total the calls that used tokens in a set of executions, per model.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the executions.
+            execution_ids: Executions to read, for example of one conversation.
+
+        Returns:
+            Rows with ``ai_model_id``, ``requests``, ``cost`` (None when no call
+            has one) and ``unpriced``, the calls a trusted sum leaves out.
+        """
+        if not execution_ids:
+            return []
+        return db.execute(
+            select(
+                ApiUsage.ai_model_id,
+                func.count().label("requests"),
+                func.sum(ApiUsage.estimated_cost).label("cost"),
+                func.count().filter(missing_price_condition()).label("unpriced"),
+            )
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.flow_execution_id.in_(execution_ids),
+                ApiUsage.action_type == "model_gateway",
+                ApiUsage.total_tokens > 0,
+                exclude_customer_overhead_condition(),
+            )
+            .group_by(ApiUsage.ai_model_id)
+        ).all()
+
     def get_gateway_usage_for_execution(
         self,
         db: Session,

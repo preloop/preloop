@@ -14,12 +14,19 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import agent_review, effective_access
 from preloop.models import models
-from preloop.models.crud import agent_hold, agent_reservation, flow_conversation
+from preloop.models.crud import (
+    agent_hold,
+    agent_reservation,
+    crud_ai_model,
+    crud_api_usage,
+    flow_conversation,
+)
 from preloop.models.crud import agent_settings as crud
 from preloop.models.db.session import get_db_session
 from preloop.services import agent_holds
 from preloop.services import builtin_conversation as agent
 from preloop.services.builtin_management import release
+from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
 from preloop.utils.permissions import _check_authorizer, require_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
@@ -87,10 +94,14 @@ def save_agent_settings(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
-    """Apply the access and daily cap to each eligible person."""
+    """Apply the access and daily cap to each eligible person.
+
+    The cap limits what the server pays, so a default model on the account's
+    own key can be turned on without one.
+    """
     policy, state = reviewed(db, current_user, body, authorization, "can_manage")
     if body.enabled:
-        if not body.daily_usd:
+        if not body.daily_usd and state["model_capped"]:
             raise HTTPException(422, "Set a daily cap before turning on.")
         if not state["model_id"] or not state["hosted"] or state["stopped"]:
             raise HTTPException(
@@ -366,10 +377,14 @@ def decide_agent_hold(
 
 
 class ConversationSpend(BaseModel):
-    """Confirmed cost and the remaining reservations are distinct amounts."""
+    """Confirmed cost and the remaining reservations are distinct amounts.
 
-    measured: Decimal
-    reserved: Decimal
+    Nothing is reserved for a model on the account's own key: ``reserved`` is
+    then null, and ``measured`` is null while a call has no price.
+    """
+
+    measured: Decimal | None
+    reserved: Decimal | None
     requests: int
 
 
@@ -387,6 +402,48 @@ class ConversationDecisions(BaseModel):
 
     items: list[ConversationDecision]
     next_offset: int | None
+
+
+def own_model_spend(
+    db: Session, thread: models.FlowConversation, *, reserved: bool
+) -> ConversationSpend | None:
+    """Total the recorded usage of a conversation on the account's own key.
+
+    A conversation keeps one model, so its recorded calls name the payer.
+    Reservations from before such models stopped being reserved are ignored:
+    the recorded usage already covers those calls.
+
+    Args:
+        db: Database session.
+        thread: The owner's conversation.
+        reserved: Whether the conversation has any reservation.
+
+    Returns:
+        The spend, with an unknown cost when any call has no price, or None
+        when the reservations describe the conversation.
+    """
+    rows = crud_api_usage.get_execution_spend_by_model(
+        db,
+        account_id=thread.account_id,
+        execution_ids=flow_conversation.executions(db, thread.id),
+    )
+    if not rows:
+        return None
+    if reserved:
+        for row in rows:
+            model = (
+                crud_ai_model.get(db, id=row.ai_model_id) if row.ai_model_id else None
+            )
+            if model is None or not pays_for_own_model(model, thread.account_id):
+                return None
+    known = all(row.cost is not None and not row.unpriced for row in rows)
+    return ConversationSpend(
+        measured=sum((Decimal(str(row.cost)) for row in rows), Decimal(0))
+        if known
+        else None,
+        reserved=None,
+        requests=sum(row.requests for row in rows),
+    )
 
 
 @router.get("/conversations/{conversation_id}/{section}")
@@ -413,6 +470,8 @@ def conversation_activity(
         raise HTTPException(404, "Conversation unavailable.")
     if section == "spend":
         measured, reserved, count = agent_reservation.conversation_totals(db, thread)
+        if own := own_model_spend(db, thread, reserved=bool(count)):
+            return own
         return ConversationSpend(measured=measured, reserved=reserved, requests=count)
 
     rows = agent_hold.conversation_decisions(db, thread, offset=offset, limit=51)

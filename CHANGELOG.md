@@ -640,8 +640,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account menu no longer goes missing after Home loads.
 - **Your plan** counts the steps an account has already done, also when it has
   several servers or flows and none was chosen for the plan.
+- Built-in Preloop agent: a default model on the account's own key needs no
+  price and has no daily cap, and the agent can be turned on without one. The
+  daily limit counts only what the server pays: the built-in model, and an own
+  model that uses the server's cloud credentials. Budgets the
+  account sets itself still apply. A call without a price shows an unknown cost,
+  not zero.
 - Built-in Preloop agent: when the account's own default model cannot be used,
-  for example because it has no price, the agent uses the built-in model where the
+  for example because it has no key, the agent uses the built-in model where the
   server offers one. The panel says before the first Send that the account
   allowance pays and why the account's default was passed over. A default that
   works is still used first.

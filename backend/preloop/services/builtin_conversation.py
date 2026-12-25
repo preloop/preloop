@@ -106,7 +106,11 @@ def default_cap() -> Decimal | None:
 
 
 def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str | None:
-    """Name the first reason the gateway cannot run and bound this model.
+    """Name the first reason the agent cannot run this model.
+
+    A model needs a price and known token limits only when the deployment pays:
+    a built-in one, or one on the server's own cloud identity. They have no use
+    for a model on the account's own key.
 
     Args:
         db: Database session.
@@ -116,7 +120,10 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
     Returns:
         A short reason code, or None when the agent can use the model.
     """
-    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+    from preloop.services.model_gateway_budget_enforcer import (
+        maximum_agent_cost,
+        pays_for_own_model,
+    )
     from preloop.services.pricing_overrides import resolve_pricing_override
 
     alias = effective_gateway_alias(model)
@@ -130,6 +137,8 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
         return "no_key"
     if model.credentials_rejected:
         return "credentials_rejected"
+    if pays_for_own_model(model, user.account_id):
+        return None
     override = None
     if model.account_id is not None:
         override = resolve_pricing_override(
@@ -345,9 +354,14 @@ def eligibility(
         else None
     )
     cap = policy.daily_usd if policy else default_cap()
+    # The cap limits what the deployment pays. It has no meaning while the
+    # account's own key serves the conversation.
+    from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
+
+    capped = model is None or not pays_for_own_model(model, user.account_id)
     remaining = (
         max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
-        if cap
+        if cap and capped
         else None
     )
     tools = policy.tools if policy else list(TOOLS)
@@ -432,9 +446,9 @@ def eligibility(
         )
     ):
         reason = "no_access"
-    elif needs_host and not cap:
+    elif capped and not cap:
         reason = "cap_missing"
-    elif not remaining:
+    elif capped and not remaining:
         reason = "daily_cap"
     history = _readable_history(db, user, flow) if flag and member else None
     return dict(
@@ -471,6 +485,8 @@ def eligibility(
         model_source=(
             None if model is None else "built_in" if model.account_id is None else "own"
         ),
+        # An own model on the server's cloud identity is capped as well.
+        model_capped=capped,
         # Why the built-in model replaces the account's own default, if it does.
         model_fallback_reason=fallback_reason,
         effective_tools=[name for name in effective if name in tools],

@@ -38838,7 +38838,12 @@ paths:
       tags:
       - Preloop agent
       summary: Save Agent Settings
-      description: Apply the access and daily cap to each eligible person.
+      description: 'Apply the access and daily cap to each eligible person.
+
+
+        The cap limits what the server pays, so a default model on the account''s
+
+        own key can be turned on without one.'
       operationId: save_agent_settings_api_v1_agent_settings_put
       security:
       - bearerAuth: []
@@ -75001,12 +75006,16 @@ components:
     ConversationSpend:
       properties:
         measured:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Measured
         reserved:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Reserved
         requests:
           type: integer
@@ -75017,7 +75026,12 @@ components:
       - reserved
       - requests
       title: ConversationSpend
-      description: Confirmed cost and the remaining reservations are distinct amounts.
+      description: 'Confirmed cost and the remaining reservations are distinct amounts.
+
+
+        Nothing is reserved for a model on the account''s own key: ``reserved`` is
+
+        then null, and ``measured`` is null while a call has no price.'
     ConversationStart:
       properties:
         message:
