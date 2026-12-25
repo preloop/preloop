@@ -162,7 +162,9 @@ describe('Custom setup dialog focus', () => {
   });
 
   async function cancelEditor(editor: ShadowRoot): Promise<void> {
-    editor.querySelector<SlButton>('footer sl-button:last-child')!.focus();
+    editor
+      .querySelector<SlButton>('footer sl-button:not([variant="primary"])')!
+      .focus();
     await sendKeys({ press: 'Enter' });
     await waitUntil(() => !root.querySelector('tool-sets-panel'));
   }
@@ -1158,7 +1160,9 @@ describe('PreloopDeployWizard custom agent path', () => {
       return root.querySelector('tool-sets-panel')!.shadowRoot!;
     };
     const first = await open();
-    first.querySelector<HTMLElement>('footer sl-button:last-child')!.click();
+    first
+      .querySelector<HTMLElement>('footer sl-button:not([variant="primary"])')!
+      .click();
     await el.updateComplete;
     expect(root.querySelector('tool-sets-panel')).to.be.null;
     const editor = await open();

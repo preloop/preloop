@@ -4,6 +4,8 @@ import './approval-intent-setting';
 import './mcp-connection-setup';
 import './onboard-agents';
 import './review-setup';
+import './rule-caller';
+import './tool-set-binding';
 import './tool-sets-panel';
 import './write-rule';
 
@@ -17,6 +19,8 @@ describe('selects of setup, rules and onboarding', () => {
     'mcp-connection-setup',
     'onboard-agents',
     'review-setup',
+    'rule-caller',
+    'tool-set-binding',
     'tool-sets-panel',
     'write-rule',
   ])
