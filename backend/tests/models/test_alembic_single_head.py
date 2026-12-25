@@ -1026,6 +1026,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270308_provider_prices",
         # One daily observation, with no backfill.
         "20270308_database_size",
+        # Two partial audit log indexes built without blocking writes.
+        "20270309_activity_feed_idx",
         # One nullable column, one relaxed NOT NULL and an index on the
         # per-person journal of agent changes; no existing row changes.
         "20270308_agent_acts_as_person",

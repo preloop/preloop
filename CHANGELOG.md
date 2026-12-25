@@ -166,10 +166,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Models on the New console marks the account default with a chip, offers
+  **Remove default** with a review of what follows it and Undo, and has a
+  checkbox on each of the account's own rows instead of a selection mode.
+  Classic's row menu can remove the default too.
+- `PUT /api/v1/ai-models/{id}` takes an optional `expected_default_model_id`
+  with `is_default`. It answers 409 and changes nothing when the account's
+  default is another one, so Undo never replaces a default chosen meanwhile.
 - `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
   lists, account gateway summaries, runner notices, approval bypass status
   and kill switch status. Traffic totals and historical counts are unchanged.
-
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
@@ -442,6 +448,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Activity on Home answers quickly for an account with a very large audit log,
+  for every period, filter, agent and further page. Each of these used to read
+  every event of the period first. The upgrade builds two indexes on the audit
+  log without blocking writes.
 - Console: state pills on **Agents**, **Connections**, **Rules** and a session's
   held calls are tints like the pills on every other page, not solid colour. A
   pill needs no class for that. Only a pill that asks by name stays solid.

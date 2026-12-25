@@ -1,6 +1,8 @@
 import { sortChoices } from '../../components/page-filters';
 import '../../components/explained-value';
 import '../../components/page-filters';
+import '../../components/list-bar-swap';
+import { ListSelectionController } from '../../components/list-selection';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { pinControl } from '../../components/pin-view';
 import '../../components/add-ai-model-modal';
@@ -95,6 +97,14 @@ import {
   type ModelRow,
   type ModelSpend,
 } from './model-data';
+import {
+  afterRemoval,
+  defaultFollowers,
+  readBuiltIn,
+  readDefaultFollowers,
+  removeDefault,
+  restoreDefault,
+} from './default-model';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import { COVERED, NOT_SHOWN } from './model-detail-spend';
 
@@ -123,6 +133,7 @@ type MarkerBatch = {
 };
 type Action =
   | 'Set default'
+  | 'Remove default'
   | 'Delete'
   | 'Rotate credential'
   | 'Remove credential'
@@ -132,8 +143,23 @@ type Review = {
   rows: ModelRow[];
   controller: AbortController;
   impact?: AIModelUsedByResponse[];
+  /** Built-in models that can follow a removed default. */
+  builtIn?: string[];
   error?: string;
 };
+
+/** Changes that reach every flow following the account default. */
+function changesDefault(action: Action): boolean {
+  return action === 'Set default' || action === 'Remove default';
+}
+
+/** The control that has focus, through every shadow root. */
+function focused(): HTMLElement | undefined {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement)
+    active = active.shadowRoot.activeElement;
+  return active instanceof HTMLElement ? active : undefined;
+}
 
 function destructive(action: Action): boolean {
   return action === 'Delete' || action === 'Remove credential';
@@ -199,8 +225,10 @@ export class ModelDirectory extends LitElement {
   @state() private cards = loadViewMode(viewKey) === 'cards';
   @state() private dense = false;
   @state() private columns = ['provider', 'tokens', 'cost'];
-  @state() private choosing = false;
-  @state() private selected = new Set<string>();
+  private readonly selection = new ListSelectionController<ModelRow>(this, {
+    idOf: (row) => row.id,
+    selectable: (row) => row.ownership === 'Account',
+  });
   @state() private adding?: {
     aliases: ReadonlySet<string>;
     source?: ReturnType<typeof modelSource>;
@@ -210,6 +238,8 @@ export class ModelDirectory extends LitElement {
   @state() private review?: Review;
   @state() private busy = false;
   @state() private message = '';
+  /** Undo stands beside the message that offered it, never a later one. */
+  @state() private removed?: { row: ModelRow; message: string };
   @state() private prices = false;
   private replacement = '';
   private session = currentConsoleSession();
@@ -270,6 +300,12 @@ export class ModelDirectory extends LitElement {
       !!this.pager?.loading &&
       !this.pager.countFailed
     );
+  }
+  private get selects(): boolean {
+    return !this.providers && !this.embedded && this.can('delete_ai_models');
+  }
+  protected willUpdate(): void {
+    this.selection.setItems(this.selects ? (this.pager?.rows ?? []) : []);
   }
   protected updated(changes: PropertyValues<this>): void {
     if (!this.embedded) return;
@@ -417,7 +453,7 @@ export class ModelDirectory extends LitElement {
     this.currentRoute = location.href;
     if (!this.can('view_ai_models')) return;
     if (this.review) this.close();
-    this.selected = new Set();
+    this.selection.clear();
     this.pager?.disconnect();
     this.resetMarkers();
     const cache = this.session!.cache;
@@ -824,19 +860,22 @@ export class ModelDirectory extends LitElement {
             rows
               .slice(i, i + 5)
               .map((r) =>
-                readModel<AIModelUsedByResponse>(
-                  '/' +
-                    encodeURIComponent(r.id) +
-                    '/used-by' +
-                    (action === 'Set default' ? '?following_default=true' : ''),
-                  review.controller.signal
-                )
+                changesDefault(action)
+                  ? readDefaultFollowers(r.id, review.controller.signal)
+                  : readModel<AIModelUsedByResponse>(
+                      '/' + encodeURIComponent(r.id) + '/used-by',
+                      review.controller.signal
+                    )
               )
           ))
         );
       }
+      const builtIn =
+        action === 'Remove default'
+          ? await readBuiltIn(rows[0].kind)
+          : undefined;
       if (this.review !== review) return;
-      const ready = { ...review, impact };
+      const ready = { ...review, impact, builtIn };
       this.review = ready;
       if (destructive(action)) {
         const confirmed = await this.confirmRemoval(ready);
@@ -903,15 +942,18 @@ export class ModelDirectory extends LitElement {
           if (this.review !== review || !this.can('delete_ai_models')) return;
           await deleteAIModel(target.id);
           removed++;
-          this.selected.delete(target.id);
+          if (this.selection.isSelected(target.id))
+            this.selection.toggle(target.id);
         }
         this.message =
           removed === 1 ? 'Model deleted.' : removed + ' models deleted.';
+        // The bulk bar left with the selection, and its button with it.
+        if (!this.selection.count) this.origin = undefined;
       } else if (action === 'Set default') {
         await updateAIModel(row.id, { is_default: true }, true);
         if (!(await getAIModel(row.id)).is_default) throw new Error();
-        const affected = await readModel<AIModelUsedByResponse>(
-          '/' + encodeURIComponent(row.id) + '/used-by?following_default=true',
+        const affected = await readDefaultFollowers(
+          row.id,
           review.controller.signal
         );
         if (this.review !== review) return;
@@ -920,6 +962,11 @@ export class ModelDirectory extends LitElement {
           ' is the default. ' +
           affected.flows.length +
           ' visible flows follow it.';
+      } else if (action === 'Remove default') {
+        const { message, undo } = await removeDefault(row);
+        if (this.review !== review) return;
+        this.message = message;
+        this.removed = undo ? { row, message } : undefined;
       } else {
         const before =
           action === 'Rotate credential' ? await getAIModel(row.id) : undefined;
@@ -964,17 +1011,34 @@ export class ModelDirectory extends LitElement {
         };
     } finally {
       this.busy = false;
-      if (action !== 'Edit model') {
-        this.refresh();
-        if (this.embedded)
-          this.dispatchEvent(
-            new CustomEvent('model-directory-change', {
-              bubbles: true,
-              composed: true,
-            })
-          );
-      }
+      if (action !== 'Edit model') this.changed();
     }
+  }
+  private changed(): void {
+    this.refresh();
+    if (this.embedded)
+      this.dispatchEvent(
+        new CustomEvent('model-directory-change', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+  }
+  private async undoRemoval(row: ModelRow): Promise<void> {
+    if (this.busy || !this.can('edit_ai_models')) return;
+    this.busy = true;
+    try {
+      this.message = await restoreDefault(row);
+    } catch {
+      this.message = `Could not confirm that ${row.name} is the default again. Check the current state and try again.`;
+    } finally {
+      this.busy = false;
+    }
+    if (!this.isConnected) return;
+    this.changed();
+    // Undo is gone from the message. Keep the keyboard where it was.
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('.message')?.focus();
   }
   private renderImpact({ action, rows, impact }: Review): unknown {
     const credential =
@@ -987,9 +1051,7 @@ export class ModelDirectory extends LitElement {
           ${
             impact
               ? html`<p>
-                  ${action === 'Set default' ? 'Visible flows without a pinned model' : 'Visible flows and agents'}
-                  ·
-                  ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}
+                  ${changesDefault(action) ? defaultFollowers(row.kind, impact[i]) : html`Visible flows and agents · ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}`}
                 </p>`
               : nothing
           }`
@@ -1002,7 +1064,7 @@ export class ModelDirectory extends LitElement {
                   ${impact[0].shared_credential_models?.length ? html`<p>Other models that keep this sign-in · ${impact[0].shared_credential_models.map((m) => m.name).join(', ')}</p>` : nothing}`
               : nothing
           }
-          ${modelAccess(rows[0].alias || rows[0].identifier, !!rows[0].alias && !destructive(action))}`
+          ${action === 'Remove default' ? nothing : modelAccess(rows[0].alias || rows[0].identifier, !!rows[0].alias && !destructive(action))}`
         : nothing
     }`;
   }
@@ -1051,6 +1113,7 @@ export class ModelDirectory extends LitElement {
           : nothing
       }
       ${action === 'Set default' ? html`<p>Flows that follow the account default will use ${rows[0].name} on their next run. Pinned flows keep their model.</p>` : nothing}
+      ${action === 'Remove default' && review.builtIn ? html`<p>${afterRemoval(rows[0].kind, review.builtIn)}</p>` : nothing}
       ${review.error ? html`<p role="alert">${review.error}</p>` : nothing}
       <sl-button
         slot="footer"
@@ -1067,11 +1130,49 @@ export class ModelDirectory extends LitElement {
       >
     </sl-dialog>`;
   }
-  private toggle(id: string): void {
-    const next = new Set(this.selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    this.selected = next;
+  /** Other rows keep the checkbox's room, so every name starts in one line. */
+  private selector(row: ModelRow): unknown {
+    if (!this.selects) return undefined;
+    const size =
+      'display:inline-flex;flex:none;align-items:center;width:2rem;min-height:var(--hit)';
+    if (row.ownership !== 'Account') return html`<span style=${size}></span>`;
+    // The whole square takes the pointer; the checkbox stops its own clicks.
+    return html`<span
+      style=${size + ';cursor:pointer'}
+      @click=${(event: MouseEvent) => {
+        if (!this.busy) this.selection.toggle(row.id, event.shiftKey);
+      }}
+      ><list-select-checkbox
+        item-id=${row.id}
+        label=${'Select ' + row.name}
+        ?checked=${this.selection.isSelected(row.id)}
+        ?disabled=${this.busy}
+        @selection-toggle=${this.selection.handleToggleEvent}
+      ></list-select-checkbox
+    ></span>`;
+  }
+  private bulkBar(): unknown {
+    return html`<list-bulk-bar
+      slot="bulk"
+      docked
+      label="Model bulk actions"
+      select-all-label=${`Select loaded (${this.selection.order.length})`}
+      .count=${this.selection.count}
+      .total=${this.selection.order.length}
+      .actions=${[
+        {
+          id: 'delete',
+          label: `Review deletion (${this.selection.count})`,
+          variant: 'danger',
+        },
+      ]}
+      @bulk-action=${() => {
+        this.origin = focused();
+        void this.prepare('Delete', this.selection.selectedItems);
+      }}
+      @selection-select-all=${() => this.selection.toggleAll(true)}
+      @selection-clear=${() => this.selection.clear()}
+    ></list-bulk-bar>`;
   }
   private actions(row: ModelRow): unknown {
     const own = row.ownership === 'Account';
@@ -1143,7 +1244,7 @@ export class ModelDirectory extends LitElement {
         <a href=${this.href(row)}>Open model</a>
         ${edit && this.prices ? html`<a href=${this.href(row, { pricing: 'edit' })}>Edit price</a>` : nothing}
         ${edit ? button('Edit model') : nothing}
-        ${edit && !row.default ? button('Set default') : nothing}
+        ${edit ? button(row.default ? 'Remove default' : 'Set default') : nothing}
         ${
           row.reusable && this.can('create_ai_models')
             ? html`<sl-button
@@ -1277,18 +1378,15 @@ export class ModelDirectory extends LitElement {
     };
     const actions = this.actions(row);
     const name =
-      row.name +
-      (row.default ? ' · Default' : '') +
-      (row.ownership !== 'Account' ? ' · ' + row.ownership : '');
-    const selector =
-      this.choosing && row.ownership === 'Account'
-        ? html`<sl-button
-            size="small"
-            @click=${() => this.toggle(row.id)}
-            aria-pressed=${String(this.selected.has(row.id))}
-            >${this.selected.has(row.id) ? 'Selected' : 'Select'}</sl-button
-          >`
-        : nothing;
+      row.name + (row.ownership !== 'Account' ? ' · ' + row.ownership : '');
+    // The link's own name states the default, so the chip is not read twice.
+    const label = row.default ? name + ' · Default' : undefined;
+    const mark = row.default
+      ? html`<sl-badge class="chip" variant="success" pill aria-hidden="true"
+          >Default</sl-badge
+        >`
+      : undefined;
+    const select = this.selector(row);
     const warm = this.warm(row);
     const href = this.href(row);
     const price = priceLabels[row.price] || 'Unknown';
@@ -1306,9 +1404,12 @@ export class ModelDirectory extends LitElement {
     return {
       id: row.id,
       name,
+      label,
+      select,
+      mark,
       href,
       warm,
-      annotation: html`${since}${selector}`,
+      annotation: since,
       facts: [
         chip,
         this.wrappingFact(price),
@@ -1330,14 +1431,17 @@ export class ModelDirectory extends LitElement {
           ? html`<div
               style="padding:var(--sl-spacing-medium);line-height:1.75;overflow-wrap:anywhere"
             >
-              <a
+              <span style="display:inline-flex;vertical-align:middle"
+                >${select}</span
+              ><a
                 style="display:inline-flex;align-items:center;min-height:var(--hit)"
                 href=${href}
+                aria-label=${label ?? nothing}
                 @pointerenter=${warm}
                 @focus=${warm}
                 >${name}</a
               >
-              ${chip} ${selector} ${since}
+              ${mark} ${chip} ${since}
               <div>
                 ${price} · ${row.provider} ·
                 ${pending ? waiting : html`${number(row.tokens)} tokens · ${this.costWaits ? waiting : this.costLabel(row, true)}`}
@@ -1553,59 +1657,23 @@ export class ModelDirectory extends LitElement {
           >${count ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' ' + (this.providers ? 'providers' : 'models') : ''}</span
         >
       </div>
-      <div class="bar secondary page-bar">
-        ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
-        ${
-          !count
-            ? this.pendingFigures()
-            : this.providers
-              ? html`<span class="count"
-                  >${count.health.Failing || 0} failing ·
-                  ${number(count.requests)} requests ·
-                  ${this.costWaits ? pendingCell() : this.costLabel(count, true)}</span
-                >`
-              : this.figures(count)
-        }
-        ${
-          !this.providers && this.can('delete_ai_models')
-            ? html`<button
-                class="select"
-                @click=${() => {
-                  this.choosing = !this.choosing;
-                  this.selected = new Set();
-                }}
-              >
-                ${this.choosing ? 'Finish selection' : 'Select models'}
-              </button>`
-            : nothing
-        }
-      </div>
+      ${this.selects ? html`<list-bar-swap ?selecting=${this.selection.count > 0}>${this.summaryBar(count)}${this.bulkBar()}</list-bar-swap>` : this.summaryBar(count)}`;
+  }
+  private summaryBar(count?: ModelCount): unknown {
+    return html`<div class="bar secondary page-bar">
+      ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
       ${
-        this.choosing && !this.providers
-          ? html`<div class="bar">
-              <button
-                @click=${() => (this.selected = new Set(this.pager!.rows.filter((r) => r.ownership === 'Account').map((r) => r.id)))}
-              >
-                Select loaded
-              </button>
-              <button @click=${() => (this.selected = new Set())}>
-                Clear selection
-              </button>
-              <button
-                ?disabled=${!this.selected.size}
-                @click=${(event: Event) => {
-                  this.origin = event.currentTarget as HTMLElement;
-                  void this.prepare(
-                    'Delete',
-                    this.pager!.rows.filter((r) => this.selected.has(r.id))
-                  );
-                }}
-              >
-                Review deletion (${this.selected.size})
-              </button>
-            </div>`
-          : nothing
-      }`;
+        !count
+          ? this.pendingFigures()
+          : this.providers
+            ? html`<span class="count"
+                >${count.health.Failing || 0} failing ·
+                ${number(count.requests)} requests ·
+                ${this.costWaits ? pendingCell() : this.costLabel(count, true)}</span
+              >`
+            : this.figures(count)
+      }
+    </div>`;
   }
   private listColumns(): {
     label: string;
@@ -1697,7 +1765,14 @@ export class ModelDirectory extends LitElement {
           >`
     }
     ${!this.embedded && !empty ? this.toolbar(count) : nothing}
-    ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
+    ${
+      this.message
+        ? html`<p role="status" class="message" tabindex="-1">
+            ${this.message}
+            ${this.removed?.message === this.message ? html`<sl-button size="small" ?disabled=${this.busy} @click=${() => this.undoRemoval(this.removed!.row)}>Undo</sl-button>` : nothing}
+          </p>`
+        : nothing
+    }
     ${
       pager.pageFailed || pager.countFailed || partial
         ? html`<p role="alert">
@@ -1841,8 +1916,15 @@ export class ModelDirectory extends LitElement {
         color: var(--console-body-color, var(--sl-color-neutral-900));
         font-variant-numeric: tabular-nums;
       }
-      .secondary .select {
-        margin-inline-start: auto;
+      /* The swap stacks both bars in one cell, so it owns the gap below. */
+      list-bar-swap {
+        margin-bottom: var(--sl-spacing-small);
+      }
+      list-bar-swap .bar.secondary {
+        margin-block: 0;
+      }
+      .message:focus {
+        outline: none;
       }
       .tools input[type='checkbox'] {
         width: auto;
@@ -1874,6 +1956,11 @@ export class ModelDirectory extends LitElement {
         flex-basis: 100%;
       }
       @media (max-width: 767px) {
+        /* The figures already take this height. Keep the action in words. */
+        list-bulk-bar {
+          --bulk-bar-wrap: wrap;
+          --bulk-actions-basis: 12rem;
+        }
         .bar {
           margin-block: var(--sl-spacing-small);
         }
