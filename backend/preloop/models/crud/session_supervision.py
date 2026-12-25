@@ -469,6 +469,7 @@ def worker_result_counts(
     owner_id: UUID | None = None,
     parent_id: UUID | None = None,
     search: str | None = None,
+    since: datetime | None = None,
 ) -> dict[str, int]:
     """Count visible results per outcome with the same scope as the page.
 
@@ -478,6 +479,8 @@ def worker_result_counts(
         owner_id: Restrict to sessions this person owns.
         parent_id: Only children of this parent session.
         search: Case-insensitive match on task or alias.
+        since: Only workers whose process ended at this naive UTC time or
+            later. A worker that still runs has not ended.
 
     Returns:
         Counts by result, plus ``exceptions`` and ``all``.
@@ -485,6 +488,8 @@ def worker_result_counts(
     query, status = _worker_query(
         db, account_id, owner_id=owner_id, parent_id=parent_id, search=search
     )
+    if since is not None:
+        query = query.where(models.SessionSpawn.exited_at >= since)
     grouped = query.with_only_columns(status.label("result"), func.count()).group_by(
         status
     )

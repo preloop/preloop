@@ -2234,6 +2234,7 @@ def read_page(
         from preloop.services import worker_inbox
 
         worker_inbox.mark_delivery(db, user, page)
+        worker_inbox.add_last_step(db, user, page, search)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None

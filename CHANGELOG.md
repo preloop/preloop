@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evidence and **Mark as handled**. Rows leave on their own when the worker is
   restarted, stopped on purpose or reports something newer. The Inbox and Worker
   results link to each other.
+- API: reading one supervised worker also returns `last_step`, the last tool call
+  of a worker that failed or asked, with its input and output redacted and cut to
+  500 characters. Worker result counts accept `since`, for the workers that
+  finished after a time.
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)

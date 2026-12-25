@@ -2599,6 +2599,78 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .all()
         )
 
+    def captured_tools(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        since: Optional[datetime] = None,
+        limit: int = 10,
+    ) -> list[tuple[datetime, Any]]:
+        """Return the stored tool entries of the newest model calls.
+
+        Only the ``tools`` key leaves the database, not the captured bodies.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            runtime_session_id: Runtime session id.
+            since: Retention cutoff; older rows are not returned.
+            limit: Model calls to read. The last ones often ask for no tool.
+
+        Returns:
+            Time and tool entries per model call, newest first.
+        """
+        event = self.model
+        rows = db.query(event.timestamp, event.metadata_["tools"]).filter(
+            event.account_id == account_id,
+            event.runtime_session_id == runtime_session_id,
+            event.activity_type == "model_gateway_call",
+            event.timestamp >= since if since is not None else true(),
+        )
+        order = (event.timestamp.desc(), event.id.desc())
+        return [(at, tools) for at, tools in rows.order_by(*order).limit(limit)]
+
+    def newest_tool_call(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        since: Optional[datetime] = None,
+    ) -> Optional[RuntimeSessionActivity]:
+        """Return the newest tool call on a session's timeline, if any."""
+        newest = self.list_tool_calls_page(
+            db, account_id=account_id, runtime_session_id=runtime_session_id, limit=1
+        )
+        if not newest or (since is not None and newest[0].timestamp < since):
+            return None
+        return newest[0]
+
+    def tool_results_after(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        after: datetime,
+        limit: int = 10,
+    ) -> list[RuntimeSessionActivity]:
+        """Return the first results a runner session recorded from ``after`` on."""
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.activity_type == "tool_result",
+                self.model.timestamp >= after,
+            )
+            .order_by(self.model.timestamp, self.model.id)
+            .limit(limit)
+            .all()
+        )
+
     def list_model_gateway_calls_for_session(
         self,
         db: Session,

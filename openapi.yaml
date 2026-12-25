@@ -50557,6 +50557,19 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Q
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Count only workers whose process ended at this time or later.
+            A time without an offset is UTC.
+          title: Since
+        description: Count only workers whose process ended at this time or later.
+          A time without an offset is UTC.
       responses:
         '200':
           description: Successful Response
@@ -50605,7 +50618,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TreeNode'
+                $ref: '#/components/schemas/WorkerNode'
         '422':
           description: Validation Error
           content:
@@ -90669,6 +90682,31 @@ components:
       - kinds
       title: LaneOut
       description: A fixed lane and the kinds the caller may read in it.
+    LastStep:
+      properties:
+        tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool
+          description: Tool name.
+        input:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Input
+          description: What the tool was asked to do, redacted and cut to 500 characters.
+            Null when it was not recorded or may not be read.
+        output:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Output
+          description: What came back, redacted and cut to 500 characters. Null when
+            nothing was recorded.
+      type: object
+      title: LastStep
+      description: The newest recorded tool call of a session.
     LedgerBackfillBucket:
       properties:
         day:
@@ -119683,6 +119721,92 @@ components:
       - session_id
       title: WorkerAnswerTarget
       description: The session an answer was sent to.
+    WorkerNode:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        root_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Root Session Id
+        spawn_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Spawn Id
+        spawned_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Spawned At
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Signal
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        exited:
+          type: boolean
+          title: Exited
+          default: false
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/Outcome'
+          - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
+        last_step:
+          anyOf:
+          - $ref: '#/components/schemas/LastStep'
+          - type: 'null'
+          description: The newest recorded tool call of a worker that asked, failed
+            or ended without a report. Null for other results, when nothing is recorded,
+            or when the caller may not open the worker's session.
+      type: object
+      required:
+      - id
+      title: WorkerNode
+      description: One worker, with what it did last.
     WorkerResultCounts:
       properties:
         counts:
