@@ -49,6 +49,19 @@ def test_allowed_private_discovery_and_deny_unlisted(allow_local: None) -> None:
         ai_model_provider.validate_discovery_endpoint("http://192.168.51.5/v1")
 
 
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "192.168.1.10"])
+def test_local_model_server_is_refused_with_the_route_that_works(host: str) -> None:
+    """Saving the model is refused, and the refusal names the runner commands."""
+    from preloop.models.crud.ai_model import CRUDAIModel
+
+    with pytest.raises(ValueError) as refused:
+        CRUDAIModel._validate_local_api_endpoint(
+            {"api_endpoint": f"http://{host}:11434/v1"}
+        )
+    assert "preloop runner setup" in str(refused.value)
+    assert "preloop runner models --register" in str(refused.value)
+
+
 @pytest.mark.parametrize("host", ["169.254.169.254", "0.0.0.0", "224.0.0.1"])
 def test_unsafe_addresses_never_become_allowed(
     host: str, monkeypatch: pytest.MonkeyPatch

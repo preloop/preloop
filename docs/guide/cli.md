@@ -265,7 +265,10 @@ auto-approve and record these escalations. An outage still denies: reachable-ser
 When a native call needs human approval, the hook waits for a decision in
 **Console > Approvals**, including when email is the only notification channel
 or no channel is configured. Approve the pending request before the hook
-deadline to let that call proceed. A decline or timeout denies the call.
+deadline to let that call proceed. A decline denies the call. If nobody answers
+in time, Claude Code, Codex and Cursor ask at their own permission prompt until
+your account chooses a [timeout decision](approvals/timeout-decisions.md). Other
+agents, flows and headless runs deny the call.
 A retry starts a new permission check. The Approvals page shows a delivery
 warning for these requests, including after expiry. To hear about future
 requests outside the console, configure a notification destination.
@@ -288,6 +291,13 @@ hook, not an OS security boundary: a machine owner can still explicitly pause
 or offboard it. Flow execution credentials never inherit lifecycle release.
 Unknown or independently revoked credentials and unreachable servers still
 deny; only a server-recorded lifecycle instruction releases a hook.
+
+Both cases say so once per session, not on every call. When the key is
+inactive, expired or gone, the first refused call names the reason and the two
+commands that end it: `preloop agents offboard "<agent>"` removes the hook and
+restores your configuration, `preloop agents onboard "<agent>" --approvals`
+connects the agent again. Later calls in that session are refused with the
+reason only. The console's **Remove** dialog shows the offboard command to copy.
 
 When the server answers a check with `503` and a `Retry-After` header, it is
 busy for a moment and has decided nothing. The hook waits the time it was given
@@ -485,6 +495,21 @@ profile contexts do not automatically link to later agent enrollments. See
 for report fields and coverage semantics.
 
 Spend-level onboarding runs a direct gateway route/accounting probe by default; skip it with `--skip-live-validate`. The probe reads managed configuration but does not launch the application or verify that it consumed that configuration. Application behavior remains unverified.
+
+If the request gets no answer, onboarding does not report success. It says why,
+names the next step and restores the agent's previous configuration. At a
+terminal it first asks whether to keep the Preloop configuration anyway; the
+default is no. Unattended runs restore it without asking unless you pass
+`--keep-on-failure`. A configuration kept this way is reported as incomplete;
+check it again with `preloop agents validate <agent> --live`.
+
+The test request covers the agents whose model calls Preloop routes: Claude Code
+(API key or subscription login), Codex CLI, Gemini CLI, OpenCode, OpenClaw,
+Hermes, Pi, DeepSeek Harness and Claude Desktop. Cursor, Copilot CLI and other
+MCP-only agents keep their own model connection, and `preloop agents create`
+only issues a key for an agent you configure yourself, so there is no route to
+test for them. Run `preloop models smoke <alias>` to test a model for a custom
+agent.
 
 During onboarding (including unattended setup) and normal enrolled use, Preloop
 can ask Claude Code to renew a confirmed expired subscription login automatically.

@@ -57,6 +57,11 @@ PROTECTED_TIMEOUT_TOOLS = frozenset(
 #: user. Nobody answering here is not a refusal: the question goes back.
 ASKED_LOCALLY_ON_EXPIRY = "asked_locally_on_expiry"
 
+#: Rule context value beside it, for a held tool call whose agent asks only
+#: after the approval expired: the adapter that will ask. Absent for a question
+#: Claude Code raised itself, which is for a person from the start.
+ASKED_LOCALLY_BY = "asked_locally_by"
+
 #: Rule context flag beside it: a confident AI review may approve the request.
 #: Any other AI result still goes to a person.
 AI_REVIEW_MAY_APPROVE = "ai_review_may_approve"
@@ -64,6 +69,12 @@ AI_REVIEW_MAY_APPROVE = "ai_review_may_approve"
 #: Timeline and comment text for such a question once it expires.
 HANDED_BACK_DETAIL = (
     "Nobody answered in Preloop. Claude Code may have asked in its terminal."
+)
+
+#: The same for a held tool call handed to its agent's own prompt.
+HANDED_TO_AGENT_DETAIL = (
+    "Nobody answered in Preloop in time, so the agent asked at its own "
+    "permission prompt."
 )
 
 
@@ -82,6 +93,20 @@ def asked_locally_on_expiry(rule_context: Any) -> bool:
     )
 
 
+def handed_to_agent_on_expiry(rule_context: Any) -> bool:
+    """Whether an unanswered held call goes to its agent's own prompt.
+
+    Args:
+        rule_context: The request's rule context, if any.
+
+    Returns:
+        True only when the server named the agent that will ask.
+    """
+    return asked_locally_on_expiry(rule_context) and bool(
+        rule_context.get(ASKED_LOCALLY_BY)
+    )
+
+
 def expiry_detail(rule_context: Any, default: str) -> str:
     """Text for an expired request: handed back, or the given default.
 
@@ -92,6 +117,8 @@ def expiry_detail(rule_context: Any, default: str) -> str:
     Returns:
         The text shown to operators.
     """
+    if handed_to_agent_on_expiry(rule_context):
+        return HANDED_TO_AGENT_DETAIL
     if asked_locally_on_expiry(rule_context):
         return HANDED_BACK_DETAIL
     return default

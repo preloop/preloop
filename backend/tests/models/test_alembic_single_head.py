@@ -1016,6 +1016,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270307_notification_switches",
         # One new, empty queue table; no existing row changes.
         "20270306_pushed_branch",
+        # One constant-default flag, set from a few audit rows; no rewrite.
+        "20270307_timeout_choice",
         # One new table; an account without a row keeps today's behaviour.
         "20270307_session_summary_setting",
     ):

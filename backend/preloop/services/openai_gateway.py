@@ -9,6 +9,7 @@ from preloop.services.model_gateway_budget import (
 import atexit
 import asyncio
 from copy import deepcopy
+from difflib import SequenceMatcher
 import hashlib
 import json
 import logging
@@ -63,6 +64,7 @@ from preloop.config import settings
 from preloop.services.model_context_limits import resolve_model_context_limits
 from preloop.utils.sentry_filters import gateway_upstream_call
 from preloop.models.crud import (
+    crud_account_milestone,
     crud_ai_model,
     crud_user,
     crud_api_key,
@@ -194,6 +196,8 @@ from preloop.services.model_gateway_denials import (
 )
 from preloop.services.model_gateway_errors import (
     CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RENEWING_ERROR,
     ORIGIN_LABELLED_UPSTREAM_STATUSES,
     GatewayProvider,
     ModelGatewayAPIError,
@@ -304,6 +308,7 @@ from preloop.services.secret_service import (
     OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
     PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES,
     ResolvedModelCredentials,
+    TERMINAL_OAUTH_REFRESH_CODES,
     get_secret_service,
 )
 from preloop.utils.audit import log_model_gateway_request
@@ -1343,6 +1348,107 @@ def _session_id_from_openai_payload(
 
 
 _GatewayCallPurpose = Literal["gateway", "runtime_session_summary"]
+
+
+def nearest_model_aliases(
+    requested: str, aliases: List[str], limit: int = 3
+) -> List[str]:
+    """Return the configured aliases most like the requested model name.
+
+    The model's own name counts for more than its provider prefix, so
+    ``claude-sonnet-4`` finds ``anthropic/claude-sonnet-4-5``.
+
+    Args:
+        requested: The model name the client sent.
+        aliases: Aliases the credential may use.
+        limit: How many to return.
+
+    Returns:
+        Up to ``limit`` aliases, closest first.
+    """
+    wanted = requested.strip().lower()
+    wanted_tail = wanted.rsplit("/", 1)[-1]
+
+    def similarity(alias: str) -> float:
+        lowered = alias.lower()
+        return max(
+            SequenceMatcher(None, wanted, lowered).ratio(),
+            SequenceMatcher(None, wanted_tail, lowered.rsplit("/", 1)[-1]).ratio(),
+        )
+
+    unique = sorted(set(aliases))
+    return sorted(unique, key=lambda alias: -similarity(alias))[:limit]
+
+
+def _unusable_credentials_message(resolved: Any) -> str:
+    """Say why a model's stored credential cannot serve this request.
+
+    Args:
+        resolved: The resolved credential, or ``None`` when there is none.
+
+    Returns:
+        One sentence naming the cause and the next step.
+    """
+    credential_type = getattr(resolved, "credential_type", None)
+    if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE and getattr(
+        resolved, "value", None
+    ):
+        return (
+            "This model uses a Claude subscription, which only Claude Code can "
+            "use. Choose a model with an API key, or add an Anthropic API key "
+            "model in the Preloop console."
+        )
+    return (
+        "Model credentials are not configured. Add an API key to this model in "
+        "the Preloop console."
+    )
+
+
+def _refresh_failure_error(
+    provider: GatewayProvider, exc: CredentialRefreshError
+) -> ModelGatewayAPIError:
+    """Turn a failed subscription refresh into the answer an agent can act on.
+
+    A rejected grant needs a new sign-in, so it stays a 401. A refresh that got
+    no answer, was throttled, or waits for Claude Code to renew its own login
+    says nothing about the sign-in: a 401 there makes an agent ask its user to
+    log in again minutes after they enrolled, so it is a 503 worth retrying.
+
+    Args:
+        provider: The protocol the client speaks.
+        exc: The refresh failure.
+
+    Returns:
+        The gateway error to raise.
+    """
+    retry_after = None
+    if exc.claude_login_renewing or (exc.status_code is None and exc.code is None):
+        status_code, retry_after = 503, 1 if exc.claude_login_renewing else 5
+    elif exc.status_code == 429:
+        status_code, retry_after = 503, 30
+    elif exc.status_code is not None and exc.status_code >= 500:
+        status_code = 502
+    else:
+        status_code = 401
+    return ModelGatewayAPIError(
+        provider=provider,
+        status_code=status_code,
+        message=exc.recovery_message(),
+        code=exc.code,
+        error_class=_refresh_failure_class(exc),
+        retry_after_seconds=retry_after,
+    )
+
+
+def _refresh_failure_class(exc: CredentialRefreshError) -> Optional[str]:
+    """Class a failed refresh, so the owner can be told a login has expired."""
+    if exc.claude_login_renewing:
+        return SUBSCRIPTION_RENEWING_ERROR
+    if exc.claude_reconnect_required:
+        return CLAUDE_SUBSCRIPTION_RECONNECT_ERROR
+    if exc.code in TERMINAL_OAUTH_REFRESH_CODES:
+        return SUBSCRIPTION_RECONNECT_ERROR
+    return None
 
 
 def checked_model_api_base(ai_model: Any, *, provider: str) -> Optional[str]:
@@ -2808,7 +2914,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="chat_completions",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -2998,7 +3104,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="responses",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3123,7 +3229,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="embeddings",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3348,7 +3454,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="anthropic_messages",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3690,7 +3796,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="anthropic_messages_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3996,7 +4102,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="anthropic_messages_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -4189,7 +4295,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="chat_completions_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -4369,7 +4475,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="chat_completions_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -4537,7 +4643,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="responses_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -5017,7 +5123,7 @@ class OpenAIGatewayService:
                         },
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -5205,7 +5311,7 @@ class OpenAIGatewayService:
             response_payload=None,
             upstream_response=None,
             endpoint_kind=endpoint_kind,
-            error_detail=error.message,
+            error_detail=error.recorded_message,
             request_payload=request_payload,
         )
 
@@ -5473,12 +5579,20 @@ class OpenAIGatewayService:
                 account_id=self.auth_context.account_id,
                 alias=str(requested_model),
             )
+            self._record_first_call_failure(404, "model_not_found", recorded=False)
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=404,
-                message="model no longer shared with this account"
+                message=(
+                    f"Model '{requested_model}' is no longer shared with this "
+                    "account. Choose another model or ask its owner to share it "
+                    "again."
+                )
                 if formerly_shared
-                else "Requested model not found",
+                else self._unknown_model_message(
+                    str(requested_model), gateway_enabled_models
+                ),
+                code="model_not_found",
             )
 
         if bound_model_id is not None:
@@ -5491,7 +5605,10 @@ class OpenAIGatewayService:
         raise ModelGatewayAPIError(
             provider=provider,
             status_code=404,
-            message="No gateway-enabled default model configured",
+            message=(
+                "No gateway-enabled default model configured. Choose a model in "
+                "the agent, or set a default model in the Preloop console."
+            ),
         )
 
     @staticmethod
@@ -5611,6 +5728,44 @@ class OpenAIGatewayService:
         and gateway registry lookup share one rule.
         """
         return strip_claude_context_window_suffix(model_ref)
+
+    def _unknown_model_message(
+        self,
+        requested_model: str,
+        gateway_enabled_models: List[tuple[models.AIModel, str]],
+    ) -> str:
+        """Say that a model is not set up and which ones come closest.
+
+        Only models this credential may use are named, the same set the model
+        listing endpoints return.
+
+        Args:
+            requested_model: The client's model string.
+            gateway_enabled_models: Authorized (model, alias) pairs.
+
+        Returns:
+            The message for the 404.
+        """
+        name = requested_model[:120]
+        policies = self._subject_model_policies()
+        nearest = nearest_model_aliases(
+            requested_model,
+            [
+                alias
+                for ai_model, alias in gateway_enabled_models
+                if self._policies_permit(ai_model, policies)
+            ],
+        )
+        if not nearest:
+            return (
+                f"Model '{name}' is not set up in Preloop, and this agent has no "
+                "other model to use. Add one in the Preloop console under Models."
+            )
+        return (
+            f"Model '{name}' is not set up in Preloop. Closest configured models: "
+            f"{', '.join(nearest)}. Choose one of these, or add the model in the "
+            "Preloop console under Models."
+        )
 
     def _unauthorized_model_error(
         self,
@@ -6490,18 +6645,7 @@ class OpenAIGatewayService:
                 rejected_access=rejected_access,
             )
         except CredentialRefreshError as exc:
-            # A failed subscription-OAuth refresh (e.g. refresh_token_reused
-            # after the ChatGPT session rotated elsewhere) means the stored
-            # credential needs re-authorization — an auth error, not a 500.
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         if (
             not resolved
             or resolved.credential_type != OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
@@ -7756,7 +7900,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -8009,7 +8153,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="chat_completions_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -8272,7 +8416,7 @@ class OpenAIGatewayService:
                 message=exc.recovery_message(),
                 code=exc.code,
                 retry_after_seconds=1 if exc.claude_login_renewing else None,
-                error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
+                error_class=_refresh_failure_class(exc),
                 terminal=reconnect,
             ) from exc
         if (
@@ -8556,6 +8700,7 @@ class OpenAIGatewayService:
                 status_code=503,
                 message=pending.recovery_message(),
                 code=pending.code,
+                error_class=SUBSCRIPTION_RENEWING_ERROR,
                 retry_after_seconds=1,
             )
         # A native renewal can invalidate the gateway's access token before
@@ -8946,7 +9091,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="anthropic_messages_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -9049,15 +9194,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         if (
             resolved is None
             or resolved.credential_type != "api_key"
@@ -9066,7 +9203,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved),
             )
         self._last_upstream_credential_type = "api_key"
         return str(resolved.value)
@@ -9208,7 +9345,7 @@ class OpenAIGatewayService:
             status_code = 502
         # Scrub before surfacing: upstream blobs can echo URLs and keys.
         message = (
-            extract_upstream_error_detail(body_text or "").message
+            extract_upstream_error_detail(body_text or "").full_message
             or "OpenAI Responses upstream error"
         )
         error_type: Optional[str] = None
@@ -9604,7 +9741,7 @@ class OpenAIGatewayService:
                         upstream_response={"usage": state["usage"]},
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                         accumulated_output_text=_accumulated_text(),
@@ -9806,15 +9943,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider=provider,
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error(provider, exc) from exc
         supports_ambient = _supports_ambient_provider_credentials(ai_model)
         supports_entra = uses_azure_entra(ai_model)
         supports_oauth = (
@@ -9841,7 +9970,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved_credentials),
             )
         # Record the upstream credential type for savings denomination. oauth
         # (e.g. Claude Code subscription) has no marginal dollar cost, so its
@@ -10627,15 +10756,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         supports_ambient = _supports_ambient_provider_credentials(ai_model)
         supports_api_key = (
             resolved_credentials is not None
@@ -10647,7 +10768,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved_credentials),
             )
         self._last_upstream_credential_type = (
             "api_key" if supports_api_key and not supports_entra else "ambient"
@@ -11238,7 +11359,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind=endpoint_kind,
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 request_payload=payload,
             )
@@ -12047,6 +12168,9 @@ class OpenAIGatewayService:
             provider=provider,
             status_code=status_code,
             message=message,
+            full_message=message.replace(
+                surfaced_message, upstream_detail.full_message, 1
+            ),
             error_type=str(error_type) if error_type is not None else None,
             code=str(code) if code is not None else None,
             error_class=classified.error_class if classified is not None else None,
@@ -12800,7 +12924,7 @@ class OpenAIGatewayService:
                     upstream_response=None,
                     endpoint_kind=endpoint_kind,
                     budget_result=budget_result,
-                    error_detail=exc.message,
+                    error_detail=exc.recorded_message,
                     error_class="content_policy_unavailable",
                     request_payload=payload,
                 )
@@ -13082,10 +13206,42 @@ class OpenAIGatewayService:
                 error_detail=error_detail,
                 credential_type=self._last_upstream_credential_type,
                 hosted=model_billing_is_hosted(ai_model),
+                renewed_locally=getattr(self, "_claude_copied_expiry_ms", None)
+                is not None,
             )
         except Exception as exc:  # noqa: BLE001 - never break recording
             self._rollback_activity_recording(
                 exc, context="model credential health recording"
+            )
+
+    def _record_first_call_failure(
+        self, status_code: int, error_class: Optional[str], *, recorded: bool = True
+    ) -> None:
+        """Note when the account's first model call failed, never fatally.
+
+        A client that hung up (499) did not see a failure. Only the HTTP path,
+        which owns a short bookkeeping session, records it.
+
+        Args:
+            status_code: HTTP status the agent received.
+            error_class: The gateway's class for the failure.
+            recorded: The call has a usage row (``last_usage_id``). A call for
+                an unknown model has none.
+        """
+        if status_code < 400 or status_code == 499 or not self._owns_db_session:
+            return
+        usage_id = getattr(self, "last_usage_id", None) if recorded else None
+        try:
+            crud_account_milestone.record_first_call_failed(
+                self.db,
+                account_id=self.auth_context.account_id,
+                status_code=status_code,
+                error_class=error_class,
+                usage_id=uuid.UUID(str(usage_id)) if usage_id else None,
+            )
+        except Exception as exc:  # noqa: BLE001 - never break recording
+            self._rollback_activity_recording(
+                exc, context="first call failure recording"
             )
 
     def _record_gateway_request_inner(
@@ -13597,6 +13753,8 @@ class OpenAIGatewayService:
             error_class=error_class,
             error_detail=error_detail,
         )
+        if internal_purpose is None:
+            self._record_first_call_failure(status_code, error_class)
 
         late_execution_id = runtime_context.get("flow_execution_id")
         if late_execution_id:
@@ -14263,7 +14421,7 @@ class OpenAIGatewayService:
                 upstream_response=response_dict,
                 endpoint_kind="chat_completions",
                 budget_result=budget_result,
-                error_detail=error.message if error is not None else None,
+                error_detail=error.recorded_message if error is not None else None,
                 error_class=error.error_class if error is not None else None,
                 request_payload={"messages": messages, **payload},
                 internal_purpose=summary_job.USAGE_PURPOSE,
@@ -14436,7 +14594,7 @@ class OpenAIGatewayService:
             response_payload=None,
             upstream_response=None,
             endpoint_kind=endpoint_kind,
-            error_detail=error.message,
+            error_detail=error.recorded_message,
             error_class=kill_switch_service.KILL_SWITCH_ERROR_CLASS,
             request_payload=request_payload,
         )

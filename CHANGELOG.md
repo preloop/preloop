@@ -106,6 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GitHub, GitLab or Bitbucket Cloud. Calls to Bitbucket and Atlassian MCP tools
   count too. Needs an updated CLI on the agent's machine and a small database
   migration.
+- The account milestone table gets a `first_call_failed` row when the very first
+  model call of an account through the gateway fails. It holds the status code
+  and the error class, no content, so an operator can count accounts that never
+  got a first answer.
 - Session summaries are an account setting. Turn them on or off and choose the
   model that writes them under **Settings → Account**. After 5 failed attempts
   in a row they turn themselves off, tell the people who manage the account's
@@ -290,6 +294,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It asks again until you type numbers, `all` or `none`.
 - A failed runner service command shows what `systemctl` or `launchctl` said, and
   the CLI installer prints the exact command that fixes `PATH` for your shell.
+- `preloop agents onboard` proves the route before it reports success. When the
+  test request through the gateway fails for any reason, including a rate limit,
+  a billing refusal, a provider outage or a timeout, it says why, names the one
+  next step and restores the agent's previous configuration. At a terminal it
+  asks whether to keep the Preloop configuration anyway; `--keep-on-failure`
+  answers yes for scripts. Before, a rate limit, a billing refusal, an outage or
+  a timeout left the agent on a route that had never answered. Codex CLI now
+  retries like the other agents, and Claude Desktop is tested before its managed
+  configuration is installed.
+- Gateway errors an agent shows its user say what happened and what to do. An
+  unknown model names the closest configured ones the agent may use, a rejected
+  provider key says where to replace it, a billing refusal says whose billing to
+  check, and the gateway library's own text (class names, the request's
+  messages, retry counters, tracebacks) no longer leaks into the message.
+- An expired Claude or Codex subscription login is announced like a rejected API
+  key: the model reads as failing, and the owner gets the same single email,
+  audit entry and `ai_model.credential_rejected` webhook event, with the sign-in
+  command to run. A login that Claude Code renews on the enrolled machine is
+  announced only when it is still refused after ten minutes.
+- An approval hook whose key was revoked or whose agent was removed says so once
+  per session, with the command that removes it (`preloop agents offboard`).
+  Every call was refused with "could not reach Preloop" and advice to repair the
+  hook. The calls are still refused. A paused or removed agent whose gate is
+  released shows its notice once per session instead of on every call, and the
+  console's Remove dialog shows the command that restores the machine.
+- An approval for an agent's own tool that nobody answers in time goes back to
+  the agent's own permission prompt, so the person at the keyboard can decide.
+  It used to deny the call. This covers Claude Code, Codex, and Cursor's shell
+  and MCP calls, while nobody on the account has chosen a timeout decision. Any
+  saved choice keeps its effect for the whole account, and flows, headless runs,
+  runner sessions and protected tools still deny. To keep the denial, save an
+  approval route with **If nobody answers in time** set to **Decline**. The audit
+  log says which of the two happened. Needs an updated CLI.
 
 - Model gateway calls take less database space. Text a call only resends is no
   longer indexed again: session search finds text at the call that introduced it,
@@ -671,6 +708,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A run that published a pull request says so and links it. The audit log
   records it once, and finds it by the ticket's key.
+- Models an agent names in its own way reach their provider instead of failing
+  with "LLM Provider NOT provided": Kimi for Coding uses its public address when
+  none is stored, `litellm/openrouter/vendor/model` routes to OpenRouter, and a
+  LiteLLM proxy gets the whole name. Hermes models on OpenRouter keep their
+  vendor prefix.
+- A model address on localhost or a private network is refused with the commands
+  that work, `preloop runner setup` and `preloop runner models --register`, and
+  `preloop agents onboard` shows that sentence instead of a raw API error.
+- A subscription refresh that got no answer, was throttled or waits for Claude
+  Code to renew its own login answers 503 with `Retry-After`. It answered 401 on
+  some routes, so an agent asked its user to sign in again.
+- Codex on a model that uses a Claude subscription is told that only Claude Code
+  can use it and what to choose instead.
 
 ### Added
 
