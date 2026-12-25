@@ -23,6 +23,7 @@ import {
   payerCopy,
   SET_ASIDE_LIMIT,
   spendCopy,
+  uncappedCopy,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
@@ -329,12 +330,12 @@ describe('Preloop agent panel', () => {
     });
 
     it('says why the built-in model replaces the account default', async () => {
-      const unpriced = {
+      const rejected = {
         model_source: 'built_in',
         model_id: 'm1',
-        model_fallback_reason: 'unpriced',
+        model_fallback_reason: 'credentials_rejected',
       } as const;
-      state = access(unpriced);
+      state = access(rejected);
       route = hostedRoute(5);
       const el = await opened();
       const text = (host: Element, id: string) =>
@@ -345,18 +346,35 @@ describe('Preloop agent panel', () => {
         'Uses the built-in model, paid from the account allowance.'
       );
       expect(text(el, 'agent-model-fallback')).to.equal(
-        'The account’s default model cannot be used here: its price or token limits are not set. Open Models to change it.'
+        'The account’s default model cannot be used here: its provider rejected the credentials. Open Models to change it.'
       );
       expect(
         q(el, '[data-testid=agent-model-fallback] a[href="/console/models"]')
       ).to.exist;
       expect(writes()).to.have.length(0);
-      state = access({ ...unpriced, can_choose_model: false });
+      state = access({ ...rejected, can_choose_model: false });
       const member = await opened();
       expect(text(member, 'agent-model-fallback')).to.contain(
         'An account admin can change it.'
       );
       expect(q(member, 'a[href="/console/models"]')).to.equal(null);
+    });
+
+    it('shows no daily limit while the account’s own model pays', async () => {
+      state = access({
+        model_source: 'own',
+        model_capped: false,
+        daily_usd: 5,
+        remaining_usd: null,
+      });
+      const el = await opened('Summarize review blockers');
+      expect(
+        q(el, '[data-testid="agent-payer"]')!.textContent!.trim()
+      ).to.equal(
+        'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.'
+      );
+      expect(q(el, '[data-testid="agent-model-fallback"]')).to.equal(null);
+      expect(el.shadowRoot!.textContent).not.to.match(/daily limit|left today/);
     });
 
     it('links to Models once when the allowance is also used up', async () => {
@@ -389,11 +407,11 @@ describe('Preloop agent panel', () => {
     });
 
     it('makes no allowance read for an own model, without model access or while closed', async () => {
-      state = access({ model_source: 'own' });
+      state = access({ model_source: 'own', model_capped: false });
       route = hostedRoute(0);
       const el = await opened();
       expect(q(el, '[data-testid="agent-payer"]')!.textContent).to.contain(
-        'own model'
+        'own key'
       );
       state = access({
         model_source: 'built_in',
@@ -674,6 +692,7 @@ describe('Preloop agent panel', () => {
       model_changed: true,
       model_id: 'm2',
       model_source: 'own',
+      model_capped: false,
     });
     await el.show();
     await waitUntil(() => !!q(el, '[data-testid=agent-new-conversation]'));
@@ -683,7 +702,7 @@ describe('Preloop agent panel', () => {
     await el.updateComplete;
     expect(el.draft).to.equal('Next turn');
     expect(q(el, '[data-testid=agent-payer]')!.textContent).to.contain(
-      'billed by its provider'
+      'account’s own key'
     );
     await el.send();
     expect(writes()[1].body).to.include({ model_id: 'm2' });
@@ -1411,6 +1430,25 @@ describe('Preloop agent panel', () => {
     ).to.contain(
       '$1.25 spent, $0.30 reserved for requests in progress (estimate, billed by your provider).'
     );
+  });
+
+  it('says not capped, and no amount, on the account’s own model without a daily amount', async () => {
+    state = access({
+      model_source: 'own',
+      estimate: true,
+      daily_usd: null,
+      remaining_usd: null,
+      spent_usd: null,
+      reserved_usd: null,
+    });
+    const el = await opened();
+    const line = q(el, '[data-testid=agent-spend]')!.textContent!;
+    expect(line.replace(/\s+/g, ' ').trim()).to.equal(
+      'Not capped. Cost unknown, billed by your provider.'
+    );
+    const footer = q(el, '[data-testid=agent-footer]')!.textContent!;
+    expect(footer).not.to.contain('daily limit');
+    expect(el.shadowRoot!.textContent).not.to.contain('$0.00');
   });
 
   /** A change to one flow that the agent proposed after reading an issue. */
@@ -2379,6 +2417,56 @@ describe('who pays for a turn', () => {
     ).to.equal('$1.25 spent (estimate, billed by your provider).');
   });
 
+  it('never shows a zero amount for a model whose cost is unknown', () => {
+    // An estimate of nothing is said in words.
+    expect(
+      spendCopy(access({ spent_usd: '0', reserved_usd: '0', estimate: true }))
+    ).to.equal('no cost recorded (estimate, billed by your provider).');
+    // A built-in model that spent nothing did cost nothing.
+    expect(spendCopy(access({ spent_usd: '0', reserved_usd: '0' }))).to.equal(
+      '$0.00 spent.'
+    );
+    // The account's own model with no daily amount.
+    const open = access({
+      model_source: 'own',
+      estimate: true,
+      daily_usd: null,
+      remaining_usd: null,
+      spent_usd: null,
+      reserved_usd: null,
+    });
+    expect(spendCopy(open)).to.equal(null);
+    expect(uncappedCopy(open)).to.equal(
+      'Not capped. Cost unknown, billed by your provider.'
+    );
+    // An account amount that limits only the built-in model is not a cap.
+    expect(
+      uncappedCopy(access({ model_source: 'own', remaining_usd: null }))
+    ).to.equal('Not capped. Cost unknown, billed by your provider.');
+    // With an amount left to count down, or on a built-in model, it is capped.
+    expect(uncappedCopy(access({ model_source: 'own' }))).to.equal(null);
+    // So is an own model the deployment pays for, with no amount set yet.
+    expect(
+      uncappedCopy(
+        access({
+          model_source: 'own',
+          model_capped: true,
+          daily_usd: null,
+          remaining_usd: null,
+        })
+      )
+    ).to.equal(null);
+    expect(
+      uncappedCopy(
+        access({
+          model_source: 'built_in',
+          daily_usd: null,
+          remaining_usd: null,
+        })
+      )
+    ).to.equal(null);
+  });
+
   it('says when reservations, not spending, hold the daily limit', () => {
     const held = unavailableCopy(
       access({
@@ -2407,8 +2495,18 @@ describe('who pays for a turn', () => {
   });
 
   it('names the payer and the personal cap, never an account balance', () => {
-    const own = payerCopy(access({ model_source: 'own' }), 'unknown')!;
-    expect(own).to.contain('own model');
+    const own = payerCopy(
+      access({ model_source: 'own', model_capped: false }),
+      'unknown'
+    )!;
+    expect(own).to.equal(
+      'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.'
+    );
+    expect(
+      payerCopy(access({ model_source: 'own', model_capped: true }), 'unknown')
+    ).to.equal(
+      'Uses the account’s own model with this server’s cloud credentials.'
+    );
     const hosted = payerCopy(access({ model_source: 'built_in' }), 'open')!;
     expect(hosted).to.contain(
       'built-in model, paid from the account allowance'

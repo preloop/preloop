@@ -389,7 +389,11 @@ Managed agents default `others_may_start_sessions` to `ask_me`. Agent Control ch
 ## Operator-note receipts
 
 Operator-note receipts distinguish a deferred claim from delivery at a supported
-model or hook boundary. Native session-end signals settle pending and claimed
+model or hook boundary. A gateway note is claimed by a request of the main
+conversation, delivered when a model answers that request and pending again when
+it fails. The harness has no copy of it, so the gateway repeats it at the same
+place in every later request; `services/gateway_note_placement.py` decides which
+requests take a note and where it sits. Native session-end signals settle pending and claimed
 notes targeted at that session. The minute runner sweeper also reconciles notes
 against authoritatively ended `RuntimeSession` rows in bounded batches, with
 guarded transitions and once-only audit/webhook emission. It does not infer

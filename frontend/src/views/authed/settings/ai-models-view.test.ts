@@ -18,6 +18,7 @@ import {
 import type { AIModel } from '../../../types';
 import type { AddAIModelModal } from '../../../components/add-ai-model-modal';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
+import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../../utils/test-bulk-bar';
 import {
   resetConsolePreferencesForTest,
@@ -683,7 +684,7 @@ describe('AIModelsView', () => {
             menu!.shadowRoot!.querySelectorAll('sl-menu-item'),
             (item) => item.textContent?.trim()
           )
-        ).to.deep.equal(['View', 'Edit', 'Delete']);
+        ).to.deep.equal(['View', 'Edit', 'Remove default', 'Delete']);
 
         const search = async (value: string): Promise<void> => {
           root
@@ -1012,6 +1013,69 @@ describe('AIModelsView', () => {
     expect(cards()).to.have.lengthOf(3);
   });
 
+  it('removes the default from the row menu after a review, with Undo', async () => {
+    const puts: unknown[] = [];
+    let isDefault = true;
+    const answer = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    fetchStub
+      .withArgs(sinon.match(/used-by/))
+      .callsFake(async () =>
+        answer({ agents: [], flows: [{ id: 'flow', name: 'Nightly triage' }] })
+      );
+    fetchStub
+      .withArgs(sinon.match('default_only=true'))
+      .callsFake(async () => answer([]));
+    fetchStub
+      .withArgs(sinon.match(/ai-models\/model-1(\?|$)/))
+      .callsFake(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body));
+          puts.push(body);
+          isDefault = body.is_default;
+        }
+        return answer({ id: 'model-1', is_default: isDefault });
+      });
+    const element = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => !element['isLoading']);
+    await element.updateComplete;
+    const menu = element.shadowRoot!.querySelector(
+      '.model-row resource-actions'
+    )!;
+    const item = [...menu.shadowRoot!.querySelectorAll('sl-menu-item')].find(
+      (n) => n.textContent?.trim() === 'Remove default'
+    )!;
+    item.click();
+    const question = await answerConfirmDialog(true);
+    expect(question).to.contain('Nightly triage');
+    expect(question).to.contain('Nothing is the default until you choose one.');
+    const undo = () =>
+      document.querySelector<HTMLElement>('[data-toast-action]');
+    await waitUntil(() => !!undo());
+    expect(puts).to.deep.equal([
+      { is_default: false, expected_default_model_id: 'model-1' },
+    ]);
+    undo()!.click();
+    await waitUntil(() => puts.length === 2);
+    expect(puts[1]).to.deep.equal({
+      is_default: true,
+      expected_default_model_id: null,
+    });
+    await waitUntil(() =>
+      [...document.querySelectorAll('sl-alert')].some((n) =>
+        n.textContent!.includes('is the default again')
+      )
+    );
+    await Promise.all(
+      [...document.querySelectorAll('sl-alert')].map((toast) => toast.hide())
+    );
+    await waitUntil(() => !document.querySelector('sl-alert'));
+  });
+
   it('gives each row one kebab holding View, Edit, Set default and Delete', async () => {
     const element = (await fixture(
       html`<ai-models-view></ai-models-view>`
@@ -1063,11 +1127,12 @@ describe('AIModelsView', () => {
     };
     await kebab.updateComplete;
     const items = kebab.shadowRoot?.querySelectorAll('sl-menu-item') ?? [];
-    // The fixture model is already the default, so its menu holds three
-    // actions; Delete is last in either case.
+    // The fixture model is already the default, so its menu offers to
+    // remove that; Delete is last in either case.
     expect([...items].map((item) => item.textContent?.trim())).to.deep.equal([
       'View',
       'Edit',
+      'Remove default',
       'Delete',
     ]);
     const last = items[items.length - 1];

@@ -48,6 +48,7 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "resume_flow_execution",
     "cleanup_flow_workspaces",
     "maintain_gateway_activity",
+    "sample_database_size",
     "reconcile_flow_feedback",
     "reconcile_azure_review_requests",
     "refresh_pull_request_records",
@@ -65,6 +66,15 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "governance_session_digest_sweep",
     "governance_weekly_review",
 )
+
+
+async def sample_database_size() -> None:
+    """Record the daily storage snapshot off the worker event loop."""
+    from preloop.models.crud.database_size import record_daily_storage
+
+    from preloop.services.db_executor import run_db_async
+
+    await run_db_async(record_daily_storage)
 
 
 async def scan_tracker_task(

@@ -9,6 +9,7 @@ import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { ModelActivity } from './model-activity';
 import { returnToCase, type ModelRow } from './model-data';
+import { afterRemoval, defaultFollowers } from './default-model';
 import { providerName, signInFact } from './model-providers';
 import {
   setNewConsoleForTest,
@@ -90,6 +91,30 @@ const crumb = (el: Element) =>
   el
     .shadowRoot!.querySelector('view-header')
     ?.shadowRoot!.querySelector<HTMLElement>('.page-crumb a');
+async function rows(el: Element): Promise<LitElement> {
+  const list = () =>
+    el.shadowRoot!.querySelector<LitElement>('console-windowed-list');
+  await waitUntil(() => !!list()?.shadowRoot?.querySelector('tr[data-id]'));
+  await list()!.updateComplete;
+  return list()!;
+}
+const picks = (list: Element) => [
+  ...list.shadowRoot!.querySelectorAll('list-select-checkbox'),
+];
+async function pick(list: Element, id: string): Promise<void> {
+  const box = picks(list).find(
+    (n) => n.getAttribute('item-id') === id
+  ) as LitElement;
+  await box.updateComplete;
+  const inner = box.shadowRoot!.querySelector<LitElement>('sl-checkbox')!;
+  await inner.updateComplete;
+  inner.click();
+}
+async function closeToasts(): Promise<void> {
+  const toasts = [...document.querySelectorAll('sl-alert')];
+  await Promise.all(toasts.map((toast) => toast.hide()));
+  await waitUntil(() => !document.querySelector('sl-alert'));
+}
 const at = (path: string) => history.replaceState(null, '', path);
 
 describe('Scoped model directory and budgets', () => {
@@ -114,6 +139,9 @@ describe('Scoped model directory and budgets', () => {
   let impactFailed: boolean;
   let detached: boolean;
   let replaced: boolean;
+  let stored: Payload;
+  let defaultChanged: boolean;
+  let catalogue: Payload[];
   let pricingGate: Promise<void> | null;
   function session(permissions: string[] | null = null): void {
     cache = new ConsoleReadCache({
@@ -146,6 +174,9 @@ describe('Scoped model directory and budgets', () => {
     impactFailed = false;
     detached = false;
     replaced = false;
+    stored = {};
+    defaultChanged = false;
+    catalogue = [];
     pricingGate = null;
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
@@ -164,6 +195,8 @@ describe('Scoped model directory and budgets', () => {
           status,
           headers: { 'Content-Type': 'application/json' },
         });
+      if (defaultChanged && 'expected_default_model_id' in data)
+        return json({ detail: 'The default model changed meanwhile.' }, 409);
       if (path.endsWith('/me')) return json(profile);
       if (path.endsWith('/features'))
         return json({ features: { model_price_overrides: priceEnabled } });
@@ -194,6 +227,12 @@ describe('Scoped model directory and budgets', () => {
       }
       if (path.endsWith('/catalog-price'))
         return json({ source: 'none', price: {} });
+      if (path.endsWith('/ai-models') && (init?.method ?? 'GET') === 'GET')
+        return json(
+          params.has('default_only')
+            ? catalogue.filter((m) => m.is_default)
+            : catalogue
+        );
       if (path.endsWith('/ai-models')) return json(model);
       if (
         path.endsWith('/ai-models/model/credentials') &&
@@ -209,9 +248,13 @@ describe('Scoped model directory and budgets', () => {
             has_api_key: false,
             credentials_secret_id: null,
           });
-        if (init?.method === 'PUT') replaced = true;
+        if (init?.method === 'PUT') {
+          replaced = true;
+          if ('is_default' in data) stored = { is_default: data.is_default };
+        }
         return json({
           ...model,
+          ...stored,
           credentials_secret_id: replaced ? 'replacement' : 'previous',
         });
       }
@@ -231,7 +274,9 @@ describe('Scoped model directory and budgets', () => {
           ? json({}, 503)
           : json({
               agents: [],
-              flows: [],
+              flows: params.has('following_default')
+                ? [{ id: 'flow', name: 'Nightly triage' }]
+                : [],
               shared_credential_models: [
                 { id: 'other', name: 'Another model' },
               ],
@@ -309,6 +354,7 @@ describe('Scoped model directory and budgets', () => {
     resetConsolePreferencesForTest();
     sinon.restore();
     localStorage.removeItem('accessToken');
+    localStorage.removeItem('preloop.models.view_mode');
     invalidateApiCaches();
   });
   it('sends the new Models search to both rows and counts on entry and re-entry', async () => {
@@ -1597,23 +1643,321 @@ describe('Scoped model directory and budgets', () => {
       html`<model-directory></model-directory>`
     );
     await waitUntil(() => content(directory).includes('111 of 120'));
-    for (const action of [
-      'Select models',
-      'Select loaded',
-      'Review deletion (2)',
-    ]) {
-      const trigger = [
-        ...directory.shadowRoot!.querySelectorAll('button'),
-      ].find((b) => b.textContent!.trim() === action)!;
-      trigger.click();
-      await directory.updateComplete;
-    }
+    const list = await rows(directory);
+    // No mode to enter first, and only the account's own rows can be picked.
+    expect(picks(list).map((box) => box.getAttribute('label'))).to.deep.equal([
+      'Select Review model',
+      'Select Second model',
+    ]);
+    const bar =
+      directory.shadowRoot!.querySelector<LitElement>('list-bulk-bar')!;
+    const swap = directory.shadowRoot!.querySelector('list-bar-swap')!;
+    const place = () => {
+      const { top, height } = list.getBoundingClientRect();
+      return [
+        top,
+        height,
+        ...[...list.shadowRoot!.querySelectorAll('tr.data')].map(
+          (tr) => tr.getBoundingClientRect().height
+        ),
+      ];
+    };
+    const before = place();
+    expect(swap.hasAttribute('selecting')).to.equal(false);
+    await pick(list, 'model');
+    await directory.updateComplete;
+    await bar.updateComplete;
+    expect(swap.hasAttribute('selecting')).to.equal(true);
+    expect(bar.shadowRoot!.textContent).to.contain('1 selected');
+    expect(place()).to.deep.equal(before);
+    button(bar, 'Select loaded (2)').click();
+    await directory.updateComplete;
+    await bar.updateComplete;
+    expect(bar.shadowRoot!.textContent).to.contain('2 selected');
+    button(bar, 'Clear').click();
+    await directory.updateComplete;
+    expect(swap.hasAttribute('selecting')).to.equal(false);
+    await pick(list, 'model');
+    await pick(list, 'second');
+    await directory.updateComplete;
+    await bar.updateComplete;
+    const actions =
+      bar.shadowRoot!.querySelector<LitElement>('resource-actions')!;
+    await actions.updateComplete;
+    button(actions, 'Review deletion (2)').click();
     const question = await answerConfirmDialog(false);
     expect(question).to.contain('Delete models?');
     expect(question).to.contain('Second model');
     expect(question).to.contain(row.name);
     expect(question).not.to.contain('Shared model');
     expect(writes).to.be.empty;
+  });
+
+  it('offers no checkbox without the permission to delete, nor inside a provider', async () => {
+    session(['view_ai_models', 'edit_ai_models']);
+    const reader = await fixture(html`<model-directory></model-directory>`);
+    await waitUntil(() => content(reader).includes('111 of 120'));
+    expect(picks(await rows(reader))).to.be.empty;
+    expect(reader.shadowRoot!.querySelector('list-bulk-bar')).to.equal(null);
+    session();
+    const nested = await fixture(
+      html`<model-directory
+        nested
+        .connection=${'connection'}
+      ></model-directory>`
+    );
+    expect(picks(await rows(nested))).to.be.empty;
+  });
+
+  it('marks the default with a chip and selects in cards as in the list', async () => {
+    entries = [
+      { ...row, default: true },
+      { ...row, id: 'built-in', name: 'Built-in model', ownership: 'Built-in' },
+    ];
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    await waitUntil(() => content(directory).includes('111 of 120'));
+    const list = await rows(directory);
+    const check = (): void => {
+      const root = list.shadowRoot!;
+      const chips = [...root.querySelectorAll('sl-badge')].filter(
+        (chip) => chip.textContent!.trim() === 'Default'
+      );
+      expect(chips).to.have.lengthOf(1);
+      expect(chips[0].getAttribute('variant')).to.equal('success');
+      const link = root.querySelector('[data-id="model"] a')!;
+      expect(link.textContent!.trim()).to.equal('Review model');
+      expect(link.getAttribute('aria-label')).to.equal(
+        'Review model · Default'
+      );
+      expect(picks(list)).to.have.lengthOf(1);
+    };
+    check();
+    const toggle = (label: string) =>
+      [...directory.shadowRoot!.querySelectorAll('button')]
+        .find((b) => b.textContent!.trim() === label)!
+        .click();
+    toggle('Cards view');
+    await directory.updateComplete;
+    await list.updateComplete;
+    check();
+    await pick(list, 'model');
+    await directory.updateComplete;
+    expect(
+      directory
+        .shadowRoot!.querySelector('list-bar-swap')!
+        .hasAttribute('selecting')
+    ).to.equal(true);
+    button(list, 'Remove default');
+    toggle('List view');
+    await directory.updateComplete;
+  });
+
+  describe('removing the default', () => {
+    const builtIn = {
+      id: 'built-in',
+      name: 'Hosted model',
+      model_kind: 'llm',
+      is_built_in: true,
+      is_default: false,
+    };
+    beforeEach(() => {
+      entries = [{ ...row, default: true }];
+      stored = { is_default: true };
+    });
+    async function review(): Promise<LitElement> {
+      const directory = await fixture<LitElement>(
+        html`<model-directory></model-directory>`
+      );
+      await waitUntil(() => content(directory).includes('111 of 120'));
+      const list = await rows(directory);
+      list
+        .shadowRoot!.querySelector<HTMLElement>('button[aria-expanded]')!
+        .click();
+      await list.updateComplete;
+      button(list, 'Remove default').click();
+      await waitUntil(() => content(directory).includes('Nightly triage'));
+      return directory;
+    }
+    const confirm = (directory: LitElement) =>
+      directory
+        .shadowRoot!.querySelector<HTMLElement>(
+          'sl-dialog sl-button[variant="primary"]'
+        )!
+        .click();
+
+    it('names the followers and the built-in model, confirms from the server and undoes', async () => {
+      catalogue = [builtIn];
+      const directory = await review();
+      expect(content(directory)).to.contain(
+        'If the deployment’s default is its built-in model Hosted model, they use that next. Otherwise nothing is the default until you choose one.'
+      );
+      expect(writes).to.be.empty;
+      catalogue = [{ ...builtIn, is_default: true }];
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes('Hosted model is used instead.')
+      );
+      expect(writes).to.deep.equal([
+        {
+          path: '/api/v1/ai-models/model?model_only=true',
+          data: { is_default: false, expected_default_model_id: 'model' },
+        },
+      ]);
+      await directory.updateComplete;
+      button(directory, 'Undo').click();
+      await waitUntil(() =>
+        content(directory).includes('Review model is the default again.')
+      );
+      expect(writes[1].data).to.deep.equal({
+        is_default: true,
+        expected_default_model_id: null,
+      });
+      expect(content(directory)).not.to.contain('Undo');
+    });
+
+    it('says nothing is the default without a built-in model, and never undoes over a newer choice', async () => {
+      const directory = await review();
+      expect(content(directory)).to.contain(
+        'Nothing is the default until you choose one.'
+      );
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes('is no longer the default.')
+      );
+      catalogue = [
+        {
+          id: 'other',
+          name: 'Newer model',
+          model_kind: 'llm',
+          is_default: true,
+        },
+      ];
+      defaultChanged = true;
+      await directory.updateComplete;
+      button(directory, 'Undo').click();
+      await waitUntil(() =>
+        content(directory).includes(
+          'Newer model was made the default meanwhile'
+        )
+      );
+      // The server refused it. Nothing is sent again without the condition.
+      expect(writes).to.have.lengthOf(2);
+      expect(writes[1].data).to.have.property(
+        'expected_default_model_id',
+        null
+      );
+      expect(stored.is_default).to.equal(false);
+    });
+
+    it('does not name a newer default the person cannot see', async () => {
+      const directory = await review();
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes('is no longer the default.')
+      );
+      defaultChanged = true;
+      await directory.updateComplete;
+      button(directory, 'Undo').click();
+      await waitUntil(() =>
+        content(directory).includes(
+          'Another model was made the default meanwhile. It stays the default.'
+        )
+      );
+    });
+
+    it('says so when the model was not the default any more, without Undo', async () => {
+      const directory = await review();
+      stored = { is_default: false };
+      defaultChanged = true;
+      catalogue = [
+        {
+          id: 'other',
+          name: 'Newer model',
+          model_kind: 'llm',
+          is_default: true,
+        },
+      ];
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes(
+          'Review model was not the default any more. Nothing was changed. Newer model is the default.'
+        )
+      );
+      expect(content(directory)).not.to.contain('Undo');
+    });
+
+    it('does not speak of flows for an audio model', () => {
+      expect(
+        defaultFollowers('stt', { agents: [], flows: [], truncated: false })
+      ).to.equal('Audio requests that do not name a model');
+      expect(afterRemoval('stt', [])).to.equal(
+        'Nothing is the default until you choose one. Without a default, audio requests work only while the account has exactly one model of this kind.'
+      );
+    });
+
+    it('does not claim a removal the server did not keep', async () => {
+      const directory = await review();
+      alertRead = (path) =>
+        path.endsWith('/ai-models/model')
+          ? new Response(JSON.stringify({ ...model, is_default: true }), {
+              headers: { 'Content-Type': 'application/json' },
+            })
+          : undefined;
+      confirm(directory);
+      await waitUntil(() =>
+        content(directory).includes('Could not confirm the change.')
+      );
+      expect(content(directory)).not.to.contain('no longer the default');
+    });
+
+    it('is offered only to people who can edit models', async () => {
+      session(['view_ai_models', 'delete_ai_models']);
+      const directory = await fixture(
+        html`<model-directory></model-directory>`
+      );
+      await waitUntil(() => content(directory).includes('111 of 120'));
+      const list = await rows(directory);
+      list
+        .shadowRoot!.querySelector<HTMLElement>('button[aria-expanded]')!
+        .click();
+      await list.updateComplete;
+      expect(content(list)).to.contain('Open model');
+      expect(content(list)).not.to.contain('Remove default');
+    });
+
+    it('is offered on the model page, with the same review', async () => {
+      at('/console/models/model');
+      const page = await fixture<AIModelDetailView>(
+        html`<ai-model-detail-view .modelId=${'model'}></ai-model-detail-view>`
+      );
+      const item = () =>
+        [
+          ...page.shadowRoot!.querySelectorAll<HTMLElement>('sl-menu-item'),
+        ].find((n) => n.textContent!.trim() === 'Remove default');
+      await waitUntil(() => !!item());
+      expect(
+        page.shadowRoot!.querySelector('view-header sl-badge')!.textContent
+      ).to.equal('Default');
+      item()!.click();
+      const question = await answerConfirmDialog(true);
+      expect(question).to.contain('Nightly triage');
+      expect(question).to.contain(
+        'Nothing is the default until you choose one.'
+      );
+      await waitUntil(() => !item());
+      expect(writes[0].data).to.deep.equal({
+        is_default: false,
+        expected_default_model_id: 'model',
+      });
+      const undo = () =>
+        document.querySelector<HTMLElement>('[data-toast-action]');
+      await waitUntil(() => !!undo());
+      undo()!.click();
+      await waitUntil(() => !!item());
+      await closeToasts();
+    });
   });
 
   it('keeps the card view and a labelled column chooser on Models', async () => {

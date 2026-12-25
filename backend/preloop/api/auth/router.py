@@ -2812,9 +2812,14 @@ def get_api_usage(
 ) -> ApiUsageStatistics:
     """Get API usage statistics for the current user.
 
-    Aggregates in SQL (not in Python). When neither date is provided, the
-    window defaults to the last 30 days. Endpoint breakdown is capped to
-    the top 50 endpoints by request count.
+    Counts stored usage records attributed to this user, including gateway
+    calls and tracked API mutations. New session GETs for approval lists,
+    account gateway summaries, runner notices, approval bypass status and
+    kill switch status count only in aggregate traffic. Earlier records
+    remain in these totals. Other recorded reads still count.
+
+    When neither date is provided, the window defaults to the last 30 days.
+    Endpoint breakdown is capped to the top 50 endpoints by request count.
 
     Args:
         start_date: Optional start date for filtering.

@@ -1427,6 +1427,7 @@ export class SpendConsole extends LitElement {
     )
       months.push({ value: current, label: window.label });
     return html`<select
+      class="page-select"
       aria-label="Period"
       .value=${current}
       @change=${this.onPeriod}
@@ -1622,7 +1623,7 @@ export class SpendConsole extends LitElement {
       .sort((a, b) => (b.amount ?? 0) - (a.amount ?? 0));
     if (!days.length) return nothing;
     return html`<select
-      class="days"
+      class="days page-select"
       aria-label="Investigate one day"
       @change=${(event: Event) => {
         const field = event.target as HTMLSelectElement;

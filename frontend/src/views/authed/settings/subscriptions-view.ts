@@ -1,3 +1,12 @@
+import { repeat } from 'lit/directives/repeat.js';
+import {
+  SOURCE_LABELS,
+  subscriptionMoney,
+  subscriptionState,
+  windowTone,
+} from '../../../components/subscription-card';
+export { windowTone };
+import '../../../components/subscription-edit-dialog';
 import { disclose } from '../../../console-motion';
 import { pinControl } from '../../../components/pin-view';
 import {
@@ -18,6 +27,8 @@ import {
   hasPermission,
   mergeSubscriptionLogins,
   type SubscriptionMergePlan,
+  type SubscriptionEditor,
+  type SubscriptionOverview,
   type ProviderSubscription,
   type ProviderSubscriptionSeat,
   type SubscriptionListResponse,
@@ -47,31 +58,6 @@ interface SeatRow {
   logins: SubscriptionRow[];
 }
 
-/** Statuses the providers send when a window is close to or at its limit. */
-const WARNING_STATUSES = new Set(['allowed_warning', 'warning']);
-const LIMITED_STATUSES = new Set(['rejected', 'blocked', 'exceeded']);
-
-const SOURCE_LABELS: Record<string, string> = {
-  gateway_headers: 'Gateway headers',
-  device: 'Device',
-  provider_api: 'Provider API',
-  derived: 'Derived',
-};
-
-/** Tone of one window's meter and chip, per DESIGN.md "Colour, semantically". */
-export function windowTone(
-  window: Pick<SubscriptionQuotaWindow, 'status' | 'used_percent'>
-): 'neutral' | 'warning' | 'danger' {
-  const status = (window.status ?? '').toLowerCase();
-  if (LIMITED_STATUSES.has(status) || (window.used_percent ?? 0) >= 100) {
-    return 'danger';
-  }
-  if (WARNING_STATUSES.has(status) || (window.used_percent ?? 0) >= 80) {
-    return 'warning';
-  }
-  return 'neutral';
-}
-
 /**
  * Settings > Subscriptions: every subscription login the account holds
  * (Claude Code, ChatGPT/Codex) and how much of each usage window it has
@@ -97,6 +83,35 @@ export class SubscriptionsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .summary-line {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: var(--console-text-body, 14px);
+        margin: 16px 0;
+      }
+      .missing {
+        color: var(--sl-color-warning-700);
+      }
+      .switch {
+        border: none;
+        background: none;
+        color: var(--console-link-color, var(--sl-color-primary-700));
+        font: inherit;
+        cursor: pointer;
+      }
+      details.provider-notes {
+        border-top: 1px solid
+          var(--console-hairline, var(--sl-color-neutral-200));
+        padding: 16px 0;
+        font-size: var(--console-text-body, 14px);
+      }
+      .provider-notes summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
       .table-card::part(body) {
         overflow-x: auto;
       }
@@ -200,6 +215,7 @@ export class SubscriptionsView extends LitElement {
   private generation = 0;
   private release?: () => void;
   @state() private search = '';
+  private searchTimer?: number;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -208,6 +224,7 @@ export class SubscriptionsView extends LitElement {
     void getUserProfile()
       .then((profile) => {
         if (this.generation !== generation) return;
+        this.canManage = hasPermission(profile.permissions, 'manage_budgets');
         this.canMerge =
           hasPermission(profile.permissions, 'manage_agents') &&
           hasPermission(profile.permissions, 'manage_budgets');
@@ -218,11 +235,16 @@ export class SubscriptionsView extends LitElement {
   }
 
   private clear = (): void => {
+    window.clearTimeout(this.searchTimer);
     this.generation++;
     this.release?.();
     this.pager?.disconnect();
     this.pager = undefined;
     this.providers = undefined;
+    this.overview = undefined;
+    this.vacant = [];
+    this.editor = undefined;
+    this.canManage = false;
     this.opened = this.search = this.mergeError = '';
     this.canMerge = this.applying = false;
     this.mergeSeat = this.preview = this.data = null;
@@ -235,6 +257,7 @@ export class SubscriptionsView extends LitElement {
   }
 
   private async load(): Promise<void> {
+    window.clearTimeout(this.searchTimer);
     const generation = this.generation;
     const session = await consoleSessionReady();
     if (!this.isConnected || generation !== this.generation) return;
@@ -251,11 +274,22 @@ export class SubscriptionsView extends LitElement {
           resource: 'seats',
           path: '/account/subscriptions/seats',
           countPath: '/account/subscriptions/seats/count',
-          filters: { q: this.search.trim() },
+          filters: {
+            q: this.search.trim(),
+            ...(this.search.trim() && this.overview
+              ? { include_overview: 'false' }
+              : {}),
+          },
           changed: () => this.requestUpdate(),
           missing: this.clear,
           project: (data) => {
             this.providers = data.providers;
+            if (data.overview) {
+              this.overview = data.overview;
+              this.vacant =
+                data.provider_subscriptions?.filter((g) => !g.seats.length) ??
+                [];
+            }
             const logins = new Map(
               data.subscriptions.map((item) => [item.id, item])
             );
@@ -275,9 +309,12 @@ export class SubscriptionsView extends LitElement {
       return;
     }
     try {
-      this.data = await getSubscriptions();
+      const data = await getSubscriptions();
+      if (generation !== this.generation) return;
+      this.data = data;
       this.error = null;
     } catch (error) {
+      if (generation !== this.generation) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to load subscriptions';
     } finally {
@@ -826,6 +863,158 @@ export class SubscriptionsView extends LitElement {
     </details>`;
   }
 
+  @state() private editor?: SubscriptionEditor;
+  @state() private canManage = false;
+  private overview?: SubscriptionOverview;
+  private vacant: ProviderSubscription[] = [];
+
+  private async saved(): Promise<void> {
+    this.editor = undefined;
+    this.search = '';
+    currentConsoleSession()?.cache.invalidate(
+      'seats',
+      'seats.count',
+      'spend.series',
+      'spend.groups',
+      'spend.groups.count',
+      'spend.attention'
+    );
+    await this.load();
+  }
+
+  private renderCards(data: SubscriptionListResponse) {
+    const overview = data.overview!;
+    const logins = new Map(data.subscriptions.map((row) => [row.id, row]));
+    const rank = { active: 0, scheduled: 1, ended: 2 };
+    const groups = [...(data.provider_subscriptions ?? [])].sort(
+      (a, b) => rank[subscriptionState(a)] - rank[subscriptionState(b)]
+    );
+    const pager = this.pager;
+    const card = (group: ProviderSubscription) =>
+      html`<subscription-card
+        class="subscription-card"
+        .group=${group}
+        .logins=${logins}
+        .manage=${this.canManage}
+        .merge=${this.canMerge}
+        @edit=${(e: CustomEvent<SubscriptionEditor>) => {
+          this.editor = e.detail;
+        }}
+        @merge=${(e: CustomEvent<string>) => this.previewMerge(e.detail)}
+      ></subscription-card>`;
+    const more =
+      pager?.hasMore &&
+      (!pager.count ||
+        pager.countFailed ||
+        pager.count.matched > pager.rows.length);
+    return html`
+      <div class="summary-line">
+        <div role="status">
+          <strong
+            >${overview.active}
+            ${overview.active === 1 ? 'subscription' : 'subscriptions'}</strong
+          >
+          · ${overview.seats} ${overview.seats === 1 ? 'seat' : 'seats'}
+          ${Object.entries(overview.monthly).map(([currency, value]) => html` · <strong>${subscriptionMoney(value, currency)}</strong> ${Object.keys(overview.monthly).length > 1 ? currency : ''} per month`)}
+          ${overview.unpriced ? html` · <span class="missing">${overview.unpriced} ${overview.unpriced === 1 ? 'needs' : 'need'} a price</span>` : nothing}
+        </div>
+        ${
+          this.canManage
+            ? html`<sl-button
+                variant="primary"
+                data-add
+                @click=${() => {
+                  this.editor = { kind: 'subscription' };
+                }}
+                >Add subscription</sl-button
+              >`
+            : nothing
+        }
+      </div>
+      ${pager?.pageFailed || pager?.countFailed ? html`<p role="alert">Could not refresh subscriptions. <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button></p>` : nothing}
+      ${
+        pager && !pager.ready
+          ? html`<sl-skeleton aria-label="Loading subscriptions"></sl-skeleton>`
+          : !groups.length
+            ? html`<div class="empty-state">
+                ${this.search ? 'No matching seats. Change the filter to try again.' : 'No subscriptions yet. They appear when an agent signs in through Preloop, or add one by hand.'}
+                ${
+                  !this.search && overview.parent?.count
+                    ? html`<p>
+                        Subscriptions are kept per account.
+                        <button
+                          class="switch"
+                          @click=${() => window.dispatchEvent(new Event('open-account-switcher'))}
+                        >
+                          ${overview.parent.name} has ${overview.parent.count}.
+                        </button>
+                      </p>`
+                    : nothing
+                }
+              </div>`
+            : pager && groups.length > 10
+              ? html`<settings-window
+                  remember
+                  label="subscriptions"
+                  .rows=${groups}
+                  .present=${(group: ProviderSubscription) => ({ id: group.id, content: card(group) })}
+                  .fetching=${pager.loading}
+                  .more=${more}
+                  @load-more=${() => pager.loadMore()}
+                ></settings-window>`
+              : html`${repeat(groups, (g) => g.id, card)}${more ? html`<sl-button ?loading=${pager?.loading} @click=${() => pager?.loadMore()}>Load more seats</sl-button>` : nothing}`
+      }
+      ${pager?.count && pager.count.total ? html`<div class="muted">${pager.rows.length} of ${pager.count.matched} seats shown${pager.count.matched !== pager.count.total ? ' · ' + pager.count.total + ' total' : ''}</div>` : nothing}
+      <details class="provider-notes">
+        <summary>What Preloop can see</summary>
+        <dl>
+          ${data.providers.map(
+            (p) =>
+              html`<dt>${p.label}</dt>
+                <dd class="muted">
+                  ${p.tracked ? 'Identity and plan come from sign-in or the provider profile.' : 'Enter identity and plan by hand.'}
+                  ${p.note} Prices come from the dated catalog or your entries.
+                </dd>`
+          )}
+        </dl>
+      </details>
+      ${
+        this.editor
+          ? html`<subscription-edit-dialog
+              .target=${this.editor}
+              @dismiss=${() => {
+                this.editor = undefined;
+              }}
+              @saved=${this.saved}
+            ></subscription-edit-dialog>`
+          : nothing
+      }
+    `;
+  }
+
+  private pagedCards(rows: SeatRow[]): SubscriptionListResponse {
+    const grouped = new Map<string, ProviderSubscription>();
+    for (const { group, seat } of rows) {
+      if (!grouped.has(group.id))
+        grouped.set(group.id, { ...group, seats: [] });
+      grouped.get(group.id)!.seats.push(seat);
+    }
+    return {
+      overview: this.overview,
+      subscriptions: rows.flatMap((row) => row.logins),
+      provider_subscriptions: [
+        ...this.vacant.filter((plan) =>
+          [plan.provider, plan.provider_label, plan.plan_label]
+            .join(' ')
+            .toLowerCase()
+            .includes(this.search.trim().toLowerCase())
+        ),
+        ...grouped.values(),
+      ],
+      providers: this.providers ?? [],
+    };
+  }
+
   private renderDirectory() {
     const rows = this.pager?.rows ?? [];
     const providers = this.providers?.map((provider) => ({
@@ -849,7 +1038,8 @@ export class SubscriptionsView extends LitElement {
           @input=${(event: Event) => {
             this.search = (event.target as HTMLInputElement).value;
             this.opened = '';
-            void this.load();
+            window.clearTimeout(this.searchTimer);
+            this.searchTimer = window.setTimeout(() => void this.load(), 200);
           }}
         />
         ${pinControl('subscriptions', {})}
@@ -869,16 +1059,18 @@ export class SubscriptionsView extends LitElement {
       ${
         this.error
           ? html`<p role="alert">${this.error}</p>`
-          : settingsRows(
-              this.pager,
-              'seats',
-              this.search
-                ? 'No matching seats.'
-                : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop.',
-              (row) => this.renderSeat(row)
-            )
+          : this.overview
+            ? this.renderCards(this.pagedCards(rows))
+            : settingsRows(
+                this.pager,
+                'seats',
+                this.search
+                  ? 'No matching seats.'
+                  : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop.',
+                (row) => this.renderSeat(row)
+              )
       }
-      ${providers ? this.renderProviderNotes(providers) : nothing}
+      ${providers && !this.overview ? this.renderProviderNotes(providers) : nothing}
     `;
   }
 
@@ -886,7 +1078,7 @@ export class SubscriptionsView extends LitElement {
     return html`
       <view-header
         headerText="Subscriptions"
-        description="Provider logins and usage limits. Manage your Preloop subscription under Plan."
+        description="Provider plans, seats and remaining quota. Manage your Preloop subscription under Plan."
       ></view-header>
       ${this.renderMergeDialog()}
       ${
@@ -923,34 +1115,36 @@ export class SubscriptionsView extends LitElement {
                       : nothing
                   }
                   ${
-                    this.data
-                      ? html`
-                          <sl-card class="table-card">
-                            ${
-                              this.data.subscriptions.length === 0 &&
-                              !this.data.provider_subscriptions?.length
-                                ? html`<div class="empty-state">
-                                    ${this.search ? 'No matching seats. Change the filter to try again.' : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop and they appear here.'}
-                                  </div>`
-                                : html`<table class="styled-table">
-                                    <thead>
-                                      <tr>
-                                        <th>
-                                          ${this.data.provider_subscriptions ? 'Login' : 'Subscription'}
-                                        </th>
-                                        <th>Used by</th>
-                                        <th>Owner</th>
-                                        <th>Quota windows</th>
-                                        <th>Last updated</th>
-                                      </tr>
-                                    </thead>
-                                    ${this.renderGroups(this.data)}
-                                  </table>`
-                            }
-                          </sl-card>
-                          ${this.renderProviderNotes(this.data.providers)}
-                        `
-                      : nothing
+                    this.data?.overview
+                      ? this.renderCards(this.data)
+                      : this.data
+                        ? html`
+                            <sl-card class="table-card">
+                              ${
+                                this.data.subscriptions.length === 0 &&
+                                !this.data.provider_subscriptions?.length
+                                  ? html`<div class="empty-state">
+                                      ${this.search ? 'No matching seats. Change the filter to try again.' : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop and they appear here.'}
+                                    </div>`
+                                  : html`<table class="styled-table">
+                                      <thead>
+                                        <tr>
+                                          <th>
+                                            ${this.data.provider_subscriptions ? 'Login' : 'Subscription'}
+                                          </th>
+                                          <th>Used by</th>
+                                          <th>Owner</th>
+                                          <th>Quota windows</th>
+                                          <th>Last updated</th>
+                                        </tr>
+                                      </thead>
+                                      ${this.renderGroups(this.data)}
+                                    </table>`
+                              }
+                            </sl-card>
+                            ${this.renderProviderNotes(this.data.providers)}
+                          `
+                        : nothing
                   }
                 </div>
               </div>

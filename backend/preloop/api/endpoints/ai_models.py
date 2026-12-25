@@ -25,7 +25,10 @@ from preloop.api.auth.permissions import has_permission
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.audit import log_config_change
 from preloop.models import models
-from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
+from preloop.models.crud.ai_model import (
+    DefaultModelConflictError,
+    SubscriptionCredentialConflictError,
+)
 from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud import (
     crud_account,
@@ -1526,7 +1529,7 @@ def update_ai_model(
             obj_in=obj_in,
             **({"model_only": True} if model_only else {}),
         )
-    except SubscriptionCredentialConflictError as exc:
+    except (DefaultModelConflictError, SubscriptionCredentialConflictError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(

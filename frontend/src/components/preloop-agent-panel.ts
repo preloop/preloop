@@ -102,6 +102,8 @@ export interface AgentAccess {
   model?: string;
   /** Which model pays for a turn: the built-in one or the account's own. */
   model_source?: 'built_in' | 'own' | null;
+  /** False only when the account's own key pays, so nothing is capped. */
+  model_capped?: boolean;
   /** Why the built-in model replaces the account's own default, if it does. */
   model_fallback_reason?: string | null;
   daily_usd: number | string | null;
@@ -245,7 +247,9 @@ export function payerCopy(
   hint: AllowanceHint
 ): string | null {
   if (access.model_source === 'own')
-    return 'Uses the account’s own model, billed by its provider.';
+    return access.model_capped !== false
+      ? 'Uses the account’s own model with this server’s cloud credentials.'
+      : 'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.';
   if (access.model_source !== 'built_in') return null;
   const note =
     hint === 'spent'
@@ -270,11 +274,31 @@ export function spendCopy(access: AgentAccess): string | null {
     !Number.isFinite(spent)
   )
     return null;
+  const held = Number.isFinite(reserved) && reserved > 0;
+  // An estimate of nothing may only mean the model has no price. A zero
+  // amount would read as "this cost nothing", so none is shown.
+  if (access.estimate && spent === 0 && !held)
+    return 'no cost recorded (estimate, billed by your provider).';
   const parts = [`${formatUsd(spent)} spent`];
-  if (Number.isFinite(reserved) && reserved > 0)
+  if (held)
     parts.push(`${formatUsd(reserved)} reserved for requests in progress`);
   const note = access.estimate ? ' (estimate, billed by your provider)' : '';
   return `${parts.join(', ')}${note}.`;
+}
+
+/**
+ * The account's own model on the account's own key: nothing caps it here
+ * and Preloop does not know what it costs. Said in words, never as an
+ * amount. An account amount limits only what the deployment pays, so it
+ * leaves nothing remaining to show and does not count as a cap here. An own
+ * model the deployment pays for is capped like a built-in one.
+ */
+export function uncappedCopy(access: AgentAccess): string | null {
+  if (access.model_source !== 'own' || access.model_capped === true)
+    return null;
+  if (access.remaining_usd !== null && access.remaining_usd !== undefined)
+    return null;
+  return 'Not capped. Cost unknown, billed by your provider.';
 }
 
 const FALLBACK_REASONS = new Map([
@@ -339,7 +363,7 @@ export function unavailableCopy(access: AgentAccess): {
       return {
         title: 'The Preloop agent is off.',
         body: access.can_manage
-          ? 'Turn it on in the agent settings with a model and a daily cap.'
+          ? 'Turn it on in the agent settings. The built-in model also needs a daily cap.'
           : 'An account admin can turn it on. Find still works.',
         action: access.can_manage
           ? {
@@ -2407,11 +2431,15 @@ export class PreloopAgentPanel extends LitElement {
         >
       </div>
       ${
-        remaining !== null && spendCopy(access)
+        access.available && uncappedCopy(access)
           ? html`<p class="meta" data-testid="agent-spend">
-              Today: ${spendCopy(access)}
+              ${uncappedCopy(access)}
             </p>`
-          : nothing
+          : remaining !== null && spendCopy(access)
+            ? html`<p class="meta" data-testid="agent-spend">
+                Today: ${spendCopy(access)}
+              </p>`
+            : nothing
       }
       <p class="meta" data-testid="agent-footer">
         ${[

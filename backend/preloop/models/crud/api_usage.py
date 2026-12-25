@@ -32,7 +32,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -2576,18 +2576,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 sequence yields no rows.
             failed_since: Optional mapping of model id to a moment to count
                 failures after. The console uses it to answer "how many times
-                has this failed since it was marked fixed?" without a second
-                pass over the usage table: the count is another conditional
-                SUM in this aggregate, so it costs no extra query. Models
-                absent from the mapping get ``0``.
+                has this failed since it was marked fixed?" The failure
+                aggregate includes this count. Models absent from the
+                mapping get ``0``.
             digest_ranking: Return the full-window top three named model
                 identities plus a bucket row with unknown, remaining and total
                 request counts, rather than the normal cost breakdown shape.
             include_zero_priced_count: Count zero-priced requests excluding
                 subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
-            include_failures: Count the failed requests and find the last
-                success, which are reads of their own. Pass False to leave
+            include_failures: Count failed requests and find the last
+                successful request. Pass False to skip both reads and leave
                 those fields empty when the caller only adds up cost.
             require_complete_cost: Return null for a model total if any receipt
                 is unpriced, and the priced subtotal as ``priced_cost``.
@@ -2752,11 +2751,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         query = query.group_by(*model_key).order_by(func.count(ApiUsage.id).desc())
         if limit is not None:
             query = query.limit(limit)
+        # Keep the optional aggregates on their own indexes and join only
+        # their grouped results, so the totals still use their covering index.
+        aggregates = []
         if include_zero_priced_count:
-            # The main aggregate stays on the customer totals indexes, which
-            # do not carry cost_source. The zero-priced rows come from their
-            # own small covering index and join on the model identity.
-            zero_priced = (
+            aggregates.append(
                 base_query.with_entities(
                     *model_key,
                     func.count().label("zero_priced_request_count"),
@@ -2766,54 +2765,39 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 .group_by(*model_key)
                 .subquery()
             )
-            totals = query.subquery()
-            rows = (
-                db.query(
-                    totals,
-                    zero_priced.c.zero_priced_request_count,
-                    zero_priced.c.zero_priced_last_at,
-                )
-                .outerjoin(
-                    zero_priced,
-                    and_(
-                        totals.c.ai_model_id.is_not_distinct_from(
-                            zero_priced.c.ai_model_id
-                        ),
-                        totals.c.model_alias.is_not_distinct_from(
-                            zero_priced.c.model_alias
-                        ),
-                        totals.c.provider_name.is_not_distinct_from(
-                            zero_priced.c.provider_name
-                        ),
-                    ),
-                )
-                .order_by(totals.c.request_count.desc())
-                .all()
-            )
-        else:
-            rows = query.add_columns(
-                literal_column("0").label("zero_priced_request_count"),
-                literal_column("NULL").label("zero_priced_last_at"),
-            ).all()
-        # The main aggregate stays on the customer totals indexes. Whose call
-        # failed is in the metadata, so only the failed rows are read for it.
-        failures: dict[Any, Any] = {}
         if include_failures:
-            failures = {
-                (row.ai_model_id, row.model_alias, row.provider_name): row
-                for row in base_query.with_entities(
+            aggregates.append(
+                base_query.with_entities(
                     *model_key,
                     func.count(ApiUsage.id).label("failed"),
                     failed_since_column.label("failed_since"),
-                    # The newest failure, which is what the console fingerprints an
-                    # "attention" item with: one more failure after a dismissal
-                    # changes this value and brings the item back.
-                    func.max(ApiUsage.timestamp).label("last_at"),
+                    # The console uses the newest failure to resurface a
+                    # dismissed attention item when another failure arrives.
+                    func.max(ApiUsage.timestamp).label("last_failure_at"),
                 )
                 .filter(failed_condition)
                 .group_by(*model_key)
-            }
-        no_failures = SimpleNamespace(failed=0, failed_since=0, last_at=None)
+                .subquery()
+            )
+        if aggregates:
+            totals = query.subquery()
+            combined = db.query(totals)
+            key_names = tuple(column.key for column in model_key)
+            # PostgreSQL array equality matches null elements and can use
+            # a hash join when the report has many distinct model identities.
+            totals_key = array([cast(totals.c[name], String) for name in key_names])
+            for aggregate in aggregates:
+                aggregate_key = array(
+                    [cast(aggregate.c[name], String) for name in key_names]
+                )
+                combined = combined.outerjoin(
+                    aggregate, totals_key == aggregate_key
+                ).add_columns(
+                    *(column for column in aggregate.c if column.key not in key_names)
+                )
+            rows = combined.order_by(totals.c.request_count.desc()).all()
+        else:
+            rows = query.all()
         # A summary that Preloop wrote does not prove that the caller's own
         # requests work. One index lookup per model, newest first, so that the
         # metadata of all the other rows is never read.
@@ -2856,21 +2840,20 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     else {}
                 ),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
-                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
-                "zero_priced_last_at": row.zero_priced_last_at,
-                "failed_request_count": int(failure.failed),
-                "failed_request_count_since": int(failure.failed_since or 0),
+                "zero_priced_request_count": int(
+                    getattr(row, "zero_priced_request_count", None) or 0
+                ),
+                "zero_priced_last_at": getattr(row, "zero_priced_last_at", None),
+                "failed_request_count": int(getattr(row, "failed", None) or 0),
+                "failed_request_count_since": int(
+                    getattr(row, "failed_since", None) or 0
+                ),
                 "last_request_at": row.last_request_at,
                 "last_success_at": successes.get(row.ai_model_id),
-                "last_failure_at": failure.last_at,
+                "last_failure_at": getattr(row, "last_failure_at", None),
                 **cache_split_from_row(row),
             }
             for row in rows
-            for failure in [
-                failures.get(
-                    (row.ai_model_id, row.model_alias, row.provider_name), no_failures
-                )
-            ]
         ]
 
     def _gateway_ranking(
@@ -4623,6 +4606,43 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .all()
         )
         return [dict(row._mapping) for row in rows]
+
+    def get_execution_spend_by_model(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        execution_ids: Sequence[uuid.UUID],
+    ) -> Sequence[Any]:
+        """Total the calls that used tokens in a set of executions, per model.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the executions.
+            execution_ids: Executions to read, for example of one conversation.
+
+        Returns:
+            Rows with ``ai_model_id``, ``requests``, ``cost`` (None when no call
+            has one) and ``unpriced``, the calls a trusted sum leaves out.
+        """
+        if not execution_ids:
+            return []
+        return db.execute(
+            select(
+                ApiUsage.ai_model_id,
+                func.count().label("requests"),
+                func.sum(ApiUsage.estimated_cost).label("cost"),
+                func.count().filter(missing_price_condition()).label("unpriced"),
+            )
+            .where(
+                ApiUsage.account_id == account_id,
+                ApiUsage.flow_execution_id.in_(execution_ids),
+                ApiUsage.action_type == "model_gateway",
+                ApiUsage.total_tokens > 0,
+                exclude_customer_overhead_condition(),
+            )
+            .group_by(ApiUsage.ai_model_id)
+        ).all()
 
     def get_gateway_usage_for_execution(
         self,

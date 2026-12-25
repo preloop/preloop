@@ -63,10 +63,20 @@ async def test_scheduler_registers_an_early_bounded_job(
     first = job.kwargs["next_run_time"] - datetime.now(timezone.utc)
     assert timedelta(0) < first <= timedelta(minutes=1)
 
-    # Read-only monitoring shares the scheduler, on its own hourly job.
-    size_job = jobs["database_size_sample"]
+    # Each refresh gives the worker another chance after a missed midnight.
+    size_job = jobs["database_size_gauges"]
     assert size_job.kwargs["max_instances"] == 1
-    assert size_job.kwargs["trigger"].interval == timedelta(hours=1)
+    assert "sample_database_size" in tasks.DISPATCHABLE_TASKS
+    assert size_job.kwargs["trigger"].interval == timedelta(minutes=5)
+    publish = mocker.patch.object(
+        scheduler_commands.event_bus_service,
+        "publish_task",
+        new_callable=mocker.AsyncMock,
+    )
+    refresh = mocker.patch.object(scheduler_commands.asyncio, "to_thread")
+    await size_job.args[0]()
+    publish.assert_awaited_once_with("sample_database_size")
+    refresh.assert_awaited_once()
 
 
 @pytest.mark.asyncio

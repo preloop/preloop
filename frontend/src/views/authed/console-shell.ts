@@ -3484,7 +3484,7 @@ export class ConsoleShell extends LitElement {
                                       this._pendingApprovalsCount > 0 &&
                                       this._canAccess('/console/approvals')
                                         ? html`<sl-badge
-                                            class="nav-section-badge"
+                                            class="nav-section-badge solid"
                                             variant="primary"
                                             pill
                                             >${this._pendingApprovalsCount}</sl-badge
@@ -3499,6 +3499,7 @@ export class ConsoleShell extends LitElement {
                                         >Approvals${
                                           this._pendingApprovalsCount > 0
                                             ? html`<sl-badge
+                                                class="solid"
                                                 slot="suffix"
                                                 variant="primary"
                                                 pill

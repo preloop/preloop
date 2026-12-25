@@ -36,6 +36,7 @@ from preloop.services import (
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from tests.permission_helpers import grant_permission
 from tests.services.test_agent_injection import PAUSE, Fixture, build_rig, rig  # noqa: F401
 from tests.services.test_agent_panel import _flow, _member, panel  # noqa: F401
 
@@ -194,12 +195,12 @@ def test_chat_does_not_grant_account_controls(
     panel: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The OSS permission fallback must not let a member override an opt-out."""
+    """Model access lets a member chat without letting them override an opt-out."""
     enable(monkeypatch)
-    user, client = _member(panel, "member")
+    user, client = _member(panel, "member", "view_ai_models")
     member = Fixture(panel.db, user, client, panel.model, panel.app)
     state = member.state()
-    assert state["available"]
+    assert state["available"], state
     assert not state["can_manage"] and not state["can_rules"]
     assert panel.save(enabled=False).status_code == 200
     assert member.save().status_code == 403
@@ -324,8 +325,12 @@ def test_default_and_refusals(
     enable(monkeypatch)
     assert panel.state()["available"]
     assert not agent_settings.get(panel.db, panel.user.account_id)
+    hosted = models.AIModel(id=uuid4(), name="Hosted example")
     monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "0")
-    assert panel.state()["reason"] == "cap_missing"
+    assert panel.state()["reason"] == "available"
+    with monkeypatch.context() as patch:
+        patch.setattr(agent, "choose_model", lambda *_: (hosted, "ready", None))
+        assert panel.state()["reason"] == "cap_missing"
     enable(monkeypatch)
     with monkeypatch.context() as patch:
         patch.setattr(agent, "choose_model", lambda *_: (None, "missing", None))
@@ -368,6 +373,8 @@ def test_default_and_refusals(
         patch.setattr(
             agent_reservation, "day_totals", lambda *_: (Decimal(1), Decimal(0))
         )
+        assert panel.state()["reason"] == "available"
+        patch.setattr(agent, "choose_model", lambda *_: (hosted, "ready", None))
         assert panel.state()["reason"] == "daily_cap"
         assert panel.client.post(CHAT, json=ask(panel)).status_code == 403
     console_preference.update(
@@ -399,6 +406,7 @@ def test_first_sends_share_one_host(
                     is_active=True,
                 ),
             )
+            grant_permission(db, user, "view_ai_models")
             dispatch = flow_conversations.dispatch
             fx = build_rig(db, user, monkeypatch, own_sessions=True)
             # Exercise the actual trigger, both authorization checks and the

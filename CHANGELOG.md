@@ -23,9 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from money reserved by requests in progress, labels amounts on your own
   model as an estimate, and says when a request was refused because of a
   reservation. A card can still be approved after the daily amount is used up.
-- Preloop agent: each person starts with $1.00 a day on a built-in model and
-  $5.00 a day on the account's own model until an account admin sets an
-  amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
+- Preloop agent: each person starts with $1.00 a day on a built-in model
+  until an account admin sets an amount. The account's own model gets no
+  starting amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
   person named run without a card (off by default).
   `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
   request.
@@ -184,6 +184,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Models on the New console marks the account default with a chip, offers
+  **Remove default** with a review of what follows it and Undo, and has a
+  checkbox on each of the account's own rows instead of a selection mode.
+  Classic's row menu can remove the default too.
+- `PUT /api/v1/ai-models/{id}` takes an optional `expected_default_model_id`
+  with `is_default`. It answers 409 and changes nothing when the account's
+  default is another one, so Undo never replaces a default chosen meanwhile.
+- `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
+  lists, account gateway summaries, runner notices, approval bypass status
+  and kill switch status. Traffic totals and historical counts are unchanged.
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
@@ -456,6 +466,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Activity on Home answers quickly for an account with a very large audit log,
+  for every period, filter, agent and further page. Each of these used to read
+  every event of the period first. The upgrade builds two indexes on the audit
+  log without blocking writes.
+- Console: state pills on **Agents**, **Connections**, **Rules** and a session's
+  held calls are tints like the pills on every other page, not solid colour. A
+  pill needs no class for that. Only a pill that asks by name stays solid.
+- New console: the dropdowns of the **Usage** and **Activity** sections on Home,
+  of the **Spend** chart and of settings toolbars have the console's border and
+  arrow, not the browser's, beside the styled dropdowns of the same page.
 - The console writes out characters that hide text or turn it around, such as
   `\u{202E}`, in every text of a call: tool, arguments, summary, question,
   options, agent and its reasoning. Pushes did so already. The Inbox, the
@@ -668,8 +688,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account menu no longer goes missing after Home loads.
 - **Your plan** counts the steps an account has already done, also when it has
   several servers or flows and none was chosen for the plan.
+- Built-in Preloop agent: a default model on the account's own key needs no
+  price and has no daily cap, and the agent can be turned on without one. The
+  daily limit counts only what the server pays: the built-in model, and an own
+  model that uses the server's cloud credentials. Budgets the
+  account sets itself still apply. A call without a price shows an unknown cost,
+  not zero.
 - Built-in Preloop agent: when the account's own default model cannot be used,
-  for example because it has no price, the agent uses the built-in model where the
+  for example because it has no key, the agent uses the built-in model where the
   server offers one. The panel says before the first Send that the account
   allowance pays and why the account's default was passed over. A default that
   works is still used first.
@@ -996,6 +1022,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that connects late after an upgrade no longer logs "Plugin status
   reporting unavailable" as an error. It retries after five seconds, and logs
   one error with the kind of failure when the outage lasts.
+- An operator note sent through the model gateway now stays in the agent's
+  conversation. The gateway added it to one request only, so the agent saw it for
+  a single model call, or never when a title, search, compaction or subagent
+  request took it. It is now repeated at the same place in every later request of
+  the main conversation. The receipt says `delivered` only after a model answered
+  a request that carried the note; a failed request makes it `pending` again. The
+  new receipt field `delivery_request_kind` names the conversation that got it.
 
 ### Added
 

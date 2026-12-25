@@ -184,17 +184,17 @@ def build_rig(
         revision=console_preference.get(db_session, test_user).revision,
         changes={"new_console": True},
     )
-    model = crud_ai_model.create(
+    model = crud_ai_model.create_with_account(
         db_session,
+        account_id=test_user.account_id,
         obj_in=dict(
             name="Example model",
-            account_id=test_user.account_id,
             provider_name="openai",
             model_identifier="fixture-model",
             is_default=True,
             model_parameters={"context_window": 4096, "max_output_tokens": 1024},
+            api_key="example-key",
             meta_data={
-                "provider_runtime": {"ambient_credentials": True},
                 "gateway": {"enabled": True},
                 "pricing": {"input_price_per_1k": 0.01, "output_price_per_1k": 0.02},
             },
@@ -263,6 +263,24 @@ def build_rig(
     return Fixture(db_session, test_user, client, model, app)
 
 
+def deployment_pays(rig: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the rig's model the deployment's only built-in default.
+
+    Only a built-in model is priced, reserved and capped by the agent. Ambient
+    deployment defaults are set aside inside the test's transaction.
+    """
+    for row in crud_ai_model.get_selectable_for_account(
+        rig.db, account_id=uuid4(), include_built_in=True
+    ):
+        if row.account_id is None:
+            row.is_default = False
+    rig.model.account_id = None
+    rig.db.flush()
+    monkeypatch.setattr(
+        "preloop.services.built_in_models.built_in_models_enabled", lambda: True
+    )
+
+
 def test_rollout_review_and_default_model(
     rig: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -278,7 +296,11 @@ def test_rollout_review_and_default_model(
     state = rig.state()
     assert state["reason"] == "account_off"
     assert rig.save(daily_usd=0).status_code == 422
-    assert rig.save(daily_usd=None).status_code == 422
+    with monkeypatch.context() as patch:
+        deployment_pays(rig, patch)
+        assert rig.save(daily_usd=None).status_code == 422
+    rig.model.account_id = rig.user.account_id
+    rig.db.flush()
     assert rig.save(tools=["run_flow"]).status_code == 422
     assert rig.save().json()["available"]
     assert rig.save(revision=state["revision"]).status_code == 409
@@ -618,8 +640,11 @@ async def test_card_drift_and_cancellation(rig: Fixture, reason: str) -> None:
     assert not await broker.admit(caller)
 
 
-def test_measured_gateway_and_tool_restriction(rig: Fixture) -> None:
+def test_measured_gateway_and_tool_restriction(
+    rig: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Refuse a stale key before dispatch and preserve uncertain usage."""
+    deployment_pays(rig, monkeypatch)
     row = rig.start()
     caller = rig.caller(row)
     caller.runtime_principal_type = "flow_execution"
@@ -939,8 +964,12 @@ def test_disabled_and_ambiguous_admission(
         patch.setattr(
             "preloop.services.model_pricing._get_configured_pricing", lambda _: None
         )
+        assert rig.state()["model_status"] == "ready"
+        deployment_pays(rig, patch)
         assert rig.state()["model_status"] == "unpriced"
         assert rig.client.post(path, json=body).status_code == 403
+    rig.model.account_id = rig.user.account_id
+    rig.db.flush()
     assert rig.save(enabled=False).status_code == 200
     assert rig.client.post(path, json=body).status_code == 403
     console_preference.update(
@@ -1440,12 +1469,26 @@ def test_no_policy_edit_is_unprotected(rig: Fixture) -> None:
         assert set(grant.plans) == granted
 
 
-def test_private_gateway_records_usage_without_ordinary_indexing(rig: Fixture) -> None:
-    """A measured private request settles its hold and omits the public copies."""
+@pytest.mark.parametrize("payer", ["built_in", "own", "own_unpriced"])
+def test_private_gateway_records_usage_without_ordinary_indexing(
+    rig: Fixture, monkeypatch: pytest.MonkeyPatch, payer: str
+) -> None:
+    """A private request is recorded without public copies, whoever pays.
+
+    Only the built-in model has a hold to settle. Without a price the cost of
+    the account's own model stays unknown.
+    """
     from unittest.mock import patch
 
     from preloop.services import openai_gateway as gateway
 
+    if payer == "built_in":
+        deployment_pays(rig, monkeypatch)
+    elif payer == "own_unpriced":
+        rig.model.meta_data = {
+            key: value for key, value in rig.model.meta_data.items() if key != "pricing"
+        }
+        rig.db.flush()
     row = rig.start()
     caller = rig.caller(row)
     key = crud_api_key.get(rig.db, id=caller.api_key_id, account_id=str(row.account_id))
@@ -1453,7 +1496,7 @@ def test_private_gateway_records_usage_without_ordinary_indexing(rig: Fixture) -
     auth = ModelGatewayAuthContext(token="", api_key=key, user=rig.user)
     service = gateway.OpenAIGatewayService(rig.db, auth)
     reservation = reserve_agent_request(rig.db, auth, rig.model, {})
-    assert reservation
+    assert bool(reservation) is (payer == "built_in")
     service._agent_reservation = reservation
     measured = {"usage": {"prompt_tokens": 10, "completion_tokens": 3}}
     with (
@@ -1486,4 +1529,9 @@ def test_private_gateway_records_usage_without_ordinary_indexing(rig: Fixture) -
     assert usage.total_tokens == 13 and usage.meta_data["tools_meta"] is None
     assert usage.meta_data["route_snapshot"]["strict"] is True
     assert audit.call_args.kwargs["api_usage_id"] == str(usage.id)
-    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal("0.00016")
+    assert usage.estimated_cost == (
+        None if payer == "own_unpriced" else pytest.approx(0.00016)
+    )
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal(
+        "0.00016" if payer == "built_in" else 0
+    )

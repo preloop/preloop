@@ -1,7 +1,7 @@
 """Record what a Preloop agent turn did and count a person's daily changes.
 
 Revision ID: 20270308_agent_acts_as_person
-Revises: 20270308_provider_prices
+Revises: 20270309_activity_feed_idx
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270308_agent_acts_as_person"
-down_revision = "20270308_provider_prices"
+down_revision = "20270309_activity_feed_idx"
 branch_labels = None
 depends_on = None
 

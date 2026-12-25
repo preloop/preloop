@@ -1750,9 +1750,13 @@ paths:
       tags:
       - Auth
       summary: Get Api Usage
-      description: "Get API usage statistics for the current user.\n\nAggregates in\
-        \ SQL (not in Python). When neither date is provided, the\nwindow defaults\
-        \ to the last 30 days. Endpoint breakdown is capped to\nthe top 50 endpoints\
+      description: "Get API usage statistics for the current user.\n\nCounts stored\
+        \ usage records attributed to this user, including gateway\ncalls and tracked\
+        \ API mutations. New session GETs for approval lists,\naccount gateway summaries,\
+        \ runner notices, approval bypass status and\nkill switch status count only\
+        \ in aggregate traffic. Earlier records\nremain in these totals. Other recorded\
+        \ reads still count.\n\nWhen neither date is provided, the window defaults\
+        \ to the last 30 days.\nEndpoint breakdown is capped to the top 50 endpoints\
         \ by request count.\n\nArgs:\n    start_date: Optional start date for filtering.\n\
         \    end_date: Optional end date for filtering.\n    current_user: The current\
         \ authenticated user.\n\nReturns:\n    API usage statistics."
@@ -22344,6 +22348,13 @@ paths:
             format: uuid
           - type: 'null'
           title: Cursor
+      - name: include_overview
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Overview
       responses:
         '200':
           description: Successful Response
@@ -22478,6 +22489,34 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/members:
+    get:
+      tags:
+      - Subscriptions
+      summary: List Assignable Members
+      description: List active account members without exposing user administration
+        data.
+      operationId: list_assignable_members_api_v1_account_subscriptions_members_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/SubscriptionPerson'
+                type: array
+                title: Response List Assignable Members Api V1 Account Subscriptions
+                  Members Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/account/subscriptions/plans:
     get:
@@ -38887,7 +38926,12 @@ paths:
       tags:
       - Preloop agent
       summary: Save Agent Settings
-      description: Apply the access and daily cap to each eligible person.
+      description: 'Apply the access and daily cap to each eligible person.
+
+
+        The cap limits what the server pays, so a default model on the account''s
+
+        own key can be turned on without one.'
       operationId: save_agent_settings_api_v1_agent_settings_put
       security:
       - bearerAuth: []
@@ -58287,6 +58331,16 @@ components:
           - type: boolean
           - type: 'null'
           title: Is Default
+        expected_default_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Default Model Id
+          description: 'Precondition for a change of is_default: the id of the model
+            that is the account''s own default of this kind now, or null when the
+            account has none. The update answers 409 and changes nothing when it does
+            not hold. Omit it to change the default without a check.'
         model_parameters:
           anyOf:
           - additionalProperties: true
@@ -75198,12 +75252,16 @@ components:
     ConversationSpend:
       properties:
         measured:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Measured
         reserved:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Reserved
         requests:
           type: integer
@@ -75214,7 +75272,12 @@ components:
       - reserved
       - requests
       title: ConversationSpend
-      description: Confirmed cost and the remaining reservations are distinct amounts.
+      description: 'Confirmed cost and the remaining reservations are distinct amounts.
+
+
+        Nothing is reserved for a model on the account''s own key: ``reserved`` is
+
+        then null, and ``measured`` is null while a call has no price.'
     ConversationStart:
       properties:
         message:
@@ -96815,6 +96878,18 @@ components:
           - type: integer
           - type: 'null'
           title: Delivered Turn Index
+        delivery_request_kind:
+          anyOf:
+          - type: string
+            enum:
+            - main_conversation
+            - subagent
+            - unclassified
+          - type: 'null'
+          title: Delivery Request Kind
+          description: 'For a gateway delivery, the conversation whose model call
+            carried the note: the main one, a subagent addressed by its own session,
+            or unclassified when the client does not say.'
         acknowledged_turn_id:
           anyOf:
           - type: string
@@ -98223,6 +98298,20 @@ components:
       - card
       title: PanelVerdict
       description: A checked verdict and the turn it belongs to.
+    ParentHint:
+      properties:
+        name:
+          type: string
+          title: Name
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - name
+      - count
+      title: ParentHint
+      description: Only shown for an accessible parent on an empty account.
     PasskeyOnlyStatus:
       properties:
         enabled:
@@ -101694,6 +101783,12 @@ components:
           - type: string
           - type: 'null'
           title: Tier
+        price_override:
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
+          title: Price Override
         price:
           anyOf:
           - $ref: '#/components/schemas/Price'
@@ -116920,6 +117015,10 @@ components:
       description: Identity evidence for one login.
     SubscriptionListResponse:
       properties:
+        overview:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionOverview'
+          - type: 'null'
         provider_subscriptions:
           items:
             $ref: '#/components/schemas/ProviderSubscriptionRead'
@@ -117053,6 +117152,33 @@ components:
       - name
       title: SubscriptionModel
       description: A model row that authenticates with the credential.
+    SubscriptionOverview:
+      properties:
+        active:
+          type: integer
+          title: Active
+          default: 0
+        seats:
+          type: integer
+          title: Seats
+          default: 0
+        unpriced:
+          type: integer
+          title: Unpriced
+          default: 0
+        monthly:
+          additionalProperties:
+            type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          type: object
+          title: Monthly
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/ParentHint'
+          - type: 'null'
+      type: object
+      title: SubscriptionOverview
+      description: Account-wide active totals, independent of filters or pagination.
     SubscriptionPerson:
       properties:
         id:
@@ -117280,6 +117406,16 @@ components:
             format: date-time
           - type: 'null'
           title: Last Reading At
+        last_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Used At
+        stale:
+          type: boolean
+          title: Stale
+          default: false
         idle_days:
           anyOf:
           - type: integer

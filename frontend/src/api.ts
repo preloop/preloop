@@ -5995,8 +5995,10 @@ export async function updateAIModel(
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to update AI model')
+    // 409 tells a caller that its precondition did not hold.
+    throw Object.assign(
+      new Error(extractErrorMessage(errorData, 'Failed to update AI model')),
+      { status: response.status }
     );
   }
   return response.json();
@@ -12507,7 +12509,92 @@ export interface SubscriptionPerson {
   name: string;
 }
 
+export type SubscriptionPeriod = 'monthly' | 'annual';
+export type SubscriptionBasis = 'per_seat' | 'flat';
+export interface SubscriptionPrice {
+  amount: string | null;
+  source: 'manual' | 'list' | 'none';
+  reason?: string | null;
+  currency: string;
+  billing_period: SubscriptionPeriod;
+  basis: SubscriptionBasis;
+}
+
+export interface SubscriptionCatalog {
+  as_of: string;
+  plans: {
+    key: string;
+    label: string;
+    provider: string;
+    price_basis: SubscriptionBasis;
+    prices: Partial<Record<SubscriptionPeriod, string>>;
+    price_options: Partial<Record<SubscriptionPeriod, string[]>>;
+    tiers: Record<string, Partial<Record<SubscriptionPeriod, string>>>;
+  }[];
+}
+
+export interface SubscriptionOverview {
+  active: number;
+  seats: number;
+  unpriced: number;
+  monthly: Record<string, string>;
+  parent?: { name: string; count: number } | null;
+}
+
+export type SubscriptionEditor =
+  | { kind: 'subscription'; group?: ProviderSubscription }
+  | {
+      kind: 'seat';
+      group: ProviderSubscription;
+      seat?: ProviderSubscriptionSeat;
+    };
+
+const subscriptionPath = REST_API_PREFIX + '/account/subscriptions';
+
+export async function subscriptionOptions(): Promise<
+  [SubscriptionCatalog, SubscriptionPerson[]]
+> {
+  const read = async <T>(path: string): Promise<T> => {
+    const response = await fetchWithAuth(subscriptionPath + path);
+    if (!response.ok) throw new Error('Could not load plans and members.');
+    return response.json();
+  };
+  return Promise.all([
+    read<SubscriptionCatalog>('/plans'),
+    read<SubscriptionPerson[]>('/members'),
+  ]);
+}
+
+export async function saveSubscription(
+  target: SubscriptionEditor,
+  values: Record<string, string | number | null> | null
+): Promise<void> {
+  const group = target.group;
+  let path = group ? '/' + encodeURIComponent(group.id) : '';
+  if (target.kind === 'seat') {
+    path += '/seats';
+    if (target.seat) path += '/' + encodeURIComponent(target.seat.id);
+  }
+  const exists = target.kind === 'seat' ? target.seat : group;
+  const response = await fetchWithAuth(subscriptionPath + path, {
+    method: values === null ? 'DELETE' : exists ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: values === null ? undefined : JSON.stringify(values),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof data.detail === 'string'
+        ? data.detail
+        : data.detail?.[0]?.msg || 'Could not save your changes. Try again.'
+    );
+  }
+}
+
 export interface ProviderSubscriptionSeat {
+  tier?: string | null;
+  price?: SubscriptionPrice | null;
+  price_override?: string | null;
   id: string;
   email: string | null;
   assigned_user: SubscriptionPerson | null;
@@ -12521,6 +12608,16 @@ export interface ProviderSubscriptionSeat {
 }
 
 export interface ProviderSubscription {
+  plan_key?: string | null;
+  price?: SubscriptionPrice | null;
+  seats_seen?: number;
+  seats_purchased?: number | null;
+  monthly_cost?: string | null;
+  monthly_cost_reason?: string | null;
+  started_on?: string | null;
+  ended_on?: string | null;
+  catalog_date?: string | null;
+  note?: string | null;
   id: string;
   provider: string;
   provider_label: string;
@@ -12533,6 +12630,8 @@ export interface ProviderSubscription {
 }
 
 export interface SubscriptionRow {
+  last_used_at?: string | null;
+  stale?: boolean;
   subscription_id?: string;
   seat_id?: string;
   identity?: { email: string | null; source: string; status: string };
@@ -12575,6 +12674,7 @@ export interface SubscriptionProviderNote {
 }
 
 export interface SubscriptionListResponse {
+  overview?: SubscriptionOverview | null;
   provider_subscriptions?: ProviderSubscription[];
   subscriptions: SubscriptionRow[];
   providers: SubscriptionProviderNote[];
