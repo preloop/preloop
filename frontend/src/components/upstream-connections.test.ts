@@ -921,6 +921,37 @@ describe('Your connections', () => {
       .true;
   });
 
+  for (const administrator of [true, false]) {
+    it(`offers registering again for an expired service sign-in only to administrators: ${administrator}`, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      sinon.stub(window, 'fetch').callsFake(async (url) => {
+        if (String(url).endsWith('/members')) return Response.json([]);
+        if (String(url).includes('/assignments/'))
+          return Response.json({
+            mode: 'service',
+            id: 'binding',
+            state: 'reconnect_required',
+            sign_in_error: 'expired',
+            agent_id: 'agent',
+          });
+        return Response.json([
+          { ...calendar, auth_type: 'oauth', can_administer: administrator },
+        ]);
+      });
+      const panel = await fixture<UpstreamConnections>(
+        html`<upstream-connections principalId="agent"></upstream-connections>`
+      );
+      const text = (): string =>
+        panel.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      const [register, ask] = [
+        'did not send you back within 10 minutes. If it showed an error, choose Register again on the server.',
+        'Ask an account admin to check the provider assignment.',
+      ];
+      await waitUntil(() => text().includes(administrator ? register : ask));
+      expect(text()).not.to.contain(administrator ? ask : register);
+    });
+  }
+
   it('does not authorize an old key after it becomes agent-bound', async () => {
     localStorage.setItem('accessToken', 'inert');
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {

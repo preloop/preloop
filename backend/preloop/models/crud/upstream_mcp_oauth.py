@@ -541,6 +541,8 @@ class CRUDUpstreamMCPOAuth:
                 server, self._config(db, server, row).get("client_id")
             )
             row.replacement_encrypted = encrypt_value(json.dumps(replacement))
+            # Not refused yet, even if the provider returned the same identifier.
+            row.rejected_client_digest = None
             self._commit_and_audit(
                 db,
                 audited(server),
@@ -998,8 +1000,10 @@ class CRUDUpstreamMCPOAuth:
     ) -> None:
         """Start consent or atomically replace a consumed document attempt once."""
         # Record this caller's own expired attempt before replacing it below.
-        if self.cleanup(db):
-            db.commit()
+        self.cleanup(db)
+        # Always release its locks, also on attempts it had to skip: another
+        # sign-in may hold the server while it waits for one of them.
+        db.commit()
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
         if snapshot.attempt_id is None and row.version != snapshot.version:
@@ -1274,6 +1278,11 @@ class CRUDUpstreamMCPOAuth:
         if isinstance(row, models.UpstreamMCPOAuthConnection) and snapshot.verifier:
             if registered:
                 self.note_client(row, server, config.get("client_id"), "dcr")
+            if row.rejected_client_digest == client_digest(
+                server, config.get("client_id")
+            ):
+                # The provider has just accepted it.
+                row.rejected_client_digest = None
             if row.replaced_client_digest != client_digest(
                 server, config.get("client_id")
             ):

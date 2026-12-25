@@ -12,7 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
@@ -34,7 +36,10 @@ from preloop.models.crud import (
     crud_user_role,
     upstream_connections,
 )
-from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
+from preloop.models.crud.upstream_mcp_oauth import (
+    OAuthContextError,
+    crud_upstream_mcp_oauth,
+)
 from preloop.services.upstream_mcp_oauth import OAuthError, UpstreamMCPOAuthService
 
 BACKEND = Path(__file__).resolve().parents[2]
@@ -61,6 +66,7 @@ class Provider:
         self.clients: set[str] = set()
         self.calls: Counter[str] = Counter()
         self.issued = 0
+        self.reuses_ids = False
         app = FastAPI()
 
         @app.api_route("/mcp", methods=["GET", "POST"])
@@ -90,7 +96,8 @@ class Provider:
         async def register(request: Request) -> JSONResponse:
             body = await request.json()
             self.calls["register"] += 1
-            self.issued += 1
+            if not self.reuses_ids or not self.issued:
+                self.issued += 1
             client_id = f"client-{self.issued}"
             self.clients.add(client_id)
             return JSONResponse(
@@ -432,6 +439,59 @@ async def test_forgotten_client_is_registered_again_once(case: Case) -> None:
     assert "setup_mcp=discovery" in case.sign_in(case.owner)
     assert "result=connected" in case.sign_in(case.member)
     assert case.provider.calls["register"] == 2
+
+
+@pytest.mark.asyncio
+async def test_registering_again_may_return_the_same_client_id(case: Case) -> None:
+    """A renewed client is usable even if the provider reuses its identifier."""
+    case.provider.reuses_ids = True
+    assert "setup_mcp=discovery" in case.sign_in(case.owner)
+    assert "result=connected" in case.sign_in(case.member)
+    case.provider.forget()
+    with pytest.raises(OAuthError):
+        await case.refresh(case.member)
+
+    assert "result=connected" in case.sign_in(case.member)
+    assert case.provider.calls["register"] == 2
+    assert "result=connected" in case.sign_in(case.member)
+    assert case.provider.calls["register"] == 2
+
+
+def test_starting_releases_expired_attempts_it_could_not_remove(case: Case) -> None:
+    """Holding them while waiting for the server could deadlock two sign-ins."""
+    assert "setup_mcp=discovery" in case.sign_in(case.owner)
+    case.start(case.member)
+    attempts = models.UpstreamMCPOAuthTransaction
+    store = crud_upstream_mcp_oauth
+    probed: list[int] = []
+
+    def probe(*_: Any) -> None:
+        with case.rig.factory() as other:
+            rows = other.query(attempts).filter_by(server_id=case.server_id)
+            probed.append(len(rows.with_for_update(nowait=True).all()))
+        raise OAuthContextError("Stop at the server lock")
+
+    with case.rig.factory() as busy, case.rig.factory() as db:
+        db.query(attempts).filter_by(server_id=case.server_id).update(
+            {"expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}
+        )
+        db.commit()
+        row = case.connection(busy, case.member)
+        busy.refresh(row, with_for_update=True)
+        with patch.object(store, "_server", side_effect=probe):
+            with pytest.raises(OAuthContextError, match="Stop at the server lock"):
+                store.begin(
+                    db,
+                    SimpleNamespace(
+                        server_id=case.server_id, account_id=case.account_id
+                    ),  # type: ignore[arg-type]
+                    user_id=case.member,
+                    state="state",
+                    browser_nonce="nonce",
+                    verifier="verifier",
+                    config={},
+                )
+    assert probed == [1]
 
 
 @pytest.mark.asyncio
