@@ -37,6 +37,7 @@ from ..models.flow import Flow
 from ..models.flow_execution import FlowExecution
 from ..models.tool_configuration import ApprovalWorkflow
 from .flow_execution import CRUDFlowExecution
+from .runtime_session_turn_state import holds_agent_up
 
 #: Version of the ``decision_evidence`` document written by this module.
 DECISION_EVIDENCE_VERSION = 1
@@ -76,10 +77,14 @@ RUN_APPROVAL_LIMIT = 5
 
 @dataclass(frozen=True)
 class SessionApprovalRows:
-    """The newest held calls of a session and the count of each status."""
+    """The newest held calls of a session and the count of each status.
+
+    ``agent_gone`` is the part of the pending count that nobody waits for.
+    """
 
     rows: list[Any]
     counts: dict[str, int]
+    agent_gone: int = 0
 
 
 @dataclass(frozen=True)
@@ -722,15 +727,20 @@ class CRUDWorkCase:
             visible_approval(viewer_id),
             or_(*names),
         )
-        counts = {
-            str(status): int(count)
-            for status, count in db.query(
-                ApprovalRequest.status, func.count(ApprovalRequest.id)
+        counted = (
+            db.query(
+                ApprovalRequest.status,
+                func.count(ApprovalRequest.id),
+                func.count(ApprovalRequest.id).filter(holds_agent_up()),
             )
             .filter(*scope)
             .group_by(ApprovalRequest.status)
             .all()
-        }
+        )
+        counts = {str(status): int(count) for status, count, _ in counted}
+        agent_gone = sum(
+            count - waiting for status, count, waiting in counted if status == "pending"
+        )
         rows = (
             db.query(ApprovalRequest)
             .options(
@@ -741,6 +751,7 @@ class CRUDWorkCase:
                     ApprovalRequest.status,
                     ApprovalRequest.requested_at,
                     ApprovalRequest.rule_context,
+                    ApprovalRequest.item_kind,
                 )
             )
             .filter(*scope)
@@ -748,7 +759,7 @@ class CRUDWorkCase:
             .limit(limit)
             .all()
         )
-        return SessionApprovalRows(rows=rows, counts=counts)
+        return SessionApprovalRows(rows=rows, counts=counts, agent_gone=agent_gone)
 
     def session_usage(
         self,

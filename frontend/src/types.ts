@@ -15,6 +15,7 @@ export interface GitCloneConfig {
   } | null;
   enabled: boolean;
   repositories?: GitCloneRepository[];
+  repository_bindings?: RepositoryBinding[];
   git_user_name?: string;
   git_user_email?: string;
   /** Null or absent follows the trigger's branch; a value pins every run. */
@@ -27,6 +28,8 @@ export interface GitCloneConfig {
     mode: 'gate' | 'off';
     profile: import('./utils/verification-profile').VerificationProfile;
     gate_budget_seconds?: number;
+    /** Chosen instead of checks: code changes stay blocked. */
+    docs_only?: boolean;
     image?: string | null;
   } | null;
   publication_mode?: 'legacy' | 'isolated' | 'read_only';
@@ -1317,6 +1320,10 @@ export interface ManagedAgentUpdateRequest {
 
 export interface SubjectGovernanceConfig {
   allowed_models: string[];
+  /** Models refused even when the allowed models admit them. */
+  denied_models?: string[];
+  /** Whether allowed models admit newer releases; null inherits. */
+  follow_new_releases?: boolean | null;
   model_budgets: Record<
     string,
     {
@@ -2612,6 +2619,14 @@ export interface ApiKey {
   recent_tool_calls?: number;
 }
 
+/** A repository on a code tracker that an issue project's flows work on. */
+export interface RepositoryBinding {
+  tracker_id: string;
+  repository: string;
+  base_branch?: string | null;
+  default?: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -2623,6 +2638,10 @@ export interface Project {
   tracker_id?: string;
   /** Grouping inside the organization, e.g. the Bitbucket project. */
   group?: string | null;
+  settings?: {
+    repository_bindings?: RepositoryBinding[] | null;
+    [key: string]: unknown;
+  } | null;
 }
 
 export interface Organization {

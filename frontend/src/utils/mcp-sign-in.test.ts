@@ -7,7 +7,12 @@ import {
   isConnected,
   incompleteSignIn,
   serverProblem,
+  registerClientAgain,
+  signInError,
+  signInGuidance,
 } from './mcp-sign-in';
+import { answerConfirmDialog } from './test-confirm-dialog';
+import { resetConfirmDialogForTests } from '../components/confirm-dialog';
 import '../components/mcp-server-card';
 import type { MCPServer } from '../components/mcp-server-card';
 
@@ -74,6 +79,92 @@ describe('Member sign-in', () => {
       'Connected'
     );
   });
+
+  it('says what is needed before leaving for the provider', () => {
+    const text = signInGuidance('Calendar', 'disconnected');
+    expect(text).to.contain('You will sign in at Calendar.');
+    expect(text).to.contain('You need your own account at Calendar.');
+    expect(text).to.contain('organization or workspace');
+    expect(signInGuidance('Calendar', 'connected')).to.equal('');
+  });
+
+  it('says the provider never sent the person back, and whom to ask', () => {
+    expect(signInGuidance('Calendar', 'connecting')).to.contain(
+      'Calendar has not sent you back yet. Finish there, or start again.'
+    );
+    expect(memberConnection('connecting').action).to.equal('Start again');
+    const text = signInGuidance('Calendar', 'reconnect_required', 'expired');
+    expect(text).to.contain(
+      'Calendar did not send you back within 10 minutes.'
+    );
+    expect(text).to.contain('own account at Calendar');
+    expect(text).to.contain('ask your administrator');
+    expect(memberConnection('reconnect_required', 'expired').action).to.equal(
+      'Retry'
+    );
+    expect(
+      signInGuidance('Calendar', 'reconnect_required', 'expired', true)
+    ).to.contain('choose Register again');
+  });
+
+  it('separates a forgotten client from a revoked grant', () => {
+    const forgotten = 'refresh_invalid_client';
+    expect(signInError('reconnect_required', forgotten)).to.equal(forgotten);
+    expect(memberConnection('reconnect_required', forgotten).label).to.equal(
+      'Needs sign-in'
+    );
+    expect(
+      signInGuidance('Calendar', 'reconnect_required', forgotten)
+    ).to.contain('no longer recognises');
+    expect(
+      signInGuidance('Calendar', 'reconnect_required', 'refresh_invalid_grant')
+    ).to.contain('did not renew');
+    expect(signInError('reconnect_required', 'refresh_private')).to.equal(
+      'authorization_failed'
+    );
+  });
+
+  for (const [status, ok, words] of [
+    [204, true, 'registered again'],
+    [409, false, 'Nothing was replaced'],
+    [502, false, 'did not register'],
+  ] as const) {
+    it(`asks before registering again and explains ${status}`, async () => {
+      const calls: string[] = [];
+      localStorage.setItem('accessToken', 'inert');
+      const original = window.fetch;
+      window.fetch = async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        // Icons load from data URLs as the dialog opens.
+        if (!url.startsWith('data:')) calls.push(url);
+        return new Response(
+          status === 204 ? null : '{"detail":"private provider detail"}',
+          { status: url.startsWith('data:') ? 404 : status }
+        );
+      };
+      try {
+        const result = registerClientAgain(
+          { id: 'example', name: 'Calendar' },
+          () => true
+        );
+        const asked = answerConfirmDialog(true);
+        expect(calls).to.be.empty;
+        expect(await asked).to.contain('stay signed in');
+        const outcome = (await result)!;
+        expect(calls.length).to.equal(1);
+        expect(calls[0]).to.contain(
+          '/mcp-servers/example/oauth/register-client'
+        );
+        expect(outcome.ok).to.equal(ok);
+        expect(outcome.message).to.contain(words);
+        expect(outcome.message).not.to.contain('private');
+      } finally {
+        window.fetch = original;
+        localStorage.clear();
+        resetConfirmDialogForTests();
+      }
+    });
+  }
 
   it('only displays known diagnostics and recognizes missing state', () => {
     expect(

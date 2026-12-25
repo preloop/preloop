@@ -87,6 +87,27 @@ PLATFORM_RESULT_KEYS = frozenset(
 )
 
 
+def has_agent_document(result: Any) -> bool:
+    """Whether a stored result holds something the agent reported.
+
+    A run that ended without a report can still carry platform facts (harness,
+    usage, publication state) and the runner's own bare ``status``. Those are
+    not a result anybody can act on.
+
+    Args:
+        result: The stored or incoming result value.
+
+    Returns:
+        True when at least one member is the agent's own.
+    """
+    if not isinstance(result, Mapping):
+        return False
+    return any(
+        key not in PLATFORM_RESULT_KEYS and key != "status" and not key.startswith("_")
+        for key in map(str, result)
+    )
+
+
 def check_result_schema(schema: Any) -> Optional[dict[str, Any]]:
     """Validate a flow's ``result_schema`` at save time.
 

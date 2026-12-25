@@ -7,7 +7,7 @@ fixtures; no provider is called.
 """
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
 
@@ -1342,3 +1342,136 @@ def test_gitlab_receipt(
     db_session.flush()
     data = client.get("/api/v1/cost/pull-request", params={"run": str(run.id)}).json()
     assert data["key"] == key and data["amount"] == 4
+
+
+@pytest.fixture
+def deepseek_model(db_session: Session, test_user: models.User) -> models.AIModel:
+    """A native DeepSeek model, priced by the time-stamped provider tariff."""
+    row = crud_ai_model.create(
+        db_session,
+        obj_in={
+            "name": "Native reviewer",
+            "provider_name": "deepseek",
+            "model_identifier": "deepseek-flash",
+            "api_endpoint": "https://api.deepseek.com/v1",
+            "meta_data": {"gateway": {"enabled": True}},
+            "account_id": test_user.account_id,
+        },
+    )
+    db_session.flush()
+    return row
+
+
+@pytest.fixture
+def tariff_clock(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Set the moment the provider tariff is read."""
+    from preloop.services import deepseek_pricing
+
+    read = deepseek_pricing.native_tariff
+    now = {"at": datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)}
+    monkeypatch.setattr(
+        deepseek_pricing,
+        "native_tariff",
+        lambda model, *, observed_at=None: read(
+            model, observed_at=observed_at or now["at"]
+        ),
+    )
+    return now
+
+
+def _review_plan(
+    client: TestClient,
+    tracker: models.Tracker,
+    project: models.Project,
+    model: models.AIModel,
+) -> dict[str, Any]:
+    """Read what the console shows before the person confirms."""
+    response = client.get(
+        "/api/v1/flows/review-setup/coverage",
+        params={
+            "tracker_id": str(tracker.id),
+            "project_id": str(project.id),
+            "ai_model_id": str(model.id),
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["repositories"][0]
+
+
+def test_a_confirmation_minutes_after_the_preview_is_accepted(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    deepseek_model: models.AIModel,
+    preset: models.Flow,
+    tariff_clock: dict[str, datetime],
+) -> None:
+    """Time passing and connection bookkeeping are not changes to the review."""
+    tracker = _tracker(db_session, test_user, "bitbucket")
+    project = _project(db_session, tracker)
+    plan = _review_plan(client, tracker, project, deepseek_model)
+
+    tariff_clock["at"] += timedelta(minutes=7)
+    # A periodic connection check and a catalog refresh touch both rows.
+    crud_tracker.validate(db_session, id=str(tracker.id), is_valid=True)
+    later = datetime(2027, 1, 1)
+    tracker.updated_at = later
+    deepseek_model.updated_at = later
+    db_session.flush()
+
+    response = _enable(
+        client, tracker, project, deepseek_model, plan_digest=plan["plan_digest"]
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "created"
+
+
+@pytest.mark.parametrize(
+    "change", ["price", "model", "events", "sign_in", "server", "preset"]
+)
+def test_a_changed_price_or_scope_is_still_refused(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    deepseek_model: models.AIModel,
+    preset: models.Flow,
+    tariff_clock: dict[str, datetime],
+    change: str,
+) -> None:
+    """A stale approval cannot enable something else than was shown."""
+    tracker = _tracker(db_session, test_user, "bitbucket")
+    project = _project(db_session, tracker)
+    plan = _review_plan(client, tracker, project, deepseek_model)
+    extra: dict[str, Any] = {}
+
+    if change == "price":
+        # The provider's weekday peak rate starts at 06:00 UTC.
+        tariff_clock["at"] += timedelta(hours=18, minutes=1)
+    elif change == "model":
+        deepseek_model.model_identifier = "deepseek-v4-pro"
+    elif change == "events":
+        extra["trigger"] = "updates"
+    elif change == "sign_in":
+        crud_tracker.update(
+            db_session, db_obj=tracker, obj_in={"api_key": "another-synthetic"}
+        )
+    elif change == "server":
+        tracker.url = "https://other.example.com"
+    else:
+        preset.config_revision = (preset.config_revision or 0) + 1
+    db_session.flush()
+
+    response = _enable(
+        client,
+        tracker,
+        project,
+        deepseek_model,
+        plan_digest=plan["plan_digest"],
+        **extra,
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "Review settings or access changed. Check coverage again."
+    )

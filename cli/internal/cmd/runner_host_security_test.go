@@ -269,6 +269,44 @@ func TestHostExecAndDockerOutcomesUseDistinctProtocolsAfterLogs(t *testing.T) {
 	}
 }
 
+func TestInterruptedHostRunSendsTheAgentDocument(t *testing.T) {
+	received := make(chan map[string]any, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var message map[string]any
+		if conn.ReadJSON(&message) == nil {
+			received <- message
+		}
+	}))
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	workspace := t.TempDir()
+	writeAgentResult(t, workspace, interruptedReport)
+	outcome := leasedJobOutcome{executionID: "execution", status: "FAILED", hostExec: true, profile: "native", errMsg: "Execution budget exceeded"}
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if err := writeJobOutcome(conn, outcome); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case message := <-received:
+		document, _ := message["agent_result"].(map[string]any)
+		if message["status"] != "FAILED" || document["outcome"] != "founder" {
+			t.Fatalf("completion = %v", message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no completion")
+	}
+}
+
 func TestHostExecRejectsNonDataJobFieldsAndWrongProtocol(t *testing.T) {
 	for _, key := range []string{"launch", "launch_version", "script", "environment", "account_api_token", "custom_commands", "argv", "resume_from"} {
 		job := nativeTestJob()

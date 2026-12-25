@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -21,6 +22,24 @@ ClaudeCodePrompts = Literal["ask", "rules", "auto", "terminal"]
 
 class SubjectGovernanceConfig(RouteFields):
     allowed_models: List[str] = Field(default_factory=list)
+    denied_models: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Models this subject may not use, in the same spellings as "
+            "allowed_models. A blocked release also stops the family from "
+            "following newer releases past it until one is listed. An update "
+            "that omits the field keeps the stored value."
+        ),
+    )
+    follow_new_releases: Optional[bool] = Field(
+        None,
+        description=(
+            "Whether allowed_models also admits newer releases of the listed "
+            "model families. None inherits: a managed agent uses the account "
+            "default, every other subject stays exact. An update that omits "
+            "the field keeps the stored value."
+        ),
+    )
     model_budgets: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     tool_rules: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
     tool_enabled_overrides: Dict[str, bool] = Field(default_factory=dict)
@@ -78,6 +97,20 @@ class AgentToolLimitView(BaseModel):
     tools: list[LimitedTool]
 
 
+ModelAccessState = Literal["listed", "pinned", "newer_release", "blocked", "configured"]
+
+
+class AgentModelAccess(BaseModel):
+    """How the model rules treat one model an agent could reach."""
+
+    ai_model_id: str
+    alias: str
+    state: ModelAccessState
+    #: The listed release that admitted a newer one.
+    via_entry: Optional[str] = None
+    first_used_at: Optional[datetime] = None
+
+
 class SubjectGovernanceResponse(BaseModel):
     subject_type: str
     subject_id: str
@@ -89,6 +122,10 @@ class SubjectGovernanceResponse(BaseModel):
     tool_limit: AgentToolLimitView | None = None
     #: The agent may be limited, but its sets could not be read.
     tool_limit_unknown: bool = False
+    #: The switch after inheritance. Set for agents only.
+    follow_new_releases_effective: Optional[bool] = None
+    #: Set for agents only.
+    model_access: Optional[List[AgentModelAccess]] = None
 
 
 class AccountGovernanceDefaults(RouteFields):
@@ -117,6 +154,13 @@ class AccountGovernanceDefaults(RouteFields):
             'without their own setting inherit this; absent/None means "ask".'
         ),
     )
+    follow_new_releases: Optional[bool] = Field(
+        None,
+        description=(
+            "Account default for whether agents may use newer releases of "
+            "their allowed model families. Absent/None means on."
+        ),
+    )
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
@@ -135,6 +179,8 @@ class AccountGovernanceDefaultsResponse(BaseModel):
     # How many managed agents carry an explicit override, so the console can
     # say "N agents override this" next to the default editor.
     override_agent_ids: List[str] = Field(default_factory=list)
+    # Agents with their own newer-release switch.
+    follow_override_agent_ids: List[str] = Field(default_factory=list)
 
 
 class FlowGovernanceResponse(SubjectGovernanceResponse):

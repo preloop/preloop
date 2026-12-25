@@ -80,8 +80,10 @@ restart check supports `covered`. Waiting cases advance past the configured
 CI deadline. Duplicate delivery and terminal callbacks reuse the audit.
 
 Read the checked verdict in lifecycle history or the linked assessment, not
-the raw agent result. Delivery Report's raw execution import skips Jira
-because that result precedes the final authority check. This integration
+the raw agent result. The [Delivery Report](delivery-report.md) shows the same
+checked verdict next to each closed ticket, and names the Jira projects where
+this audit is not enabled. It never reads the raw agent result, which precedes
+the final authority check. This integration
 does not ingest Pipelines logs, previews, deployment evidence or devinfo.
 The replay does not test live permissions, webhook delivery, sandbox/model
 execution, or a real tenant. No flow is enabled by installing this change.

@@ -1106,11 +1106,11 @@ def test_sanitize_header_value_strips_crlf_and_caps_length():
     assert _sanitize_header_value("模型🚀") == "???"
 
 
-def _allowlist_denial_detail() -> str:
+def _allowlist_denial_detail(usable: str = "Beta Flash, Alpha Chat") -> str:
     return (
-        "Model 'vendor/alpha-chat' is not in this agent's allowed models "
-        "(Beta Flash, Alpha Chat). Pick an allowed model or edit the applicable governance "
-        "policy in the Preloop console."
+        "Model 'vendor/alpha-chat' is not in this agent's allowed models. "
+        f"Allowed now: {usable}. An admin can allow it under Models & spend in "
+        "the Preloop console."
     )
 
 
@@ -1148,14 +1148,22 @@ def test_budget_denial_detail_names_model_and_allowlist():
     assert OpenAIGatewayService._budget_denial_detail(denied) == (
         _allowlist_denial_detail()
     )
-    assert OpenAIGatewayService._budget_denial_code(denied) == "model_not_allowed"
+    error = OpenAIGatewayService._preflight_denial_error(
+        denied, "openai", OpenAIGatewayService._budget_denial_detail(denied)
+    )
+    assert (error.status_code, error.code) == (403, "model_not_allowed")
 
     free_tier = _result("free_hosted_model_budget_exceeded")
     assert OpenAIGatewayService._budget_denial_detail(free_tier) == (
         "Model gateway budget exceeded: free-tier hosted model limit reached. "
         "Configure your own OpenAI/Anthropic API key or upgrade your plan."
     )
-    assert OpenAIGatewayService._budget_denial_code(free_tier) is None
+    assert (
+        OpenAIGatewayService._preflight_denial_error(
+            free_tier, "openai", "limit"
+        ).status_code
+        == 429
+    )
 
     unknown = _result("something_new")
     assert (
@@ -1244,7 +1252,13 @@ def test_chat_completions_endpoint_returns_model_not_allowed_for_allowlist_denia
 
     assert response.status_code == 403
     body = response.json()
-    assert body["error"]["message"] == _allowlist_denial_detail()
+    assert body["error"]["message"] == (
+        "Model 'vendor/alpha-chat' is not in this API key's allowed models. "
+        "Allowed now: none. It can be changed in the key's settings in the "
+        "Preloop console."
+    )
+    assert body["error"]["reason"] == "not_listed"
+    assert body["error"]["allowed_models"] == []
     assert body["error"]["type"] == "permission_error"
     assert body["error"]["code"] == "model_not_allowed"
     mock_completion.assert_not_called()

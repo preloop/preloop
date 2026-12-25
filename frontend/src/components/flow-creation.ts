@@ -17,6 +17,8 @@ import {
   createReviewedFlow,
   creationReceipt,
   previewCreation,
+  suggestCheck,
+  type CheckSuggestion,
   type CreationPlan,
   type CreationReceipt,
   type FlowChoice,
@@ -26,6 +28,12 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import { confirmDialog } from './confirm-dialog';
 import { renderFlowSteps, flowStepsStyles } from './flow-steps';
 import { flowRuntimeLabel } from '../utils/flow-runtime';
+import type { GitCloneConfig } from '../types';
+import {
+  needsRepositoryChecks,
+  withCheckChoice,
+  type CheckChoice,
+} from '../utils/verification-profile';
 import { presetEvent, reviewPreset } from './flow-choice-list';
 import type { CreationEditor, PreloopFlowForm } from './preloop-flow-form';
 import './preloop-flow-form';
@@ -146,6 +154,12 @@ export class FlowCreation extends LitElement {
   @state() private storageError = false;
   @state() private resumed = false;
   @state() private reading = false;
+  /** The submitted clone settings, before any choice about checks. */
+  @state() private clone?: GitCloneConfig;
+  @state() private checks?: CheckChoice;
+  @state() private checkMode: 'command' | 'docs' = 'command';
+  @state() private checkCommand = '';
+  @state() private suggestion?: CheckSuggestion;
   private flow?: Record<string, unknown>;
   private snapshot?: string;
   private entry = '';
@@ -432,6 +446,7 @@ export class FlowCreation extends LitElement {
     }
     this.editor = undefined;
     this.flow = undefined;
+    this.clearChecks();
     this.snapshot = undefined;
     this.requestId = undefined;
     this.loaded = false;
@@ -543,7 +558,114 @@ export class FlowCreation extends LitElement {
     const flow = structuredClone(event.detail.flow);
     flow.is_enabled = this.flow?.is_enabled ?? flow.is_enabled;
     this.flow = flow;
-    event.detail.waitUntil(this.preview());
+    this.clone = flow.git_clone_config as GitCloneConfig | undefined;
+    // Going back to Setup must not drop a choice already made in Review.
+    if (this.checks) this.applyChecks(this.checks);
+    event.detail.waitUntil(this.preview().then(() => this.suggest()));
+  }
+  private clearChecks(): void {
+    this.clone = this.checks = this.suggestion = undefined;
+    this.checkMode = 'command';
+    this.checkCommand = '';
+  }
+  private applyChecks(choice: CheckChoice): void {
+    const { clone } = this;
+    if (!clone?.verification || !needsRepositoryChecks(clone)) return;
+    this.checks = choice;
+    this.flow = {
+      ...this.flow,
+      git_clone_config: {
+        ...clone,
+        verification: withCheckChoice(clone.verification, choice),
+      },
+    };
+  }
+  /** Offer a detected command. A failed read only leaves the field empty. */
+  private async suggest(): Promise<void> {
+    if (!this.plan?.checks_required || !this.flow) return;
+    const { clone } = this;
+    try {
+      const found = await suggestCheck(this.flow, this.abort.signal);
+      if (this.clone !== clone || this.revoked) return;
+      this.suggestion = found;
+      if (!this.checkCommand && found.command)
+        this.checkCommand = found.command;
+    } catch {
+      /* The person types the command. */
+    }
+  }
+  /** Whether the draft holds the choice the controls show. */
+  private get checksApplied(): boolean {
+    if (!needsRepositoryChecks(this.clone)) return true;
+    const applied = this.checks;
+    if (!applied) return false;
+    return 'docsOnly' in applied
+      ? this.checkMode === 'docs'
+      : this.checkMode === 'command' &&
+          applied.command === this.checkCommand.trim();
+  }
+  private checkChoice(): unknown {
+    if (!needsRepositoryChecks(this.clone)) return nothing;
+    const command = this.checkCommand.trim();
+    const found = this.suggestion;
+    const disabled = this.busy || this.pending;
+    return html`<section class="checks" data-checks>
+      <sl-radio-group
+        label="Checks before a pull request"
+        .value=${this.checkMode}
+        @sl-change=${(event: Event) => {
+          this.checkMode = (event.target as HTMLInputElement).value as
+            'command' | 'docs';
+        }}
+      >
+        <sl-radio value="command" ?disabled=${disabled}
+          >Run a test or lint command</sl-radio
+        >
+        <sl-radio value="docs" ?disabled=${disabled}
+          >Docs only for now</sl-radio
+        >
+      </sl-radio-group>
+      ${
+        this.checkMode === 'command'
+          ? html`<sl-input
+              data-check-command
+              label="Command"
+              placeholder="npm test"
+              help-text=${
+                found?.command && this.checkCommand === found.command
+                  ? `Suggested from ${found.detected_from} in ${found.repository}. Check it before you use it.`
+                  : 'Runs in the repository. A pull request opens only when it succeeds.'
+              }
+              maxlength="4000"
+              .value=${this.checkCommand}
+              ?disabled=${disabled}
+              @sl-input=${(event: Event) => (this.checkCommand = (event.target as HTMLInputElement).value)}
+            ></sl-input>`
+          : html`<p>
+              Changes to documentation can open a pull request. Any other change
+              is blocked until you add a command to the flow.
+            </p>`
+      }
+      ${
+        this.checksApplied
+          ? html`<p role="status">
+              ${this.checkMode === 'docs' ? 'Docs only for now.' : 'This command runs before each pull request.'}
+            </p>`
+          : html`<sl-button
+              size="small"
+              variant="primary"
+              data-use-checks
+              ?disabled=${disabled || (this.checkMode === 'command' && !command)}
+              @click=${() => {
+                this.applyChecks(
+                  this.checkMode === 'docs' ? { docsOnly: true } : { command }
+                );
+                void this.preview();
+              }}
+              >${this.checkMode === 'docs' ? 'Continue with docs only' : 'Use this command'}</sl-button
+            >`
+      }
+    </section>`;
   }
   private async preview(): Promise<void> {
     if (!this.flow || this.busy) return;
@@ -576,6 +698,7 @@ export class FlowCreation extends LitElement {
   }
   private async create(): Promise<void> {
     if (!this.flow || !this.plan || this.plan.blockers.length) return;
+    if (!this.checksApplied) return;
     this.busy = true;
     this.pending = true;
     this.error = '';
@@ -692,6 +815,7 @@ export class FlowCreation extends LitElement {
   }
   private reset(): void {
     this.forget();
+    this.clearChecks();
     this.dirty = false;
     this.requestId = undefined;
     this.saved = undefined;
@@ -770,6 +894,7 @@ export class FlowCreation extends LitElement {
           }}
           >Enable on creation</sl-switch
         >
+        ${this.checkChoice()}
         ${
           p
             ? html`
@@ -811,7 +936,7 @@ export class FlowCreation extends LitElement {
                 </details>
                 ${p.requirements.map((text) => html`<p role="status">${text}</p>`)}
                 ${this.chat && this.flow?.chat_alias && p.requirements.some((r) => r.includes('chat')) ? html`<sl-button size="small" @click=${() => this.connect('/console/settings/chat')}>Connect chat</sl-button>` : nothing}
-                ${p.blockers.length ? html`<p>Go back to fix these requirements or turn off Enable on creation to save paused.</p>` : nothing}
+                ${this.flow?.is_enabled && p.requirements.length ? html`<p>Go back to fix these requirements or turn off Enable on creation to save paused.</p>` : nothing}
               `
             : this.busy
               ? html`<p aria-busy="true">Checking the current settings…</p>`
@@ -896,7 +1021,7 @@ export class FlowCreation extends LitElement {
                       size="small"
                       data-primary
                       variant="primary"
-                      ?disabled=${this.busy || !this.ready || this.pending || (this.step === 2 && !this.loaded) || (this.step === 3 && !!this.plan?.blockers.length)}
+                      ?disabled=${this.busy || !this.ready || this.pending || (this.step === 2 && !this.loaded) || (this.step === 3 && !!this.plan && (this.plan.blockers.length > 0 || !this.checksApplied))}
                       @click=${() => (this.step === 3 && !this.plan ? this.preview() : this.advance())}
                       >${this.busy ? (this.pending ? 'Creating…' : 'Checking…') : this.step < 3 ? 'Continue' : this.plan ? 'Create flow' : 'Review again'}</sl-button
                     >`
@@ -986,6 +1111,20 @@ export class FlowCreation extends LitElement {
       dd {
         line-height: 1.55;
         overflow-wrap: anywhere;
+      }
+      .checks {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        justify-items: start;
+        margin-block: var(--sl-spacing-medium);
+        padding-top: var(--sl-spacing-medium);
+        border-top: 1px solid var(--console-hairline);
+      }
+      .checks sl-input {
+        width: 100%;
+      }
+      .checks p {
+        margin: 0;
       }
       p,
       dt {

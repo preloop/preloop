@@ -304,3 +304,29 @@ def test_nested_cold_pull_uses_one_pinned_connection(db_session: Session) -> Non
         ) as pull:
             assert pull
             assert engine.pool.checkedout() == checked_out
+
+
+@pytest.fixture
+def no_docker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Compose install's worker: no Docker host and no socket."""
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr("aiodocker.docker._sock_search_paths", [])
+    monkeypatch.setattr(
+        "aiodocker.Docker._get_docker_context_endpoint", lambda *_args: None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_launch_without_docker_says_to_connect_a_runner(
+    no_docker: None,
+) -> None:
+    """The failed run names the way out instead of a bare AssertionError."""
+    executor = ContainerAgentExecutor("codex", {}, "agent:latest")
+    with pytest.raises(lifecycle.DockerUnavailableError, match="private runner"):
+        await executor._get_docker_client()
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_without_docker_has_nothing_to_do(no_docker: None) -> None:
+    """A server that starts no containers does not log a failure every pass."""
+    await lifecycle.sweep_docker_agents(MagicMock())

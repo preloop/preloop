@@ -54,6 +54,10 @@ class UpstreamConnection(Base):
     lease_id: Mapped[UUID | None]
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A sign-in that replaces this grant, which stays in use until it completes.
+    attempt_id: Mapped[UUID | None]
+    # Sign-ins in a row that the provider never returned.
+    expired_attempts: Mapped[int] = mapped_column(default=0, server_default="0")
 
     def to_dict(self) -> dict[str, object]:
         """Return display metadata only."""
