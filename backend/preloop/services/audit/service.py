@@ -5,7 +5,7 @@ import logging
 import re
 import sys
 from typing import Any, Callable, Dict, List, Optional, Union
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import Request
 from sqlalchemy.orm import Session
@@ -1265,6 +1265,60 @@ class AuditService:
             )
         except Exception as e:
             logger.error(f"Failed to log runtime session event: {type(e).__name__}")
+
+    def log_pull_request_opened(
+        self,
+        db: Session,
+        account_id: Union[UUID, str],
+        execution_id: Union[UUID, str],
+        flow_id: Union[UUID, str],
+        pr_url: str,
+        reference: str,
+        issue_key: Optional[str] = None,
+        source_branch: Optional[str] = None,
+    ) -> None:
+        """Record, once per pull request, that a run opened it.
+
+        Args:
+            db: Database session, with no pending caller changes.
+            account_id: Account the run belongs to.
+            execution_id: Run that opened the pull request.
+            flow_id: Flow of that run.
+            pr_url: Normalized pull request URL.
+            reference: Repository and number, for example ``owner/repo#4``.
+            issue_key: Key of the ticket that triggered the run, if any.
+            source_branch: Head branch, when known.
+        """
+        if not self.enabled:
+            return
+        # A follow-up run binds the same pull request again.
+        event_id = uuid5(NAMESPACE_URL, f"pull_request_opened:{account_id}:{pr_url}")
+        try:
+            if crud_audit_log.get(db, id=event_id) is not None:
+                return
+            details: Dict[str, Any] = {
+                "audit_event_id": str(event_id),
+                "flow_execution_id": str(execution_id),
+                "flow_id": str(flow_id),
+                "pr_url": pr_url,
+            }
+            if issue_key:
+                details["issue_key"] = issue_key
+            if source_branch:
+                details["source_branch"] = source_branch
+            crud_audit_log.log_action(
+                db=db,
+                account_id=account_id,
+                action="pull_request_opened",
+                resource_type="pull_request",
+                # The audit search reads this column, so the ticket is in it.
+                resource_id=" ".join(filter(None, (issue_key, reference)))[:255],
+                status="success",
+                details=details,
+            )
+        except Exception as e:
+            db.rollback()
+            logger.error(f"Failed to log an opened pull request: {type(e).__name__}")
 
     def log_model_gateway_request(
         self,

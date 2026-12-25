@@ -4247,6 +4247,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
     ) -> tuple[float, int] | None:
         """Find the longest model call that can explain an execution timeout.
 
+        A call the run recovered from explains nothing: only calls after the
+        last successful one within the bound can have used up the deadline.
+
         Args:
             db: Database session.
             execution_id: Owning execution, matched directly or by session source.
@@ -4255,17 +4258,24 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
 
         Returns:
             Duration in seconds and HTTP status of the longest qualifying call,
-            or None when no non-cancelled call exceeded the bound or returned a 5xx.
+            or None when no non-cancelled call exceeded the bound or returned a
+            5xx, or a successful call followed each of them.
         """
-        candidates = select(ApiUsage.duration, ApiUsage.status_code).where(
+        unhealthy = or_(
+            ApiUsage.duration > idle_seconds,
+            ApiUsage.status_code.between(500, 599),
+        )
+        candidates = select(
+            ApiUsage.duration,
+            ApiUsage.status_code,
+            ApiUsage.timestamp,
+            unhealthy.label("unhealthy"),
+        ).where(
             gateway_action_condition(),
             exclude_customer_overhead_condition(),
             # Stopping the agent can itself produce a client cancellation.
             ApiUsage.status_code != 499,
-            or_(
-                ApiUsage.duration > idle_seconds,
-                ApiUsage.status_code.between(500, 599),
-            ),
+            or_(unhealthy, ApiUsage.status_code < 400),
         )
         # Keep each branch keyed by an indexed API usage foreign key. Explicit
         # execution attribution takes precedence over the session source.
@@ -4283,9 +4293,19 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.flow_execution_id.is_(None),
             ApiUsage.runtime_session_id == session_id,
         )
-        attributed = union_all(direct, via_session).subquery()
+        attributed = union_all(direct, via_session).cte("attributed")
+        # The row is written when the call ends, so its time orders outcomes.
+        recovered_at = (
+            select(func.max(attributed.c.timestamp))
+            .where(attributed.c.unhealthy.is_(False))
+            .scalar_subquery()
+        )
         row = db.execute(
             select(attributed.c.duration, attributed.c.status_code)
+            .where(
+                attributed.c.unhealthy.is_(True),
+                or_(recovered_at.is_(None), attributed.c.timestamp > recovered_at),
+            )
             .order_by(attributed.c.duration.desc(), attributed.c.status_code.desc())
             .limit(1)
         ).first()

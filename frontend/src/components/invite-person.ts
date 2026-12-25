@@ -21,10 +21,12 @@ import {
   sessionOwner,
 } from '../controllers/invitation-session';
 import { currentConsoleSession } from '../console-session';
+import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
 import {
   ACCESS_UNAVAILABLE,
   InviteAccessError,
+  PlanLimitError,
   ROLES_UNAVAILABLE,
   invitationAllowed,
   readInviteAccess,
@@ -186,6 +188,7 @@ export class InvitePerson extends LitElement {
     { name: string; server: string }
   >();
   @state() private loadError = '';
+  @state() private planLimit = false;
   @state() private fieldError = '';
   @state() private sendError = '';
   @state() private sending = false;
@@ -449,8 +452,9 @@ export class InvitePerson extends LitElement {
         )
       )
         return roles;
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof PlanLimitError) throw error;
     }
     throw new InviteAccessError(ROLES_UNAVAILABLE);
   }
@@ -461,6 +465,7 @@ export class InvitePerson extends LitElement {
     this.reader = new AbortController();
     const current = (): boolean => this.current(generation);
     this.loadError = '';
+    this.planLimit = false;
     this.roleChosen = false;
     this.step = 0;
     this.preview = null;
@@ -497,11 +502,13 @@ export class InvitePerson extends LitElement {
       );
       this.dispatchEvent(new CustomEvent('invite-access-verified'));
     } catch (error) {
-      if (this.open && generation === this.generation)
+      if (this.open && generation === this.generation) {
+        this.planLimit = error instanceof PlanLimitError;
         this.loadError =
           error instanceof InviteAccessError
             ? error.message
             : 'Could not load available roles and tool sets.';
+      }
     }
   }
 
@@ -1332,7 +1339,15 @@ export class InvitePerson extends LitElement {
     const body = this.loadError
       ? html`<div class="stack">
           <span role="alert">${this.loadError}</span>
-          <div><sl-button @click=${this.load}>Retry</sl-button></div>
+          <div>
+            ${
+              this.planLimit
+                ? html`<sl-button href=${consoleHref('/console/settings/plan')}
+                    >Compare plans</sl-button
+                  >`
+                : html`<sl-button @click=${this.load}>Retry</sl-button>`
+            }
+          </div>
         </div>`
       : this.sets === null
         ? html`<div
