@@ -332,6 +332,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Self-hosted servers that push through the hosted push proxy: iPhone and iPad
+  notifications now carry their action buttons and are grouped by subject, and
+  an Android phone that Google reports as gone is removed. The last part needs a
+  proxy that returns the verdict; without it the phone stays registered.
 - A second iPhone, iPad or Android phone no longer takes the push notifications
   away from the first. Each device keeps its own registration, a changed push
   token replaces only that device's old one, and logging out also revokes the key
@@ -715,6 +719,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some routes, so an agent asked its user to sign in again.
 - Codex on a model that uses a Claude subscription is told that only Claude Code
   can use it and what to choose instead.
+- Home activity, the Inventory tools tab and the gateway section no longer
+  answer 500 at random. A query part without a name could take the name of
+  another part of the same query, which then failed to compile.
 - Codex, Gemini and OpenCode runs wait for a held tool call as long as the
   approval route allows. The lookup failed on every run, so the wait was always
   600 seconds. It is now never shorter than that.
