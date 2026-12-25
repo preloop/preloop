@@ -1147,11 +1147,14 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
   }
 }
 
-/** Where one output opens: its run, its session, else its flow. */
+/** Where one output opens: its run, its session, its case or its costs. */
 export function outputHref(item: DeliveryItem): string | null {
   const id = encodeURIComponent;
   if (item.execution_id) return '/console/runs/' + id(item.execution_id);
   if (item.session_id) return sessionHref(item.session_id);
+  if (item.approval_id) return '/console/approval/' + id(item.approval_id);
+  if (item.pull_request)
+    return '/console/spend?group=pull_request&pr=' + id(item.pull_request);
   if (item.flow_id) return '/console/flows/' + id(item.flow_id);
   return null;
 }
@@ -1317,7 +1320,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                       >`
                   : nothing
               }
-              ${units.per_review_usd != null ? html`<span>Per review <b>${formatUsd(units.per_review_usd)} est.</b></span>` : nothing}
+              ${units.per_review_usd != null ? html`<span title="From the runs that posted a review">Cost per review <b>${formatUsd(units.per_review_usd)} est.</b></span>` : nothing}
             </div>`
           : nothing
       }
@@ -1384,14 +1387,23 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
       }
       ${
         attributed !== undefined && total > 0
-          ? html`<p class="note">
+          ? html`<p class="note" data-testid="output-coverage">
               ${
                 per != null
                   ? `${formatUsd(per)} est. per output.`
-                  : 'Cost per output unknown: some work has no price.'
+                  : attributed
+                    ? 'Cost per output unknown: some work has no price.'
+                    : 'No output here has a cost of its own: none is linked to a priced run or session.'
               }
-              Cost known for ${formatCount(attributed)} of
-              ${formatCount(total)}.
+              Cost known for ${formatCount(attributed)} of ${formatCount(total)}
+              outputs.
+              ${
+                !attributed && read.details.can_view_report
+                  ? html`<a href="/console/reports/delivery"
+                      >Compare work and cost in Reports</a
+                    >`
+                  : nothing
+              }
             </p>`
           : nothing
       }
@@ -1434,7 +1446,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                           >${
                             item.estimated_cost != null
                               ? formatUsd(item.estimated_cost) + ' est.'
-                              : attributed != null
+                              : attributed
                                 ? 'Cost unknown'
                                 : ''
                           }</span

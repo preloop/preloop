@@ -1,6 +1,7 @@
 """One authorized projection for Home and delivery definition previews."""
 
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -254,6 +255,44 @@ def _costs(read: Read, source: Any) -> Any:
     )
 
 
+def _references(read: Read, rows: Sequence[Any]) -> dict[UUID, dict[str, Any]]:
+    """What this reader may already see of one page of outputs elsewhere.
+
+    A merged request is named to people who may read projects, and carries the
+    key of its Spend page only when they may read costs too. An issue rule
+    needs view_issues, so its key is known to everyone who gets the row. No
+    title and no other source payload is returned.
+    """
+    found: dict[UUID, dict[str, Any]] = {}
+    ids: dict[str, list[UUID]] = defaultdict(list)
+    for row in rows:
+        ids["merge" if row.action == "merged" else row.kind].append(row.source)
+        if row.kind == "approval":
+            found[row.source] = {"approval_id": str(row.source)}
+    if ids["merge"] and "projects" in read.rights:
+        pr = models.IssueCostPullRequest
+        for uid, url in read.db.execute(
+            select(pr.id, pr.pr_key).where(
+                pr.account_id == read.account, pr.id.in_(ids["merge"])
+            )
+        ):
+            if reference := pulse._url_key(url):
+                found[uid] = {"subject": reference}
+                if "cost" in read.rights:
+                    found[uid]["pull_request"] = url
+    if ids["issue"] and "issues" in read.rights:
+        issue = models.Issue
+        allowed = work_issues(read.db, read.account).with_entities(issue.id)
+        for uid, key in read.db.execute(
+            select(issue.id, issue.key).where(
+                issue.id.in_(ids["issue"]), issue.id.in_(allowed)
+            )
+        ):
+            if key:
+                found[uid] = {"subject": key}
+    return found
+
+
 def results(read: Read, definition: Definition, kind: str | None = None) -> Result:
     """Count in SQL before paging. Bind continuations to this definition."""
     read.key = digest(read.key, definition.revision, definition.rules)
@@ -335,13 +374,15 @@ def results(read: Read, definition: Definition, kind: str | None = None) -> Resu
     if not total and not read.anchor:
         return result
 
-    # Only the opaque key leaves the server. No source payload or private URL.
+    # The opaque key pages. `_references` adds what the reader may see by name.
     key = func.encode(
         func.sha256(func.convert_to(source.c.kind + source.c.id.cast(String), "UTF8")),
         "hex",
     )
     query = select(
         key.label("key"),
+        source.c.id.label("source"),
+        source.c.session,
         source.c.kind,
         source.c.at,
         source.c.subject,
@@ -361,6 +402,7 @@ def results(read: Read, definition: Definition, kind: str | None = None) -> Resu
     rows = read.db.execute(
         query.order_by(source.c.at.desc(), key.desc()).limit(read.limit + 1)
     ).all()
+    references = _references(read, rows[: read.limit])
     for row in rows[: read.limit]:
         item = {
             "id": row.key,
@@ -369,6 +411,9 @@ def results(read: Read, definition: Definition, kind: str | None = None) -> Resu
             "subject": row.subject,
             "action": row.action,
         }
+        if row.session is not None:
+            item["session_id"] = str(row.session)
+        item.update(references.get(row.source, {}))
         if row.cost is not None:
             item["estimated_cost"] = row.cost
         result.items.append(item)

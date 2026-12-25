@@ -203,6 +203,9 @@ export interface DeliveryItem {
   session_id?: string;
   execution_id?: string;
   flow_id?: string;
+  approval_id?: string;
+  /** The key of a merged request's own page in Spend, when it may be read. */
+  pull_request?: string;
   estimated_cost?: number;
 }
 
