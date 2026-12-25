@@ -430,6 +430,7 @@ def card(entry: dict[str, Any], setup: Setup) -> VerdictCard:
     names = _join([item.title for item in chosen])
     sentences: list[str] = []
     actions: list[CardAction] = []
+    issues: list[dict[str, Any]] = []
     propose = False
     gap = entry["about"] == "gap"
     if scope == "out":
@@ -443,6 +444,9 @@ def card(entry: dict[str, Any], setup: Setup) -> VerdictCard:
         for item in nearest[:1]:
             actions += _open(item.open, setup) if item.open else []
     elif served == "not_found":
+        # The switch counts now, also for a verdict stored before it changed.
+        searched = bool(entry["issues_searched"]) and public_issues.enabled()
+        issues = entry["issues"] if searched else []
         part = "the missing part" if gap else "this"
         headline = f"I could not find {part} in Preloop {entry['version']}"
         if entry["latest"]:
@@ -452,16 +456,16 @@ def card(entry: dict[str, Any], setup: Setup) -> VerdictCard:
             )
         if scope == "edge":
             sentences.append("It is near the edge of what Preloop is for.")
-        if entry["issues"]:
+        if issues:
             sentences.append("Someone may have asked for it already. See below.")
-        elif entry["issues_searched"]:
+        elif searched:
             sentences.append("No open public issue asks for the same thing.")
         else:
             sentences.append(
                 "The list of public issues is not loaded here, so I cannot offer "
                 "to draft one."
             )
-        propose = bool(entry["issues_searched"])
+        propose = searched
         actions += _open("page.documentation", setup, "Search the documentation")
     else:
         whole = served == "fully"
@@ -514,14 +518,14 @@ def card(entry: dict[str, Any], setup: Setup) -> VerdictCard:
             if key in catalogue.pages()
         ],
         actions=actions,
-        issues=[PublicIssue(**item) for item in entry["issues"]],
+        issues=[PublicIssue(**item) for item in issues],
         can_propose=propose,
     )
 
 
 def may_propose(db: Session, conversation_id: UUID) -> bool:
     """Whether a checked verdict in this conversation allows a public draft."""
-    return any(
+    return public_issues.enabled() and any(
         entry["served"] == "not_found"
         and entry["scope"] in {"in", "edge"}
         and entry["issues_searched"]

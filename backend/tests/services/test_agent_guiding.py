@@ -733,6 +733,23 @@ async def test_switching_public_issues_off_also_ignores_a_stored_copy(
 
 
 @pytest.mark.asyncio
+async def test_switching_public_issues_off_withdraws_an_earlier_offer(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The card and the tool ask the switch again, whatever was stored."""
+    _open(desk, "Can Preloop record my phone calls?")
+    _issues(desk, "Archive telephone audio of calls")
+    assert (await _not_found(desk))["may_propose_issue"]
+    monkeypatch.setenv(public_issues.SWITCH, "false")
+    (shown,) = desk.events().json()["verdicts"]
+    assert shown["card"]["can_propose"] is False and shown["card"]["issues"] == []
+    with pytest.raises(ToolError, match="needs a not found verdict"):
+        await desk.tool(PROPOSE, title="Record calls", description="Please.")
+    assert desk.events().json()["contribution_draft"] is None
+
+
+@pytest.mark.asyncio
 async def test_setup_reasons_are_named_from_the_live_setup(
     desk: Desk,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
