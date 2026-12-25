@@ -6,13 +6,14 @@ apps write such characters out on their own pages; a push in the background is
 drawn by the system from the raw text, so the server does it for pushes.
 
 The rules are those of the Android app (``VisibleText.kt``), which extend the
-list of the iOS app (``ArgumentText.visible``).
+list of the iOS app (``ArgumentText.visible``). The console's list is written
+from ``HIDDEN_RANGES`` by ``scripts/generate_hidden_characters.py``.
 """
 
 import unicodedata
 from typing import Any
 
-_HIDDEN_RANGES: tuple[tuple[int, int], ...] = (
+HIDDEN_RANGES: tuple[tuple[int, int], ...] = (
     # Controls, except tab and line feed.
     (0x00, 0x08),
     (0x0B, 0x1F),
@@ -50,7 +51,7 @@ _JOINERS = (0x200C, _JOINER)
 
 
 def _is_hidden(code: int) -> bool:
-    return any(first <= code <= last for first, last in _HIDDEN_RANGES)
+    return any(first <= code <= last for first, last in HIDDEN_RANGES)
 
 
 def _is_variation_selector(code: int) -> bool:

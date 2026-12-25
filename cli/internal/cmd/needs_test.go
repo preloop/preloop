@@ -144,6 +144,7 @@ func TestAnswerDecisionBody(t *testing.T) {
 type fakeDecisionClient struct {
 	options map[string][]string
 	forms   map[string]bool
+	calls   map[string]bool
 	posts   []string
 	bodies  []map[string]any
 }
@@ -158,7 +159,7 @@ func (f *fakeDecisionClient) Get(path string, result interface{}) error {
 	if f.forms[id] {
 		args["input_schema"] = map[string]any{"type": "object"}
 	}
-	raw, _ := json.Marshal(map[string]any{"tool_args": args})
+	raw, _ := json.Marshal(map[string]any{"tool_args": args, "is_question": !f.calls[id]})
 	return json.Unmarshal(raw, result)
 }
 
@@ -182,6 +183,24 @@ func TestAnswerPairsUsesDecisionEndpoint(t *testing.T) {
 		t.Fatalf("bodies: %v", client.bodies)
 	}
 	if !strings.Contains(out.String(), "✓ id-1 answered: ship") || !strings.Contains(out.String(), "✗ id-3") {
+		t.Fatalf("output: %s", out.String())
+	}
+}
+
+// An answer approves the request, so "no" to a call would let it run.
+func TestAnswerPairsRefusesACall(t *testing.T) {
+	client := &fakeDecisionClient{
+		options: map[string][]string{"call-1": {"yes", "no"}},
+		calls:   map[string]bool{"call-1": true},
+	}
+	var out bytes.Buffer
+	if err := answerPairs(&out, client, []string{"call-1", "no"}); err == nil {
+		t.Fatal("want an error for a call")
+	}
+	if len(client.posts) != 0 {
+		t.Fatalf("a call was answered: %v", client.posts)
+	}
+	if !strings.Contains(out.String(), "not a question") {
 		t.Fatalf("output: %s", out.String())
 	}
 }

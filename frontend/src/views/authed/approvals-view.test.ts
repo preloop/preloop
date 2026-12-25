@@ -1236,6 +1236,23 @@ describe('ApprovalsView', () => {
       }
     });
 
+    it('filters a live call by the real name of its tool', async () => {
+      const element = await renderList([baseRequest({ id: 'first' })]);
+      (element as any).handleWebSocketMessage({
+        type: 'approval_created',
+        approval_request_id: 'arrived',
+        tool_name: 'mcp/ask_user',
+        called_name: 'ask_user',
+        expires_at: inMinutes(1),
+      });
+      (element as any).toolFilter = 'ask_user';
+      (element as any).applyFilters();
+      await element.updateComplete;
+      expect(rows(element).map((row) => row.dataset.requestId)).to.deep.equal([
+        'arrived',
+      ]);
+    });
+
     it('keeps a on the same request when a live insert lands above it', async () => {
       const element = await renderList([
         baseRequest({ id: 'first', expires_at: inMinutes(10) }),

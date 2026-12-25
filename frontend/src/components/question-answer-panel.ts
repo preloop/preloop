@@ -1,3 +1,4 @@
+import { visibleText } from '../utils/visible-text';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state, query } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -281,7 +282,7 @@ export class QuestionAnswerPanel extends LitElement {
           <sl-icon name="chat-left-quote"></sl-icon>
           Agent question
         </div>
-        <p class="question-text">${this.question}</p>
+        <p class="question-text">${visibleText(this.question)}</p>
 
         ${hasForm ? this.renderForm() : nothing}
         ${
@@ -299,7 +300,7 @@ export class QuestionAnswerPanel extends LitElement {
                         ?disabled=${this.submitting}
                         @click=${() => this.emitOption(option)}
                       >
-                        ${option}
+                        ${visibleText(option)}
                       </sl-button>
                     `
                   )}

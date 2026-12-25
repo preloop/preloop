@@ -1,3 +1,4 @@
+import { feeDetails, feeComparison, feeStyles } from './subscription-fees';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
@@ -376,6 +377,7 @@ const CHART_KEY = 'preloop.spend.chart';
 @customElement('spend-console')
 export class SpendConsole extends LitElement {
   static styles = [
+    feeStyles,
     unsafeCSS(consoleStyles),
     consoleDialogStyles,
     repriceStyles,
@@ -847,6 +849,7 @@ export class SpendConsole extends LitElement {
   @state() private openKey: string | undefined;
   @state() private work: Region<SpendWork> = { status: 'loading' };
   @state() private activePoint: number | null = null;
+  @state() private includeFees = false;
   @state() private chart: 'daily' | 'total' =
     localStorage.getItem(CHART_KEY) === 'total' ? 'total' : 'daily';
   @state() private reviewOpen = false;
@@ -1424,6 +1427,7 @@ export class SpendConsole extends LitElement {
     )
       months.push({ value: current, label: window.label });
     return html`<select
+      class="page-select"
       aria-label="Period"
       .value=${current}
       @change=${this.onPeriod}
@@ -1444,6 +1448,35 @@ export class SpendConsole extends LitElement {
     </select>`;
   }
 
+  private renderFees(value: SpendSeries) {
+    const fees = value.subscription_fees;
+    if (!fees) return nothing;
+    const estimate = this.covered?.api_equivalent_cost;
+    return html`<div class="fee-metrics" aria-label="Cost summary metrics">
+      <div>
+        Total cost<strong class="fee-figure"
+          >${formatUsd(value.total_cost ?? value.total + fees.total)}</strong
+        >
+        <span class="fee-detail"
+          >${formatUsd(value.total)} metered + ${formatUsd(fees.total)}
+          fees</span
+        >
+      </div>
+      <div>
+        Metered spend<strong class="fee-figure"
+          >${formatUsd(value.total)}</strong
+        >
+        <span class="fee-detail">Budgets apply to metered spend.</span>
+      </div>
+      <div>
+        Subscription fees<strong class="fee-figure"
+          >${formatUsd(fees.total)}</strong
+        >${feeDetails(fees)}
+      </div>
+      ${value.volume?.subscription_requests ? html`<div>API-equivalent cost (estimate)<strong class="fee-figure">${estimate == null ? '—' : formatUsd(estimate)}</strong>${feeComparison(estimate, fees)}</div>` : nothing}
+    </div>`;
+  }
+
   private renderChart() {
     const region = this.series;
     const value = region.value;
@@ -1453,6 +1486,20 @@ export class SpendConsole extends LitElement {
         time${this.selection.only ? html`<small class="meta"> · Whole account</small>` : nothing}
       </h2>
       <div class="chart-tools">
+        ${
+          value?.subscription_fees
+            ? html`<label class="fee-toggle"
+                ><input
+                  type="checkbox"
+                  .checked=${this.includeFees}
+                  @change=${() => {
+                    this.includeFees = !this.includeFees;
+                    if (this.includeFees) this.chooseChart('daily');
+                  }}
+                />Include subscription fees</label
+              >`
+            : nothing
+        }
         <sl-button-group label="Amounts in the chart">
           ${(
             [
@@ -1483,14 +1530,13 @@ export class SpendConsole extends LitElement {
       aria-label="Spend over time"
       aria-busy=${region.value === undefined && region.status === 'loading' ? 'true' : 'false'}
     >
-      ${head}
+      ${head} ${value ? this.renderFees(value) : nothing}
       <div class="headline">
         ${
           value
-            ? html`<span class="total"
-                  >${formatUsd(value.total)} <small>est.</small></span
-                >
+            ? html`${value.subscription_fees ? html`<strong>${value.volume?.subscription_requests ? 'Subscription workload' : 'Metered activity'}</strong>` : html`<span class="total">${formatUsd(value.total)} <small>est.</small></span>`}
                 ${this.renderVolume(value)}
+                ${this.includeFees ? html`<span class="meta">Subscription fees (accrued) · ${formatUsd(value.subscription_fees?.total ?? 0)}</span>` : nothing}
                 <span class="meta">${this.limitText(value)}</span>
                 ${this.renderDayPicker(value)}
                 ${
@@ -1528,7 +1574,7 @@ export class SpendConsole extends LitElement {
       >${
         covered
           ? html`<span class="meta covered" data-testid="covered-use"
-              ><strong>Covered by subscription</strong>, not in the amount:
+              ><strong>Covered by subscription</strong>, outside metered spend ·
               ${figures(covered, volume.subscription_tokens)}${list ? `, ${list}` : ''}</span
             >`
           : nothing
@@ -1546,6 +1592,7 @@ export class SpendConsole extends LitElement {
   }
 
   private chooseChart(mode: 'daily' | 'total'): void {
+    if (mode === 'total') this.includeFees = false;
     this.chart = mode;
     this.activePoint = null;
     localStorage.setItem(CHART_KEY, mode);
@@ -1576,7 +1623,7 @@ export class SpendConsole extends LitElement {
       .sort((a, b) => (b.amount ?? 0) - (a.amount ?? 0));
     if (!days.length) return nothing;
     return html`<select
-      class="days"
+      class="days page-select"
       aria-label="Investigate one day"
       @change=${(event: Event) => {
         const field = event.target as HTMLSelectElement;
@@ -1607,7 +1654,14 @@ export class SpendConsole extends LitElement {
     );
     // The limit is for the whole period, so it has no place among single days.
     const limit = daily ? 0 : (series.limit?.limit_usd ?? 0);
-    const peak = Math.max(limit, ...values.map((v) => v ?? 0), 0.01);
+    const charges = series.points.map((point) =>
+      this.includeFees && daily ? (point.subscription_fees ?? 0) : 0
+    );
+    const peak = Math.max(
+      limit,
+      ...values.map((v, i) => (v ?? 0) + charges[i]),
+      0.01
+    );
     const step = niceStep(peak, 3);
     // As few round steps as cover the peak, so a limit sits on the top line.
     const steps = Math.max(1, Math.ceil(peak / step - 1e-9));
@@ -1672,6 +1726,7 @@ export class SpendConsole extends LitElement {
               )
             : nothing
         }
+        ${charges.map((charge, i) => (charge ? svg`<rect class="fee-bar" x=${x(i) - slot * 0.35} width=${slot * 0.7} y=${y((values[i] ?? 0) + charge)} height=${y(0) - y(charge)}></rect>` : nothing))}
         ${runs.map((run) =>
           run.values.length === 1
             ? svg`<circle cx=${x(run.start)} cy=${y(run.values[0])} r="2" fill="currentColor"></circle>`
@@ -1723,7 +1778,7 @@ export class SpendConsole extends LitElement {
                 activePoint.cumulative === null
                   ? 'No data yet'
                   : `${formatUsd(activePoint.amount ?? 0)} that day · ${formatUsd(activePoint.cumulative)} so far`
-              }</span
+              }${this.includeFees && activePoint.subscription_fees != null ? html` · ${formatUsd(activePoint.subscription_fees)} fees` : nothing}</span
             >`
           : nothing
       }
@@ -1783,6 +1838,7 @@ export class SpendConsole extends LitElement {
           <tr>
             <th>Day</th>
             <th class="num">USD est.</th>
+            ${this.includeFees ? html`<th class="num">Subscription fees</th>` : nothing}
             <th class="num">So far</th>
             <th class="num">Requests</th>
           </tr>
@@ -1795,6 +1851,7 @@ export class SpendConsole extends LitElement {
                 html`<tr>
                   <td>${shortDate(p.date)}</td>
                   <td class="num">${formatUsd(p.amount ?? 0)}</td>
+                  ${this.includeFees ? html`<td class="num">${formatUsd(p.subscription_fees ?? 0)}</td>` : nothing}
                   <td class="num">${formatUsd(p.cumulative ?? 0)}</td>
                   <td class="num">
                     ${p.requests.toLocaleString()}${
@@ -1901,6 +1958,48 @@ export class SpendConsole extends LitElement {
     </div>`;
   }
 
+  private get personFees() {
+    return this.selection.dimension === 'person'
+      ? this.series.value?.subscription_fees
+      : null;
+  }
+
+  private renderSeatCharges() {
+    const fees = this.personFees;
+    if (!fees || (!fees.by_user.length && !fees.unassigned)) return nothing;
+    return html`<details class="card amounts">
+      <summary>
+        Fees by
+        person${fees.unassigned ? html` · Unassigned seats ${formatUsd(fees.unassigned)}` : nothing}
+      </summary>
+      <table>
+        <thead>
+          <tr>
+            <th>Person</th>
+            <th class="num">Subscription fees</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${fees.by_user.map(
+            (user) =>
+              html`<tr>
+                <td>${user.name || 'Account member'}</td>
+                <td class="num">${formatUsd(user.amount)}</td>
+              </tr>`
+          )}
+          ${
+            fees.unassigned
+              ? html`<tr>
+                  <td>Unassigned seats</td>
+                  <td class="num">${formatUsd(fees.unassigned)}</td>
+                </tr>`
+              : nothing
+          }
+        </tbody>
+      </table>
+    </details>`;
+  }
+
   private renderGroups() {
     if (this.selection.dimension === 'pull_request') {
       const { month, range, dates } = this.selection;
@@ -1965,6 +2064,7 @@ export class SpendConsole extends LitElement {
                 ${sortLabel}
               </button>
             </th>
+            ${this.personFees ? html`<th scope="col" class="num">Subscription fees</th>` : nothing}
             <th scope="col" class="num col-share">Share</th>
             <th scope="col" class="num col-trend">Trend vs prior</th>
             <th scope="col">State</th>
@@ -2055,6 +2155,7 @@ export class SpendConsole extends LitElement {
           >
         </td>
         <td class="num amount col-amount">${amount}</td>
+        ${this.personFees ? html`<td class="num">${formatUsd(this.personFees.by_user.find((u) => u.user_id === group.key)?.amount ?? 0)}</td>` : nothing}
         <td class="num col-share">${share}</td>
         <td class="num col-trend" title=${group.trend_note ?? ''}>${trend}</td>
         <td
@@ -2068,7 +2169,9 @@ export class SpendConsole extends LitElement {
         open,
         () =>
           html`<tr class="work">
-            <td colspan="5">${this.renderWork(group)}</td>
+            <td colspan=${this.personFees ? 6 : 5}>
+              ${this.renderWork(group)}
+            </td>
           </tr>`
       )}`;
   }
@@ -2329,7 +2432,7 @@ export class SpendConsole extends LitElement {
         <span>An admin can grant the required access.</span>
         <sl-button size="small" href="/console">Go back</sl-button>
       </div>`;
-    return html`${this.renderStrip()}${this.selection.notice ? html`<p role="status" data-testid="link-notice">${this.selection.notice}</p>` : nothing}${this.renderChart()}${this.renderMissingPrices()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
+    return html`${this.renderStrip()}${this.selection.notice ? html`<p role="status" data-testid="link-notice">${this.selection.notice}</p>` : nothing}${this.renderChart()}${this.renderMissingPrices()}${this.renderTools()}${this.renderGroups()}${this.renderSeatCharges()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
   }
 }
 

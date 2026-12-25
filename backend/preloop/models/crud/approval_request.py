@@ -12,9 +12,10 @@ from sqlalchemy import (
     func,
     literal,
     literal_column,
+    not_,
     or_,
 )
-from sqlalchemy.dialects.postgresql import JSONPATH
+from sqlalchemy.dialects.postgresql import JSONPATH, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, aliased, selectinload
 from sqlalchemy.future import select
@@ -22,7 +23,11 @@ from sqlalchemy.future import select
 from preloop.models import models
 
 from ..models.approval_request import ApprovalRequest
-from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
+from preloop.utils.approval_origin import (
+    EXTERNAL_GRANT_MARKER,
+    FOREIGN_CALL_MARKERS,
+    REGISTRY_SOURCE,
+)
 
 from .base import CRUDBase
 from .owner_consent import visible_approval
@@ -1031,13 +1036,30 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             query.with_entities(func.count(self.model.id)).order_by(None).scalar() or 0
         )
 
+    def asks_question(self) -> Any:
+        """The SQL twin of ``ApprovalRequest.asks_question``. Never NULL."""
+        model = self.model
+        source = func.coalesce(model.rule_context["tool_source"].astext, "")
+        return and_(
+            model.tool_name == "ask_user",
+            or_(
+                source == "builtin",
+                and_(
+                    source == "",
+                    func.coalesce(model.rule_context["source"].astext, "")
+                    != REGISTRY_SOURCE,
+                    not_(model.tool_args.has_any(array(FOREIGN_CALL_MARKERS))),
+                ),
+            ),
+        )
+
     def did_not_run(self) -> Any:
         """The SQL twin of ``ApprovalRequest.did_not_run``."""
         model = self.model
         return and_(
             model.status == "approved",
             model.item_kind.is_(None),
-            model.tool_name != "ask_user",
+            ~self.asks_question(),
             model.tool_result.is_(None),
             func.coalesce(model.rule_context["caller_stopped_at"].astext, "") != "",
         )
@@ -1048,7 +1070,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         return and_(
             model.status.in_(("pending", "approved")),
             model.item_kind.is_(None),
-            model.tool_name != "ask_user",
+            ~self.asks_question(),
             model.tool_result.is_(None),
             func.coalesce(model.rule_context["mcp_execution"].astext, "") == "poll",
             func.coalesce(model.rule_context["caller_stopped_at"].astext, "") == "",
@@ -1115,7 +1137,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             model.status == "declined",
             self.decided_by_person(),
             model.item_kind.is_(None),
-            model.tool_name != "ask_user",
+            ~self.asks_question(),
             func.coalesce(model.rule_context["caller_stopped_at"].astext, "") == "",
             func.coalesce(model.rule_context["mcp_execution"].astext, "") != "poll",
         )

@@ -1585,6 +1585,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Budget Enforcement',
       'Alert on estimated usage',
       'Related',
+      'Subscription fees',
     ],
     excerpt:
       'Preloop turns model gateway telemetry into explainable spend. The console Cost view helps operators answer how much was spent, who or what spent it, and whether budgets are healthy.',

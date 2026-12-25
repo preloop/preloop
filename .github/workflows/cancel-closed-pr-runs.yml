@@ -1,10 +1,10 @@
 # Cancel queued and running workflow runs when a pull request is closed or
 # merged. `concurrency.cancel-in-progress` only fires when a newer run in
-# the same group starts; nothing starts when a PR closes, so its runs would
-# otherwise sit in the queue until a runner frees up and then run to
-# completion for a branch nobody is looking at.
+# the same group starts. Closing a PR does not start a replacement CI run,
+# so queued runs could still start after a runner frees up.
 #
-# CodeQL is the exception, and only after a merge. Scorecard's SAST check
+# Workflows triggered by closing a PR need to finish after the close.
+# CodeQL also needs to finish after a merge. Scorecard's SAST check
 # counts a merged commit only when the pull request head SHA has a completed
 # successful or neutral check from github-advanced-security. That check is
 # uploaded when the CodeQL workflow finishes. Cancelling it at merge leaves
@@ -44,6 +44,9 @@ jobs:
           # this PR. The head SHA is the fallback for runs with no PR linkage
           # yet, so closing a parent does not cancel a stacked child's runs
           # that happen to share the same commit.
+          # The runs API exposes the event but omits its activity type.
+          # Exempt close-triggered workflow paths. The regression test
+          # checks this list against all workflows that listen for PR close.
           # shellcheck disable=SC2016  # $pr/$sha/$self/$merged are jq variables
           # The name match follows codeql.yml's `name: CodeQL`. Spare that
           # workflow only when this pull request merged.
@@ -54,6 +57,8 @@ jobs:
             | jq -r --arg pr "$PR_NUMBER" --arg sha "$HEAD_SHA" --arg self "$GITHUB_RUN_ID" --arg merged "$MERGED" '
                 .workflow_runs[]
                 | select((.id | tostring) != $self)
+                | select(.path != ".github/workflows/cancel-closed-pr-runs.yml"
+                      and .path != ".github/workflows/milestone.yml")
                 | select(if ((.pull_requests // []) | length) > 0 then (.pull_requests | any(.number == ($pr | tonumber))) else .head_sha == $sha end)
                 | select(if $merged == "true" then .name != "CodeQL" else true end)
                 | "\(.id) \(.name)"' \

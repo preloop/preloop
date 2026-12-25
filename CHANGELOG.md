@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Every iOS alert says `mutable-content: 1`, so the app can hide the text of
+  alerts for accounts the phone is not signed in to. Behind a push proxy, the
+  proxy's own server has to run this version.
 - The [Claude organization guide](https://docs.preloop.ai/guide/clients/claude-organization/)
   explains what Team and Enterprise owners can deliver in one block, which
   extensions Preloop checks and how to remove the setup from a device.
@@ -147,6 +150,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Remove default** with a review of what follows it and Undo, and has a
   checkbox on each of the account's own rows instead of a selection mode.
   Classic's row menu can remove the default too.
+- `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
+  lists, account gateway summaries, runner notices, approval bypass status
+  and kill switch status. Traffic totals and historical counts are unchanged.
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
@@ -419,6 +425,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Console: state pills on **Agents**, **Connections**, **Rules** and a session's
+  held calls are tints like the pills on every other page, not solid colour. A
+  pill needs no class for that. Only a pill that asks by name stays solid.
+- New console: the dropdowns of the **Usage** and **Activity** sections on Home,
+  of the **Spend** chart and of settings toolbars have the console's border and
+  arrow, not the browser's, beside the styled dropdowns of the same page.
+- The console writes out characters that hide text or turn it around, such as
+  `\u{202E}`, in every text of a call: tool, arguments, summary, question,
+  options, agent and its reasoning. Pushes did so already. The Inbox, the
+  approval pages, the session, the audit log and the rule editor all show the
+  same. Answers, copies and rules keep the text as it came.
 - An agent can no longer hide part of a call from the person who approves it. A
   call with an argument name that Preloop reserves (`_preloop_*` and a few
   others) is refused with a message that names the argument. An `is_question`
@@ -626,6 +643,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account menu no longer goes missing after Home loads.
 - **Your plan** counts the steps an account has already done, also when it has
   several servers or flows and none was chosen for the plan.
+- Built-in Preloop agent: a default model on the account's own key needs no
+  price and has no daily cap, and the agent can be turned on without one. The
+  daily limit counts only what the server pays: the built-in model, and an own
+  model that uses the server's cloud credentials. Budgets the
+  account sets itself still apply. A call without a price shows an unknown cost,
+  not zero.
+- Built-in Preloop agent: when the account's own default model cannot be used,
+  for example because it has no key, the agent uses the built-in model where the
+  server offers one. The panel says before the first Send that the account
+  allowance pays and why the account's default was passed over. A default that
+  works is still used first.
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.
@@ -949,6 +977,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that connects late after an upgrade no longer logs "Plugin status
   reporting unavailable" as an error. It retries after five seconds, and logs
   one error with the kind of failure when the outage lasts.
+- An operator note sent through the model gateway now stays in the agent's
+  conversation. The gateway added it to one request only, so the agent saw it for
+  a single model call, or never when a title, search, compaction or subagent
+  request took it. It is now repeated at the same place in every later request of
+  the main conversation. The receipt says `delivered` only after a model answered
+  a request that carried the note; a failed request makes it `pending` again. The
+  new receipt field `delivery_request_kind` names the conversation that got it.
 
 ### Added
 
@@ -1015,6 +1050,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A tool of an agent or an MCP server that is itself named `ask_user` is an
+  approval, not a question, in the API, the console, chat and push. The API
+  sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in
+  `called_name`. Webhooks keep the real name in `tool_name` and add
+  `called_name`.
+- An `input_schema` argument is an answer form only when Preloop's own `ask_user`
+  or `request_approval` sends it. On any other call it is shown as an argument,
+  and the call can be approved from a row, from an alert and at timeout.
+- `preloop answer` refuses a request that is not a question. Any text used to
+  approve the call.
 - Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
   and `/wp-admin` instead of the console single-page app.
 

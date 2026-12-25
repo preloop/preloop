@@ -29,6 +29,7 @@ from preloop.services.approval_outcome import (
     read_approval_outcome,
 )
 from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
+from preloop.utils.approval_origin import ASKING_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def consume_last_approval_meta() -> Optional[Dict[str, Any]]:
 #: Builtin tools whose approval request is a *question to the human* rather
 #: than a gate on a side-effecting tool. These get in-session delivery via
 #: Agent Control (issue #130) in addition to the remote approval channels.
-_QUESTION_TOOLS = frozenset({"ask_user", "request_approval"})
+_QUESTION_TOOLS = ASKING_TOOLS
 
 
 class _InBandSessionContext(NamedTuple):
@@ -418,12 +419,14 @@ async def _stamp_item_poll(request_id: Any) -> None:
         logger.debug("Item poll stamp unavailable: %s", type(exc).__name__)
 
 
-def _ends_with_caller(tool_name: str, arguments: dict) -> bool:
+def _ends_with_caller(tool_name: str, tool_source: str, arguments: dict) -> bool:
     """Whether a held call can no longer run once its caller hung up.
 
     Not so for a question, whose answer the agent may collect later, nor for
     a frozen publication, where the decision itself lets a later write through.
     """
+    if tool_source != "builtin":
+        return True
     if tool_name == "ask_user":
         return False
     return not (
@@ -935,7 +938,7 @@ async def require_approval(
             # These decisions redact the durable record. The original caller
             # retains the exact request and can continue without replay.
             original_call_only = original_call_only or keeps_original_call(
-                tool_name, rule_context
+                tool_name, {**(rule_context or {}), "tool_source": tool_source}
             )
             from preloop.services.dynamic_fastmcp_http import get_current_user_context
 
@@ -1173,7 +1176,7 @@ async def require_approval(
                 # effort; the remote channels above remain authoritative and
                 # first-answer-wins is enforced on the approval record.
                 delivered_in_band = False
-                if tool_name in _QUESTION_TOOLS:
+                if tool_source == "builtin" and tool_name in _QUESTION_TOOLS:
                     delivered_in_band = await _deliver_question_in_band(
                         tool_name=tool_name,
                         arguments=arguments,
@@ -1721,7 +1724,9 @@ async def require_approval(
                 return await approved_result(fresh=True)
 
             except asyncio.CancelledError:
-                if not registry_request_id and _ends_with_caller(tool_name, arguments):
+                if not registry_request_id and _ends_with_caller(
+                    tool_name, tool_source, arguments
+                ):
                     import anyio
                     from preloop.models.crud.approval_request import mark_caller_stopped
 

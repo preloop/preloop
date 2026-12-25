@@ -1750,9 +1750,13 @@ paths:
       tags:
       - Auth
       summary: Get Api Usage
-      description: "Get API usage statistics for the current user.\n\nAggregates in\
-        \ SQL (not in Python). When neither date is provided, the\nwindow defaults\
-        \ to the last 30 days. Endpoint breakdown is capped to\nthe top 50 endpoints\
+      description: "Get API usage statistics for the current user.\n\nCounts stored\
+        \ usage records attributed to this user, including gateway\ncalls and tracked\
+        \ API mutations. New session GETs for approval lists,\naccount gateway summaries,\
+        \ runner notices, approval bypass status and\nkill switch status count only\
+        \ in aggregate traffic. Earlier records\nremain in these totals. Other recorded\
+        \ reads still count.\n\nWhen neither date is provided, the window defaults\
+        \ to the last 30 days.\nEndpoint breakdown is capped to the top 50 endpoints\
         \ by request count.\n\nArgs:\n    start_date: Optional start date for filtering.\n\
         \    end_date: Optional end date for filtering.\n    current_user: The current\
         \ authenticated user.\n\nReturns:\n    API usage statistics."
@@ -33985,6 +33989,13 @@ paths:
           default: day
           title: Granularity
         description: Bucket size; buckets start on UTC boundaries.
+      - name: include_subscription_fees
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Subscription Fees
       - name: runtime_principal_id
         in: query
         required: false
@@ -38827,7 +38838,12 @@ paths:
       tags:
       - Preloop agent
       summary: Save Agent Settings
-      description: Apply the access and daily cap to each eligible person.
+      description: 'Apply the access and daily cap to each eligible person.
+
+
+        The cap limits what the server pays, so a default model on the account''s
+
+        own key can be turned on without one.'
       operationId: save_agent_settings_api_v1_agent_settings_put
       security:
       - bearerAuth: []
@@ -64662,6 +64678,14 @@ components:
           - type: string
           - type: 'null'
           title: Tool Source
+        called_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Called Name
+          description: The tool's own name, when tool_name is written differently.
+            An agent or MCP tool that is itself named ask_user is sent as agent/ask_user
+            or mcp/ask_user, so that no client takes the call for a question.
         approval_workflow_id:
           anyOf: &id010
           - type: string
@@ -65033,7 +65057,9 @@ components:
 
             applies. Present on questions AND on approvals whose decision needs
 
-            structured input (request_approval also accepts input_schema).'
+            structured input (request_approval also accepts input_schema). Never
+
+            on a call of another tool, whose input_schema is its own argument.'
           readOnly: true
         has_answer_form:
           type: boolean
@@ -74980,12 +75006,16 @@ components:
     ConversationSpend:
       properties:
         measured:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Measured
         reserved:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Reserved
         requests:
           type: integer
@@ -74996,7 +75026,12 @@ components:
       - reserved
       - requests
       title: ConversationSpend
-      description: Confirmed cost and the remaining reservations are distinct amounts.
+      description: 'Confirmed cost and the remaining reservations are distinct amounts.
+
+
+        Nothing is reserved for a model on the account''s own key: ``reserved`` is
+
+        then null, and ``measured`` is null while a call has no price.'
     ConversationStart:
       properties:
         message:
@@ -75349,6 +75384,10 @@ components:
           type: string
           title: Currency
           default: USD
+        counted_under_subscription_fees:
+          type: boolean
+          title: Counted Under Subscription Fees
+          default: false
         monthly_seat_estimate:
           anyOf:
           - type: number
@@ -75632,6 +75671,14 @@ components:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
           - type: 'null'
+        subscription_fees:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionFees'
+          - type: 'null'
+        total_cost:
+          type: number
+          title: Total Cost
+          default: 0
         has_imported_usage:
           anyOf:
           - type: boolean
@@ -75715,6 +75762,49 @@ components:
       - estimated_cost
       title: CostAttribution
       description: One disjoint bucket of gateway spending.
+    CostBucket:
+      properties:
+        date:
+          type: string
+          title: Date
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+          default: 0.0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        input_tokens:
+          type: integer
+          title: Input Tokens
+          default: 0
+        output_tokens:
+          type: integer
+          title: Output Tokens
+          default: 0
+        cache_read_tokens:
+          type: integer
+          title: Cache Read Tokens
+          default: 0
+        cache_write_tokens:
+          type: integer
+          title: Cache Write Tokens
+          default: 0
+        subscription_fees:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Subscription Fees
+      type: object
+      required:
+      - date
+      title: CostBucket
+      description: Preserve the metered-only shape unless fees were requested.
     CostComparison:
       properties:
         period_start:
@@ -75866,7 +75956,7 @@ components:
           title: Granularity
         buckets:
           items:
-            $ref: '#/components/schemas/GatewayUsageByDay'
+            $ref: '#/components/schemas/CostBucket'
           type: array
           title: Buckets
       type: object
@@ -75985,6 +76075,20 @@ components:
       - expr
       title: CronSchedule
       description: 'Advanced schedule form: a raw 5-field crontab expression.'
+    CurrencyFee:
+      properties:
+        currency:
+          type: string
+          title: Currency
+        amount:
+          type: number
+          title: Amount
+      type: object
+      required:
+      - currency
+      - amount
+      title: CurrencyFee
+      description: A subtotal kept outside the USD headline.
     CurrentContent:
       properties:
         content_hash:
@@ -94672,6 +94776,27 @@ components:
       - member_rule
       title: MemberEdit
       description: Request a restriction for the signed-in member only.
+    MemberFee:
+      properties:
+        user_id:
+          type: string
+          format: uuid
+          title: User Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        amount:
+          type: number
+          title: Amount
+      type: object
+      required:
+      - user_id
+      - name
+      - amount
+      title: MemberFee
+      description: Fees assigned to an account member, even without gateway traffic.
     MemberMachineCredential:
       properties:
         api_key_id:
@@ -96478,6 +96603,18 @@ components:
           - type: integer
           - type: 'null'
           title: Delivered Turn Index
+        delivery_request_kind:
+          anyOf:
+          - type: string
+            enum:
+            - main_conversation
+            - subagent
+            - unclassified
+          - type: 'null'
+          title: Delivery Request Kind
+          description: 'For a gateway delivery, the conversation whose model call
+            carried the note: the main one, a subagent addressed by its own session,
+            or unclassified when the client does not say.'
         acknowledged_turn_id:
           anyOf:
           - type: string
@@ -98151,6 +98288,43 @@ components:
       - action
       title: PlanDecision
       description: Apply and consent are distinct human actions on one immutable digest.
+    PlanFee:
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+          title: Subscription Id
+        provider:
+          type: string
+          title: Provider
+        plan_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan Label
+        amount:
+          type: number
+          title: Amount
+        currency:
+          type: string
+          title: Currency
+        price_source:
+          type: string
+          title: Price Source
+        seats:
+          type: integer
+          title: Seats
+      type: object
+      required:
+      - subscription_id
+      - provider
+      - plan_label
+      - amount
+      - currency
+      - price_source
+      - seats
+      title: PlanFee
+      description: Subtotal for one priced subscription in its original currency.
     PlatformReview:
       properties:
         enabled:
@@ -114864,6 +115038,11 @@ components:
           - type: number
           - type: 'null'
           title: Amount
+        subscription_fees:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Subscription Fees
         cumulative:
           anyOf:
           - type: number
@@ -114926,6 +115105,15 @@ components:
             $ref: '#/components/schemas/SpendPoint'
           type: array
           title: Points
+        subscription_fees:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionFees'
+          - type: 'null'
+        total_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Total Cost
         total:
           type: number
           title: Total
@@ -116075,6 +116263,54 @@ components:
       type: object
       title: SubscriptionEdit
       description: Omitted fields are left unchanged. Null clears an optional field.
+    SubscriptionFees:
+      properties:
+        total:
+          type: number
+          title: Total
+        currency:
+          type: string
+          const: USD
+          title: Currency
+          default: USD
+        basis:
+          type: string
+          const: plan_price_accrued_daily
+          title: Basis
+          default: plan_price_accrued_daily
+        other_currencies:
+          items:
+            $ref: '#/components/schemas/CurrencyFee'
+          type: array
+          title: Other Currencies
+        by_subscription:
+          items:
+            $ref: '#/components/schemas/PlanFee'
+          type: array
+          title: By Subscription
+        by_user:
+          items:
+            $ref: '#/components/schemas/MemberFee'
+          type: array
+          title: By User
+        unassigned:
+          type: number
+          title: Unassigned
+        unpriced:
+          items:
+            $ref: '#/components/schemas/Unpriced'
+          type: array
+          title: Unpriced
+      type: object
+      required:
+      - total
+      - other_currencies
+      - by_subscription
+      - by_user
+      - unassigned
+      - unpriced
+      title: SubscriptionFees
+      description: Daily plan fees. Imported charges and token estimates are excluded.
     SubscriptionHandbackDelivery:
       properties:
         delivery_key:
@@ -119725,6 +119961,22 @@ components:
       - inverse
       title: UndoReview
       description: What the person reviews before confirming an Undo.
+    Unpriced:
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+          title: Subscription Id
+        reason:
+          type: string
+          title: Reason
+      type: object
+      required:
+      - subscription_id
+      - reason
+      title: Unpriced
+      description: One affected subscription, irrespective of how many seats lack
+        prices.
     UnpricedModelUsage:
       properties:
         model:

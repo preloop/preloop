@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import {
@@ -95,15 +96,19 @@ export class RepositoryChip extends LitElement {
       .join(' · ');
 
     return html`
-      <span class="chip" data-testid="repository-chip" title=${title}>
+      <span
+        class="chip"
+        data-testid="repository-chip"
+        title=${visibleLine(title)}
+      >
         <span class="remote ${name ? '' : 'is-empty'}"
-          >${name || 'no remote'}</span
+          >${visibleLine(name || 'no remote')}</span
         >
         ${
           relative
             ? html`<span class="separator" aria-hidden="true">·</span>
                 <span class="relative" data-testid="repository-relative"
-                  >${relative}</span
+                  >${visibleLine(relative)}</span
                 >`
             : nothing
         }

@@ -14,10 +14,21 @@ from preloop.models.crud import crud_ai_model, crud_api_key, crud_flow
 from preloop.models.crud import agent_reservation as ledger
 from preloop.plugins.base import get_plugin_manager
 from preloop.services import builtin_conversation as agent
+from preloop.services.gateway_execution import GatewayModelSnapshot
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
-from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
-from preloop.services.model_gateway_denials import BudgetDenialError
+from preloop.services.model_gateway_budget_enforcer import (
+    ModelGatewayBudgetEnforcer,
+    pays_for_own_model,
+    reserve_agent_request,
+)
+from preloop.services.model_gateway_denials import (
+    BUDGET_LIMIT_EXCEEDED_CODE,
+    BudgetDenialError,
+)
+from preloop.services.model_gateway_errors import ModelGatewayAPIError
+from preloop.services.openai_gateway import OpenAIGatewayService
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
 
@@ -185,12 +196,191 @@ def test_explicit_account_choice_wins(
     rig: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A custom default is kept; one hidden from the person is not replaced."""
+    """A usable custom default is kept and nothing is reported as passed over."""
     built_in(rig.db)
     hosted(monkeypatch, meter=Meter())
     assert agent.default_model(rig.db, rig.user) == (rig.model, "ready")
-    monkeypatch.setattr(agent, "filter_viewable", lambda db, user, kind, rows: [])
-    assert agent.default_model(rig.db, rig.user) == (None, "missing")
+    state = rig.state()
+    assert state["model_source"] == "own"
+    assert state["model_fallback_reason"] is None
+
+
+def runtime_auth(
+    rig: Fixture,  # noqa: F811
+    row: models.FlowConversation,
+) -> ModelGatewayAuthContext:
+    """Authenticate as the live worker of one conversation."""
+    caller = rig.caller(row)
+    key = crud_api_key.get(rig.db, id=caller.api_key_id, account_id=str(row.account_id))
+    assert key
+    return ModelGatewayAuthContext(token="", api_key=key, user=rig.user)
+
+
+def remove_own_price(rig: Fixture) -> None:  # noqa: F811
+    """Leave the own default without any price or known token limit."""
+    rig.model.meta_data = {
+        key: value
+        for key, value in (rig.model.meta_data or {}).items()
+        if key != "pricing"
+    }
+    rig.model.model_parameters = {}
+    rig.db.flush()
+
+
+def break_own_default(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+) -> None:
+    """Make the account's own default unusable for exactly one reason.
+
+    Args:
+        rig: The synthetic account.
+        monkeypatch: Reverts the class and module patches.
+        reason: The reason code eligibility should report.
+    """
+    row = rig.model
+    if reason == "hidden":
+        monkeypatch.setattr(agent, "filter_viewable", lambda db, user, kind, rows: [])
+    elif reason == "ambiguous":
+        rig.db.add(
+            models.AIModel(
+                name="Second own default",
+                account_id=row.account_id,
+                provider_name="openai",
+                model_identifier="second-own",
+                is_default=True,
+                meta_data={**PRICED, "gateway": {"enabled": True}},
+            )
+        )
+        rig.db.flush()
+    elif reason == "no_alias":
+        alias = agent.effective_gateway_alias
+        monkeypatch.setattr(
+            agent,
+            "effective_gateway_alias",
+            lambda model: None if model is row else alias(model),
+        )
+    elif reason == "runner_hosted":
+        # Loaded state only: no runner row is needed and nothing is flushed.
+        set_committed_value(row, "runner_id", uuid4())
+    else:
+        # Derived from credential rows, so state them for this model alone.
+        name, value = {
+            "no_key": ("has_api_key", False),
+            "credentials_rejected": ("credentials_rejected", True),
+            "personal_sign_in": ("is_principal_bound_oauth", True),
+        }[reason]
+        original = getattr(models.AIModel, name)
+        monkeypatch.setattr(
+            models.AIModel,
+            name,
+            property(
+                lambda self: (
+                    value if self is row else original.__get__(self, type(self))
+                )
+            ),
+        )
+
+
+REASONS = {
+    "hidden": "missing",
+    "ambiguous": "ambiguous",
+    "no_alias": "incompatible",
+    "runner_hosted": "incompatible",
+    "no_key": "incompatible",
+    "credentials_rejected": "incompatible",
+    "personal_sign_in": "incompatible",
+}
+
+
+@pytest.mark.parametrize(("reason", "status"), REASONS.items())
+def test_unusable_own_default_falls_back_to_the_built_in(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    status: str,
+) -> None:
+    """Every detected reason falls back and is named; without hosted models none."""
+    model = built_in(rig.db)
+    break_own_default(rig, monkeypatch, reason)
+    hosted(monkeypatch, enabled=False)
+    assert agent.choose_model(rig.db, rig.user) == (None, status, None)
+    hosted(monkeypatch, meter=Meter())
+    assert agent.default_model(rig.db, rig.user) == (model, "ready")
+    state = rig.state()
+    assert state["model_id"] == str(model.id)
+    assert state["model_source"] == "built_in"
+    assert state["model_fallback_reason"] == reason
+
+
+@pytest.mark.parametrize("blocker", ["shadowed", "unavailable", "unpriced", "none"])
+def test_no_usable_built_in_keeps_the_own_status(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    blocker: str,
+) -> None:
+    """A built-in that cannot serve leaves the own default's status in place."""
+    if blocker != "none":
+        model = built_in(rig.db)
+        if blocker == "shadowed":
+            rig.db.add(
+                models.AIModel(
+                    name="Same alias",
+                    account_id=rig.user.account_id,
+                    provider_name=model.provider_name,
+                    model_identifier=model.model_identifier,
+                    meta_data={"gateway": {"enabled": True}},
+                )
+            )
+        elif blocker == "unavailable":
+            model.meta_data = {**PRICED, "gateway": {"enabled": False}}
+        else:
+            model.meta_data = {
+                "provider_runtime": PRICED["provider_runtime"],
+                "gateway": {"enabled": True},
+            }
+        rig.db.flush()
+    break_own_default(rig, monkeypatch, "credentials_rejected")
+    hosted(monkeypatch, meter=Meter())
+    assert agent.choose_model(rig.db, rig.user) == (None, "incompatible", None)
+    state = rig.state()
+    assert state["model_source"] is None and state["model_fallback_reason"] is None
+
+
+def test_fixing_the_own_default_needs_a_new_conversation(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Host, runtime key and reservation follow the fallback, then never drift."""
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    monkeypatch.setenv("PRELOOP_AGENT_DEFAULT_ON", "true")
+    monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "1")
+    hosted(monkeypatch, meter=Meter())
+    model = built_in(rig.db)
+    with monkeypatch.context() as patch:
+        break_own_default(rig, patch, "credentials_rejected")
+        row = rig.start()
+        flow = crud_flow.get(rig.db, id=row.flow_id, include_builtin=True)
+        assert flow and flow.ai_model_id == model.id
+        auth = runtime_auth(rig, row)
+        assert auth.api_key.context_data["ai_model_id"] == str(model.id)
+        with pytest.raises(BudgetDenialError):
+            reserve_agent_request(rig.db, auth, rig.model, {})
+        assert reserve_agent_request(rig.db, auth, model, {})
+
+    state = rig.state()
+    assert state["model_source"] == "own" and state["model_changed"]
+    assert state["model_fallback_reason"] is None
+    body = dict(request_id=str(uuid4()), model_id=str(rig.model.id), message="Help me")
+    path = "/api/v1/agent/conversations"
+    assert rig.client.post(f"{path}/{row.id}/messages", json=body).status_code == 409
+    for candidate in (model, rig.model):
+        with pytest.raises(BudgetDenialError):
+            reserve_agent_request(rig.db, auth, candidate, {})
+    assert rig.client.post(path, json=body).status_code == 200
+    rig.db.refresh(flow)
+    assert flow.ai_model_id == rig.model.id
 
 
 def test_other_accounts_and_retired_rows_never_selected(
@@ -369,3 +559,225 @@ def test_built_in_request_is_reserved_against_the_owner(
     assert ledger.charged(rig.db, row.account_id, rig.user.id) > Decimal(0)
     with pytest.raises(BudgetDenialError):
         reserve_agent_request(rig.db, auth, rig.model, {})
+
+
+def test_own_default_needs_no_price_and_has_no_cap(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unpriced own default serves turns although the capped day is full."""
+    hosted(monkeypatch, meter=Meter())
+    built_in(rig.db)
+    remove_own_price(rig)
+    assert agent.choose_model(rig.db, rig.user) == (rig.model, "ready", None)
+    row = rig.start()
+    flow = crud_flow.get(rig.db, id=row.flow_id, include_builtin=True)
+    assert flow and flow.ai_model_id == rig.model.id
+    # The person's whole day is already reserved for the built-in model.
+    assert ledger.reserve(rig.db, row, Decimal(1))
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal(1)
+    state = rig.state()
+    assert state["reason"] == "available" and state["model_source"] == "own"
+    assert state["model_fallback_reason"] is None
+    assert state["remaining_usd"] is None
+    # The configured cap stays visible for the settings form.
+    assert Decimal(state["daily_usd"]) == Decimal(1)
+    path = f"/api/v1/flows/{flow.id}/conversations"
+    body = {"request_id": str(uuid4()), "message": "Help me"}
+    assert rig.client.post(path, json=body).status_code == 200
+    auth = runtime_auth(rig, row)
+    # Nothing bounds the request either, so several choices are allowed.
+    assert reserve_agent_request(rig.db, auth, rig.model, {"n": 2}) is None
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal(1)
+
+    # The same full day refuses the built-in model.
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    no_own_default(rig)
+    capped = rig.state()
+    assert capped["reason"] == "daily_cap" and capped["model_source"] == "built_in"
+
+
+def test_own_default_can_be_turned_on_without_a_cap(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The built-in model still needs the cap when it takes over later."""
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    hosted(monkeypatch, meter=Meter())
+    built_in(rig.db)
+    saved = rig.save(daily_usd=None)
+    assert saved.status_code == 200 and saved.json()["available"]
+    no_own_default(rig)
+    state = rig.state()
+    assert state["model_source"] == "built_in"
+    assert state["reason"] == "cap_missing" and not state["available"]
+    assert rig.save(daily_usd=None).status_code == 422
+
+
+def test_request_cannot_choose_who_pays(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound model decides; a named model neither uncaps nor switches."""
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    hosted(monkeypatch, meter=Meter())
+    model = built_in(rig.db)
+    row = rig.start()
+    own = runtime_auth(rig, row)
+    assert reserve_agent_request(rig.db, own, rig.model, {}) is None
+    # Own to built-in: refused at once, and after the default is gone too.
+    with pytest.raises(BudgetDenialError):
+        reserve_agent_request(rig.db, own, model, {})
+    no_own_default(rig)
+    for candidate in (rig.model, model):
+        with pytest.raises(BudgetDenialError):
+            reserve_agent_request(rig.db, own, candidate, {})
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal(0)
+
+    row = rig.start()
+    bound = runtime_auth(rig, row)
+    alias = agent.effective_gateway_alias(rig.model)
+    with pytest.raises(BudgetDenialError):
+        reserve_agent_request(rig.db, bound, rig.model, {"model": alias})
+    named = {"model": alias, "ai_model_id": str(rig.model.id), "model_source": "own"}
+    assert reserve_agent_request(rig.db, bound, model, named)
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) > Decimal(0)
+
+
+def test_only_the_accounts_own_key_pays() -> None:
+    """Another owner, no key or the server's identity stays priced and capped."""
+    account, secret = uuid4(), uuid4()
+
+    def model(**values: Any) -> models.AIModel:
+        """Build one row that only the changed value can disqualify."""
+        return models.AIModel(
+            **{
+                "account_id": account,
+                "credentials_secret_id": secret,
+                "provider_name": "openai",
+                **values,
+            }
+        )
+
+    assert pays_for_own_model(model(), account)
+    ambient = {"provider_runtime": {"ambient_credentials": True}}
+    entra = {"provider_runtime": {"azure_auth": "entra"}}
+    for other in (
+        model(account_id=uuid4()),
+        model(account_id=None),
+        model(credentials_secret_id=None),
+        model(meta_data=ambient),
+        model(provider_name="azure", meta_data=entra),
+    ):
+        assert not pays_for_own_model(other, account)
+        snapshot = GatewayModelSnapshot.from_model(other)
+        assert not pays_for_own_model(snapshot, account)
+    assert not pays_for_own_model(model(account_id=None), None)
+
+
+def test_own_model_on_server_credentials_stays_priced_and_capped(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deployment's identity pays, so ownership alone lifts nothing."""
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    hosted(monkeypatch, meter=Meter())
+    model = built_in(rig.db)
+    rig.model.meta_data = {
+        **(rig.model.meta_data or {}),
+        "provider_runtime": {"ambient_credentials": True},
+    }
+    rig.db.flush()
+    assert rig.save(daily_usd=None).status_code == 422
+    row = rig.start()
+    state = rig.state()
+    assert state["model_source"] == "own" and state["model_capped"]
+    auth = runtime_auth(rig, row)
+    assert reserve_agent_request(rig.db, auth, rig.model, {})
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) > Decimal(0)
+    monkeypatch.setattr(ledger, "charged", lambda *_: Decimal(1))
+    assert rig.state()["reason"] == "daily_cap"
+    with pytest.raises(BudgetDenialError):
+        reserve_agent_request(rig.db, auth, rig.model, {})
+    remove_own_price(rig)
+    assert agent.choose_model(rig.db, rig.user) == (model, "ready", "unpriced")
+
+
+def test_account_budgets_still_apply_to_the_own_model(
+    rig: Fixture,  # noqa: F811
+) -> None:
+    """The gateway enforces the account's own hard limit, without a hold."""
+    row = rig.start()
+    service = OpenAIGatewayService(
+        rig.db,
+        runtime_auth(rig, row),
+        budget_enforcer=ModelGatewayBudgetEnforcer(),
+    )
+    payload = {
+        "model": agent.effective_gateway_alias(rig.model),
+        "messages": [{"role": "user", "content": "Help me"}],
+        "max_tokens": 1000,
+    }
+    service._check_budget(rig.model, payload)
+    assert service._agent_reservation is None
+    rig.db.add(
+        models.BudgetPolicy(
+            account_id=row.account_id,
+            subject_type="account",
+            period=models.BudgetPeriod.monthly,
+            hard_limit_usd=0.0001,
+        )
+    )
+    rig.db.flush()
+    with pytest.raises(ModelGatewayAPIError) as refused:
+        service._check_budget(rig.model, payload)
+    assert refused.value.code == BUDGET_LIMIT_EXCEEDED_CODE
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal(0)
+
+
+@pytest.mark.parametrize(
+    ("costs", "measured"),
+    [((None, None), None), ((0.25, None), None), ((0.25, 0.5), "0.75")],
+)
+@pytest.mark.parametrize("reserved", [False, True])
+def test_own_model_spend_is_unknown_without_a_price(
+    rig: Fixture,  # noqa: F811
+    costs: tuple[float | None, ...],
+    measured: str | None,
+    reserved: bool,
+) -> None:
+    """Recorded usage is counted; a missing price never reads as zero.
+
+    A reservation from before own models stopped being reserved hides nothing.
+    """
+    row = rig.start()
+    path = f"/api/v1/agent/conversations/{row.id}/spend"
+    empty = rig.client.get(path).json()
+    assert empty["requests"] == 0 and Decimal(empty["measured"]) == 0
+    if reserved:
+        ledger.reserve(rig.db, row, Decimal("0.1"))
+    for cost in costs:
+        rig.db.add(
+            models.ApiUsage(
+                account_id=row.account_id,
+                user_id=rig.user.id,
+                endpoint="/openai/v1/chat/completions",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                ai_model_id=rig.model.id,
+                flow_id=row.flow_id,
+                flow_execution_id=row.execution_id,
+                total_tokens=13,
+                estimated_cost=cost,
+                cost_source="unpriced" if cost is None else "catalog",
+            )
+        )
+    rig.db.flush()
+    spend = rig.client.get(path).json()
+    assert spend["requests"] == 2 and spend["reserved"] is None
+    if measured is None:
+        assert spend["measured"] is None
+    else:
+        assert Decimal(spend["measured"]) == Decimal(measured)

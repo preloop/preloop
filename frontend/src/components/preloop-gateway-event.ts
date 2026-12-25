@@ -8,6 +8,7 @@ import type {
   FlowGatewayConversationPreviewMessage,
 } from '../types';
 import { formatLocalTime, formatUTCDateTime } from '../utils/date';
+import { visibleLine, visibleText } from '../utils/visible-text';
 import { gatewayOutcome } from '../utils/outcome-label';
 import { formatTokenCount } from '../utils/execution-presentation';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -318,7 +319,7 @@ export class PreloopGatewayEvent extends LitElement {
   }
 
   private formatGatewayPayload(payload: unknown): string {
-    return JSON.stringify(payload, null, 2);
+    return visibleText(JSON.stringify(payload, null, 2) ?? '');
   }
 
   private formatGatewayLabel(value?: string | null): string {
@@ -518,7 +519,7 @@ ${previewText}</pre>
       // Render generic or tool event compactly
       // Used in session-history-widget when everything is mixed
       const title = payload.tool_name
-        ? `Tool Call: ${payload.tool_name}`
+        ? `Tool Call: ${visibleLine(String(payload.tool_name))}`
         : this.event.type;
       const icon = payload.tool_name ? 'tools' : 'activity';
       return html`

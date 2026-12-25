@@ -540,6 +540,7 @@ export interface GatewayBudgetSummary {
 }
 
 export interface GatewayUsageByDay {
+  subscription_fees?: number;
   date: string;
   request_count: number;
   estimated_cost: number;
@@ -1154,6 +1155,8 @@ export interface OperatorNote {
   /** Which harness lifecycle point pulled it: session_start, stop, pre_tool_use. */
   delivery_event?: string | null;
   delivered_turn_index?: number | null;
+  /** Gateway only: main_conversation, subagent or unclassified. */
+  delivery_request_kind?: string | null;
   /** Sent with "Next session": no session that existed then may claim it. */
   next_session?: boolean | null;
   acknowledged_turn_id?: string | null;
@@ -2243,7 +2246,27 @@ export interface CostHealthResponse {
   status: CostHealthStatus;
 }
 
+export interface SubscriptionFees {
+  total: number;
+  currency: string;
+  other_currencies: { currency: string; amount: number }[];
+  by_subscription: {
+    subscription_id: string;
+    provider: string;
+    plan_label: string | null;
+    amount: number;
+    currency: string;
+    price_source: string;
+    seats: number;
+  }[];
+  by_user: { user_id: string; name: string | null; amount: number }[];
+  unassigned: number;
+  unpriced: { subscription_id: string; reason: string }[];
+}
+
 export interface CostAnalyticsSummaryResponse extends AccountGatewayUsageSummaryResponse {
+  subscription_fees?: SubscriptionFees | null;
+  total_cost?: number;
   has_imported_usage?: boolean | null;
   attribution?:
     | {
@@ -2347,6 +2370,7 @@ export interface CopilotUsageSummary {
     currency: string;
     // Null when no seat price was entered: render no dollar line, not $0.
     monthly_seat_estimate: number | null;
+    counted_under_subscription_fees?: boolean;
     assigned: CopilotSeat[];
   };
   premium_requests: {
@@ -3110,6 +3134,11 @@ export interface ApprovalRequest {
   account_id: string;
   tool_configuration_id: string | null;
   tool_source?: string | null;
+  /**
+   * The tool's own name, when `tool_name` is written differently: a tool that
+   * is itself named `ask_user` arrives as `mcp/ask_user` or `agent/ask_user`.
+   */
+  called_name?: string | null;
   approval_workflow_id: string;
   execution_id: string | null;
   tool_name: string;

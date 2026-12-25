@@ -187,3 +187,26 @@ It needs the same plan as other per-user and per-team budgets.
 - [Runtime Sessions](runtime-sessions.md)
 - [Enterprise Billing & FinOps](../integrations/enterprise-billing.md)
 - [What Preloop includes](../functionality.md)
+
+## Subscription fees
+
+**Total cost** adds metered spend and subscription fees in USD. Imported usage
+stays separate. Budgets still apply to metered spend.
+
+| Figure | What it measures |
+| --- | --- |
+| Metered spend | Priced gateway usage in the selected range |
+| Subscription fees | Entered or dated list prices accrued over those days |
+| API-equivalent estimate | What covered subscription requests might cost at API rates |
+
+Each UTC day gets the monthly amount divided by the days in its month.
+Rolling ranges charge only the portion of the first and last day in the range.
+An annual price contributes one twelfth each month. The start and cancellation
+dates both count. A $200 subscription active for the last seven days of
+November contributes $46.67. Preloop keeps other currencies separate and
+flags missing prices. Tax, discounts and credits are unknown, so use the
+provider invoice to reconcile actual charges.
+
+Choose **Include subscription fees** to see a separate series in the chart.
+The seat assignee carries the full fee. Vacant seats appear as **Unassigned
+seats**. Fees are outside the per-agent and pull request breakdowns.
