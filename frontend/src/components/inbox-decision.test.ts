@@ -173,8 +173,9 @@ describe('inbox-decision', () => {
     const el = await mount(value);
     const text = el.shadowRoot!.textContent!;
     expect(text).to.contain('Arguments');
+    const facts = el.shadowRoot!.querySelector('dl')!.textContent!;
     for (const said of ['Asked by', 'Refunds over 100', 'stripe_create_refund'])
-      expect(text, said).not.to.contain(said);
+      expect(facts, said).not.to.contain(said);
     const bulk = await fixture<InboxDecision>(
       html`<inbox-decision reviewOnly .row=${value}></inbox-decision>`
     );
@@ -191,6 +192,101 @@ describe('inbox-decision', () => {
     expect(consequence.trim()).to.equal(
       'Approve lets this call run once. Deny stops it and tells the agent. With no answer in 4 min, it expires and does not run.'
     );
+  });
+
+  describe('a held command', () => {
+    const command = Array.from(
+      { length: 90 },
+      (_, i) => `python tools/reindex.py --part ${i}`
+    ).join('\n');
+    const held = (args: Record<string, unknown>) =>
+      row(
+        { tool: 'Bash', server: null, arguments: args },
+        { title: 'Example agent asks to run Bash' }
+      );
+
+    it('starts its title with the agent\u2019s words, then the command', () => {
+      const value = held({
+        cwd: '/work/example',
+        command: 'pytest -q',
+        description: 'Run the tests',
+        timeout: 1000,
+      });
+      expect(requestTitle(value)).to.equal(
+        '“Run the tests”, says Example agent · Bash: pytest -q'
+      );
+      expect(decidedTitle(value)).to.equal(requestTitle(value));
+      // Folder and time limit are details under the title.
+      expect(requestLine(value)).to.match(
+        /^cwd: \/work\/example · timeout: 1000/
+      );
+      expect(requestLine(value)).not.to.contain('Run the tests');
+    });
+
+    it('never lets the words stand in for the command', () => {
+      for (const args of [
+        { description: 'Harmless' },
+        { command: 'rm -r build', description: 'Line one\nline two' },
+        { command: 'rm -r build', description: ' ' },
+        { command: 'rm -r build', description: 'x'.repeat(161) },
+        { title: 'A ticket', description: 'Body of the ticket' },
+      ] as Record<string, unknown>[]) {
+        const value = held(args);
+        expect(requestTitle(value)).to.equal('Example agent asks to run Bash');
+        if (args.command)
+          expect(requestLine(value)).to.contain('command: rm -r build');
+      }
+      const hidden = held({
+        command: 'a\u202eb\nrm -r build',
+        description: 'Ok\u202e',
+      });
+      expect(requestTitle(hidden)).to.contain('Bash: a b rm -r build');
+      expect(requestTitle(hidden)).not.to.contain('\u202e');
+    });
+
+    it('keeps the decision and the command on screen while a long call is read', async () => {
+      const scroller = await fixture<HTMLElement>(
+        html`<div
+          style="height:480px;overflow:auto;padding-bottom:var(--console-page-padding-bottom, 32px)"
+        >
+          <inbox-decision
+            .row=${held({ command, description: 'Rebuild the index' })}
+          ></inbox-decision>
+        </div>`
+      );
+      const el = scroller.querySelector<InboxDecision>('inbox-decision')!;
+      const root = el.shadowRoot!;
+      const bounded = root.querySelector('bounded-content')!;
+      const more = () =>
+        bounded.shadowRoot!.querySelector<HTMLButtonElement>('.more button');
+      await waitUntil(() => more());
+      expect(bounded.shadowRoot!.textContent).to.match(/more lines are hidden/);
+      const seen = () => {
+        const box = scroller.getBoundingClientRect();
+        for (const label of ['Approve', 'Deny']) {
+          const place = button(el, label).getBoundingClientRect();
+          expect(place.bottom, label).to.be.at.most(box.bottom + 1);
+          expect(place.top, label).to.be.at.least(box.top);
+        }
+        const call = root.querySelector('.call')!;
+        expect(call.textContent!.replace(/\s+/g, ' ')).to.contain(
+          `Bash: python tools/reindex.py --part 0`
+        );
+        expect(call.textContent).to.contain(
+          `${command.length.toLocaleString('en-US')} characters`
+        );
+        expect(call.getBoundingClientRect().bottom).to.be.at.most(
+          button(el, 'Approve').getBoundingClientRect().top + 1
+        );
+      };
+      seen();
+      more()!.click();
+      await waitUntil(() => scroller.scrollHeight > 1200);
+      for (const top of [0, 500, 900]) {
+        scroller.scrollTop = top;
+        seen();
+      }
+    });
   });
 
   it('names the person and agent, the rule and why it held the call (#3355)', async () => {

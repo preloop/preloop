@@ -59,6 +59,7 @@ import {
   visibleApprovalArguments,
   withoutApprovalMetadata,
 } from '../../utils/approval-identity';
+import { agentCallTitle, commandLine } from '../../utils/call-title';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalStatusLabel,
@@ -336,6 +337,23 @@ export class ApprovalView extends AuthedElement {
         min-height: 32px;
         color: var(--console-link-color);
         cursor: pointer;
+      }
+      .hidden-call > * {
+        display: block;
+      }
+      .hidden-call code {
+        font-family: var(--sl-font-mono);
+        color: var(--sl-color-neutral-900);
+        overflow-wrap: anywhere;
+      }
+      @media (min-width: 768px) {
+        .hidden-call {
+          max-width: 26rem;
+        }
+        /* The title beside it already ends with the command. */
+        .hidden-call code.titled {
+          display: none;
+        }
       }
       @media (max-width: 767px) {
         /* In the pinned bar: the notice takes what the buttons leave. */
@@ -2925,7 +2943,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const chip = this.caseChip(request, parts.displayStatus);
     const heading = isQuestion
       ? `${who} asked a question`
-      : `${who} asked to run ${callLabel(request)}`;
+      : (agentCallTitle(who, callLabel(request), request.tool_args) ??
+        `${who} asked to run ${callLabel(request)}`);
+    const command = commandLine(request.tool_args);
     const facts = [
       request.requested_at ? formatRelativeTime(request.requested_at) : '',
       parts.countdown ?? '',
@@ -2955,15 +2975,28 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const auditHref = data?.record.can_open ? data.record.href : null;
     const primary = decidable
       ? html`${
-            this.hiddenCallLines && !isQuestion
+            command || (this.hiddenCallLines && !isQuestion)
               ? html`<span
                   slot="actions"
                   class="hidden-call"
                   data-testid="hidden-call"
-                  >${hiddenLinesText(this.hiddenCallLines)}.
-                  <button type="button" @click=${this.showWholeCall}>
-                    Show everything
-                  </button></span
+                  >${
+                    command
+                      ? html`<code
+                          class=${agentCallTitle(who, callLabel(request), request.tool_args) ? 'titled' : nothing}
+                          >${callLabel(request)}: ${command.text}</code
+                        >`
+                      : nothing
+                  }${
+                    this.hiddenCallLines && !isQuestion
+                      ? html`<span
+                          >${hiddenLinesText(this.hiddenCallLines)}.
+                          <button type="button" @click=${this.showWholeCall}>
+                            Show everything
+                          </button></span
+                        >`
+                      : nothing
+                  }</span
                 >`
               : nothing
           }<sl-button

@@ -159,12 +159,26 @@ const INTERNAL_ARGUMENTS = new Set([
   '_permission_prompt_consumed',
   '_claude_tool_use_id',
 ]);
+/** Where and how long a command runs: details, after what it does. */
+const CALL_DETAILS = new Set([
+  'cwd',
+  'workdir',
+  'working_directory',
+  'timeout',
+  'timeout_ms',
+]);
+
 export function visibleApprovalArguments(
   args: Record<string, unknown>
 ): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(args ?? {}).filter(([key]) => !INTERNAL_ARGUMENTS.has(key))
+  const entries = Object.entries(args ?? {}).filter(
+    ([key]) => !INTERNAL_ARGUMENTS.has(key)
   );
+  if (!entries.some(([key]) => key === 'command'))
+    return Object.fromEntries(entries);
+  const rank = (key: string) =>
+    key === 'command' ? 0 : CALL_DETAILS.has(key) ? 2 : 1;
+  return Object.fromEntries(entries.sort(([a], [b]) => rank(a) - rank(b)));
 }
 
 export function withoutApprovalMetadata(
