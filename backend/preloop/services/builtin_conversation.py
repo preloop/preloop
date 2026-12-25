@@ -105,20 +105,104 @@ def default_cap() -> Decimal | None:
     return None
 
 
-def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None, str]:
-    """Resolve exactly one visible, usable default without provider I/O or fallback."""
-    from preloop.services.built_in_models import (
-        built_in_models_enabled,
-        is_available_built_in_model,
-    )
+def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str | None:
+    """Name the first reason the gateway cannot run and bound this model.
+
+    Args:
+        db: Database session.
+        user: The person who would own the conversation.
+        model: A default already selected for that person.
+
+    Returns:
+        A short reason code, or None when the agent can use the model.
+    """
+    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+    from preloop.services.pricing_overrides import resolve_pricing_override
+
+    alias = effective_gateway_alias(model)
+    if not alias:
+        return "no_alias"
+    if model.runner_id:
+        return "runner_hosted"
+    if model.is_principal_bound_oauth:
+        return "personal_sign_in"
+    if not model.has_api_key:
+        return "no_key"
+    if model.credentials_rejected:
+        return "credentials_rejected"
+    override = None
+    if model.account_id is not None:
+        override = resolve_pricing_override(
+            db, account_id=user.account_id, ai_model=model, requested_alias=alias
+        )
+    try:
+        maximum_agent_cost(model, {}, dict(override) if override else None)
+    except ValueError:
+        return "unpriced"
+    return None
+
+
+def _status(problem: str | None) -> str:
+    """Project a reason code onto the coarser public model status."""
+    if problem is None:
+        return "ready"
+    return "unpriced" if problem == "unpriced" else "incompatible"
+
+
+def _built_in_default(
+    db: Session, user: models.User, rows: list[models.AIModel]
+) -> tuple[models.AIModel | None, str]:
+    """Resolve the deployment's one available, priced and unshadowed default."""
+    from preloop.services.built_in_models import is_available_built_in_model
     from preloop.services.hosted_spend_guard import hosted_model_selectable
+
+    found = [m for m in rows if m.account_id is None and is_available_built_in_model(m)]
+    if len(found) != 1:
+        return None, "ambiguous" if found else "missing"
+    model = found[0]
+    if not hosted_model_selectable(model):
+        return None, "unpriced"
+    # The gateway resolves an alias to the account's own (or shared) model
+    # before a built-in one. A shadowed built-in would be routed to that
+    # other model, which the reservation pin then refuses, so it is never
+    # offered and never booked in its place.
+    alias = effective_gateway_alias(model)
+    if any(
+        m.account_id is not None and effective_gateway_alias(m) == alias
+        for m in crud_ai_model.get_selectable_for_account(
+            db, account_id=user.account_id, include_built_in=False
+        )
+    ):
+        return None, "incompatible"
+    status = _status(_model_problem(db, user, model))
+    return (model if status == "ready" else None), status
+
+
+def choose_model(
+    db: Session, user: models.User
+) -> tuple[models.AIModel | None, str, str | None]:
+    """Resolve the agent's model without provider I/O.
+
+    The account's own default wins whenever the agent can use it. Otherwise the
+    deployment's built-in default serves the turn, and the reason the account's
+    own default was passed over is returned so the choice is never silent.
+
+    Args:
+        db: Database session.
+        user: The person who would own the conversation.
+
+    Returns:
+        The model or None, its status, and why the account's own default was
+        passed over (only when the built-in model replaces it).
+    """
+    from preloop.services.built_in_models import built_in_models_enabled
 
     ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
     if (
         not user_holds_permission(db, user, "view_ai_models")
         or not authorize(ctx, "view_ai_models").allowed
     ):
-        return None, "inaccessible"
+        return None, "inaccessible", None
     built_in = built_in_models_enabled()
     rows = [
         m
@@ -127,61 +211,35 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
         )
         if m.is_default and m.model_kind == "llm"
     ]
-    # An account's own default is an explicit choice and always wins, even when
-    # this person cannot see it; the deployment's built-in default applies only
-    # when the account has none, so it never silently replaces that choice.
     own = [m for m in rows if m.account_id == user.account_id]
+    if not own:
+        if not built_in:
+            return None, "missing", None
+        return (*_built_in_default(db, user, rows), None)
+    visible = list(filter_viewable(db, user, VISIBLE_AI_MODEL, own))
+    problem: str | None
     # A shared host must have one account-wide binding even if different
     # members can each see only one of several defaults.
-    if everyone() and len(own) > 1:
-        return None, "ambiguous"
-    visible = list(filter_viewable(db, user, VISIBLE_AI_MODEL, own))
-    if not own and built_in:
-        visible = [
-            m for m in rows if m.account_id is None and is_available_built_in_model(m)
-        ]
-    if len(visible) != 1:
-        return None, "ambiguous" if visible else "missing"
-    model: models.AIModel = visible[0]
-    if model.account_id is None and not hosted_model_selectable(model):
-        return None, "unpriced"
-    if model.account_id is None:
-        # The gateway resolves an alias to the account's own (or shared) model
-        # before a built-in one. A shadowed built-in would be routed to that
-        # other model, which the reservation pin then refuses, so it is never
-        # offered and never booked in its place.
-        alias = effective_gateway_alias(model)
-        if any(
-            m.account_id is not None and effective_gateway_alias(m) == alias
-            for m in crud_ai_model.get_selectable_for_account(
-                db, account_id=user.account_id, include_built_in=False
-            )
-        ):
-            return None, "incompatible"
-    if (
-        not effective_gateway_alias(model)
-        or model.runner_id
-        or not model.has_api_key
-        or model.credentials_rejected
-        or model.is_principal_bound_oauth
-    ):
-        return None, "incompatible"
-    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
-    from preloop.services.pricing_overrides import resolve_pricing_override
+    if len(visible) > 1 or (everyone() and len(own) > 1):
+        problem, status = "ambiguous", "ambiguous"
+    elif not visible:
+        problem, status = "hidden", "missing"
+    else:
+        problem = _model_problem(db, user, visible[0])
+        status = _status(problem)
+        if problem is None:
+            return visible[0], status, None
+    if built_in:
+        model, _ = _built_in_default(db, user, rows)
+        if model is not None:
+            return model, "ready", problem
+    return None, status, None
 
-    override = None
-    if model.account_id is not None:
-        override = resolve_pricing_override(
-            db,
-            account_id=user.account_id,
-            ai_model=model,
-            requested_alias=effective_gateway_alias(model),
-        )
-    try:
-        maximum_agent_cost(model, {}, dict(override) if override else None)
-    except ValueError:
-        return None, "unpriced"
-    return model, "ready"
+
+def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None, str]:
+    """Resolve the usable own default, else the built-in one, with its status."""
+    model, status, _ = choose_model(db, user)
+    return model, status
 
 
 def account_included(account_id: UUID | str) -> bool:
@@ -274,8 +332,10 @@ def eligibility(
     flag = instance_enabled()
     frame = new_console(db, user)
     member = frame and personal(user) and rollout(db, user)
-    model, model_status = (
-        default_model(db, user) if frame and flag and member else (None, "unavailable")
+    model, model_status, fallback_reason = (
+        choose_model(db, user)
+        if frame and flag and member
+        else (None, "unavailable", None)
     )
     flow = (
         crud_flow.get(
@@ -411,6 +471,8 @@ def eligibility(
         model_source=(
             None if model is None else "built_in" if model.account_id is None else "own"
         ),
+        # Why the built-in model replaces the account's own default, if it does.
+        model_fallback_reason=fallback_reason,
         effective_tools=[name for name in effective if name in tools],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
@@ -423,6 +485,7 @@ def eligibility(
                 str(cap),
                 str(model_id),
                 model_status,
+                fallback_reason,
                 effective,
                 can_manage,
                 can_rules,

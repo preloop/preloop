@@ -328,7 +328,7 @@ def test_default_and_refusals(
     assert panel.state()["reason"] == "cap_missing"
     enable(monkeypatch)
     with monkeypatch.context() as patch:
-        patch.setattr(agent, "default_model", lambda *_: (None, "missing"))
+        patch.setattr(agent, "choose_model", lambda *_: (None, "missing", None))
         assert panel.state()["reason"] == "no_model"
         assert panel.client.post(CHAT, json=ask(panel)).status_code == 403
     key = crud_api_key.create_with_owner(

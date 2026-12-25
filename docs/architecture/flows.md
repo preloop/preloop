@@ -1055,10 +1055,14 @@ its default, the person reviews the new payer before starting a new conversation
 In `all` mode, the first Send on that default rebinds the shared host and ends
 conversations on the old model so they cannot resume under a different payer.
 
-The account's own default model always wins, even when the person cannot see
-it. Only when the account has no default of its own, and the deployment provides
+The account's own default model wins whenever the agent can use it. When the
+account has no default, or its own cannot be used, and the deployment provides
 hosted models, the agent uses the single enabled, non-retired built-in default
-the gateway can price and bound. Two candidates are ambiguous and nothing is
+the gateway can price and bound. Eligibility then reports why the own default was
+passed over in `model_fallback_reason`: `hidden`, `ambiguous`, `unpriced`,
+`no_alias`, `runner_hosted`, `no_key`, `credentials_rejected` or
+`personal_sign_in`. The panel states it before the first Send. When the built-in
+cannot be used either, `model_status` describes the account's own default. Two candidates are ambiguous and nothing is
 guessed. A built-in whose gateway alias one of the account's own models also uses
 is not offered: the gateway routes that alias to the own model first, so the
 agent would never book the built-in. Built-in requests pass the gateway's hosted

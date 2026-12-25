@@ -84,6 +84,8 @@ export interface AgentAccess {
   model?: string;
   /** Which model pays for a turn: the built-in one or the account's own. */
   model_source?: 'built_in' | 'own' | null;
+  /** Why the built-in model replaces the account's own default, if it does. */
+  model_fallback_reason?: string | null;
   daily_usd: number | string | null;
   remaining_usd: number | string | null;
 }
@@ -219,6 +221,26 @@ export function payerCopy(
         ? ' Calls in progress are holding the allowance. Send may wait.'
         : '';
   return `Uses the built-in model, paid from the account allowance.${note}`;
+}
+
+const FALLBACK_REASONS = new Map([
+  ['hidden', 'you do not have access to it'],
+  ['ambiguous', 'more than one model is set as the default'],
+  ['unpriced', 'its price or token limits are not set'],
+  ['no_alias', 'it is not available through the gateway'],
+  ['runner_hosted', 'it runs on a private runner'],
+  ['no_key', 'it has no API key'],
+  ['credentials_rejected', 'its provider rejected the credentials'],
+  ['personal_sign_in', 'it uses one person’s subscription sign-in'],
+]);
+
+/** Say why the built-in model stands in for the account's own default. */
+export function fallbackCopy(access: AgentAccess): string | null {
+  const code = access.model_fallback_reason;
+  if (access.model_source !== 'built_in' || !code) return null;
+  const reason = FALLBACK_REASONS.get(code);
+  const why = reason ? `: ${reason}` : '';
+  return `The account’s default model cannot be used here${why}.`;
 }
 
 /** Why the agent cannot answer, in the words the person sees. */
@@ -1838,6 +1860,10 @@ export class PreloopAgentPanel extends LitElement {
     const remaining =
       access.remaining_usd === null ? null : Number(access.remaining_usd);
     const payer = access.available ? payerCopy(access, this.allowance) : null;
+    const showPayer =
+      payer &&
+      ((!this.conversationId && !blocked) || this.allowance === 'spent');
+    const fallback = showPayer ? fallbackCopy(access) : null;
     const review =
       !ended &&
       !this.draft &&
@@ -1858,12 +1884,24 @@ export class PreloopAgentPanel extends LitElement {
         @keydown=${this.onKeydown}
       ></textarea>
       ${
-        payer &&
-        ((!this.conversationId && !blocked) || this.allowance === 'spent')
+        showPayer
           ? html`<p class="meta" data-testid="agent-payer">${payer}</p>`
           : nothing
       }
       ${
+        fallback
+          ? html`<p class="meta" data-testid="agent-model-fallback">
+              ${fallback}
+              ${
+                access.can_choose_model
+                  ? html`<a href="/console/models">Open Models</a> to change it.`
+                  : 'An account admin can change it.'
+              }
+            </p>`
+          : nothing
+      }
+      ${
+        !fallback &&
         ['spent', 'insufficient'].includes(this.allowance) &&
         access.model_source === 'built_in'
           ? html`<p class="meta" data-testid="agent-model-choice">
