@@ -14,6 +14,10 @@ import './../../components/app-footer';
 import { trackGoal } from '../../services/web-analytics';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/carousel/carousel.js';
+// The screenshot lightbox. Without this import <sl-dialog> stays an unknown
+// element inside the shadow root (the autoloader only watches the document),
+// and the enlarged picture is appended under the footer instead of opening.
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/carousel-item/carousel-item.js';
 import type SlCarousel from '@shoelace-style/shoelace/dist/components/carousel/carousel.js';
 import type SlCarouselItem from '@shoelace-style/shoelace/dist/components/carousel-item/carousel-item.js';
@@ -281,6 +285,8 @@ export class LandingView extends LitElement {
   } | null = null;
 
   @state() private _lightboxImage: string | null = null;
+  /** The enlarged screenshot is shown at reading size and can be panned. */
+  @state() private _lightboxZoomed = false;
   private _animTimer?: number;
 
   static styles = [
@@ -389,15 +395,61 @@ export class LandingView extends LitElement {
       }
 
       .feature-stacked-image-wrapper {
+        position: relative;
+        display: block;
         flex: 1.5;
         width: 100%;
         flex-shrink: 0;
-        cursor: pointer;
+        cursor: zoom-in;
+        border-radius: 12px;
         transition: transform 0.2s ease-out;
       }
 
       .feature-stacked-image-wrapper:hover {
         transform: scale(1.02);
+      }
+
+      .feature-stacked-image-wrapper:focus-visible {
+        outline: 2px solid #30c9e8;
+        outline-offset: 4px;
+      }
+
+      /* Says the screenshot opens larger. A console page drawn 660 px wide
+         (358 px on a phone) cannot be read, and nothing showed that the
+         full-size picture was one click away. Shown on hover and keyboard
+         focus; always shown where there is no hover. */
+      .feature-enlarge-hint {
+        position: absolute;
+        right: 12px;
+        bottom: 12px;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.35rem 0.6rem;
+        border-radius: 4px;
+        background: rgb(22, 27, 36);
+        border: 1px solid rgba(230, 237, 243, 0.18);
+        color: #e6edf3;
+        font-size: 0.8125rem;
+        font-weight: 500;
+        line-height: 1;
+        opacity: 0;
+        transition: opacity 0.15s ease-out;
+        pointer-events: none;
+      }
+
+      .feature-stacked-image-wrapper:hover .feature-enlarge-hint,
+      .feature-stacked-image-wrapper:focus-visible .feature-enlarge-hint {
+        opacity: 1;
+      }
+
+      @media (hover: none) {
+        .feature-stacked-image-wrapper:hover {
+          transform: none;
+        }
+        .feature-enlarge-hint {
+          opacity: 1;
+        }
       }
 
       .feature-stacked-image {
@@ -428,6 +480,12 @@ export class LandingView extends LitElement {
         transition: opacity 0.8s ease-in-out;
       }
 
+      /* The page behind is nearly hidden, so the hint under the picture is
+         not read against the headline it happens to cover. */
+      .lightbox-dialog {
+        --sl-overlay-background-color: rgba(10, 12, 18, 0.94);
+      }
+
       .lightbox-dialog::part(panel) {
         max-width: 90vw;
         max-height: 90vh;
@@ -436,11 +494,72 @@ export class LandingView extends LitElement {
         box-shadow: none;
       }
 
-      .lightbox-image {
+      .lightbox-dialog::part(body) {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.75rem;
+      }
+
+      /* The picture scrolls inside this box once it is zoomed, so a phone
+         can pan across a console page at a size where its text is legible. */
+      .lightbox-scroll {
         max-width: 100%;
         max-height: 80vh;
+        overflow: auto;
         border-radius: 12px;
         box-shadow: 0 0 50px rgba(0, 0, 0, 0.8);
+        -webkit-overflow-scrolling: touch;
+      }
+
+      .lightbox-zoom {
+        appearance: none;
+        display: block;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        cursor: zoom-in;
+      }
+
+      .lightbox-zoom[aria-pressed='true'] {
+        cursor: zoom-out;
+      }
+
+      .lightbox-zoom:focus-visible {
+        outline: 2px solid #30c9e8;
+        outline-offset: -2px;
+      }
+
+      .lightbox-image {
+        display: block;
+        max-width: 100%;
+        max-height: 80vh;
+      }
+
+      .lightbox-zoom[aria-pressed='true'] .lightbox-image {
+        width: 160vw;
+        max-width: none;
+        max-height: none;
+      }
+
+      .lightbox-hint {
+        margin: 0;
+        text-align: center;
+        font-size: 0.875rem;
+        color: rgb(200, 205, 212);
+      }
+
+      @media (max-width: 768px) {
+        .lightbox-dialog::part(panel) {
+          max-width: 100vw;
+        }
+        .lightbox-dialog::part(body) {
+          padding: 0.75rem;
+        }
+        .lightbox-zoom[aria-pressed='true'] .lightbox-image {
+          width: 260vw;
+        }
       }
 
       /* Hero video (click-to-load YouTube embed over the product screenshot).
@@ -1365,6 +1484,7 @@ export class LandingView extends LitElement {
     )
       return;
     event.preventDefault();
+    this._lightboxZoomed = false;
     this._lightboxImage = original;
   }
 
@@ -2109,6 +2229,7 @@ export class LandingView extends LitElement {
                                       class="feature-stacked-image-wrapper"
                                       href=${slide.placeholderImg}
                                       title="Click to enlarge"
+                                      aria-label=${`Enlarge the screenshot: ${slide.title}`}
                                       @click=${(event: MouseEvent) => this._openScreenshot(event, slide.placeholderImg)}
                                     >
                                       ${this._renderScreenshot(
@@ -2118,6 +2239,14 @@ export class LandingView extends LitElement {
                                         'feature-stacked-image',
                                         true
                                       )}
+                                      <span
+                                        class="feature-enlarge-hint"
+                                        aria-hidden="true"
+                                        ><sl-icon
+                                          name="arrows-angle-expand"
+                                        ></sl-icon
+                                        >Enlarge</span
+                                      >
                                     </a>
                                   `
                                 : html`<div style="flex: 1.5;"></div>`
@@ -2337,11 +2466,32 @@ export class LandingView extends LitElement {
       >
         ${
           this._lightboxImage
-            ? html`<img
-                src="${this._lightboxImage}"
-                class="lightbox-image"
-                alt="Enlarged product screenshot"
-              />`
+            ? html`<div class="lightbox-scroll">
+                  <button
+                    type="button"
+                    class="lightbox-zoom"
+                    aria-pressed=${this._lightboxZoomed ? 'true' : 'false'}
+                    aria-label=${
+                      this._lightboxZoomed
+                        ? 'Fit the screenshot to the window'
+                        : 'Zoom the screenshot'
+                    }
+                    @click=${() => (this._lightboxZoomed = !this._lightboxZoomed)}
+                  >
+                    <img
+                      src="${this._lightboxImage}"
+                      class="lightbox-image"
+                      alt="Enlarged product screenshot"
+                    />
+                  </button>
+                </div>
+                <p class="lightbox-hint">
+                  ${
+                    this._lightboxZoomed
+                      ? 'Drag to move around. Click or tap again to fit.'
+                      : 'Click or tap the picture to zoom in.'
+                  }
+                </p>`
             : ''
         }
       </sl-dialog>

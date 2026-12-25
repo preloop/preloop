@@ -1,8 +1,17 @@
 :host {
   display: block;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--marketing-font-sans, 'Inter', sans-serif);
   background-color: #161b24;
   color: #e6edf3;
+}
+
+/* Form controls do not inherit a font by default, which left the hero
+   install tabs in the browser's own face. */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 p,
@@ -97,6 +106,8 @@ p.lead {
 }
 
 .hero-content .lead {
+  /* Lines of even length, so the last one is never two stranded words. */
+  text-wrap: balance;
   font-size: 1.4rem;
   margin-bottom: 2.8rem;
   margin: 0 0 2rem 0;
@@ -1093,7 +1104,7 @@ sl-tooltip::part(base) {
   background-color: var(--sl-color-neutral-800);
   border: 1px solid var(--sl-color-neutral-600);
   color: var(--sl-color-neutral-100);
-  font-family: 'Inter', sans-serif;
+  font-family: var(--marketing-font-sans, 'Inter', sans-serif);
 }
 
 sl-tooltip::part(body) {
