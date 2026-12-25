@@ -1452,7 +1452,7 @@ export class InboxNeedsYou extends LitElement {
   private async readPool(signal: AbortSignal, home: HomeReader): Promise<Page> {
     const whole = await home(signal);
     signal.throwIfAborted();
-    const unreadPart = whole?.failed.some(
+    const unreadPart = whole?.page && whole.failed.some(
       (part) => part === 'notices' || part === 'workers'
     );
     const rows: InboxRow[] = [];
