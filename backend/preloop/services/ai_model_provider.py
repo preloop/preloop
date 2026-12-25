@@ -435,6 +435,12 @@ def _resolve_endpoint_host_uncached(
     return found
 
 
+LOCAL_MODEL_ROUTE_HINT = (
+    "To use a model on your own machine, run `preloop runner setup` there, then "
+    "`preloop runner models --register`."
+)
+
+
 def _endpoint_address_error(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
@@ -453,11 +459,14 @@ def _endpoint_address_error(
         if ip.is_loopback:
             return (
                 "api_endpoint must not use localhost. That address is the "
-                "Preloop process, not the machine running your model server."
+                "Preloop process, not the machine running your model server. "
+                + LOCAL_MODEL_ROUTE_HINT
             )
         return (
-            "api_endpoint must not use a private address. Add its CIDR to "
-            "MODEL_ENDPOINT_ALLOWED_CIDRS on this instance to allow it."
+            "api_endpoint must not use a private address. "
+            + LOCAL_MODEL_ROUTE_HINT
+            + " On a self-hosted instance you can add its CIDR to "
+            "MODEL_ENDPOINT_ALLOWED_CIDRS instead."
         )
     return None
 

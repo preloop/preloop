@@ -1,4 +1,4 @@
-"""Health of a model's API key as the upstream provider last judged it.
+"""Health of a model's credential as the upstream provider last judged it.
 
 A stored API key can stop working without anything changing in Preloop: the
 key is revoked, its provider account is deleted, or it was pasted from the
@@ -11,6 +11,10 @@ The gateway records the provider's verdict on the credential secret itself:
   authentication or billing rejection object in the secret's ``meta_data``;
 * the next request the provider accepts with that credential removes it;
 * replacing or rotating the key removes it.
+
+A stored Claude or Codex subscription login is recorded the same way when the
+provider no longer accepts it. A login that Claude Code renews on the enrolled
+machine gets ten minutes to do so first.
 
 ``AIModel`` reads the object back as ``credentials_status == "error"`` with a
 summary, so the console's model attention marker, the API and the CLI that
@@ -27,8 +31,16 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
-from preloop.services.model_gateway_errors import provider_message_from_label
-from preloop.models.crud.secret_reference import crud_secret_reference
+from preloop.services.model_gateway_errors import (
+    CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RENEWING_ERROR,
+    provider_message_from_label,
+)
+from preloop.models.crud.secret_reference import (
+    LOCAL_RENEWAL_GRACE,
+    crud_secret_reference,
+)
 from preloop.models.models.secret_reference import UPSTREAM_AUTH_REJECTION_KEY
 from preloop.services.upstream_errors import (
     ERROR_CLASS_UPSTREAM_AUTH,
@@ -42,6 +54,14 @@ logger = logging.getLogger(__name__)
 #: Error code surfaced as ``credentials_last_error_code`` for a rejected key.
 UPSTREAM_AUTH_REJECTED_CODE = "upstream_auth_rejected"
 UPSTREAM_BILLING_REJECTED_CODE = "upstream_billing_rejected"
+
+_SUBSCRIPTION_REJECTED_CLASSES = frozenset(
+    {
+        CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+        SUBSCRIPTION_RECONNECT_ERROR,
+        ERROR_CLASS_UPSTREAM_AUTH,
+    }
+)
 
 #: Longest provider message kept on the secret row.
 _MAX_PROVIDER_MESSAGE_CHARS = 200
@@ -86,11 +106,26 @@ def credential_rejection_summary(rejection: dict[str, Any]) -> str:
     detail = f"HTTP {status_code}"
     if message:
         detail = f"{detail}: {message}"
-    summary = f"{provider} rejected the stored API key ({detail})."
+    subject = (
+        "subscription login"
+        if rejection.get("credential_kind") == "subscription"
+        else "API key"
+    )
+    summary = f"{provider} rejected the stored {subject} ({detail})."
     first = rejection.get("first_rejected_at")
     if isinstance(first, str) and first:
         summary = f"{summary} Rejected since {first}."
     return summary
+
+
+def _is_subscription_login(ai_model: Any) -> bool:
+    """Whether the model runs on a stored Claude or Codex subscription login."""
+    from preloop.services.secret_service import PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
+
+    return (
+        getattr(ai_model, "credential_type", None)
+        in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
+    )
 
 
 def record_gateway_credential_outcome(
@@ -102,10 +137,12 @@ def record_gateway_credential_outcome(
     error_detail: Optional[str],
     credential_type: Optional[str],
     hosted: bool = False,
+    renewed_locally: bool = False,
 ) -> None:
-    """Record what one gateway request proved about the model's API key.
+    """Record what one gateway request proved about the model's credential.
 
-    Only customer-owned models with an API-key credential are tracked. A
+    Only customer-owned models with an API key or a subscription login are
+    tracked. Both share one record, one notice and one episode rule. A
     deployment-provided model's key is the operator's concern and must not
     show up as a customer's credential problem: that covers system models
     (no owning account) and account rows marked ``hosted``.
@@ -119,16 +156,28 @@ def record_gateway_credential_outcome(
         credential_type: Credential type the gateway sent upstream.
         hosted: The model is deployment-provided (operator-paid), by the same
             rule billing uses. Its key is never a customer's to rotate.
+        renewed_locally: The subscription login is a copy that Claude Code
+            renews on the enrolled machine, so one refusal proves nothing yet.
     """
-    if credential_type != "api_key" or hosted:
+    subscription = _is_subscription_login(ai_model)
+    if hosted or not (subscription or credential_type == "api_key"):
         return
     model_id = getattr(ai_model, "id", None)
     if model_id is None or getattr(ai_model, "account_id", None) is None:
         return
 
-    if (status_code == 401 and error_class == ERROR_CLASS_UPSTREAM_AUTH) or (
-        status_code == 402 and error_class == ERROR_CLASS_UPSTREAM_QUOTA_EXHAUSTED
-    ):
+    waiting = subscription and error_class == SUBSCRIPTION_RENEWING_ERROR
+    if subscription:
+        rejected = waiting or (
+            status_code == 401 and error_class in _SUBSCRIPTION_REJECTED_CLASSES
+        )
+    else:
+        rejected = (
+            status_code == 401 and error_class == ERROR_CLASS_UPSTREAM_AUTH
+        ) or (
+            status_code == 402 and error_class == ERROR_CLASS_UPSTREAM_QUOTA_EXHAUSTED
+        )
+    if rejected:
         # Provider bodies can carry NUL or lone surrogates, which PostgreSQL
         # refuses in JSONB; an unsanitized message would lose the record.
         # The recorded detail is the client-facing message, which names the
@@ -142,6 +191,10 @@ def record_gateway_credential_outcome(
             ),
             max_chars=_MAX_PROVIDER_MESSAGE_CHARS,
         )
+        if subscription:
+            # The recorded detail is Preloop's own advice to the agent's user,
+            # not the provider's sentence.
+            message = "The stored subscription login is no longer valid."
         now = datetime.now(timezone.utc)
         outcome = crud_secret_reference.record_upstream_auth_rejection(
             db,
@@ -149,10 +202,20 @@ def record_gateway_credential_outcome(
             secret_id=getattr(ai_model, "credentials_secret_id", None),
             version=getattr(ai_model, "credentials_version", None),
             provider=str(getattr(ai_model, "provider_name", "") or ""),
-            status_code=status_code,
+            status_code=401 if subscription else status_code,
             message=message,
             now=now,
             commit=False,
+            **(
+                {
+                    "subscription": True,
+                    "grace": LOCAL_RENEWAL_GRACE
+                    if waiting or renewed_locally
+                    else None,
+                }
+                if subscription
+                else {}
+            ),
         )
         if outcome.first_rejection is True:
             from preloop.models.crud import crud_audit_log

@@ -62,7 +62,8 @@ EVENT_TYPES_V1: tuple[str, ...] = (
 # the list the outbox actually routes.
 EVENT_TYPE_DESCRIPTIONS: dict[str, str] = {
     EVENT_AI_MODEL_CREDENTIAL_REJECTED: (
-        "A provider first rejected a customer model API key for authentication or billing."
+        "A provider first rejected a customer model API key for authentication or "
+        "billing, or a stored subscription login."
     ),
     EVENT_APPROVAL_CREATED: "An approval request was raised for a tool call.",
     EVENT_APPROVAL_DECIDED: (

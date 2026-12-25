@@ -25,6 +25,26 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="credential-ale
 atexit.register(_EXECUTOR.shutdown, wait=False, cancel_futures=True)
 
 
+def subscription_sign_in_remedy(provider: str) -> str:
+    """Say how to sign in again, on the machine that owns the login.
+
+    Args:
+        provider: The model's provider name.
+
+    Returns:
+        An instruction that reads after "Remedy:".
+    """
+    agent, sign_in = (
+        ("Claude Code", "claude auth login")
+        if provider.strip().lower() == "anthropic"
+        else ("Codex CLI", "codex login")
+    )
+    return (
+        f"on the enrolled machine, sign in with `{sign_in}`, then run "
+        f'`preloop agents reconnect "{agent}" --from-local`'
+    )
+
+
 def rejection_notice_data(model: Any, rejection: dict[str, Any]) -> dict[str, Any]:
     """Build an allowlisted notice payload without credential material.
 
@@ -36,6 +56,13 @@ def rejection_notice_data(model: Any, rejection: dict[str, Any]) -> dict[str, An
         Fields suitable for audit, webhook and owner email.
     """
     billing = rejection.get("status_code") == 402
+    subscription = rejection.get("credential_kind") == "subscription"
+    if subscription:
+        remedy = subscription_sign_in_remedy(str(rejection.get("provider") or ""))
+    elif billing:
+        remedy = "add credits or replace the key"
+    else:
+        remedy = "replace or rotate the API key for this model"
     return {
         "ai_model_id": str(model.id),
         "model_name": scrub_secrets(str(model.name)) or "Model",
@@ -44,27 +71,30 @@ def rejection_notice_data(model: Any, rejection: dict[str, Any]) -> dict[str, An
         "code": "upstream_billing_rejected" if billing else "upstream_auth_rejected",
         "message": rejection.get("message") or "No provider detail was returned.",
         "first_rejected_at": rejection["first_rejected_at"],
-        "remedy": (
-            "add credits or replace the key"
-            if billing
-            else "replace or rotate the API key for this model"
-        ),
+        "remedy": remedy,
+        "credential_kind": "subscription" if subscription else "api_key",
     }
 
 
 def build_credential_rejection_message(data: dict[str, Any]) -> dict[str, str]:
     """Render the provider verdict and remedy for an account owner."""
-    subject = f"API key rejected for model '{data['model_name']}'"
+    subscription = data.get("credential_kind") == "subscription"
+    subject = (
+        f"Subscription login expired for model '{data['model_name']}'"
+        if subscription
+        else f"API key rejected for model '{data['model_name']}'"
+    )
+    what = "subscription login" if subscription else "API key"
     lines = [
         subject,
         f"Provider: {data['provider']}",
-        f"Provider message: {data['message']}",
+        data["message"] if subscription else f"Provider message: {data['message']}",
         f"First rejected at: {data['first_rejected_at']}",
         f"Remedy: {data['remedy']}.",
-        "This rejection came from the provider about the model's API key; "
+        f"This rejection came from the provider about the model's {what}; "
         "it does not concern your Preloop login.",
-        "One notice is sent per rejection episode. Acceptance or key replacement "
-        "clears the mark.",
+        "One notice is sent per rejection episode. Acceptance or "
+        f"{'a new sign-in' if subscription else 'key replacement'} clears the mark.",
     ]
     return {
         "subject": subject,

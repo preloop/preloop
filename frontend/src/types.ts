@@ -3207,6 +3207,8 @@ export interface ApprovalRuleContext {
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */
   asked_locally_on_expiry?: boolean;
+  /** Set when a held call goes to its agent's own prompt once it expired. */
+  asked_locally_by?: string | null;
   /** Such a prompt nobody answered here, whose call is known to have ended. */
   local_run?: { at: string; status: 'executed' | 'failed' };
   upstream_identity?: {

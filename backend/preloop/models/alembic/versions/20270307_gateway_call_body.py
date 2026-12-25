@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270307_gateway_call_body"
-down_revision = "20270306_pushed_branch"
+down_revision = "20270307_timeout_choice"
 branch_labels = None
 depends_on = None
 

@@ -44,6 +44,7 @@ import {
 import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import { confirmAgentRemoval } from '../../components/agent-remove-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
 import {
   CLAUDE_PROMPT_CHOICES,
@@ -195,7 +196,6 @@ import {
 } from '../../utils/model-allowlist';
 import { hasInAppHistory } from '../../utils/in-app-history';
 import {
-  REMOVE_AGENT_CONSEQUENCE,
   getAgentLifecycleLabel,
   getAgentLifecycleVariant,
   getAgentSourceLabel,
@@ -4467,13 +4467,10 @@ export class AgentDetailView extends LitElement {
     if (!this.agentId || !this.agent) {
       return;
     }
-    const confirmed = await confirmDialog({
-      title: 'Remove agent',
-      message: `Remove ${this.agent.display_name} from the managed agents list?`,
-      detail: REMOVE_AGENT_CONSEQUENCE,
-      confirmLabel: 'Remove agent',
-      variant: 'danger',
-    });
+    const confirmed = await confirmAgentRemoval(
+      this.agent.display_name,
+      this.agent.agent_kind || this.agent.session_source_type
+    );
     if (!confirmed) {
       return;
     }

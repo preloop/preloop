@@ -79,7 +79,7 @@ func printLiveValidationRoundTripResult(
 	}
 	detail := "live validation failed"
 	if err != nil {
-		detail = firstErrorLine(err)
+		detail = liveValidationCause(err)
 	} else if outcome != nil {
 		if message, _ := outcome.ValidationResult["live_validation_error"].(string); message != "" {
 			detail = strings.TrimSpace(strings.Split(message, "\n")[0])
@@ -94,12 +94,6 @@ func printLiveValidationRoundTripResult(
 		seconds,
 		detail,
 	))) //nolint:errcheck
-	if outcome != nil && outcome.ValidationResult["live_validation_status"] == "credential_repair_required" {
-		return // The caller prints the credential-only repair command.
-	}
-	fmt.Fprintln(w, formatCLIError(
-		"  Fix the failure above, then re-verify with: preloop agents validate <agent> --live",
-	)) //nolint:errcheck
 }
 
 func formatDeferredLiveValidationRoundTrip(result deferredLiveValidationResult) string {
@@ -121,7 +115,7 @@ func formatDeferredLiveValidationRoundTrip(result deferredLiveValidationResult) 
 	}
 	detail := "live validation failed"
 	if result.Err != nil {
-		detail = firstErrorLine(result.Err)
+		detail = liveValidationCause(result.Err)
 	}
 	line := fmt.Sprintf(
 		"  ✗ %s: direct gateway route/accounting probe FAILED, model=%s, latency=%.1fs: %s\n",
