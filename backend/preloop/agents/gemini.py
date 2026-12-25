@@ -17,6 +17,7 @@ from preloop.utils.execve_limits import (
     prompt_transport_env,
 )
 from preloop.services.mcp_config_service import MCPConfigService
+from preloop.services.mcp_tool_timeout import resolve_mcp_tool_timeout
 from preloop.services.model_runtime_resolver import gateway_url_for_api
 
 from .completion_nudge import AGENT_OUTPUT_LOG_PATH
@@ -685,55 +686,8 @@ exit $GEMINI_EXIT_CODE
         # HOME is set by the container setup (container.py) based on the
         # configured UID. Don't hardcode it here.
 
-        # Configure MCP tool timeout based on approval workflows
-        # Base timeout is 600 seconds (10 minutes)
-        mcp_timeout = 600
-
-        # Check if there are approval workflows that may require longer timeouts
-        account_id = execution_context.get("account_id")
-        if account_id:
-            try:
-                from preloop.models.db.session import get_db_context
-                from preloop.models.crud import tool_configuration as tool_config_crud
-                from preloop.models.crud import (
-                    approval_workflow as approval_workflow_crud,
-                )
-
-                with get_db_context() as db:
-                    max_approval_timeout = 0
-                    has_escalation = False
-
-                    tool_configs = tool_config_crud.get_multi_by_account(
-                        db, account_id=account_id, limit=None
-                    )
-
-                    for config in tool_configs:
-                        if config.approval_workflow_id:
-                            workflow = approval_workflow_crud.get(
-                                db, id=config.approval_workflow_id
-                            )
-                            if workflow and workflow.timeout_seconds:
-                                max_approval_timeout = max(
-                                    max_approval_timeout, workflow.timeout_seconds
-                                )
-                                if workflow.escalation_workflow:
-                                    has_escalation = True
-
-                    if max_approval_timeout > 0:
-                        if has_escalation:
-                            mcp_timeout = max_approval_timeout * 2
-                        else:
-                            mcp_timeout = max_approval_timeout
-
-                        self.logger.info(
-                            f"Set MCP_TOOL_TIMEOUT to {mcp_timeout}s based on approval workflows "
-                            f"(max_approval_timeout={max_approval_timeout}, has_escalation={has_escalation})"
-                        )
-            except Exception as e:
-                self.logger.warning(
-                    f"Failed to query approval workflows for MCP timeout calculation: {type(e).__name__}. Using default timeout of {mcp_timeout}s"
-                )
-
+        # A held tool call must outlast the approval route it waits on.
+        mcp_timeout = await resolve_mcp_tool_timeout(execution_context)
         env["MCP_TOOL_TIMEOUT"] = str(mcp_timeout)
         # Store timeout in context for use in config generation
         execution_context["_mcp_tool_timeout"] = mcp_timeout

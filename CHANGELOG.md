@@ -715,6 +715,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some routes, so an agent asked its user to sign in again.
 - Codex on a model that uses a Claude subscription is told that only Claude Code
   can use it and what to choose instead.
+- Codex, Gemini and OpenCode runs wait for a held tool call as long as the
+  approval route allows. The lookup failed on every run, so the wait was always
+  600 seconds. It is now never shorter than that.
 
 ### Added
 
