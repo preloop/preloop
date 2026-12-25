@@ -10,6 +10,8 @@ from typing import Any, Literal, Optional
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 CLAUDE_SUBSCRIPTION_RECONNECT_ERROR = "claude_subscription_reconnect_required"
+SUBSCRIPTION_RECONNECT_ERROR = "subscription_reconnect_required"
+SUBSCRIPTION_RENEWING_ERROR = "subscription_login_renewing"
 
 GatewayProvider = Literal["openai", "anthropic", "gemini"]
 ErrorOrigin = Literal["upstream", "gateway"]

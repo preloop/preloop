@@ -175,6 +175,8 @@ from preloop.services.model_gateway_denials import (
 )
 from preloop.services.model_gateway_errors import (
     CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RENEWING_ERROR,
     ORIGIN_LABELLED_UPSTREAM_STATUSES,
     GatewayProvider,
     ModelGatewayAPIError,
@@ -283,6 +285,7 @@ from preloop.services.secret_service import (
     OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
     PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES,
     ResolvedModelCredentials,
+    TERMINAL_OAUTH_REFRESH_CODES,
     get_secret_service,
 )
 from preloop.utils.audit import log_model_gateway_request
@@ -1400,8 +1403,20 @@ def _refresh_failure_error(
         status_code=status_code,
         message=exc.recovery_message(),
         code=exc.code,
+        error_class=_refresh_failure_class(exc),
         retry_after_seconds=retry_after,
     )
+
+
+def _refresh_failure_class(exc: CredentialRefreshError) -> Optional[str]:
+    """Class a failed refresh, so the owner can be told a login has expired."""
+    if exc.claude_login_renewing:
+        return SUBSCRIPTION_RENEWING_ERROR
+    if exc.claude_reconnect_required:
+        return CLAUDE_SUBSCRIPTION_RECONNECT_ERROR
+    if exc.code in TERMINAL_OAUTH_REFRESH_CODES:
+        return SUBSCRIPTION_RECONNECT_ERROR
+    return None
 
 
 def checked_model_api_base(ai_model: Any, *, provider: str) -> Optional[str]:
@@ -8038,7 +8053,7 @@ class OpenAIGatewayService:
                 message=exc.recovery_message(),
                 code=exc.code,
                 retry_after_seconds=1 if exc.claude_login_renewing else None,
-                error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
+                error_class=_refresh_failure_class(exc),
                 terminal=reconnect,
             ) from exc
         if (
@@ -8322,6 +8337,7 @@ class OpenAIGatewayService:
                 status_code=503,
                 message=pending.recovery_message(),
                 code=pending.code,
+                error_class=SUBSCRIPTION_RENEWING_ERROR,
                 retry_after_seconds=1,
             )
         # A native renewal can invalidate the gateway's access token before
@@ -12769,6 +12785,8 @@ class OpenAIGatewayService:
                 error_detail=error_detail,
                 credential_type=self._last_upstream_credential_type,
                 hosted=model_billing_is_hosted(ai_model),
+                renewed_locally=getattr(self, "_claude_copied_expiry_ms", None)
+                is not None,
             )
         except Exception as exc:  # noqa: BLE001 - never break recording
             self._rollback_activity_recording(

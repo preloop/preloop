@@ -219,6 +219,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider key says where to replace it, a billing refusal says whose billing to
   check, and the gateway library's own text (class names, the request's
   messages, retry counters, tracebacks) no longer leaks into the message.
+- An expired Claude or Codex subscription login is announced like a rejected API
+  key: the model reads as failing, and the owner gets the same single email,
+  audit entry and `ai_model.credential_rejected` webhook event, with the sign-in
+  command to run. A login that Claude Code renews on the enrolled machine is
+  announced only when it is still refused after ten minutes.
 
 ### Fixed
 
