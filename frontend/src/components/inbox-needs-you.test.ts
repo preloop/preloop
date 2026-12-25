@@ -24,6 +24,7 @@ import { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { workerRow } from '../test-helpers/worker-row';
+import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import './inbox-needs-you';
 import type { InboxNeedsYou } from './inbox-needs-you';
 
@@ -106,6 +107,173 @@ describe('Needs you and the Inbox badge', () => {
 
   const label = (el: InboxNeedsYou) =>
     el.shadowRoot!.querySelector('.count')?.textContent ?? '';
+
+  it('follows a call that runs when its agent asks again', async () => {
+    let live: (message: unknown) => void = () => undefined;
+    sinon
+      .stub(unifiedWebSocketManager, 'subscribe')
+      .callsFake((topic, callback) => {
+        if (topic === 'approvals') live = callback;
+        return () => undefined;
+      });
+    const held = {
+      ...row(1),
+      kind: 'approvals',
+      id: 'approval:req-1',
+      title: 'Example agent asks to run example_tool',
+      evidence: {
+        request_id: 'req-1',
+        agent: 'Example agent',
+        tool: 'example_tool',
+        arguments: {},
+        arguments_complete: true,
+        status: 'pending',
+        can_approve: true,
+        high_risk: false,
+      },
+    } as unknown as InboxRow;
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('/inbox/count')
+        ? json({ waiting: 1, decided: 0, mine: 0, by_kind: { approvals: 1 } })
+        : json({ items: [held], next_cursor: null })
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-decision'));
+    const card = () => el.shadowRoot!.querySelector('inbox-decision')!;
+    const said = () =>
+      card().shadowRoot!.querySelector('.said')?.textContent ?? '';
+    expect(said()).not.to.contain('asks again');
+    const message = {
+      type: 'approval_updated',
+      approval_request_id: 'req-1',
+      status: 'pending',
+      awaiting_poll: true,
+    };
+    live(message);
+    await waitUntil(() => said().includes('Runs when the agent asks again'));
+
+    card().dispatchEvent(
+      new CustomEvent('inbox-decided', {
+        detail: {
+          id: 'approval:req-1',
+          approved: true,
+          text: 'Approved example_tool. The call has not run yet: it runs when the agent asks again.',
+          href: '/console/approvals/req-1',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const line = () =>
+      el.shadowRoot!.querySelector('.settled')?.textContent ?? '';
+    await waitUntil(() => line().includes('has not run yet'));
+    live({
+      ...message,
+      status: 'approved',
+      awaiting_poll: false,
+      call_state: 'running',
+    });
+    await el.updateComplete;
+    expect(line()).to.contain('has not run yet');
+    live({
+      ...message,
+      status: 'approved',
+      awaiting_poll: false,
+      call_state: 'executed',
+    });
+    await waitUntil(() => line().includes('The call ran.'));
+    expect(line()).not.to.contain('has not run');
+  });
+
+  it('says on an open card at once that its agent stopped waiting', async () => {
+    let live: (message: unknown) => void = () => undefined;
+    sinon
+      .stub(unifiedWebSocketManager, 'subscribe')
+      .callsFake((topic, callback) => {
+        if (topic === 'approvals') live = callback;
+        return () => undefined;
+      });
+    const held = (i: number) =>
+      ({
+        ...row(i),
+        kind: 'approvals',
+        id: `approval:req-${i}`,
+        title: `Example agent asks to run example_tool ${i}`,
+        deadline: new Date(Date.now() + 5 * 60_000).toISOString(),
+        evidence: {
+          request_id: `req-${i}`,
+          agent: 'Example agent',
+          tool: 'example_tool',
+          arguments: {},
+          arguments_complete: true,
+          status: 'pending',
+          can_approve: true,
+          caller_stopped: false,
+          high_risk: false,
+        },
+      }) as unknown as InboxRow;
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('/inbox/count')
+        ? json({ waiting: 2, decided: 0, mine: 0, by_kind: { approvals: 2 } })
+        : json({ items: [held(1), held(2)], next_cursor: null })
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const cards = () => [
+      ...el.shadowRoot!.querySelectorAll<HTMLElement>('inbox-decision'),
+    ];
+    await waitUntil(() => cards().length === 2);
+    const [first, second] = cards();
+    const said = (card: Element) => card.shadowRoot!.textContent!;
+    await waitUntil(() => said(first).includes('left'));
+    const reads = (window.fetch as sinon.SinonStub).callCount;
+    const stopped = {
+      type: 'approval_updated',
+      approval_request_id: 'req-1',
+      tool_name: 'example_tool',
+      status: 'pending',
+      awaiting_poll: false,
+      rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' },
+    };
+    live(stopped);
+    await waitUntil(() =>
+      said(first).includes(
+        'The agent stopped waiting, so this call will not run'
+      )
+    );
+    expect(said(first)).not.to.contain('left');
+    expect(said(first)).not.to.contain('lets this call run once');
+    expect(said(second)).to.contain('left');
+    // The same cards in the same places, without a new list.
+    expect(cards()).to.deep.equal([first, second]);
+    expect((window.fetch as sinon.SinonStub).callCount).to.equal(reads);
+
+    // It can also stop just after the approval: the kept line says so.
+    first.dispatchEvent(
+      new CustomEvent('inbox-decided', {
+        detail: {
+          id: 'approval:req-1',
+          approved: true,
+          text: 'Approved example_tool.',
+          href: '/console/approvals/req-1',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const line = () =>
+      el.shadowRoot!.querySelector('.settled')?.textContent ?? '';
+    await waitUntil(() => line().includes('Approved example_tool.'));
+    live({ ...stopped, status: 'approved' });
+    await waitUntil(() =>
+      line().includes(
+        'Approved example_tool, did not run. The agent had stopped waiting.'
+      )
+    );
+  });
 
   it('names failing flows and budgets that wait behind requests', async () => {
     const request = (i: number) =>
@@ -2195,7 +2363,7 @@ describe('Needs you: a saved read that the refresh changes', () => {
       [...decision.querySelectorAll('sl-button')].map((button) =>
         button.textContent!.trim()
       )
-    ).to.deep.equal(['Deny', 'Review']);
+    ).to.deep.equal(['', 'Deny', 'Review']);
     expect(writes).to.deep.equal([]);
   });
 
@@ -2357,6 +2525,95 @@ describe('Needs you: a saved read that the refresh changes', () => {
       waiting = 1;
       returnLive();
       await waitUntil(() => !el.shadowRoot!.querySelector('inbox-decision'));
+    });
+  });
+
+  describe('a call held while Home is open', () => {
+    /** An empty Home, then one held call. */
+    const arrive = async (item: InboxRow, host: HTMLElement) => {
+      items = [];
+      waiting = 0;
+      const el = document.createElement('inbox-needs-you') as InboxNeedsYou;
+      host.prepend(el);
+      await waitUntil(() => el.hidden);
+      el.holdPlace();
+      items = [item];
+      waiting = 1;
+      await readInboxCounts();
+      return el;
+    };
+
+    it('becomes the decision card on its own once the page is still', async () => {
+      const host = await fixture<HTMLElement>(html`<div></div>`);
+      const el = await arrive(approval, host);
+      await waitUntil(() => el.deferred);
+      // Not in the moment it arrives: a press may be on its way.
+      expect(el.hidden).to.equal(true);
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('inbox-decision'),
+        'no card',
+        { timeout: 4000 }
+      );
+      expect(el.hidden).to.equal(false);
+      expect(writes).to.deep.equal([]);
+    });
+
+    it('waits while something is typed, and takes no focus', async () => {
+      const host = await fixture<HTMLElement>(html`<div><input /></div>`);
+      const input = host.querySelector('input')!;
+      const el = await arrive(approval, host);
+      await waitUntil(() => el.deferred);
+      input.focus();
+      await new Promise((resolve) => setTimeout(resolve, 1900));
+      expect(el.hidden).to.equal(true);
+      input.blur();
+      const other = document.createElement('button');
+      host.append(other);
+      other.focus();
+      await waitUntil(() => !el.hidden, 'no card', { timeout: 4000 });
+      expect(document.activeElement).to.equal(other);
+    });
+
+    it('takes its place above notices that were already there', async () => {
+      items = [row(1), row(2)];
+      waiting = 2;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 2);
+      items = [approval, row(1), row(2)];
+      waiting = 3;
+      await readInboxCounts();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      expect(ids(el)).to.have.length(2);
+      await waitUntil(() => ids(el)[0] === 'approval:r1', 'no card', {
+        timeout: 4000,
+      });
+      expect(writes).to.deep.equal([]);
+    });
+
+    it('never moves a request that is already on screen', async () => {
+      const second = { ...approval, id: 'approval:r2', case_id: 'r2' };
+      items = [approval];
+      waiting = 1;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 1);
+      items = [second, approval];
+      waiting = 2;
+      await readInboxCounts();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      await new Promise((resolve) => setTimeout(resolve, 1900));
+      expect(ids(el)).to.deep.equal(['approval:r1']);
+    });
+
+    it('leaves a problem behind the link, since nobody waits for it', async () => {
+      const host = await fixture<HTMLElement>(html`<div></div>`);
+      const el = await arrive(row(1), host);
+      await waitUntil(() => el.deferred);
+      await new Promise((resolve) => setTimeout(resolve, 1900));
+      expect(el.hidden).to.equal(true);
     });
   });
 

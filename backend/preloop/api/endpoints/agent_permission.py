@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional, Sequence
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -375,6 +375,7 @@ def _record_native_tool_call(
     approval_request_id: Optional[str],
     timed_out: bool,
     elapsed_ms: int,
+    call_id: Optional[str] = None,
 ) -> None:
     """Put one native tool call on its session timeline and live stream (#1149).
 
@@ -413,6 +414,8 @@ def _record_native_tool_call(
         "arguments_summary": _summarize_arguments(arguments),
         "arguments_hash": _hash_arguments(arguments),
     }
+    if call_id:
+        metadata["call_id"] = call_id
     command_name = _native_command_name(arguments)
     if command_name:
         from preloop.services.sensitive_data.storage import (
@@ -1401,6 +1404,9 @@ async def _agent_permission_check(
         # decision applies, never tool policy or a human approval.
         return AgentPermissionCheckResponse(decision="allow")
 
+    # The rule decision keeps the arguments, the timeline only their names.
+    # This id lets a reader of both see them together.
+    call_id = str(uuid4())
     verdict = await request_agent_permission(
         base_url=_permission_check_base_url(),
         account_id=identity.account_id,
@@ -1427,6 +1433,7 @@ async def _agent_permission_check(
         flow_policy_label=flow_policy_label,
         approval_request_id=payload.approval_request_id,
         flow_execution_id=identity.flow_execution_id,
+        call_id=call_id,
         accepts_prompt_answers=payload.accepts_prompt_answers,
         runs_in_flow=bool(payload.flow_execution_id),
     )
@@ -1503,6 +1510,7 @@ async def _agent_permission_check(
                 approval_request_id=request_id,
                 timed_out=timed_out,
                 elapsed_ms=elapsed_ms,
+                call_id=call_id,
             )
         )
     outcome, decided_by = None, None

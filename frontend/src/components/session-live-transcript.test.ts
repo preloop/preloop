@@ -1,4 +1,11 @@
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  aTimeout,
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import type { ReaderTurn, TurnWindow } from '../session-reader-api';
@@ -88,6 +95,85 @@ describe('session-live-transcript', () => {
     return el;
   };
   const text = (el: Element) => el.shadowRoot!.textContent ?? '';
+
+  it('says when a prompt has no recorded text', async () => {
+    respond = () =>
+      json(
+        page([
+          turn(1, { prompt: null, prompt_missing: true, answer: 'Done' }),
+          turn(2),
+        ])
+      );
+    const el = await mount();
+    const rows = [...el.shadowRoot!.querySelectorAll('li.row')];
+    expect(rows[0]!.textContent).to.contain('Prompt');
+    expect(rows[0]!.textContent).to.contain(
+      'No prompt text was recorded for this turn.'
+    );
+    expect(rows[1]!.textContent).not.to.contain('No prompt text');
+  });
+
+  it('never leaves a turn as an empty row', async () => {
+    const bare = {
+      prompt: null,
+      answer: null,
+      model: null,
+      total_tokens: null,
+      status: null,
+    };
+    respond = (url) =>
+      url.pathname.endsWith('/turns')
+        ? json(
+            page([
+              turn(1, { ...bare, next_timestamp: '2026-01-01T10:02:00Z' }),
+              turn(2, bare),
+            ])
+          )
+        : json({ logs: [], items: [] });
+    const el = await mount();
+    const rows = [...el.shadowRoot!.querySelectorAll('li.row')];
+    expect(rows[0]!.textContent).to.contain(
+      'No text was recorded for this turn.'
+    );
+    expect(rows[1]!.textContent).to.contain(
+      'Nothing is recorded for this turn yet.'
+    );
+    for (const line of rows)
+      expect(!!line.querySelector('.head .facts')).to.equal(true);
+  });
+
+  it('gives a repeated reply to every turn that got it', async () => {
+    const turns = [1, 2].map((n) =>
+      turn(n, {
+        prompt: 'Continue',
+        answer: null,
+        last_gateway_id: 'event-' + n,
+        next_timestamp: n === 1 ? turn(2).timestamp : null,
+      })
+    );
+    respond = (url) =>
+      url.pathname.endsWith('/gateway-events')
+        ? json({
+            logs: turns.map((item) => ({
+              id: item.last_gateway_id,
+              timestamp: item.timestamp,
+              payload: {
+                conversation_preview: {
+                  messages: [
+                    { role: 'assistant', source: 'response', text: 'Done.' },
+                  ],
+                },
+              },
+            })),
+          })
+        : json(page(turns));
+    const el = await mount();
+    await waitUntil(() => text(el).includes('Done.'));
+    for (const line of el.shadowRoot!.querySelectorAll('li.row')) {
+      expect(line.textContent).to.contain('Done.');
+      expect(line.textContent).not.to.contain('Load recorded reply');
+    }
+  });
 
   it('reads response previews and pairs captured calls with their results', async () => {
     const recorded = turn(1, {
@@ -334,21 +420,159 @@ describe('session-live-transcript', () => {
     expect(text(el)).not.to.contain('Not decided yet');
   });
 
+  it('shows what each call did, or why that cannot be shown', async () => {
+    const call = (activity_id: string, change: object) => ({
+      activity_id,
+      activity_type: 'tool_call',
+      tool_name: 'Bash',
+      summary: null,
+      timestamp: '2026-01-05T10:00:00Z',
+      metadata: { arguments_summary: { command: 10 } },
+      ...change,
+    });
+    const asked: string[] = [];
+    respond = (url) => {
+      if (url.pathname.endsWith('/activity')) {
+        asked.push(url.searchParams.get('arguments') ?? '');
+        return json({
+          items: [
+            call('a', {
+              arguments: { command: 'make check\nmake lint', timeout: 5 },
+              arguments_state: 'recorded',
+              audit_event_id: 'event-1',
+            }),
+            call('b', { arguments_state: 'withheld' }),
+            call('c', { arguments_state: 'absent' }),
+            call('d', {
+              arguments: { command: 'long…' },
+              arguments_state: 'cut',
+              audit_event_id: 'event-4',
+            }),
+            call('e', {
+              arguments_state: 'names_only',
+              audit_event_id: 'event-5',
+            }),
+          ],
+        });
+      }
+      return url.pathname.endsWith('/gateway-events')
+        ? json({ logs: [] })
+        : json(
+            page([
+              turn(1, {
+                tools: ['a', 'b', 'c', 'd', 'e'].map((id) => ({
+                  id,
+                  name: 'Bash',
+                  decision: 'allowed',
+                })),
+                tool_count: 5,
+              }),
+            ])
+          );
+    };
+    const el = await mount();
+    await waitUntil(() => text(el).includes('make check'));
+    const calls = [...el.shadowRoot!.querySelectorAll('.tool')];
+    const said = calls.map((c) => c.textContent!.replace(/\s+/g, ' '));
+    expect(asked).to.deep.equal(['true']);
+    expect(calls[0].querySelector('summary code')!.textContent).to.equal(
+      'make check make lint'
+    );
+    expect(calls[0].querySelector('pre')!.textContent).to.equal(
+      'make check\nmake lint'
+    );
+    expect(calls[0].querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/audit?event=event-1'
+    );
+    expect(said[1]).to.contain('You need permission to view the audit log');
+    expect(said[2]).to.contain('The audit log has no values for this call.');
+    expect(said[3]).to.contain('Shown in part.');
+    expect(said[4]).to.contain('A rule keeps only the names');
+    expect(text(el)).not.to.contain('not kept in this record');
+  });
+
+  /** Eight turns with one call each; one activity page holds three calls. */
+  const manyCalls = (missing: string[] = []) => {
+    const ids = Array.from({ length: 8 }, (_, n) => 'call-' + n);
+    const asked: (string | null)[] = [];
+    respond = (url) => {
+      if (url.pathname.endsWith('/activity')) {
+        const around = url.searchParams.get('around');
+        asked.push(around);
+        const end = around
+          ? Math.min(ids.length, ids.indexOf(around) + 2)
+          : ids.length;
+        return json({
+          items: ids
+            .slice(Math.max(0, end - 3), end)
+            .filter((id) => !missing.includes(id))
+            .map((id) => ({
+              activity_id: id,
+              activity_type: 'tool_call',
+              tool_name: 'Bash',
+              summary: null,
+              timestamp: '2026-01-05T10:00:00Z',
+              metadata: {},
+              arguments: { command: 'run ' + id },
+              arguments_state: 'recorded',
+            })),
+        });
+      }
+      return url.pathname.endsWith('/gateway-events')
+        ? json({ logs: [] })
+        : json(
+            page(
+              ids.map((id, n) =>
+                turn(n + 1, {
+                  tools: [{ id, name: 'Bash', decision: 'allowed' }],
+                  tool_count: 1,
+                })
+              )
+            )
+          );
+    };
+    return { ids, asked };
+  };
+
+  it('reads on until every shown call has its arguments', async () => {
+    const { ids, asked } = manyCalls();
+    const el = await mount();
+    await waitUntil(() => ids.every((id) => text(el).includes('run ' + id)));
+    expect(asked).to.deep.equal([null, 'call-4', 'call-2', 'call-0']);
+  });
+
+  it('stops when the record does not hold a call', async () => {
+    const { asked } = manyCalls(['call-4']);
+    const el = await mount();
+    await waitUntil(() => asked.length === 2);
+    await aTimeout(50);
+    expect(asked).to.deep.equal([null, 'call-4']);
+    expect(text(el)).to.contain('run call-3');
+    expect(text(el)).to.contain('Arguments were not recorded.');
+  });
+
   it('reads one bounded window and shows facts and decisions', async () => {
-    respond = () =>
-      json(
-        page([
-          turn(1, {
-            tools: [
-              { id: 'a', name: 'read_file', decision: 'allowed' },
-              { id: 'b', name: 'deploy', decision: 'held' },
-              { id: 'c', name: 'rm', decision: 'denied' },
-            ],
-            tool_count: 3,
-          }),
-          turn(2, { model: null, total_tokens: null }),
-        ])
-      );
+    const tools: ReaderTurn['tools'] = [
+      { id: 'a', name: 'read_file', decision: 'allowed' },
+      { id: 'b', name: 'deploy', decision: 'held' },
+      { id: 'c', name: 'rm', decision: 'denied' },
+    ];
+    respond = (url) =>
+      url.pathname.endsWith('/activity')
+        ? json({
+            items: tools.map(({ id }) => ({
+              activity_id: id,
+              activity_type: 'tool_call',
+              timestamp: '2026-01-01T10:01:00Z',
+              metadata: {},
+            })),
+          })
+        : json(
+            page([
+              turn(1, { tools, tool_count: 3 }),
+              turn(2, { model: null, total_tokens: null }),
+            ])
+          );
     const el = await mount();
     // Turns, their recordings and the arguments of their calls.
     expect(urls).to.have.length(3);

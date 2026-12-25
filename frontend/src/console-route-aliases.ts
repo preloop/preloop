@@ -477,8 +477,9 @@ export function spendPartTarget(
   return '/console/' + target + (query ? '?' + query : '') + hash;
 }
 export const approvalRouteTabs = [
-  { label: 'Waiting', href: '/console/inbox' },
+  { label: 'Requests', href: '/console/inbox' },
   { label: 'Routed to me', href: '/console/inbox?routed=me' },
+  { label: 'Problems', href: '/console/inbox?tab=problems' },
   { label: 'Decided', href: '/console/inbox?state=decided' },
   { label: 'Approval routes', href: '/console/inbox/approval-routes' },
 ];

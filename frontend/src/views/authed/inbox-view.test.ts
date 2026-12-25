@@ -1,3 +1,4 @@
+import { INBOX_CHANGED_EVENT } from '../../console-inbox-item';
 import {
   dropLive,
   endLive,
@@ -499,11 +500,11 @@ describe('Inbox, the routed queue', () => {
     const view = await mount();
     await ready(view);
     await waitUntil(() =>
-      root(view).querySelector('.state')!.textContent!.includes('3 waiting')
+      root(view).querySelector('.state')!.textContent!.includes('2 waiting')
     );
     expect(root(view).querySelector('h1')!.textContent).to.equal('Inbox');
     expect(root(view).querySelector('.state')!.textContent).to.contain(
-      '3 waiting for you.'
+      '2 waiting for you.'
     );
     const rows = root(view).querySelectorAll('.row');
     expect(rows).to.have.length(3);
@@ -522,7 +523,7 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector('.count')!.textContent!.includes('of')
     );
     expect(root(view).querySelector('.count')!.textContent).to.contain(
-      '3 of 3'
+      '2 of 2'
     );
   });
 
@@ -635,7 +636,9 @@ describe('Inbox, the routed queue', () => {
       const bar = second().querySelector('inbox-decision')!;
       expect(bar.bar).to.equal(true);
       expect(second().querySelector('.when')).to.equal(null);
-      bar.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')[1].click();
+      bar
+        .shadowRoot!.querySelector<HTMLElement>('sl-button[variant=success]')!
+        .click();
       await waitUntil(() => votes().length === 1);
       expect(votes()[0].pathname).to.contain('/req-2/approve');
       expect(
@@ -711,6 +714,33 @@ describe('Inbox, the routed queue', () => {
       await dialogButton('confirm');
       await waitUntil(() => votes().length === 1);
       expect(votes()[0].pathname).to.include('req-1/decline');
+    });
+
+    it('Shift+D opens the request with the cursor in the reason', async () => {
+      const view = await mount();
+      await ready(view);
+      const row = root(view).querySelector<HTMLElement>(
+        '[data-id="approval:req-2"] .row'
+      )!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'D',
+          shiftKey: true,
+          bubbles: true,
+          composed: true,
+        })
+      );
+      const body = () =>
+        root(view).querySelector(
+          '[data-id="approval:req-2"] .body inbox-decision'
+        )?.shadowRoot;
+      await waitUntil(() => body()?.activeElement, 'no cursor in the reason');
+      expect(body()!.activeElement!.tagName).to.match(/TEXTAREA|INPUT/);
+      expect(votes().length).to.equal(0);
+      expect(
+        document.querySelector('confirm-dialog')?.hasAttribute('open')
+      ).not.to.equal(true);
     });
 
     describe('with no row focused', () => {
@@ -932,7 +962,7 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector('.state')!.textContent!.includes('decision')
     );
     expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
-      '1 request needs your decision. 90 notices.'
+      '1 request needs your decision.'
     );
     const first = root(view).querySelector('article')!;
     expect(first.dataset.id).to.equal('approval:req-1');
@@ -1011,6 +1041,108 @@ describe('Inbox, the routed queue', () => {
     expect(inboxHref({ state: 'waiting', routed: true })).to.equal(
       '/console/inbox?routed=me'
     );
+  });
+
+  describe('requests that other people decide', () => {
+    const theirs = () => {
+      const row = approval(1);
+      return {
+        ...row,
+        eligible: false,
+        evidence: {
+          ...(row as { evidence: object }).evidence,
+          can_approve: false,
+          for_others: true,
+          workflow: 'Finance review',
+        },
+      };
+    };
+    const text = (el: Element | null) =>
+      el!.textContent!.replace(/\s+/g, ' ').trim();
+
+    beforeEach(() => {
+      counts = {
+        waiting: 0,
+        decisions: 0,
+        decided: 0,
+        mine: 0,
+        by_kind: {},
+        for_others: 599,
+      };
+      pages = (url) =>
+        json({
+          items: url.searchParams.get('routed') === 'others' ? [theirs()] : [],
+          next_cursor: null,
+        });
+    });
+
+    for (const path of ['/console/inbox', '/console/inbox/approvals'])
+      it(
+        'says how many wait for others and opens that list at ' + path,
+        async () => {
+          const view = await mount(path);
+          await waitUntil(() => root(view).querySelector('[data-others]'));
+          const link =
+            root(view).querySelector<HTMLAnchorElement>('[data-others]')!;
+          expect(text(link)).to.equal('599 requests wait for others');
+          expect(link.getAttribute('href')).to.equal(
+            '/console/inbox?routed=others'
+          );
+          link.click();
+          await waitUntil(() => root(view).querySelector('article'));
+          expect(text(root(view).querySelector('.state'))).to.contain(
+            '599 requests wait for other people.'
+          );
+          expect(
+            root(view).querySelector(
+              'article sl-button, article inbox-decision'
+            )
+          ).not.to.exist;
+          // Nothing here offers a decision: not the row, its body or a selection.
+          root(view).querySelector<HTMLElement>('article .row')!.click();
+          await waitUntil(() =>
+            root(view).querySelector('article inbox-decision')
+          );
+          const body = root(view).querySelector<InboxDecision>(
+            'article inbox-decision'
+          )!;
+          await body.updateComplete;
+          expect(text(body.shadowRoot!.querySelector('.consequence'))).to.equal(
+            'Finance review decides it.'
+          );
+          expect(body.shadowRoot!.querySelector('sl-button')).not.to.exist;
+          expect(root(view).querySelector('[data-select-several]')).not.to
+            .exist;
+          // Requests stays the place, and leads back.
+          const tab = root(view).querySelector<HTMLAnchorElement>(
+            'nav.tabs a[aria-current="page"]'
+          )!;
+          expect(tab.textContent).to.contain('Requests');
+          tab.click();
+          await waitUntil(() => root(view).querySelector('.empty'));
+          expect(location.search).not.to.contain('others');
+        }
+      );
+
+    it('offers the same list under Decided', async () => {
+      const view = await mount('/console/inbox', '?state=decided');
+      await waitUntil(() => root(view).querySelector('[data-others]'));
+      const link = root(view).querySelector('[data-others]')!;
+      expect(text(link)).to.equal('599 decided by others');
+      expect(link.getAttribute('href')).to.equal(
+        '/console/inbox?state=decided&routed=others'
+      );
+    });
+
+    it('says nothing about others when the server counts none', async () => {
+      counts = { ...counts, for_others: 0 };
+      const view = await mount();
+      await ready(view);
+      await waitUntil(() =>
+        text(root(view).querySelector('.state')).includes('Nothing')
+      );
+      expect(root(view).querySelector('[data-others]')).not.to.exist;
+    });
   });
 
   for (const path of ['/console/approvals', '/console/inbox/approvals']) {
@@ -1179,7 +1311,7 @@ describe('Inbox, the routed queue', () => {
     }
   });
 
-  it('orders the tabs Waiting then Decided and keeps filters in the URL', async () => {
+  it('orders the tabs Requests, Problems, Decided and keeps filters in the URL', async () => {
     const view = await mount(
       '/console/inbox',
       '?kind=failures&range=7d&q=refund'
@@ -1187,18 +1319,19 @@ describe('Inbox, the routed queue', () => {
     await ready(view);
     const tabs = Array.from(root(view).querySelectorAll('nav.tabs a'));
     expect(tabs.map((a) => a.textContent!.trim())).to.deep.equal([
-      'Waiting',
+      'Requests (2)',
       'Routed to me',
+      'Problems (1)',
       'Decided',
       'Approval routes',
     ]);
-    expect(tabs[3].getAttribute('href')).to.equal(
+    expect(tabs[4].getAttribute('href')).to.equal(
       '/console/inbox/approval-routes'
     );
     expect(tabs[1].getAttribute('href')).to.equal(
       '/console/inbox?q=refund&range=7d&routed=me'
     );
-    expect(tabs[2].getAttribute('href')).to.equal(
+    expect(tabs[3].getAttribute('href')).to.equal(
       '/console/inbox?state=decided&kind=failures&q=refund&range=7d'
     );
     const read = requests.find((u) => u.pathname.endsWith('/console/inbox'))!;
@@ -1206,6 +1339,234 @@ describe('Inbox, the routed queue', () => {
     expect(read.searchParams.get('range')).to.equal('7d');
     expect(read.searchParams.get('q')).to.equal('refund');
     expect(read.searchParams.get('limit')).to.equal('50');
+  });
+
+  it('finds the place of an old address', () => {
+    const place = (search: string, path = '/console/inbox') =>
+      inboxFilters(path, search).group;
+    expect(place('')).to.equal('requests');
+    expect(place('?tab=problems')).to.equal('problems');
+    expect(place('?kind=failures')).to.equal('problems');
+    expect(place('?kind=limits&range=7d')).to.equal('problems');
+    expect(place('?kind=questions')).to.equal('requests');
+    expect(place('?kind=discoveries')).to.equal('requests');
+    expect(place('?item=approval%3Areq-1')).to.equal('requests');
+    expect(place('?item=failure%3Aone')).to.equal('problems');
+    expect(place('?q=price%3Aexample')).to.equal('problems');
+    expect(place('', '/console/inbox/approvals')).to.equal('requests');
+    expect(place('?state=decided')).to.equal(undefined);
+    expect(
+      inboxHref(inboxFilters('/console/inbox', '?kind=failures'))
+    ).to.equal('/console/inbox?kind=failures');
+  });
+
+  it('opens on requests, says calmly that there are none and names the problems', async () => {
+    counts = {
+      waiting: 4,
+      decisions: 0,
+      decided: 0,
+      mine: 0,
+      by_kind: { failures: 3, limits: 1 },
+    };
+    pages = (url) =>
+      json({
+        items: url.searchParams.get('group') === 'problems' ? [failure] : [],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await waitUntil(() => root(view).querySelector('[data-elsewhere]'));
+    expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
+      'Nothing needs your decision.'
+    );
+    const link = root(view).querySelector<HTMLElement>('[data-elsewhere]')!;
+    expect(link.textContent!.trim()).to.equal('See 4 problems');
+    link.click();
+    await waitUntil(() => root(view).querySelector('article'));
+    expect(location.search).to.equal('?tab=problems');
+    expect(
+      root(view)
+        .querySelector('nav.tabs a[aria-current="page"]')!
+        .textContent!.trim()
+    ).to.equal('Problems (4)');
+  });
+
+  it('counts new decisions instead of moving the history that is being read', async () => {
+    const past = (n: number) => ({
+      ...approval(n),
+      state: 'decided' as const,
+      eligible: false,
+      decided_at: new Date().toISOString(),
+    });
+    let rows = [past(1), past(2)];
+    pages = () => json({ items: rows, next_cursor: null });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    const ids = () =>
+      [...root(view).querySelectorAll<HTMLElement>('article')].map(
+        (el) => el.dataset.id
+      );
+    expect(ids()).to.deep.equal(['approval:req-1', 'approval:req-2']);
+    rows = [past(3), ...rows];
+    window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    await waitUntil(
+      () =>
+        root(view).querySelector('.state')!.textContent!.includes('1 newer'),
+      'not counted',
+      { timeout: 5000 }
+    );
+    expect(ids()).to.deep.equal(['approval:req-1', 'approval:req-2']);
+    root(view).querySelector<HTMLElement>('.state button')!.click();
+    await waitUntil(() => ids().length === 3);
+    expect(ids()[0]).to.equal('approval:req-3');
+  });
+
+  it('says on a decided row and on the kept line when the call has run', async () => {
+    const live = (extra: Record<string, unknown>) =>
+      (unifiedWebSocketManager.subscribe as sinon.SinonStub)
+        .getCalls()
+        .filter((call) => call.args[0] === 'approvals')
+        .forEach((call) =>
+          call.args[1]({
+            type: 'approval_updated',
+            approval_request_id: 'req-1',
+            status: 'approved',
+            awaiting_poll: false,
+            ...extra,
+          })
+        );
+    const base = approval(1);
+    const past = {
+      ...base,
+      state: 'decided' as const,
+      eligible: false,
+      decided_at: new Date().toISOString(),
+      evidence: { ...base.evidence, status: 'approved', awaiting_poll: true },
+    };
+    pages = () => json({ items: [past], next_cursor: null });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    const said = () => root(view).querySelector('article')!.textContent!;
+    expect(said()).to.contain('Approved, not run yet');
+    expect(said()).to.contain('Runs when the agent asks again');
+    live({ call_state: 'running' });
+    await waitUntil(() => !said().includes('not run yet'));
+    expect(said()).not.to.contain('asks again');
+
+    view['decided'] = [
+      {
+        id: 'approval:req-9',
+        text: 'Approved a. The call has not run yet: it runs when the agent asks again.',
+        after: null,
+      },
+    ];
+    live({ approval_request_id: 'req-9', call_state: 'failed' });
+    expect(view['decided'][0].text).to.equal(
+      'Approved a. The call was let through and failed.'
+    );
+  });
+
+  const news = (id: string, extra: Record<string, unknown>) =>
+    (unifiedWebSocketManager.subscribe as sinon.SinonStub)
+      .getCalls()
+      .filter((call) => call.args[0] === 'approvals')
+      .forEach((call) =>
+        call.args[1]({
+          type: 'approval_updated',
+          approval_request_id: id,
+          tool_name: 'stripe_create_refund',
+          status: 'approved',
+          awaiting_poll: false,
+          ...extra,
+        })
+      );
+  const voted = (n: number, evidence: Record<string, unknown> = {}) => {
+    const base = approval(n);
+    return {
+      ...base,
+      state: 'decided' as const,
+      eligible: false,
+      decided_at: new Date().toISOString(),
+      evidence: {
+        ...base.evidence,
+        status: 'pending',
+        my_vote: true,
+        ...evidence,
+      },
+    };
+  };
+  const listed = (view: InboxView) =>
+    [...root(view).querySelectorAll<HTMLElement>('article')].map(
+      (el) => el.dataset.id
+    );
+
+  it('gives a Decided row the later decision where it stands', async () => {
+    let first = [voted(1), voted(2), voted(3)];
+    let second = [voted(4), voted(5)];
+    pages = (url) =>
+      new URL(url, location.origin).searchParams.get('cursor')
+        ? json({ items: second, next_cursor: null })
+        : json({ items: first, next_cursor: 'older' });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    await view['pager']!.loadMore();
+    await waitUntil(() => listed(view).length === 5);
+    const before = listed(view);
+    const row = (n: number) =>
+      root(view).querySelector<HTMLElement>(
+        `article[data-id="approval:req-${n}"]`
+      )!;
+    row(4).querySelector<HTMLElement>('.row')!.click();
+    await waitUntil(() => row(4).querySelector('inbox-decision'));
+    const opened = row(4).querySelector('inbox-decision')!;
+    const inside = () => opened.shadowRoot!.textContent!;
+    await waitUntil(() => inside().includes('Waiting on others'));
+    expect(row(2).textContent).to.contain('Waiting on others');
+
+    // Others voted: the server now lists both rows first, under a new one.
+    const settled = (n: number, status: string) =>
+      voted(n, { status, votes: [{ approved: true, mine: true }] });
+    first = [voted(9), settled(4, 'approved'), settled(2, 'declined')];
+    second = [voted(1), voted(3), voted(5)];
+    // Skip the gap kept between two passive reads.
+    view['activity'].reset();
+    news('req-4', { type: 'approval_approved' });
+    await waitUntil(
+      () => row(4).textContent!.includes('Approved by you'),
+      'the later decision did not arrive',
+      { timeout: 5000 }
+    );
+    expect(row(4).textContent).not.to.contain('Waiting on others');
+    expect(row(2).textContent).not.to.contain('Waiting on others');
+    expect(row(1).textContent).to.contain('Waiting on others');
+    await waitUntil(() => !inside().includes('Waiting on others'));
+    expect(row(4).querySelector('inbox-decision')).to.equal(opened);
+    expect(listed(view)).to.deep.equal(before);
+    expect(root(view).querySelector('.state')!.textContent).to.contain(
+      '1 newer decision.'
+    );
+  });
+
+  it('says in place that an approved call did not run', async () => {
+    pages = () =>
+      json({ items: [voted(1, { status: 'approved' })], next_cursor: null });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    const said = () => root(view).querySelector('article')!.textContent!;
+    expect(said()).not.to.contain('did not run');
+    view['decided'] = [
+      { id: 'approval:req-9', text: 'Approved a refund.', after: null },
+    ];
+    const gone = {
+      rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' },
+    };
+    pages = () => new Promise<Response>(() => undefined);
+    news('req-1', gone);
+    news('req-9', gone);
+    await waitUntil(() => said().includes('Approved, did not run'));
+    expect(said()).to.contain('The agent had stopped waiting');
+    expect(view['decided'][0].text).to.equal(
+      'Approved a refund, did not run. The agent had stopped waiting.'
+    );
   });
 
   it('restores Decided from a case link and respects an explicit state', () => {
@@ -1291,7 +1652,7 @@ describe('Inbox, the routed queue', () => {
       expect(finding()!.shadowRoot!.textContent).to.contain('server-1');
       expect(finding()!.shadowRoot!.querySelector('sl-button')).to.equal(null);
       expect(root(view).querySelector('.state')!.textContent).to.contain(
-        '3 waiting'
+        '1 problem'
       );
       expect(
         root(view).querySelector('a[href="/console/inbox/approvals"]')
@@ -1309,7 +1670,7 @@ describe('Inbox, the routed queue', () => {
   });
 
   it('does not present a partial total as an empty Inbox', async () => {
-    counts = { ...counts, waiting: 0, partial: true };
+    counts = { ...counts, waiting: 0, partial: true, by_kind: {} };
     pages = () => json({ items: [], next_cursor: null });
     const view = await mount();
     await ready(view);
@@ -1759,12 +2120,10 @@ describe('Inbox, the routed queue', () => {
     const view = await mount('/console/inbox', '?state=decided');
     await ready(view);
     expect(
-      root(view).querySelector('sl-button[variant="primary"]')!.textContent
+      root(view).querySelector('header sl-button')!.textContent
     ).to.contain('Open latest');
     expect(root(view).querySelector('inbox-decision')).not.to.exist;
-    root(view)
-      .querySelector<HTMLElement>('header sl-button[variant=primary]')!
-      .click();
+    root(view).querySelector<HTMLElement>('header sl-button')!.click();
     await view.updateComplete;
     const decision = root(view).querySelector('inbox-decision')!;
     await decision.updateComplete;
@@ -2442,8 +2801,10 @@ describe('Inbox, the routed queue', () => {
     it('keeps Open latest in Decided', async () => {
       const view = await mount('/console/inbox', '?state=decided');
       await ready(view);
-      expect(primary(view).textContent).to.contain('Open latest');
-      await press(view);
+      const latest = root(view).querySelector<HTMLElement>('header sl-button')!;
+      expect(latest.textContent).to.contain('Open latest');
+      latest.click();
+      await view.updateComplete;
       expect(
         root(view).querySelector('.row')!.getAttribute('aria-expanded')
       ).to.equal('true');
@@ -2772,7 +3133,7 @@ describe('Inbox, the routed queue', () => {
       control().click();
       await waitUntil(() => control().textContent!.trim() === 'Unpin view');
       const [pin] = readPins();
-      expect(pin.summary).to.equal('Waiting · Failures · 30d');
+      expect(pin.summary).to.equal('Problems · Failures · 30d');
       expect(pin.href).to.equal('/console/inbox?kind=failures');
       expect(JSON.stringify(pin)).not.to.contain('refund');
       control().click();

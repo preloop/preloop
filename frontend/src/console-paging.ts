@@ -282,7 +282,12 @@ export class ConsolePager<Row extends { id: string }> {
     return run;
   }
 
-  private async rereadAfterLoad(totals: boolean): Promise<void> {
+  private rereadAfterLoad(totals: boolean): Promise<void> {
+    return this.afterLoad(() => this.reread(totals));
+  }
+
+  /** Read passively once no requested read is under way, or again after it. */
+  private async afterLoad(read: () => Promise<boolean>): Promise<void> {
     const { generation } = this;
     do {
       while (this.loading && generation === this.generation)
@@ -290,7 +295,7 @@ export class ConsolePager<Row extends { id: string }> {
       if (generation !== this.generation || this.cache.disposed) return;
       // The first page failed. Only the person's Retry asks for it again.
       if (!this.blocks.length) return;
-    } while (!(await this.reread(totals)));
+    } while (!(await read()));
   }
 
   /** @returns Whether nothing took its place meanwhile. */
@@ -335,6 +340,62 @@ export class ConsolePager<Row extends { id: string }> {
       this.changed();
     }
     return true;
+  }
+
+  /**
+   * Update the loaded rows where they stand. For a list that is read and not
+   * worked off: its rows keep their order while the server's order moves on.
+   *
+   * @returns How many rows the server lists before the last loaded one that
+   *   are not loaded. Nothing when the pages could not be read.
+   */
+  async renew(): Promise<number | undefined> {
+    let arrived: number | undefined;
+    await this.afterLoad(async () => {
+      const token = ++this.passive;
+      const { generation } = this;
+      const fresh = await this.readUntilFound().catch(() => undefined);
+      if (token !== this.passive || generation !== this.generation)
+        return false;
+      if (fresh) arrived = this.updateInPlace(fresh);
+      return true;
+    });
+    return arrived;
+  }
+
+  /** The server's pages from the top, until they held every loaded row. */
+  private async readUntilFound(): Promise<Row[]> {
+    const missing = new Set(this.rows.map((row) => row.id));
+    const rows: Row[] = [];
+    let cursor: string | null = null;
+    // One page more than is loaded: new rows push the last ones down.
+    for (let left = this.blocks.length; left >= 0 && missing.size; left--) {
+      const page: CursorPage<Row> = await this.source.page(
+        cursor,
+        CONSOLE_PAGE_SIZE,
+        this.lifetime.signal
+      );
+      rows.push(...page.items);
+      for (const row of page.items) missing.delete(row.id);
+      cursor = page.nextCursor;
+      if (cursor === null) break;
+    }
+    return rows;
+  }
+
+  private updateInPlace(fresh: readonly Row[]): number {
+    const byId = new Map(fresh.map((row) => [row.id, row]));
+    const loaded = new Set(this.rows.map((row) => row.id));
+    for (const row of this.blocks.flatMap((block) => block.items))
+      Object.assign(row, byId.get(row.id));
+    this.rows = [...this.rows];
+    this.changed();
+    let last = fresh.length;
+    while (last > 0 && !loaded.has(fresh[last - 1].id)) last--;
+    // Without any loaded row, everything read is new.
+    return fresh
+      .slice(0, last || fresh.length)
+      .filter((row) => !loaded.has(row.id)).length;
   }
 
   /** Show a change a live message already describes. */

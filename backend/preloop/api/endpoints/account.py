@@ -5037,6 +5037,13 @@ async def get_account_session_activity_timeline(
         max_length=64,
         description="Include this delivered note even beyond the recent activity page.",
     ),
+    arguments: bool = Query(
+        False,
+        description=(
+            "Show what each tool call was asked to do, from the audit log. "
+            "Readers who may not view the audit log are told so instead."
+        ),
+    ),
 ) -> RuntimeSessionActivityListResponse:
     """Activity timeline overview for this session.
 
@@ -5058,6 +5065,7 @@ async def get_account_session_activity_timeline(
             before=before,
             after=after,
             around=around,
+            arguments_for=current_user if arguments else None,
         )
     )
 

@@ -14,6 +14,7 @@ from sqlalchemy import (
     and_,
     case,
     cast,
+    column,
     func,
     null,
     or_,
@@ -23,7 +24,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, aggregate_order_by
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -164,6 +165,78 @@ def prompt_boundary() -> Any:
             row.metadata_["source"].astext.is_distinct_from("agent_control_progress"),
         ),
     )
+
+
+#: Documents whose text no reader may see.
+WITHHELD_STATES = ("withheld", "metadata_only")
+
+
+def text_withheld() -> Any:
+    """The text of this event may not be shown to a reader."""
+    event = models.RuntimeSessionActivity
+    doc = models.SessionSearchDocument
+    return (
+        select(doc.id)
+        .where(
+            doc.account_id == event.account_id,
+            doc.runtime_session_id == event.runtime_session_id,
+            doc.source_id == cast(event.id, Text),
+            doc.redaction_state.in_(WITHHELD_STATES),
+        )
+        .correlate(event)
+        .exists()
+    )
+
+
+def sessions_with_withheld_prompt(session_ids: Any) -> Any:
+    """Which of these sessions have a prompt whose text is withheld.
+
+    A request or a search document can hold the same text under an id of its
+    own. Nothing links the two, so neither may stand in for the prompt.
+
+    Args:
+        session_ids: Session ids, or a select of them.
+
+    Returns:
+        A select of session ids. It reads the withheld documents once, rather
+        than once for each prompt of a long session.
+    """
+    event = models.RuntimeSessionActivity
+    doc = models.SessionSearchDocument
+    withheld = (
+        select(doc.source_id)
+        .where(
+            doc.runtime_session_id.in_(session_ids),
+            doc.redaction_state.in_(WITHHELD_STATES),
+        )
+        .cte("withheld_text")
+        .prefix_with("MATERIALIZED")
+    )
+    return select(event.runtime_session_id).where(
+        event.runtime_session_id.in_(session_ids),
+        prompt_boundary(),
+        cast(event.id, Text).in_(select(withheld.c.source_id)),
+    )
+
+
+#: Calls after a prompt that can carry it: harness side requests come first.
+PROMPT_CALLS = 4
+#: What a harness writes in the user role. Keep in step with the console's
+#: ``INJECTED_SEGMENT_PATTERNS`` and ``CONTEXT_PATTERNS``.
+INJECTED_TEXT = (
+    r"^\s*(\[Preloop\]|Caveat: The messages below|\[Request interrupted"
+    r"|This session is being continued from a previous conversation"
+    r"|You are Codex\M|#\s*AGENTS\.md instructions\M|<instructions>"
+    r"|<(environment_context|user_instructions|permissions instructions"
+    r"|developer_instructions|system)\M)"
+    r"|<command-name>|<local-command-stdout>|<system-reminder>"
+)
+#: The console's ``HARNESS_SIDE_REQUEST_PREFIXES``.
+SIDE_REQUESTS = (
+    "Describe your most recent action in 3-5 words",
+    "Please write a 5-10 word title for the following conversation",
+    "Analyze if this message indicates a new conversation topic",
+)
 
 
 class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
@@ -1254,15 +1327,17 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
 
         Returns:
             Session id to the first operator prompt or hook ``user_prompt``
-            text. Agent replies, progress and interrupts are not prompts.
+            text. Agent replies, progress and interrupts are not prompts. A
+            session whose first prompt is withheld is left out: a later one
+            would be mistaken for the first.
         """
         wanted = [str(value) for value in runtime_session_ids]
         if not wanted:
             return {}
         role = self.model.metadata_["role"].astext
         kind = self.model.metadata_["kind"].astext
-        rows = (
-            db.query(self.model.runtime_session_id, self.model.summary)
+        first = (
+            db.query(self.model.id)
             .filter(
                 self.model.account_id == account_id,
                 self.model.runtime_session_id.in_(wanted),
@@ -1280,7 +1355,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             )
             .distinct(self.model.runtime_session_id)
             .order_by(self.model.runtime_session_id, self.model.timestamp.asc())
-            .all()
+        )
+        rows = db.query(self.model.runtime_session_id, self.model.summary).filter(
+            self.model.id.in_(first), ~text_withheld()
         )
         return {str(session_id): summary for session_id, summary in rows}
 
@@ -1735,6 +1812,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         changed_since: int | None,
         count_only: bool,
         costs: bool,
+        captured_since: datetime | None,
     ) -> dict[str, Any]:
         """Seek by event key and aggregate only the requested prompt intervals.
 
@@ -1745,6 +1823,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         Control history is never dropped. Messages recorded before the first
         prompt open one leading turn, and a session with neither prompts nor
         model calls pages its conversation messages one per row.
+
+        ``captured_since`` is the account's history cutoff. Text from captured
+        requests older than it is left out, as the gateway event reads do.
         """
         event = models.RuntimeSessionActivity
         scope = (
@@ -1881,6 +1962,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             order,
             selected,
             costs=costs,
+            captured_since=captured_since,
         )
         return result
 
@@ -1920,13 +2002,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         selected: list[Any],
         *,
         costs: bool,
+        captured_since: datetime | None,
     ) -> list[Any]:
         """Bound each returned turn to two previews and eight tool decisions."""
         from preloop.schemas.session_reader import ToolMarker, Turn
         from preloop.services.session_search_index import redact_text
 
         event = models.RuntimeSessionActivity
-        doc = models.SessionSearchDocument
         ids = [row.id for row in selected]
         turns = {row.id: Turn(id=row.id, timestamp=row.timestamp) for row in selected}
         # A lateral keyset probe supplies the exclusive upper boundary, even
@@ -2018,22 +2100,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .subquery()
         )
         r = ranked.c
-        withheld = (
-            select(doc.id)
-            .where(
-                doc.account_id == event.account_id,
-                doc.runtime_session_id == event.runtime_session_id,
-                doc.source_id == cast(event.id, Text),
-                doc.redaction_state.in_(("withheld", "metadata_only")),
-            )
-            .correlate(event)
-            .exists()
-        )
+        withheld = text_withheld()
         facts = (
             select(
                 ranked,
                 event.status,
                 func.left(event.tool_name, 80).label("name"),
+                case((r.role == "prompt", withheld), else_=False).label("hidden"),
                 case(
                     (
                         and_(r.role.in_(("prompt", "answer")), ~withheld),
@@ -2059,8 +2132,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .where(r.ordinal <= case((r.role == "tool", 8), else_=1))
             .order_by(r.ordinal.desc())
         )
+        # Turns that a hook opened without text, or a model call opened.
+        hooked: set[UUID] = set()
+        unread: set[UUID] = set()
         for item in db.execute(facts):
             turn = turns[item.turn_id]
+            if item.role == "prompt" and not item.preview and not item.hidden:
+                hooked.add(turn.id)
+                unread.add(turn.id)
+            elif item.role == "model" and item.id == turn.id:
+                unread.add(turn.id)
             turn.next_timestamp = item.end_ts
             if item.role == "tool":
                 turn.tool_count = item.marker_count
@@ -2102,7 +2183,162 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     turn.prompt = preview
                 else:
                     turn.answer = preview
+        if unread:
+            captured = self._captured_prompts(
+                db, bounds, within, order, unread, captured_since
+            )
+            for turn_id, prompt in captured.items():
+                turns[turn_id].prompt = (
+                    prompt if len(prompt) <= 512 else prompt[:511] + "…"
+                )
+        for turn_id in hooked:
+            turn = turns[turn_id]
+            # The first request of a running turn is stored when it ends.
+            turn.prompt_missing = turn.prompt is None and bool(
+                turn.last_gateway_id or turn.next_timestamp
+            )
         return list(turns.values())
+
+    def _captured_prompts(
+        self,
+        db: Session,
+        bounds: Any,
+        within: Any,
+        order: tuple[Any, ...],
+        turn_ids: set[UUID],
+        since: datetime | None,
+    ) -> dict[UUID, str]:
+        """The text a person typed, from the first requests of each turn.
+
+        Hooks report that a person prompted, never the text. The captured
+        request has it, masked when it was stored. The newest message of a
+        request is what the call adds: a prompt, or a tool's output. One
+        statement reads all turns, and a few calls of each.
+        """
+        from preloop.services.session_search_index import redact_text
+
+        event = models.RuntimeSessionActivity
+        meta = event.metadata_
+        calls = (
+            select(
+                event.timestamp.label("at"),
+                event.id,
+                # The newest messages only: a request can replay a long history.
+                func.jsonb_path_query_array(
+                    meta["conversation_preview"]["messages"],
+                    cast("$[last - 11 to last]", JSONPATH),
+                ).label("messages"),
+                # Rows stored before the preview kept the ids of tool calls.
+                func.jsonb_path_exists(
+                    meta,
+                    cast(
+                        '$.request.messages[last].content[*] ? (@.type == "tool_result")',
+                        JSONPATH,
+                    ),
+                ).label("tool_output"),
+            )
+            .where(
+                within,
+                event.activity_type == "model_gateway_call",
+                ~text_withheld(),
+                event.timestamp >= since if since is not None else true(),
+            )
+            .correlate(bounds)
+            .order_by(*order)
+            .limit(PROMPT_CALLS)
+            .lateral()
+        )
+        entry = (
+            func.jsonb_array_elements(calls.c.messages)
+            .table_valued(column("value", JSONB), with_ordinality="position")
+            .render_derived()
+        )
+        message = entry.c.value
+        body = func.btrim(
+            func.regexp_replace(
+                case(
+                    (
+                        func.jsonb_typeof(message["text"]) == "string",
+                        message["text"].astext,
+                    )
+                ),
+                "<system-reminder>.*?</system-reminder>",
+                "",
+                "g",
+            ),
+            " \t\r\n",
+        )
+        newest = (
+            select(
+                func.lower(message["role"].astext).label("role"),
+                func.left(body, 1024).label("text"),
+                message.has_key("tool_call_ids").label("tool_output"),
+            )
+            .select_from(entry)
+            .where(
+                message["source"].astext.is_distinct_from("response"),
+                func.lower(message["role"].astext).notin_(("system", "developer")),
+                body != "",
+                body.op("!~")(INJECTED_TEXT),
+            )
+            .order_by(entry.c.position.desc())
+            .limit(1)
+            .lateral()
+        )
+        rows = db.execute(
+            select(bounds.c.id, newest.c.text)
+            .select_from(bounds)
+            .join(calls, true())
+            .join(newest, true())
+            .where(
+                bounds.c.id.in_(turn_ids),
+                newest.c.role == "user",
+                ~newest.c.tool_output,
+                calls.c.tool_output.is_not(True),
+            )
+            .order_by(calls.c.at, calls.c.id)
+        )
+        found: dict[UUID, str] = {}
+        for turn_id, typed in rows:
+            if not typed.startswith(SIDE_REQUESTS):
+                found.setdefault(turn_id, redact_text(typed)[0])
+        return found
+
+    def opening_prompts(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        session_ids: list[UUID],
+        captured_since: datetime | None,
+    ) -> dict[UUID, str]:
+        """What each session was asked first, from its captured requests.
+
+        A session with a withheld prompt is left out: a request holds the same
+        text under an id of its own.
+        """
+        event = models.RuntimeSessionActivity
+        session = models.RuntimeSession
+        withheld = set(db.scalars(sessions_with_withheld_prompt(session_ids)))
+        session_ids = [id for id in session_ids if id not in withheld]
+        if not session_ids:
+            return {}
+        bounds = (
+            select(session.id)
+            .where(session.account_id == account_id, session.id.in_(session_ids))
+            .subquery()
+        )
+        return self._captured_prompts(
+            db,
+            bounds,
+            and_(
+                event.account_id == account_id,
+                event.runtime_session_id == bounds.c.id,
+            ),
+            (event.timestamp, event.id),
+            set(session_ids),
+            captured_since,
+        )
 
     def list_timeline_turn_page(
         self,

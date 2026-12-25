@@ -71,7 +71,7 @@ describe('Account justification access', () => {
           permissions !== null && !permissions.includes('manage_policies');
         expect(select.disabled).to.equal(readonly);
         expect(select.helpText).to.include(
-          readonly ? 'manage rules' : 'immediately'
+          readonly ? 'manage rules' : 'until you confirm'
         );
         expect(select.helpText).to.include('Per-tool');
         expect(select.value).to.equal('optional');

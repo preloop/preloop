@@ -434,7 +434,13 @@ def answered_entries(
         for person in crud_user.get_by_ids(
             db,
             account_id=account_id,
-            user_ids={a.answered_by_id for a in answers.values() if a.answered_by_id},
+            # Under the own-work rule nobody else is named.
+            user_ids={
+                a.answered_by_id
+                for a in answers.values()
+                if a.answered_by_id
+                and (access.name_people or a.answered_by_id == user.id)
+            },
         )
     }
     entries = []

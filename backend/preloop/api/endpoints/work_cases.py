@@ -149,7 +149,13 @@ class ApprovalRouting(RouteFields):
 class ApprovalReceipt(BaseModel):
     """Whether the tool reported back after the decision."""
 
-    state: Literal["waiting", "received", "missing", "not_run"]
+    state: Literal[
+        "waiting", "awaiting_poll", "running", "received", "missing", "not_run"
+    ] = Field(
+        description=(
+            "awaiting_poll: approved, and the call runs when its agent asks again."
+        )
+    )
     status: Optional[str] = None
     summary: Optional[str] = None
     ran_at: Optional[datetime] = Field(
@@ -434,22 +440,38 @@ def _receipt(db: Session, user: User, row: Any) -> ApprovalReceipt:
         if run is None:
             return ApprovalReceipt(state="missing")
         return ApprovalReceipt(state="received", status=run["status"], ran_at=run["at"])
-    if row.status in {"declined", "expired", "cancelled"}:
+    if row.status in {"declined", "expired", "cancelled"} or row.did_not_run:
         return ApprovalReceipt(state="not_run")
     if row.status == "pending":
         return ApprovalReceipt(state="waiting")
+    if row.awaiting_poll:
+        return ApprovalReceipt(state="awaiting_poll")
     result = row.tool_result if isinstance(row.tool_result, dict) else None
-    if not result:
+    if result and result.get("_executing"):
+        return ApprovalReceipt(state="running")
+    polled = (row.rule_context or {}).get("mcp_execution") == "poll"
+    if not result or polled:
         call = (
             crud_work_case.approved_call(db, account_id=user.account_id, request=row)
             if _may(db, user, "view_audit_logs")
             else None
         )
-        if call is None:
+        if call is not None:
+            return ApprovalReceipt(
+                state="received", status=call.status, ran_at=_aware(call.timestamp)
+            )
+        if not result:
             return ApprovalReceipt(state="missing")
-        return ApprovalReceipt(
-            state="received", status=call.status, ran_at=_aware(call.timestamp)
+        # The stored answer of a polled call is the tool's own. It holds no
+        # status, and its text is not for a reader without the audit log.
+        ended = (
+            "failed"
+            if "_error" in result
+            else "upstream_error"
+            if result.get("is_error") or result.get("isError")
+            else "executed"
         )
+        return ApprovalReceipt(state="received", status=ended)
     status = result.get("status") or ("error" if result.get("error") else "ok")
     summary = result.get("summary") or result.get("error")
     return ApprovalReceipt(

@@ -2,6 +2,12 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../test-helpers/live-gap';
 import './working-now';
 import type { WorkingNow } from './working-now';
 
@@ -95,6 +101,41 @@ describe('working-now', () => {
     await waitUntil(() => text(el).includes('1 working now'));
     expect(text(el)).to.contain('Review: Tidy cache keys');
     expect(text(el)).not.to.contain('Review: Review');
+  });
+
+  it('says how many subagents run inside the sessions it counts', async () => {
+    reply = () =>
+      new Response(
+        JSON.stringify({
+          items: [row(1)],
+          total: 1,
+          nested: 4,
+          next_cursor: null,
+        })
+      );
+    const el = await mount();
+    await waitUntil(() =>
+      text(el).includes('1 working now · 4 subagents inside')
+    );
+    expect(bodies[0]).to.deep.include({ nest: true });
+  });
+
+  it('reads again after the live connection came back, and keeps its height', async () => {
+    startLive();
+    try {
+      reply = () => page(1);
+      const el = await mount();
+      await waitUntil(() => text(el).includes('1 working now'));
+      const before = el.getBoundingClientRect().height;
+      reply = () => page(3);
+      dropLive();
+      returnLive();
+      await waitUntil(() => text(el).includes('3 working now'));
+      expect(bodies).to.have.length(2);
+      expect(el.getBoundingClientRect().height).to.equal(before);
+    } finally {
+      endLive();
+    }
   });
 
   it('says so when nothing is live', async () => {
