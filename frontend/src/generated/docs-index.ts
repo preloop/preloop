@@ -2192,6 +2192,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Where to put the rules',
       'File shape',
       'Version linters',
+      'Changed PDFs',
       'Perl 5.10 example',
       'Running tests',
       'Review delivery check',
