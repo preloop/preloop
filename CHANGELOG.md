@@ -182,6 +182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pages no longer slow down every few seconds on busy accounts. Summing up agent
   activity failed when there was a lot of it, and the same heavy work was repeated
   each time. The same limit could stop a large import of provider costs.
+- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
+  the authenticator app or the account sign-in policy cannot be loaded, the page
+  says so and offers **Try again**. Before, one failed request hid the card until
+  the page was opened again.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
