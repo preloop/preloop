@@ -264,8 +264,21 @@ def test_the_reply_is_indexed_once(
                 {"message": {"reasoning_content": "t " * 9_000, "content": "replyword"}}
             ]
         },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"thought": True, "text": "t " * 2_000},
+                            {"thought": True, "text": "t " * 2_000},
+                            {"text": "replyword"},
+                        ]
+                    }
+                }
+            ]
+        },
     ],
-    ids=["responses", "anthropic", "chat"],
+    ids=["responses", "anthropic", "chat", "gemini"],
 )
 def test_long_reasoning_does_not_push_out_the_reply(response: dict[str, Any]) -> None:
     """The reply survives next to a large tool result and long reasoning."""
