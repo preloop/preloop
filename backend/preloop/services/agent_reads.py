@@ -100,12 +100,14 @@ _URL = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,30}://[^\s\"'<>`\\]+")
 _USERINFO = re.compile(r"(?<=://)[^/?#@\s]+@")
 _PAIR = re.compile(r"([?&#;][^=&#;]*=)[^&#;]*")
 # A named secret written into text: ``PGPASSWORD=...``, ``password: ...``,
-# ``X-Api-Key: ...``. The name stays and the value is hidden.
+# ``X-Api-Key: ...``. The name stays and the value is hidden. Every repeat is
+# bounded, so a long run of text without a value costs time in its length.
 _ASSIGNED = re.compile(
-    r"(?i)(?P<name>(?:[\w.-]*(?:password|passwd|passcode|passphrase|pwd|secret"
+    r"(?i)(?P<name>(?:password|passwd|passcode|passphrase|pwd|secret"
     r"|token(?!s\b|iz)|api[_-]?key|access[_-]?key|subscription[_-]?key"
-    r"|private[_-]?key|authorization|auth[_-]?(?:token|key)|credential)[\w-]*"
-    r"|\bpass\b)[\"']?\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?[\"']?)"
+    r"|private[_-]?key|authorization|auth[_-]?(?:token|key)|credential"
+    r"|(?<![\w-])pass(?![\w-]))[\w-]{0,40}[\"']?\s{0,8}[=:]\s{0,8}"
+    r"(?:(?:bearer|basic|token)\s{1,8})?[\"']?)"
     r"(?P<value>[^\s\"'&,;]+)"
 )
 _COMMAND_USER = re.compile(r"(?<![\w-])(-u|--user)(\s+|=)[^\s:]+:\S+")

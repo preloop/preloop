@@ -279,6 +279,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_value_scanner"),
         (ACTING, "test_credentials_in_configuration_are_masked"),
         (ACTING, "test_masking_keeps_what_is_not_a_credential"),
+        (ACTING, "test_masking_a_long_value_takes_time_in_its_length"),
         (ACTING, "test_a_flow_is_read_without_the_credentials_in_its_setup"),
         (CLASSES, "test_every_read_has_one_reviewed_kind"),
         (CLASSES, "test_read_without_a_reviewed_kind_is_closed"),

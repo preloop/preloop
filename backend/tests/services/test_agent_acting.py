@@ -9,6 +9,7 @@ real model, provider or tracker.
 
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -2418,6 +2419,25 @@ def test_credentials_in_configuration_are_masked(
     for secret in secrets:
         assert secret not in shown, shown
     assert agent_reads.MASK in shown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token" * 600,
+        "a" * 60000,
+        "a.b-" * 15000,
+        ("password" + " " * 20) * 2000,
+        "https://example.com/?" + "a;" * 30000,
+        "-u " * 20000,
+    ],
+    ids=["names", "letters", "dotted", "spaced", "pairs", "flags"],
+)
+def test_masking_a_long_value_takes_time_in_its_length(text: str) -> None:
+    """A long value without a credential in it is scanned once, not squared."""
+    started = time.perf_counter()
+    agent_reads.scan_text(text)
+    assert time.perf_counter() - started < 2
 
 
 def test_masking_keeps_what_is_not_a_credential() -> None:
