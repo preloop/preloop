@@ -162,6 +162,9 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
   return null;
 }
 
+/** Pages that load on demand can need longer than the default second. */
+const SLOW = 5000;
+
 describe('console navigation tree', () => {
   it('keeps the fixed order and its section headings', () => {
     expect(navigationTree(access()).map((e) => e.id)).to.eql([
@@ -2486,7 +2489,11 @@ describe('console frame in the shell', () => {
     const reads = [nav.callCount, catalogue.callCount, outcomes.callCount];
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     const overlay = () => root.querySelector('fleet-map-launcher');
-    await waitUntil(() => overlay()?.shadowRoot?.querySelector('fleet-map'));
+    await waitUntil(
+      () => overlay()?.shadowRoot?.querySelector('fleet-map'),
+      'page loaded',
+      { timeout: SLOW }
+    );
     expect(location.href).to.equal(address);
     expect(overlay()?.shadowRoot?.querySelector('dialog')?.open).to.be.true;
     expect(graph.calledOnce).to.be.true;
@@ -4697,7 +4704,8 @@ describe('console frame in the shell', () => {
           .some((call) =>
             String(call.args[0]).includes('/api/v1/flows/summary?skip=0')
           ),
-      'first page warmed'
+      'first page warmed',
+      { timeout: SLOW }
     );
   });
 

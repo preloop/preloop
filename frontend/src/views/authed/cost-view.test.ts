@@ -15,6 +15,9 @@ import { RepriceJobStatusElement } from '../../components/reprice-job-status';
 import { invalidateApiCaches } from '../../api';
 import { resolveTimeRange, type TimeRangeKey } from '../../utils/time-range';
 
+/** Pages that load on demand can need longer than the default second. */
+const SLOW = 5000;
+
 describe('CostView', () => {
   let fetchStub: sinon.SinonStub;
   let accountPayload: Record<string, unknown>;
@@ -1410,7 +1413,9 @@ describe('CostView', () => {
     await waitUntil(
       () =>
         element.shadowRoot?.querySelector('work-item-cost-view') !== null &&
-        element.shadowRoot?.querySelector('work-item-cost-view') !== undefined
+        element.shadowRoot?.querySelector('work-item-cost-view') !== undefined,
+      'page loaded',
+      { timeout: SLOW }
     );
     const embedded = element.shadowRoot?.querySelector(
       'work-item-cost-view'
