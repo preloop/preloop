@@ -372,3 +372,27 @@ def test_aggregate_actuals_excludes_imported_rows(db_session, create_account) ->
         db_session, account_id=account.id, start=day, end=day + timedelta(days=1)
     )
     assert [row["provider"] for row in aggregates] == ["openai"]
+
+
+def test_a_large_import_is_written_whole(db_session, create_account) -> None:
+    """More rows than one statement can bind, written twice without duplicates."""
+    account = create_account()
+    start = datetime(2026, 7, 1, tzinfo=UTC)
+    rows = [
+        {
+            "provider": "openai",
+            "bucket_start": start,
+            "bucket_end": start + timedelta(days=1),
+            "model": f"model-{number}",
+            "cost_amount": 1,
+            "fetched_at": start,
+        }
+        for number in range(3000)
+    ]
+    for _ in range(2):
+        written = crud_provider_billing_snapshot.upsert_snapshots(
+            db_session, account_id=account.id, rows=rows
+        )
+        assert written == 3000
+    stored = db_session.query(ProviderBillingSnapshot).filter_by(account_id=account.id)
+    assert stored.count() == 3000
