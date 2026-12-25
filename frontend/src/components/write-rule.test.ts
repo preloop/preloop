@@ -744,7 +744,9 @@ describe('Write a rule · inspection and account settings', () => {
     expect(select.value).to.equal('off');
     mismatch = false;
     await confirmMode(node, 'optional');
-    await waitUntil(() => !!intent(node)?.textContent?.includes('saved'));
+    await waitUntil(
+      () => !!intent(node)?.textContent?.includes('default saved')
+    );
     expect(changes().map((c) => c.body)).to.deep.equal([
       { justification_mode: 'required' },
       { justification_mode: 'optional' },

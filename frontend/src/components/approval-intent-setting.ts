@@ -210,9 +210,9 @@ export class ApprovalIntentSetting extends LitElement {
     }
   }
 
-  /** Chosen here, not saved: the whole account changes only on a press. */
   /** In a form of plain selects it is one too, not a second kind of control. */
   @property({ type: Boolean }) plain = false;
+  /** Chosen here, not saved: the whole account changes only on a press. */
   @state() private chosen?: Mode;
 
   private choose(event: Event): void {

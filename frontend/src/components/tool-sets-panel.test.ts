@@ -341,7 +341,7 @@ describe('Tool set membership', () => {
     localStorage.setItem('accessToken', 'test');
     sinon.stub(window, 'fetch').callsFake(async () => Response.json([]));
     const el = await fixture<ToolSetsPanel>(
-      html`<tool-sets-panel createOnly .tools=${[]}></tool-sets-panel>`
+      html`<tool-sets-panel create-only .tools=${[]}></tool-sets-panel>`
     );
     const footer = () =>
       el.shadowRoot!.querySelector<HTMLElement>('sl-dialog footer');
@@ -351,7 +351,11 @@ describe('Tool set membership', () => {
         b.textContent!.trim()
       )
     ).to.deep.equal(['Cancel', 'Create tool set']);
-    expect(getComputedStyle(footer()!).justifyContent).to.equal('flex-end');
+    const last = footer()!.querySelector('sl-button:last-of-type')!;
+    expect(last.getBoundingClientRect().right).to.be.closeTo(
+      footer()!.getBoundingClientRect().right,
+      1
+    );
   });
   it('keeps the existing binding visible when an update fails', async () => {
     localStorage.setItem('accessToken', 'test');
