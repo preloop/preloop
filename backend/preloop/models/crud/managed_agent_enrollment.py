@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from sqlalchemy import String, cast, func, literal_column
+from sqlalchemy import String, cast, func, literal_column, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -87,10 +88,10 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
             return marker, alias, principal
         return None
 
-    def pending_receipts(self, db: Session) -> list[ManagedAgentEnrollment]:
+    def pending_receipts(self, db: Session) -> Iterator[list[ManagedAgentEnrollment]]:
         """Recover recent probes missed by the fast path after a restart."""
         now = _utc_now().replace(tzinfo=None)
-        return (
+        query = (
             db.query(self.model)
             .filter(
                 self.model.status == "validation_inconclusive",
@@ -101,10 +102,20 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
                 == "usage_pending",
                 self.model.validation_result["usage_receipt_marker"].astext.isnot(None),
             )
-            .order_by(self.model.last_validated_at.desc())
-            .limit(50)
-            .all()
+            .order_by(self.model.last_validated_at, self.model.id)
         )
+        # Freeze the time window and capture the cursor before the caller
+        # validates any rows. Successful rows leave the set, so OFFSET skips.
+        page = query
+        while batch := page.limit(50).all():
+            last = batch[-1]
+            page = query.filter(
+                tuple_(self.model.last_validated_at, self.model.id)
+                > (last.last_validated_at, last.id)
+            )
+            yield batch
+            if len(batch) < 50:
+                break
 
     def confirm_pending_receipt(
         self,

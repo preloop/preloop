@@ -335,3 +335,49 @@ def test_pending_usage_schedules_and_recovers_after_restart(
     assert tasks.recover_usage_receipts_once(db_session) == int(valid)
     assert tasks.recover_usage_receipts_once(db_session) == 0
     assert row.status == ("validated" if valid else "validation_inconclusive")
+
+
+def test_receipt_sweep_pages_oldest_first_with_tied_timestamps(
+    client: Any,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing receipt must not hide another probe on the next page."""
+    from preloop.sync import tasks
+
+    agent_id, _ = _seed_pauseable_agent(
+        client, db_session, test_user, source_id="pages"
+    )
+    recent = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=2)
+    rows = [
+        models.ManagedAgentEnrollment(
+            account_id=test_user.account_id,
+            managed_agent_id=agent_id,
+            status="validation_inconclusive",
+            last_validated_at=recent if index else recent - timedelta(minutes=10),
+            validation_result={
+                "live_validation_status": "usage_pending",
+                "usage_receipt_marker": "preloop-validation-1234567890123456789",
+                "live_validation_model_alias": "example/model",
+                "live_validation_runtime_source": "pages",
+            },
+        )
+        for index in range(52)
+    ]
+    db_session.add_all(rows)
+    db_session.flush()
+    expected = [
+        str(row.id)
+        for row in sorted(rows, key=lambda row: (row.last_validated_at, row.id))
+    ]
+    seen: list[str] = []
+
+    def missing(db: Session, **kwargs: Any) -> None:
+        seen.append(kwargs["enrollment_id"])
+
+    monkeypatch.setattr(
+        crud_managed_agent_enrollment, "confirm_pending_receipt", missing
+    )
+    assert tasks.recover_usage_receipts_once(db_session) == 0
+    assert seen == expected

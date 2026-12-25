@@ -1095,32 +1095,33 @@ def recover_usage_receipts_once(db: Session) -> int:
     from preloop.models.crud import crud_managed_agent_enrollment as enrollments
 
     confirmed = 0
-    for row in enrollments.pending_receipts(db):
-        receipt = enrollments.receipt_fields(
-            row.validation_result, "usage_receipt_marker"
-        )
-        if receipt is None or row.last_validated_at is None:
-            continue
-        marker, alias, principal = receipt
-        matched = enrollments.confirm_pending_receipt(
-            db,
-            account_id=str(row.account_id),
-            agent_id=str(row.managed_agent_id),
-            enrollment_id=str(row.id),
-            checked_at=row.last_validated_at,
-            marker=marker,
-            alias=alias,
-            principal=principal,
-        )
-        if matched is not None:
-            _emit_agent_onboarded(
+    for batch in enrollments.pending_receipts(db):
+        for row in batch:
+            receipt = enrollments.receipt_fields(
+                row.validation_result, "usage_receipt_marker"
+            )
+            if receipt is None or row.last_validated_at is None:
+                continue
+            marker, alias, principal = receipt
+            matched = enrollments.confirm_pending_receipt(
                 db,
                 account_id=str(row.account_id),
-                enrollment=matched,
-                actor_user_id=None,
+                agent_id=str(row.managed_agent_id),
+                enrollment_id=str(row.id),
+                checked_at=row.last_validated_at,
+                marker=marker,
+                alias=alias,
+                principal=principal,
             )
-            confirmed += 1
-    db.commit()
+            if matched is not None:
+                _emit_agent_onboarded(
+                    db,
+                    account_id=str(row.account_id),
+                    enrollment=matched,
+                    actor_user_id=None,
+                )
+                confirmed += 1
+        db.commit()
     return confirmed
 
 
