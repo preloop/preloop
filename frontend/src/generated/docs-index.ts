@@ -2746,6 +2746,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Integrations',
     url: 'https://docs.preloop.ai/guide/forge-reconciliation/',
     headings: [
+      'Pull requests of interactive sessions',
       'Bitbucket Cloud conditional reads',
       'Acceptance evidence for #2017',
       'Azure DevOps review delivery checks',

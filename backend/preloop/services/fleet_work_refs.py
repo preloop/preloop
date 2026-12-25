@@ -786,6 +786,8 @@ def work_url(work_ref: Any) -> str | None:
     number = ref[1:]
     if ref.startswith("!"):
         return f"https://{host}/{repo}/-/merge_requests/{number}"
+    if host == "bitbucket.org" and kind == "pull_request":
+        return f"https://{host}/{repo}/pull-requests/{number}"
     if "gitlab" in host:
         segment = "-/issues" if kind == "issue" else "-/merge_requests"
         return f"https://{host}/{repo}/{segment}/{number}"

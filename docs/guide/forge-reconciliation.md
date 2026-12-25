@@ -31,6 +31,26 @@ claim rejects redelivery; an unpublished claim older than two minutes can be
 taken over. Publication and release match the original claim timestamp, so
 a late publisher cannot delete or acknowledge a newer holder's claim.
 
+## Pull requests of interactive sessions
+
+A session is linked to a pull request when one of its tool calls names it, or
+when it pushes the pull request's source branch. The second way needs no tool
+call, so it also covers a pull request opened in the forge's web page. Spend
+grouped by pull request then includes the session's tokens and cost.
+
+- The agent's permission hook reports the repository remote and the branch of
+  an allowed `git push`. This needs a current CLI on the agent's machine. A
+  push to `main` or `master` is ignored.
+- The refresh task asks the forge for a pull request with exactly that source
+  repository and branch. Without a match nothing is linked. A finished pull
+  request counts only if it ended after the push.
+- Each tick claims at most 10 pushes and makes at most 10 reads, one for all
+  sessions on the same branch. A branch without a pull request is read again
+  after five minutes, then ever less often, and given up after 14 days. A pull
+  request webhook makes its branch due at once.
+- GitHub, GitLab and Bitbucket Cloud are supported. Bitbucket Data Center,
+  Azure DevOps and pull requests from forks are not.
+
 ## Bitbucket Cloud conditional reads
 
 The [Get a pull request API reference](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/#api-repositories-workspace-repo-slug-pullrequests-pull-request-id-get)

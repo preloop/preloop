@@ -985,11 +985,17 @@ async def reconcile_flow_feedback() -> int:
 
 
 async def refresh_pull_request_records() -> dict[str, int]:
-    """Refresh a bounded batch of pull request records from their forges."""
+    """Match pushed branches, then refresh a bounded batch of pull requests."""
     from preloop.services.pull_request_refresh import refresh_pull_requests
+    from preloop.services.pushed_branches import match_pushed_branches
 
     db = next(get_db_session())
     try:
+        try:
+            await match_pushed_branches(db)
+        except Exception as error:  # noqa: BLE001 - the refresh still runs
+            db.rollback()
+            logger.warning("Matching pushed branches failed: %s", type(error).__name__)
         return await refresh_pull_requests(db)
     finally:
         db.close()
