@@ -283,6 +283,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
+- Creating an account for an invited person is refused when the invitation was
+  cancelled, accepted or expired in the meantime, or when one has appeared. Before,
+  the person could get the account's default access. `POST /api/v1/users` takes an
+  optional `invitation_id` for this.
 - A model call refused by a spending limit is recorded, so the refusal shows in
   the session and the audit log.
 - A short database fault no longer signs people out. The server answers that it
@@ -295,7 +299,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Audit log: opening a page no longer adds permission entries. A key shows its
   real prefix.
 - New console, adding an agent: **Treat as read** lists the tools a server does
-  not mark, so you can let the ones you know run without approval.
+  not mark, so you can let the ones you know run without approval. If a
+  server marks a chosen tool differently meanwhile, the choice is dropped by name.
 - New console: going back to **Classic** asks only when you have work that would
   stop, and says what ends. Classic pages load their list after the switch.
 - New console: **Map** opens from **Agents**, and the name of a discovered agent

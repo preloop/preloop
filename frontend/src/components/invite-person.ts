@@ -83,11 +83,17 @@ function inviteRole(roles: Role[], choice: RoleChoice): Role | undefined {
     : undefined;
 }
 
+/** An invitation that waits, and the access it carries in words. */
+export interface PendingInvitation {
+  id: string;
+  access: string;
+}
+
 /** What was already chosen when the account is created directly instead. */
 export interface DirectDraft {
   email: string;
   /** Set once an invitation is pending: its access goes to the new person. */
-  access?: string;
+  invitation?: PendingInvitation;
 }
 
 export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -862,7 +868,11 @@ export class InvitePerson extends LitElement {
       @click=${(e: Event) => {
         const detail: DirectDraft = {
           email: this.email.trim(),
-          ...(this.sent ? { access: this.accessSummary } : {}),
+          ...(this.sent
+            ? {
+                invitation: { id: this.sent.id, access: this.accessSummary },
+              }
+            : {}),
         };
         const taken = !this.dispatchEvent(
           new CustomEvent('invite-create-direct', { cancelable: true, detail })
