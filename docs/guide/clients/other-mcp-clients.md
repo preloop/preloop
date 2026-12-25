@@ -46,7 +46,7 @@ preloop agents onboard cursor        # once, so imports have an agent to attribu
 preloop usage import cursor-usage.csv
 ```
 
-Imported records show up in Cost analytics as their own block, labeled as imported and kept out of gateway budgets, so metered and imported spend stay separately auditable. Re-importing the same export is safe. See [Importing usage from Cursor](../cost/importing-cursor-usage.md) for the full walkthrough, including the API endpoints and custom column mapping.
+Imported records show up in Cost analytics as their own block, labeled as imported and kept out of gateway budgets, so metered and imported spend stay separately auditable. To get an alert on them, set a [budget on estimated usage](../concepts/cost-analytics.md#alert-on-estimated-usage). Re-importing the same export is safe. See [Importing usage from Cursor](../cost/importing-cursor-usage.md) for the full walkthrough, including the API endpoints and custom column mapping.
 
 `preloop agents onboard cursor` installs native tool approval hooks by default. New accounts auto-approve and record escalations. Use `--no-approvals` to skip or remove these hooks in full onboarding. If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cli.md#if-approvals-cannot-reach-preloop).
 

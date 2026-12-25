@@ -8,6 +8,7 @@ import { EditPermissions } from '../controllers/edit-permissions';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
+  BudgetBasis,
   BudgetPolicy,
   BudgetPolicyCreate,
   getBudgetPolicies,
@@ -28,6 +29,15 @@ import type {
   ManagedAgentSummary,
 } from '../types.js';
 import { budgetTrackStyles, renderBudgetTrack } from '../styles/budget-track';
+import {
+  BASIS_CHOICES,
+  ESTIMATE_BASIS,
+  ESTIMATE_HELP,
+  ESTIMATE_LABEL,
+  allowsEstimate,
+  budgetAmount,
+  isEstimate,
+} from '../utils/budget-basis';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import './notify-recipients-field.ts';
 import type { NotifyRecipientsValue } from './notify-recipients-field.ts';
@@ -78,6 +88,7 @@ const SCOPE_CHOICES: { value: string; label: string }[] = [
   { value: 'managed_agent', label: 'Agent' },
   { value: 'ai_model', label: 'Model' },
   { value: 'user', label: 'Agent owner' },
+  { value: 'team', label: 'Team' },
 ];
 
 /** Above this many options the subject picker grows a search box. */
@@ -126,6 +137,7 @@ export class BudgetPolicyEditor extends LitElement {
   // Form state
   @state() private newSubjectType = 'global';
   @state() private newSubjectId = 'global';
+  @state() private newBasis: BudgetBasis = 'metered';
   @state() private newPeriod = 'monthly';
   @state() private newHardLimit = '';
   @state() private newSoftLimit = '';
@@ -337,7 +349,8 @@ export class BudgetPolicyEditor extends LitElement {
       new CustomEvent('budget-policies-changed', {
         bubbles: true,
         composed: true,
-        detail: { policies: [...this.policies] },
+        // Hosts read these as metered spend, so an estimate stays out.
+        detail: { policies: this.policies.filter((p) => !isEstimate(p)) },
       })
     );
   }
@@ -427,7 +440,11 @@ export class BudgetPolicyEditor extends LitElement {
 
   async loadPolicies() {
     try {
-      const result = await getBudgetPolicies(this.subjectType, this.subjectId);
+      const result = await getBudgetPolicies(
+        this.subjectType,
+        this.subjectId,
+        'all'
+      );
       if (Array.isArray(result)) {
         this.policies = result;
       } else {
@@ -478,6 +495,7 @@ export class BudgetPolicyEditor extends LitElement {
     this.formError = '';
     this.newSubjectType = policy.subject_type;
     this.newSubjectId = policy.subject_id || 'global';
+    this.newBasis = policy.basis ?? 'metered';
     this.newPeriod = policy.period;
     this.newHardLimit =
       policy.hard_limit_usd != null ? String(policy.hard_limit_usd) : '';
@@ -548,6 +566,9 @@ export class BudgetPolicyEditor extends LitElement {
 
   /** Inline validation, so a typo never reaches the server as a 422. */
   private validate(soft: number | null, hard: number | null): string {
+    if (this.newBasis === ESTIMATE_BASIS && !(soft !== null && soft > 0)) {
+      return 'Set a soft limit above zero.';
+    }
     if (soft === null && hard === null) {
       return 'Set a soft limit, a hard limit, or both.';
     }
@@ -572,7 +593,11 @@ export class BudgetPolicyEditor extends LitElement {
 
   private async handleSave() {
     if (!this.canManage) return;
-    const hardLimit = this.newHardLimit ? parseFloat(this.newHardLimit) : null;
+    // An estimate is not spend, so it never carries a hard limit.
+    const estimate = this.newBasis === ESTIMATE_BASIS;
+    const hardLimit =
+      !estimate && this.newHardLimit ? parseFloat(this.newHardLimit) : null;
+    const notifyHard = !estimate && this.newNotifyHard;
     const softLimit = this.newSoftLimit ? parseFloat(this.newSoftLimit) : null;
     const validationError = this.validate(softLimit, hardLimit);
     if (validationError) {
@@ -591,7 +616,7 @@ export class BudgetPolicyEditor extends LitElement {
           hard_limit_usd: hardLimit,
           soft_limit_usd: softLimit,
           notify_on_soft: this.newNotifySoft,
-          notify_on_hard: this.newNotifyHard,
+          notify_on_hard: notifyHard,
           ...notifyPayload,
         });
         this.policies = this.policies.map((policy) =>
@@ -608,11 +633,12 @@ export class BudgetPolicyEditor extends LitElement {
           ? this.subjectId || 'global'
           : this.newSubjectId,
         model_alias: null,
+        basis: this.newBasis,
         period: this.newPeriod,
         hard_limit_usd: hardLimit,
         soft_limit_usd: softLimit,
         notify_on_soft: this.newNotifySoft,
-        notify_on_hard: this.newNotifyHard,
+        notify_on_hard: notifyHard,
         ...notifyPayload,
       };
 
@@ -628,9 +654,18 @@ export class BudgetPolicyEditor extends LitElement {
     }
   }
 
+  /** A budget on the estimate only alerts, so start with the alert on. */
+  private setBasis(basis: BudgetBasis) {
+    if (basis === ESTIMATE_BASIS && this.newBasis !== basis) {
+      this.newNotifySoft = true;
+    }
+    this.newBasis = basis;
+  }
+
   private resetForm() {
     this.newSubjectType = 'global';
     this.newSubjectId = 'global';
+    this.newBasis = 'metered';
     this.newPeriod = 'monthly';
     this.newHardLimit = '';
     this.newSoftLimit = '';
@@ -666,7 +701,7 @@ export class BudgetPolicyEditor extends LitElement {
   private renderPolicyRow(policy: BudgetPolicy) {
     const soft = policy.soft_limit_usd || 0;
     const hard = policy.hard_limit_usd || 0;
-    const spend = policy.current_spend_usd || 0;
+    const spend = budgetAmount(policy) || 0;
     const limits = [
       policy.soft_limit_usd != null
         ? `Soft ${this.formatCurrency(soft)}`
@@ -696,13 +731,20 @@ export class BudgetPolicyEditor extends LitElement {
           <span class="row-limits" title=${exactLimits || nothing}
             >${limits.length ? limits.join(' · ') : 'No limit set'}</span
           >
+          ${
+            isEstimate(policy)
+              ? html`<span class="row-limits" title=${ESTIMATE_LABEL}
+                  >${this.formatCurrency(spend)} est. usage, not a bill</span
+                >`
+              : nothing
+          }
         </div>
         <div class="row-meter">
           ${renderBudgetTrack({
             spend,
             softLimit: soft,
             hardLimit: hard,
-            label: `${this.policyRowName(policy)} limit`,
+            label: `${this.policyRowName(policy)} ${isEstimate(policy) ? 'estimated' : 'limit'}`,
           })}
         </div>
         ${
@@ -825,6 +867,9 @@ export class BudgetPolicyEditor extends LitElement {
         label: u.username || u.email || u.id,
       }));
     }
+    if (this.newSubjectType === 'team') {
+      return this.teams.map((t) => ({ value: t.id, label: t.name || t.id }));
+    }
     return [];
   }
 
@@ -840,7 +885,9 @@ export class BudgetPolicyEditor extends LitElement {
         ? 'Model'
         : this.newSubjectType === 'managed_agent'
           ? 'Agent'
-          : 'Agent owner';
+          : this.newSubjectType === 'team'
+            ? 'Team'
+            : 'Agent owner';
 
     return html`
       <div>
@@ -861,7 +908,7 @@ export class BudgetPolicyEditor extends LitElement {
         }
         <sl-select
           label=${label}
-          help-text=${this.newSubjectType === 'user' ? 'Applies to model spending by agents owned by this person.' : ''}
+          help-text=${this.newSubjectType === 'user' && this.newBasis === 'metered' ? 'Applies to model spending by agents owned by this person.' : ''}
           value=${this.newSubjectId}
           hoist
           ?disabled=${this.loadingSubjects || this.editingPolicyId !== null}
@@ -878,6 +925,8 @@ export class BudgetPolicyEditor extends LitElement {
 
   private renderForm() {
     const editing = this.editingPolicyId !== null;
+    const estimate = this.newBasis === ESTIMATE_BASIS;
+    const subject = this.subjectType || this.newSubjectType;
 
     return html`
       <div class="form">
@@ -907,11 +956,16 @@ export class BudgetPolicyEditor extends LitElement {
                     this.newSubjectId =
                       this.newSubjectType === 'global' ? 'global' : '';
                     this.subjectFilter = '';
+                    // This form sets no metered team budget.
+                    if (this.newSubjectType === 'team')
+                      this.setBasis(ESTIMATE_BASIS);
+                    else if (!allowsEstimate(this.newSubjectType))
+                      this.newBasis = 'metered';
                   }}
                 >
                   ${SCOPE_CHOICES.filter(
                     (scope) =>
-                      scope.value !== 'user' ||
+                      !allowsEstimate(scope.value) ||
                       this.features.advanced_budget_administration
                   ).map(
                     (choice) => html`
@@ -930,6 +984,30 @@ export class BudgetPolicyEditor extends LitElement {
                     : this.renderSubjectField()
                 }
               `
+        }
+        ${
+          allowsEstimate(subject) &&
+          this.features.advanced_budget_administration
+            ? html`<sl-select
+                label="Counts"
+                name="basis"
+                help-text=${estimate ? ESTIMATE_HELP : ''}
+                value=${this.newBasis}
+                hoist
+                ?disabled=${editing}
+                @sl-change=${(e: any) => this.setBasis(e.target.value)}
+              >
+                ${Object.entries(BASIS_CHOICES)
+                  .filter(
+                    ([value]) =>
+                      value === ESTIMATE_BASIS || editing || subject !== 'team'
+                  )
+                  .map(
+                    ([value, label]) =>
+                      html`<sl-option value=${value}>${label}</sl-option>`
+                  )}
+              </sl-select>`
+            : nothing
         }
 
         <sl-select
@@ -951,19 +1029,23 @@ export class BudgetPolicyEditor extends LitElement {
             type="number"
             step="0.0001"
             inputmode="decimal"
-            help-text="Highlights spend approaching the hard limit"
+            help-text=${estimate ? 'Alerts once per period when the estimate passes this' : 'Highlights spend approaching the hard limit'}
             .value=${this.newSoftLimit}
             @sl-input=${(e: any) => (this.newSoftLimit = e.target.value)}
           ></sl-input>
-          <sl-input
-            label="Hard limit (USD)"
-            type="number"
-            step="0.0001"
-            inputmode="decimal"
-            help-text="Blank means no hard limit. $0 blocks priced requests. Concurrent in-flight calls can exceed a limit."
-            .value=${this.newHardLimit}
-            @sl-input=${(e: any) => (this.newHardLimit = e.target.value)}
-          ></sl-input>
+          ${
+            estimate
+              ? nothing
+              : html`<sl-input
+                  label="Hard limit (USD)"
+                  type="number"
+                  step="0.0001"
+                  inputmode="decimal"
+                  help-text="Blank means no hard limit. $0 blocks priced requests. Concurrent in-flight calls can exceed a limit."
+                  .value=${this.newHardLimit}
+                  @sl-input=${(e: any) => (this.newHardLimit = e.target.value)}
+                ></sl-input>`
+          }
         </div>
 
         ${
@@ -983,16 +1065,20 @@ export class BudgetPolicyEditor extends LitElement {
                   >
                     Notify on soft
                   </sl-switch>
-                  <sl-switch
-                    ?checked=${this.newNotifyHard}
-                    @sl-change=${(e: any) => (this.newNotifyHard = e.target.checked)}
-                  >
-                    Notify on hard
-                  </sl-switch>
+                  ${
+                    estimate
+                      ? nothing
+                      : html`<sl-switch
+                          ?checked=${this.newNotifyHard}
+                          @sl-change=${(e: any) => (this.newNotifyHard = e.target.checked)}
+                        >
+                          Notify on hard
+                        </sl-switch>`
+                  }
                 </div>
 
                 ${
-                  this.newNotifySoft || this.newNotifyHard
+                  this.newNotifySoft || (!estimate && this.newNotifyHard)
                     ? html`
                         <notify-recipients-field
                           .users=${this.availableUsers}
@@ -1064,7 +1150,8 @@ export class BudgetPolicyEditor extends LitElement {
             ? (PERIOD_LABELS[policy.period] || policy.period).toLowerCase()
             : ''
         }
-        limit? Spending will no longer be capped for that scope.
+        limit?
+        ${policy && isEstimate(policy) ? 'Its alerts on estimated usage stop.' : 'Spending will no longer be capped for that scope.'}
         <div slot="footer">
           <sl-button
             size="small"

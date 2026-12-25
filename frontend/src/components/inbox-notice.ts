@@ -1,3 +1,4 @@
+import { ESTIMATE_BASIS, ESTIMATE_LABEL } from '../utils/budget-basis';
 import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -972,12 +973,17 @@ export class InboxNotice extends LitElement {
 
   private renderBudget(): unknown {
     const e = this.evidence;
+    // Usage at API prices: an estimate that includes subscriptions, no bill.
+    const estimate = e.basis === ESTIMATE_BASIS;
     const spent =
-      typeof e.spent_usd === 'number'
-        ? html`${usd(e.spent_usd)} est. is
-          spent${typeof e.hard_limit_usd === 'number' ? html` of ${usd(e.hard_limit_usd)}` : nothing}
-          in this period. `
-        : nothing;
+      typeof e.spent_usd !== 'number'
+        ? nothing
+        : estimate
+          ? html`${usd(e.spent_usd)} of estimated usage at API prices in this
+            period. `
+          : html`${usd(e.spent_usd)} est. is
+            spent${typeof e.hard_limit_usd === 'number' ? html` of ${usd(e.hard_limit_usd)}` : nothing}
+            in this period. `;
     const text = e.test
       ? 'This is a test. No spend changed.'
       : html`${spent}${
@@ -986,19 +992,25 @@ export class InboxNotice extends LitElement {
             : e.stopped
               ? html`Requests in this scope are stopped until the limit changes
                 or the period ends ${until(e.reset)}.`
-              : e.hard_limit_usd == null
-                ? 'This budget only warns.'
-                : 'New priced calls above the limit are refused.'
+              : estimate
+                ? 'This is an estimate, not a bill. This budget only alerts.'
+                : e.hard_limit_usd == null
+                  ? 'This budget only warns.'
+                  : 'New priced calls above the limit are refused.'
         }`;
     return this.notice({
       text,
       details: this.facts([
         ['Scope', String(e.scope ?? '')],
-        ['Spent this period (est.)', usd(e.spent_usd)],
+        [
+          estimate ? 'Estimated usage this period' : 'Spent this period (est.)',
+          usd(e.spent_usd),
+        ],
+        ...(estimate ? [['Basis', ESTIMATE_LABEL] as Fact] : []),
         ['Projected spend', usd(e.projected)],
         ['Reset', when(e.reset)],
         ['Warning at', usd(e.soft_limit_usd)],
-        ['Stop at', usd(e.hard_limit_usd)],
+        ...(estimate ? [] : [['Stop at', usd(e.hard_limit_usd)] as Fact]),
         ['Period', String(e.period ?? '')],
       ]),
       primary:
