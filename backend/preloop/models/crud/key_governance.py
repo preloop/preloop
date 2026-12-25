@@ -19,8 +19,11 @@ from preloop.models.crud import (
     crud_managed_agent_credential,
     tool_sets,
 )
+from preloop.services.model_policy_audit import audit_model_policy_change
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_API_KEYS,
+    get_subject_governance,
+    keep_omitted_fields,
     set_subject_governance,
 )
 
@@ -58,9 +61,17 @@ def claim_consent(db: Session, *, user: models.User, nonce: UUID) -> bool:
 
 
 def update_limits(
-    db: Session, *, user: models.User, key_id: UUID, config: dict[str, Any]
+    db: Session,
+    *,
+    user: models.User,
+    key_id: UUID,
+    config: dict[str, Any],
+    sent: set[str],
 ) -> models.Account:
-    """Serialize concurrent settings edits and refuse changes to retired keys."""
+    """Serialize concurrent settings edits and refuse changes to retired keys.
+
+    ``sent`` names the fields the client sent; see ``keep_omitted_fields``.
+    """
     account = crud_account.lock_for_update(db, account_id=user.account_id)
     key = crud_api_key.get_by_id_and_user(
         db, key_id=key_id, username=user.username, account_id=user.account_id
@@ -69,13 +80,23 @@ def update_limits(
         raise LookupError("API key not found")
     if not key.is_valid():
         raise ValueError("Retired keys cannot be edited.")
+    subject = {"subject_type": SUBJECT_TYPE_API_KEYS, "subject_id": str(key_id)}
+    before = get_subject_governance(account.meta_data or {}, **subject)
     account.meta_data = set_subject_governance(
         account.meta_data or {},
-        subject_type=SUBJECT_TYPE_API_KEYS,
-        subject_id=str(key_id),
-        config=config,
+        **subject,
+        config=keep_omitted_fields(
+            account.meta_data or {}, **subject, config=config, sent=sent
+        ),
     )
     db.commit()
+    audit_model_policy_change(
+        db,
+        user=user,
+        **subject,
+        before=before,
+        after=get_subject_governance(account.meta_data or {}, **subject),
+    )
     return account
 
 

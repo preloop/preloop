@@ -1292,6 +1292,7 @@ class AuditService:
         total_tokens: Optional[int] = None,
         estimated_cost: Optional[float] = None,
         gateway_subject: Optional[Dict[str, Any]] = None,
+        model_denial: Optional[Dict[str, str]] = None,
     ) -> None:
         """Log a model gateway request event with optional token/cost attribution."""
         if not self.enabled:
@@ -1318,6 +1319,7 @@ class AuditService:
                 "error_type": error_type,
                 "budget": budget,
                 "gateway_subject": safe_gateway_subject(gateway_subject),
+                **(model_denial or {}),
             }
             if prompt_tokens is not None:
                 details["prompt_tokens"] = prompt_tokens
