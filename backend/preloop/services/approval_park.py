@@ -881,6 +881,25 @@ async def sweep_parked_executions(now: Optional[datetime] = None) -> Dict[str, i
     return counts
 
 
+def repair_finished_chains() -> int:
+    """Close parked runs whose continuation has already ended.
+
+    Part of the existing recovery pass. Runs whether or not parking is still
+    enabled, because the rows it repairs were parked earlier.
+
+    Returns:
+        How many runs were closed.
+    """
+    from preloop.models.crud import crud_flow_execution
+    from preloop.models.db.session import get_session_factory
+
+    with get_session_factory()() as db:
+        closed = crud_flow_execution.close_finished_park_chains(db)
+    if closed:
+        logger.info("approval_park: closed %s finished parked runs", len(closed))
+    return len(closed)
+
+
 def _load_request(db: Any, request_id: Any) -> Any:
     """Read one approval request on a sync session."""
     from preloop.models.models.approval_request import ApprovalRequest

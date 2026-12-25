@@ -762,6 +762,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Home activity, the Inventory tools tab and the gateway section no longer
   answer 500 at random. A query part without a name could take the name of
   another part of the same query, which then failed to compile.
+- A run that needed several approvals no longer leaves its earlier parts
+  `RESUMING` for good. When the last part ends, every parked part ends with
+  it. The recovery pass closes rows an older version left behind, and the run
+  filters stop counting them as running.
 
 ### Added
 
