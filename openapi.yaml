@@ -11509,6 +11509,17 @@ paths:
             page.
           title: Operator Note Id
         description: Include this delivered note even beyond the recent activity page.
+      - name: arguments
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Show what each tool call was asked to do, from the audit log.
+            Readers who may not view the audit log are told so instead.
+          default: false
+          title: Arguments
+        description: Show what each tool call was asked to do, from the audit log.
+          Readers who may not view the audit log are told so instead.
       responses:
         '200':
           description: Successful Response
@@ -61638,6 +61649,18 @@ components:
           title: Can Continue
         control:
           $ref: '#/components/schemas/SessionControl'
+        is_subagent:
+          type: boolean
+          title: Is Subagent
+          default: false
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/SessionParent'
+          - type: 'null'
+        subagents:
+          anyOf:
+          - $ref: '#/components/schemas/SubagentCounts'
+          - type: 'null'
         match_id:
           anyOf:
           - type: string
@@ -105846,6 +105869,33 @@ components:
           additionalProperties: true
           type: object
           title: Metadata
+        arguments:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Arguments
+          description: What a tool call was asked to do, as the audit log shows it.
+            Only with `arguments=true`, for readers who may view the audit log.
+        arguments_state:
+          anyOf:
+          - type: string
+            enum:
+            - recorded
+            - cut
+            - names_only
+            - withheld
+            - absent
+          - type: 'null'
+          title: Arguments State
+          description: 'Why `arguments` is or is not set: recorded in full, cut to
+            a preview, reduced to names by a rule, withheld because the reader may
+            not view the audit log, or absent from the audit log.'
+        audit_event_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Audit Event Id
       type: object
       required:
       - activity_type
@@ -109774,6 +109824,11 @@ components:
         total:
           type: integer
           title: Total
+        nested:
+          type: integer
+          title: Nested
+          description: Matching subagents left out of ``total`` by ``nest``.
+          default: 0
         next_cursor:
           anyOf:
           - type: string
@@ -109799,6 +109854,20 @@ components:
       - snapshot
       title: SessionPage
       description: A stable page and independent size of the visible filtered collection.
+    SessionParent:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+      type: object
+      required:
+      - id
+      - title
+      title: SessionParent
+      description: The session that started this one, when the reader may see it.
     SessionProgressReplayResponse:
       properties:
         runtime_session_id:
@@ -109854,6 +109923,19 @@ components:
           type: boolean
           title: Include Snippet Text
           default: true
+        nest:
+          type: boolean
+          title: Nest
+          description: Leave out a subagent whose parent also matches. The parent
+            counts it, and ``parent_id`` reads it.
+          default: false
+        parent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Id
+          description: Only the sessions this session started itself.
         find_scope:
           anyOf:
           - type: string
@@ -110019,6 +110101,18 @@ components:
           title: Can Continue
         control:
           $ref: '#/components/schemas/SessionControl'
+        is_subagent:
+          type: boolean
+          title: Is Subagent
+          default: false
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/SessionParent'
+          - type: 'null'
+        subagents:
+          anyOf:
+          - $ref: '#/components/schemas/SubagentCounts'
+          - type: 'null'
         match_id:
           anyOf:
           - type: string
@@ -110332,6 +110426,11 @@ components:
             maxLength: 2048
           - type: 'null'
           title: Cursor
+        nest:
+          type: boolean
+          title: Nest
+          description: Leave out subagents whose parent matches. Views only.
+          default: false
       additionalProperties: false
       type: object
       title: SessionSavedSearchRunRequest
@@ -113358,6 +113457,25 @@ components:
       - done
       title: StoredRowRedactionStore
       description: Counts for one store. Never content.
+    SubagentCounts:
+      properties:
+        total:
+          type: integer
+          title: Total
+        running:
+          type: integer
+          title: Running
+        finished:
+          type: integer
+          title: Finished
+      type: object
+      required:
+      - total
+      - running
+      - finished
+      title: SubagentCounts
+      description: Every session below this one, at any depth, that the reader may
+        see.
     Subject:
       properties:
         kind:
@@ -116975,6 +117093,10 @@ components:
           - type: string
           - type: 'null'
           title: Prompt
+        prompt_missing:
+          type: boolean
+          title: Prompt Missing
+          default: false
         answer:
           anyOf:
           - type: string

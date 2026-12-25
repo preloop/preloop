@@ -2399,12 +2399,18 @@ class FlowExecutionOrchestrator:
         *,
         credential_masker: CredentialMasker | None = None,
         stored_log_id: str | None = None,
+        log_id: str | None = None,
+        at: datetime | None = None,
     ) -> None:
         """
         Publishes a structured message to the NATS stream for real-time updates.
         Includes account_id for proper filtering to prevent cross-account data leaks.
         Automatically truncates large payloads to avoid NATS MaxPayloadError.
+
+        ``log_id`` and ``at`` are the identity and the time a log line has in
+        its runtime, so that a later read of the same line is recognized.
         """
+        line_id = {"log_id": log_id} if log_id else {}
         if not self.execution_log:
             logger.warning("Execution log not created yet, skipping update publish.")
             return
@@ -2422,7 +2428,7 @@ class FlowExecutionOrchestrator:
 
                     entry = persistence_entry(
                         str(self.execution_log.id),
-                        {"type": message_type, "payload": payload},
+                        {"type": message_type, "payload": payload, **line_id},
                     )
                     await run_db_async(
                         lambda db: crud_flow_execution_log.append_logs(db, [entry])
@@ -2449,9 +2455,10 @@ class FlowExecutionOrchestrator:
                 "execution_id": str(self.execution_log.id),
                 "flow_id": str(self.flow_id),
                 "account_id": str(flow.account_id),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": (at or datetime.now(timezone.utc)).isoformat(),
                 "type": message_type,
                 "payload": payload,
+                **line_id,
             }
             from preloop.services.execution_realtime import stamp_execution_event_async
 
@@ -5228,8 +5235,11 @@ class FlowExecutionOrchestrator:
         publish_raw: bool = True,
     ) -> None:
         """Interpret one runtime line independently of raw-log transport ownership."""
+        from preloop.agents.log_lines import log_line_id
         from preloop.models.crud.execution_credentials import for_execution
 
+        at = getattr(log_line, "at", None)
+        log_id = log_line_id(self.execution_log.id, log_line)
         credential_masker = for_execution(self.db, self.execution_log.id)
         log_line = credential_masker.mask(log_line)
         # Store the log line for later summary
@@ -5409,7 +5419,7 @@ class FlowExecutionOrchestrator:
         # Runner WebSockets already persisted and published this line.
         if publish_raw:
             payload: dict[str, Any] = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": (at or datetime.now(timezone.utc)).isoformat(),
                 "line": log_line,
             }
             launch = getattr(self.execution_log, "runtime_launch_name", None)
@@ -5421,6 +5431,8 @@ class FlowExecutionOrchestrator:
                 "agent_log_line",
                 payload,
                 credential_masker=credential_masker,
+                log_id=log_id,
+                at=at,
             )
 
     async def _consume_runner_log_page(self, session_reference: str) -> bool:

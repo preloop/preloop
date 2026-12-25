@@ -1421,6 +1421,11 @@ export interface RuntimeSessionActivityItem {
   is_retry?: boolean;
   retry_of_api_usage_id?: string | null;
   metadata?: Record<string, unknown>;
+  /** What a tool call was asked to do, for readers of the audit log. */
+  arguments?: Record<string, unknown> | null;
+  arguments_state?:
+    'recorded' | 'cut' | 'names_only' | 'withheld' | 'absent' | null;
+  audit_event_id?: string | null;
 }
 
 /**

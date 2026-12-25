@@ -4540,6 +4540,21 @@ def _log_payload(
     return payload
 
 
+def _runtime_log_entry(execution: models.FlowExecution, line: str) -> Dict[str, Any]:
+    """One line of a runtime, under the time and id the live feed gives it."""
+    from preloop.agents.log_lines import log_line_id
+
+    at = getattr(line, "at", None) or execution.start_time or execution.created_at
+    log_id = log_line_id(execution.id, line)
+    return {
+        "execution_id": str(execution.id),
+        **({"log_id": log_id} if log_id else {}),
+        "timestamp": at.isoformat(),
+        "type": "agent_log_line",
+        "payload": {"line": line.rstrip()},
+    }
+
+
 @router.get("/flows/executions/{execution_id}/logs")
 @require_permission("view_flows")
 async def get_flow_execution_logs(
@@ -4616,7 +4631,6 @@ async def get_flow_execution_logs(
             execution=execution,
         )
         lines = await agent.get_logs(session_reference)
-        timestamp = (execution.start_time or execution.created_at).isoformat()
         page_size = limit if limit is not None else (tail if tail is not None else 5000)
         if tail is not None:
             end = max(0, len(lines) - max(0, skip))
@@ -4628,15 +4642,7 @@ async def get_flow_execution_logs(
             selected = lines[start : start + max(0, page_size)]
             has_more = len(lines) > start + len(selected)
         return {
-            "logs": [
-                {
-                    "execution_id": str(execution_id),
-                    "timestamp": timestamp,
-                    "type": "agent_log_line",
-                    "payload": {"line": line},
-                }
-                for line in selected
-            ],
+            "logs": [_runtime_log_entry(execution, line) for line in selected],
             "source": "agent_control",
             "has_more": has_more,
         }
@@ -4665,23 +4671,13 @@ async def get_flow_execution_logs(
                 execution.agent_session_reference, tail=tail
             )
 
-            # Format logs as execution updates (matching the WebSocket format)
-            formatted_logs = []
-            for log_line in container_logs:
-                # Use start_time if available, otherwise use current time
-                timestamp = (
-                    execution.start_time.isoformat()
-                    if execution.start_time
-                    else execution.created_at.isoformat()
-                )
-                formatted_logs.append(
-                    {
-                        "execution_id": str(execution_id),
-                        "timestamp": timestamp,
-                        "type": "agent_log_line",
-                        "payload": {"line": log_line},
-                    }
-                )
+            # Format logs as execution updates (matching the WebSocket format).
+            # The live feed leaves blank lines out and so does this read.
+            formatted_logs = [
+                _runtime_log_entry(execution, log_line)
+                for log_line in container_logs
+                if log_line.strip()
+            ]
 
             return {"logs": formatted_logs, "source": "container", "has_more": False}
 

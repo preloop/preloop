@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy import String, case, cast, func, or_, select, tuple_
@@ -19,6 +19,22 @@ _TRUNCATION_MARKER = " [truncated]"
 def docker_log_id(execution_id: str, container_id: str, ordinal: int) -> str:
     """Identify a Docker log frame across live delivery and terminal replay."""
     return str(uuid.uuid5(uuid.UUID(execution_id), f"docker:{container_id}:{ordinal}"))
+
+
+def _written_at(log_data: dict) -> datetime:
+    """When the runtime wrote a line that carries its own id, otherwise now.
+
+    Rows of one batch are read back by time, so the time keeps their order.
+    """
+    at = log_data.get("timestamp")
+    if log_data.get("log_id") and isinstance(at, str):
+        try:
+            written = datetime.fromisoformat(at)
+        except ValueError:
+            written = None
+        if written is not None and written.tzinfo is not None:
+            return written
+    return datetime.now(timezone.utc)
 
 
 def _clean_text(value: str) -> str:
@@ -401,6 +417,7 @@ class CRUDFlowExecutionLog(CRUDBase[models.FlowExecutionLog]):
                 {
                     "id": uuid.UUID(log_data["_persistence_id"]),
                     "execution_id": uuid.UUID(execution_id),
+                    "timestamp": _written_at(log_data),
                     "log_type": log_data.get("type", "log"),
                     "message": storable_log_message(
                         message, _account_for_execution(db, execution_id)

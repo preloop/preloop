@@ -300,6 +300,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: an agent limited by a tool set shows the tools that set leaves
   it, and its refused calls are counted. A refused call names the tool set.
 
+- New console, a session's **Live** tab: prompts typed in the terminal show, a
+  reply that repeats an earlier one shows on its own turn, and a turn without
+  recorded text says so. History limits and masking are those of Replay.
+
+- The log of a running flow keeps the line a person is reading in place. Lines
+  no longer come back at the top with the run's start time, each one shows when
+  the agent wrote it, and the count is right. Two identical lines are both kept.
+  Stopping a run no longer stores its log a second time.
+
+- New console, a session's **Live** tab: a tool call shows its command, file or
+  other arguments to people who may view the audit log, masked as they are
+  there, with a link to the audit event. Everyone else reads why they are not
+  shown. A native call is linked from now on; older ones say that the audit log
+  has no values for them.
+
+- New console, **Audit log**: calls, rule decisions and model requests of an
+  enrolled agent name the agent instead of "System", with its owner and key.
+  Model requests show tokens, and the cost to people who may see it. Rule
+  decisions from an agent's own hook record the agent from now on.
+  The Classic audit list names the agent too.
+
+- New console: a session's subagents are listed under it, at any depth, in
+  **Sessions**, on an agent's page and in **Working now** on Home. Each is named
+  by its task, the parent shows how many run and finished, and a subagent links
+  back to its parent. Counts say when subagents are inside.
+
+- New console: a session's header and **In this case** keep up with the turns,
+  the cost and the time while the page is open.
+
+- A session is no longer titled by, or found through, a first prompt whose text
+  is withheld.
+
 - New console: a session names the arguments of its tool calls and says that
   their values are not kept. A new
   account lands on its first steps even though it already has built-in rules.
