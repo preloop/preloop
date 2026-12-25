@@ -137,11 +137,21 @@ class GatewayCallBody(Base):
     body: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     #: The capped transcript form that list pages read without ``body``.
     preview: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    # Context in use cannot be deleted on its own. Deleting the account removes
+    # both rows and checks these keys at commit.
     tools_context_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("gateway_request_context.id"), nullable=True
+        UUID(as_uuid=True),
+        ForeignKey(
+            "gateway_request_context.id", deferrable=True, initially="IMMEDIATE"
+        ),
+        nullable=True,
     )
     system_context_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("gateway_request_context.id"), nullable=True
+        UUID(as_uuid=True),
+        ForeignKey(
+            "gateway_request_context.id", deferrable=True, initially="IMMEDIATE"
+        ),
+        nullable=True,
     )
     #: Identifies the user prompt stored in this row. NULL when another row has
     #: it, and after a rewrite, so later calls store the prompt again.

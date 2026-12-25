@@ -76,13 +76,17 @@ def upgrade() -> None:
         sa.Column(
             "tools_context_id",
             sa.UUID(),
-            sa.ForeignKey("gateway_request_context.id"),
+            sa.ForeignKey(
+                "gateway_request_context.id", deferrable=True, initially="IMMEDIATE"
+            ),
             nullable=True,
         ),
         sa.Column(
             "system_context_id",
             sa.UUID(),
-            sa.ForeignKey("gateway_request_context.id"),
+            sa.ForeignKey(
+                "gateway_request_context.id", deferrable=True, initially="IMMEDIATE"
+            ),
             nullable=True,
         ),
         sa.Column("prompt_sha256", sa.String(64), nullable=True),
