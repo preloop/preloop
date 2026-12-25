@@ -714,7 +714,7 @@ export class SubscriptionsView extends LitElement {
                         login${p.subscriptions === 1 ? '' : 's'}${isNewConsole() ? ' shown' : ''}</sl-badge
                       >`
                     : html`<sl-badge class="chip" variant="neutral" pill
-                        >Not trackable</sl-badge
+                        >Quota unavailable</sl-badge
                       >`
                 }
               </dt>

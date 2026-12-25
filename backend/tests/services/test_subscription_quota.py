@@ -687,7 +687,7 @@ def test_endpoint_legacy_quota_freshness(
         test_user.account_id,
         secret.id,
         at,
-        _window("5h", 80, now - timedelta(hours=1)),
+        _window("5h", 80, now - timedelta(hours=2)),
         _window("7d_oi", 20, now + timedelta(days=1)),
     )
     data = client.get("/api/v1/account/subscriptions").json()
@@ -702,6 +702,12 @@ def test_endpoint_legacy_quota_freshness(
     ] == [("reset", at), ("stale", at)]
     assert row["quota"]["windows"][1]["label"] == "Weekly (some models)"
     assert row["idle_days"] == 2
+    # The reset is visible until the first subsequent reading for this seat.
+    _record(db_session, test_user.account_id, secret.id, now, _window("7d", 31))
+    assert {w.window_key for w in _windows(db_session, test_user.account_id)} == {
+        "7d_oi",
+        "7d",
+    }
 
 
 @pytest.mark.parametrize(("hours", "expected_state"), [(2, "recent"), (48, "stale")])

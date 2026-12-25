@@ -177,10 +177,11 @@ def test_manual_seat_price_survives(
     assert db.get(models.ProviderSubscription, sub_id)
 
 
+@pytest.mark.parametrize("matched", [False, True])
 def test_single_bound_owner_is_assigned_once(
-    db_session: Session, test_user: models.User
+    db_session: Session, test_user: models.User, matched: bool
 ) -> None:
-    """protects: stable fallback assignment / fails_when: agent ownership changes
+    """protects: stable email and fallback assignments / fails_when: agent ownership changes
     the seat assignee / no_claim: inferred ownership for unbound logins.
     """
     db, account = db_session, test_user.account_id
@@ -196,7 +197,10 @@ def test_single_bound_owner_is_assigned_once(
         },
     )
     agent = crud_managed_agent.create_custom_agent(
-        db, account_id=account, display_name="Desktop", owner_user_id=test_user.id
+        db,
+        account_id=account,
+        display_name="Desktop",
+        owner_user_id=None if matched else test_user.id,
     )
     crud_managed_agent_ai_model_binding.ensure_active_binding(
         db,
@@ -207,11 +211,25 @@ def test_single_bound_owner_is_assigned_once(
         config_key="local",
     )
     identity = subscriptions.ProviderIdentity(
-        "openai", "billing", "member", None, "token_claims"
+        "openai",
+        "billing",
+        "member",
+        test_user.email if matched else None,
+        "token_claims",
     )
     seat = subscriptions.attach_login(db, account, key, identity)
     assert seat.assigned_user_id == test_user.id
-    agent.owner_user_id = None
+    other = models.User(
+        account_id=account,
+        email="new-owner@example.com",
+        username="new-owner",
+        hashed_password="synthetic",
+        is_active=True,
+    )
+    db.add(other)
+    db.flush()
+    agent.owner_user_id = other.id if matched else None
+    identity = replace(identity, email=None)
     db.flush()
     assert (
         subscriptions.attach_login(db, account, key, identity).assigned_user_id

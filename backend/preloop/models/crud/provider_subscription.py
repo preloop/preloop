@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session, aliased, defer
 
 from preloop.models import models
-from preloop.services.provider_plans import match_label
+from preloop.services.provider_plans import PLANS, match_label
 
 from . import provider_seat_quota
 from .audit_log import crud_audit_log
@@ -61,6 +61,18 @@ class ProviderIdentity:
     plan_label: str | None = None
 
 
+def _plan_basis(sub: models.ProviderSubscription) -> None:
+    """Apply the catalog basis to detected plans without overriding entered prices."""
+    if (
+        sub.origin == "detected"
+        and sub.plan_source != "manual"
+        and sub.price_source != "manual"
+    ):
+        if plan := PLANS.get(sub.plan_key or ""):
+            sub.price_basis = plan.price_basis
+            sub.price_source = "list"
+
+
 def _clear_shared_owner(sub: models.ProviderSubscription) -> None:
     """Drop the single owner of a detected organization plan.
 
@@ -69,6 +81,7 @@ def _clear_shared_owner(sub: models.ProviderSubscription) -> None:
     """
     if (
         sub.origin == "detected"
+        and not sub.assignment_edited
         and sub.plan_source in ("provider", "device")
         and _shared_plan(sub.provider, sub.plan_label)
     ):
@@ -127,6 +140,7 @@ def _apply_device_hint(
         sub.plan_label = label
         sub.plan_source = "device"
         sub.plan_key = match_label(sub.provider, label)
+        _plan_basis(sub)
         _clear_shared_owner(sub)
     if identity:
         login.pending_hint = None
@@ -211,6 +225,33 @@ def _find_or_create_seat(
                 == identity.external_account_ref,
             )
         )
+    if seat is None and identity and email:
+        # A mailbox may belong to more than one organization. Only a single,
+        # unclaimed manual match can be safely associated with this login.
+        parent, member = models.ProviderSubscription, models.ProviderSubscriptionSeat
+        matches = db.execute(
+            select(parent, member)
+            .join(member, member.subscription_id == parent.id)
+            .where(
+                parent.account_id == account_id,
+                parent.provider == provider,
+                parent.id == sub.id
+                if sub is not None
+                else parent.external_ref.is_(None),
+                member.account_id == account_id,
+                member.identity_source == "manual",
+                member.external_account_ref.is_(None),
+                func.lower(member.email) == email.lower(),
+            )
+            .limit(2)
+            .with_for_update()
+        ).all()
+        if len(matches) == 1:
+            sub, seat = matches[0]
+            sub.external_ref = identity.external_ref
+            seat.external_account_ref = identity.external_account_ref
+            seat.identity_source = identity.source
+            seat.first_seen_at = now
     if seat is None:
         assignee = _assigned_user(db, account_id, secret_id, email)
         if sub is None:
@@ -253,6 +294,7 @@ def _find_or_create_seat(
         sub.plan_label = None
         sub.plan_key = None
         sub.plan_source = "unknown"
+    _plan_basis(sub)
     _clear_shared_owner(sub)
     return seat
 
@@ -459,7 +501,9 @@ def list_for_account(
     records = db.execute(
         select(secret, login, seat, sub)
         .select_from(sub)
-        .join(seat, seat.subscription_id == sub.id)
+        .outerjoin(
+            seat, (seat.subscription_id == sub.id) & (seat.account_id == account_id)
+        )
         .outerjoin(login, (login.seat_id == seat.id) & (login.account_id == account_id))
         .outerjoin(
             secret,
@@ -467,7 +511,7 @@ def list_for_account(
             & (secret.account_id == account_id),
         )
         .options(defer(secret.encrypted_value), defer(secret.external_ref))
-        .where(seat.account_id == account_id, sub.account_id == account_id)
+        .where(sub.account_id == account_id)
         .where(seat.id.in_(seat_ids) if seat_ids is not None else True)
         .order_by(
             *((sub.provider, sub.id, seat.id) if seat_ids is not None else ()),
@@ -721,3 +765,16 @@ def finish_identity(
     )
     login.identity_status = "failed" if counted and failures < 7 else "unresolved"
     db.flush()
+
+
+def seats_for_billing(
+    db: Session, account_id: UUID, ids: list[UUID]
+) -> dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]]:
+    """Include off-page seats when pricing subscriptions on a filtered page."""
+    seat = models.ProviderSubscriptionSeat
+    result: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
+    for member in db.scalars(
+        select(seat).where(seat.account_id == account_id, seat.subscription_id.in_(ids))
+    ):
+        result.setdefault(member.subscription_id, {})[member.id] = member
+    return result

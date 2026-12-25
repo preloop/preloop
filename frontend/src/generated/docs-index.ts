@@ -1574,6 +1574,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Cost',
     url: 'https://docs.preloop.ai/guide/concepts/cost-analytics/',
     headings: [
+      'Subscription prices',
       'Canonical Ledger',
       'How model spend is priced',
       'Per-account price overrides and currency',

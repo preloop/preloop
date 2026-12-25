@@ -1,6 +1,6 @@
 """Account-scoped reads and monotonic writes of provider seat quota."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 from uuid import UUID
@@ -82,7 +82,7 @@ def record(
     status: str | None = None,
     details: dict[str, Any] | None = None,
 ) -> bool:
-    """Upsert reported windows and prune windows reset more than a day ago.
+    """Upsert reported windows and expire windows at the latest reading.
 
     Args:
         db: Session whose transaction the caller owns.
@@ -139,7 +139,13 @@ def record(
         .where(
             Window.seat_id == seat_id,
             Window.account_id == account_id,
-            Window.resets_at < datetime.now(timezone.utc) - timedelta(days=1),
+            # Use the newest reading clock even when an older response arrives late.
+            Window.resets_at
+            < select(
+                cast(Seat.last_reading["observed_at"].astext, DateTime(timezone=True))
+            )
+            .where(Seat.id == seat_id, Seat.account_id == account_id)
+            .scalar_subquery(),
         )
         .execution_options(synchronize_session=False)
     )

@@ -45,4 +45,7 @@ func TestMergedClaudeLoginKeepsNativeGrantLocal(t *testing.T) {
 	if err != nil || !outcome.Unchanged || len(f.puts) != 0 || f.exportsTaken != 0 || !bytes.Equal(before, mustReadFile(t, f.credPath)) {
 		t.Fatal("merged Claude credential changed")
 	}
+	if after := f.state(); after.ClaudeOAuthMergedLoginID != "secret-claude" || len(after.ClaudeOAuthSyncModelIDs) != 1 {
+		t.Fatal("enrollment did not follow the survivor")
+	}
 }

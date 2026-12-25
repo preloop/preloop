@@ -369,3 +369,40 @@ async def test_backfill_survives_bad_batch_and_login(
     assert [call.args[1:3] for call in resolve.call_args_list] == pairs
     assert delay.await_count == 2 and get_due.call_count == 2
     assert marker not in caplog.text
+
+
+def test_backfill_profile_calls(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """protects=backfill bound / fails_when=resolved or duplicate call / no_claim=latency."""
+    account, now = test_user.account_id, datetime.now(timezone.utc)
+    calls: list[str] = []
+
+    def profile(token: str) -> SeatProfile:
+        calls.append(token)
+        return SeatProfile("member", test_user.email, "team")
+
+    monkeypatch.setattr(claude_profile, "fetch_profile", profile)
+    for index in range(24):
+        secret = get_secret_service().create_local_secret_reference(
+            db_session,
+            account_id=account,
+            name="Test login",
+            secret_kind="ai_model_credentials",
+            secret_value=json.dumps(
+                {"type": "oauth_anthropic_claude_code", "access": f"synthetic-{index}"}
+            ),
+            meta_data={"credential_type": "oauth_anthropic_claude_code"},
+        )
+        if index == 0:
+            assert provider_identity.resolve_login(db_session, account, secret.id, now)
+    db_session.flush()
+    calls.clear()
+    for expected in [20, 3, 0]:
+        before = len(calls)
+        for tenant, key in subscriptions.due_logins(db_session, now):
+            if tenant == account:
+                provider_identity.resolve_login(db_session, account, key, now)
+        assert len(calls) - before == expected
+        assert len(set(calls)) == len(calls)
+        assert "synthetic-0" not in calls

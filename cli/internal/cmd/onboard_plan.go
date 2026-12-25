@@ -365,11 +365,22 @@ func planManagedEnrollment(
 		}
 		gatewayHints.PreferredProviderID = selectedProvider
 	}
+	// Codex ignores picker hints. Reuse its first read so an optional
+	// account/read has a single time budget for the entire plan.
+	var codexRead *managedGatewayUpstream
+	var readCodex bool
 	resolveUpstream := func() (*managedGatewayUpstream, error) {
+		if readCodex {
+			return codexRead, nil
+		}
 		if opts.ClaudeSetupToken {
 			return plannedClaudeSetupTokenUpstream(gatewayHints.PreferredModelAlias)
 		}
-		return resolveManagedGatewayUpstreamWithHints(agent, gatewayHints)
+		upstream, err := resolveManagedGatewayUpstreamWithHints(agent, gatewayHints)
+		if isCodexCLIAgent(agent) && err == nil {
+			codexRead, readCodex = upstream, true
+		}
+		return upstream, err
 	}
 	if opts.ClaudeSetupToken && (!managedGatewayEnabled || opts.NoCredentialImport) {
 		return nil, fmt.Errorf("--setup-token requires model routing and credential import")

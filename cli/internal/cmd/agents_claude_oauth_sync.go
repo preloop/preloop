@@ -610,7 +610,20 @@ func reconcileClaudeOAuthBundle(
 		// Repointed Claude models follow the surviving machine's native refresh
 		// owner. Its access-only server copy cannot replace this machine's
 		// local refresh token, and this machine must never overwrite that copy.
-		if marker.GatewayOwned || marker.MergedLoginID != "" {
+		if marker.MergedLoginID != "" {
+			if state.ClaudeOAuthMergedLoginID != marker.MergedLoginID && claudeEnrollmentStateStillPresent(state) {
+				state.ClaudeOAuthMergedLoginID = marker.MergedLoginID
+				state.ClaudeOAuthSyncModelIDs = ids
+				state.ClaudeOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)
+				state.ClaudeOAuthSyncedServerExpiresMS = marker.Expires
+				state.ClaudeOAuthFailedExpiresMS = 0
+				if err := saveLocalEnrollmentState(state); err != nil {
+					return claudeOAuthSyncOutcome{}, err
+				}
+			}
+			return claudeOAuthSyncOutcome{Unchanged: true}, nil
+		}
+		if marker.GatewayOwned {
 			return claudeOAuthSyncOutcome{Unchanged: true}, nil
 		}
 	}

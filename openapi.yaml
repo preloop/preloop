@@ -22224,6 +22224,40 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+    post:
+      tags:
+      - Subscriptions
+      summary: Create Subscription
+      description: Create a provider subscription in the caller's account.
+      operationId: create_subscription_api_v1_account_subscriptions_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionCreate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionChange'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/account/subscriptions/seats/count:
     get:
       tags:
@@ -22432,6 +22466,244 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SubscriptionLoginIdentity'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/plans:
+    get:
+      tags:
+      - Subscriptions
+      summary: List Plans
+      description: Return the dated catalog used for prefill and estimates.
+      operationId: list_plans_api_v1_account_subscriptions_plans_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Catalog'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/{subscription_id}:
+    patch:
+      tags:
+      - Subscriptions
+      summary: Update Subscription
+      description: Update a provider subscription in the caller's account.
+      operationId: update_subscription_api_v1_account_subscriptions__subscription_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: subscription_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subscription Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionEdit'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionChange'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Subscriptions
+      summary: Delete Subscription
+      description: Delete a provider subscription in the caller's account.
+      operationId: delete_subscription_api_v1_account_subscriptions__subscription_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: subscription_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subscription Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionChange'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/{subscription_id}/seats:
+    post:
+      tags:
+      - Subscriptions
+      summary: Create Seat
+      description: Create a provider seat in the caller's account.
+      operationId: create_seat_api_v1_account_subscriptions__subscription_id__seats_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: subscription_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subscription Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SeatEdit'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionChange'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/{subscription_id}/seats/{seat_id}:
+    patch:
+      tags:
+      - Subscriptions
+      summary: Update Seat
+      description: Update a provider seat in the caller's account.
+      operationId: update_seat_api_v1_account_subscriptions__subscription_id__seats__seat_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: subscription_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subscription Id
+      - name: seat_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Seat Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SeatEdit'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionChange'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Subscriptions
+      summary: Delete Seat
+      description: Delete a provider seat in the caller's account.
+      operationId: delete_seat_api_v1_account_subscriptions__subscription_id__seats__seat_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: subscription_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subscription Id
+      - name: seat_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Seat Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionChange'
         '422':
           description: Validation Error
           content:
@@ -62687,6 +62959,29 @@ components:
       - device_count
       title: AgentVersionUse
       description: One version of an agent type in use, with its verdict.
+    Allowance:
+      properties:
+        monthly:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Monthly
+        unit:
+          type: string
+          enum:
+          - ai_credits
+          - premium_requests
+          title: Unit
+        resets:
+          type: string
+          const: calendar_month_utc
+          title: Resets
+      type: object
+      required:
+      - monthly
+      - unit
+      - resets
+      title: Allowance
+      description: Monthly units included with a personal subscription.
     AnthropicActorUsage:
       properties:
         actor:
@@ -69238,6 +69533,23 @@ components:
       - decision
       title: CaseVote
       description: One vote, with the actor named only when the caller may read them.
+    Catalog:
+      properties:
+        as_of:
+          type: string
+          format: date
+          title: As Of
+        plans:
+          items:
+            $ref: '#/components/schemas/Plan'
+          type: array
+          title: Plans
+      type: object
+      required:
+      - as_of
+      - plans
+      title: Catalog
+      description: Versioned list of supported plan choices.
     CatalogAmountRead:
       properties:
         tool:
@@ -97541,6 +97853,86 @@ components:
       - filters
       title: PinnedView
       description: A restorable selection on one canonical list.
+    Plan:
+      properties:
+        key:
+          type: string
+          title: Key
+        provider:
+          type: string
+          enum:
+          - anthropic
+          - openai
+          - github_copilot
+          - cursor
+          - other
+          title: Provider
+        label:
+          type: string
+          title: Label
+        source:
+          type: string
+          pattern: ^https://
+          title: Source
+        price_basis:
+          type: string
+          enum:
+          - flat
+          - per_seat
+          title: Price Basis
+        device_labels:
+          items:
+            type: string
+          type: array
+          title: Device Labels
+        prices:
+          additionalProperties:
+            type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+          propertyNames:
+            enum:
+            - monthly
+            - annual
+          type: object
+          title: Prices
+        price_options:
+          additionalProperties:
+            items:
+              type: string
+              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+            type: array
+          propertyNames:
+            enum:
+            - monthly
+            - annual
+          type: object
+          title: Price Options
+        tiers:
+          additionalProperties:
+            additionalProperties:
+              type: string
+              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+            propertyNames:
+              enum:
+              - monthly
+              - annual
+            type: object
+          type: object
+          title: Tiers
+        allowance:
+          anyOf:
+          - $ref: '#/components/schemas/Allowance'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - key
+      - provider
+      - label
+      - source
+      - price_basis
+      title: Plan
+      description: Public list prices and explicit aliases for one provider plan.
     PlanDecision:
       properties:
         digest:
@@ -99354,6 +99746,53 @@ components:
       - action
       title: PreviousRule
       description: The plain rule a tool had before a change.
+    Price:
+      properties:
+        amount:
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+          - type: 'null'
+          title: Amount
+        basis:
+          type: string
+          enum:
+          - flat
+          - per_seat
+          title: Basis
+        source:
+          type: string
+          enum:
+          - manual
+          - list
+          - none
+          title: Source
+        currency:
+          type: string
+          title: Currency
+        billing_period:
+          type: string
+          enum:
+          - monthly
+          - annual
+          title: Billing Period
+        reason:
+          anyOf:
+          - type: string
+            enum:
+            - needs_price
+            - needs_plan
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - amount
+      - basis
+      - source
+      - currency
+      - billing_period
+      title: Price
+      description: Amount per billing period, with evidence or a reason for its absence.
     PriceCatalogInfo:
       properties:
         source_url:
@@ -100397,6 +100836,15 @@ components:
         identity_source:
           type: string
           title: Identity Source
+        tier:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tier
+        price:
+          anyOf:
+          - $ref: '#/components/schemas/Price'
+          - type: 'null'
         windows:
           items:
             $ref: '#/components/schemas/SubscriptionQuotaWindow'
@@ -100462,6 +100910,58 @@ components:
         plan_source:
           type: string
           title: Plan Source
+        plan_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan Key
+        price:
+          anyOf:
+          - $ref: '#/components/schemas/Price'
+          - type: 'null'
+        monthly_cost:
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
+          title: Monthly Cost
+        monthly_cost_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Monthly Cost Reason
+        catalog_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Catalog Date
+        seats_purchased:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Seats Purchased
+        seats_seen:
+          type: integer
+          title: Seats Seen
+          default: 0
+        started_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Started On
+        ended_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Ended On
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
         origin:
           type: string
           title: Origin
@@ -109663,6 +110163,39 @@ components:
       - item
       - similarity
       title: SearchResultItem
+    SeatEdit:
+      properties:
+        email:
+          anyOf:
+          - type: string
+            format: email
+          - type: 'null'
+          title: Email
+        seat_tier:
+          anyOf:
+          - type: string
+            maxLength: 32
+            minLength: 1
+          - type: 'null'
+          title: Seat Tier
+        assigned_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Assigned User Id
+        price_amount:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+          - type: 'null'
+          title: Price Amount
+      additionalProperties: false
+      type: object
+      title: SeatEdit
+      description: An assignment can point to any member of the owning account.
     SecurityScreenRequest:
       properties:
         text:
@@ -115148,6 +115681,196 @@ components:
       - name
       title: SubscriptionAgent
       description: An active agent bound to one of the credential's models.
+    SubscriptionChange:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        subscription_id:
+          type: string
+          format: uuid
+          title: Subscription Id
+      type: object
+      required:
+      - id
+      - subscription_id
+      title: SubscriptionChange
+      description: Resource identifiers for a completed write.
+    SubscriptionCreate:
+      properties:
+        plan_key:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Plan Key
+        plan_label:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+          - type: 'null'
+          title: Plan Label
+        price_amount:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+          - type: 'null'
+          title: Price Amount
+        price_basis:
+          anyOf:
+          - type: string
+            enum:
+            - flat
+            - per_seat
+          - type: 'null'
+          title: Price Basis
+        billing_period:
+          type: string
+          enum:
+          - monthly
+          - annual
+          title: Billing Period
+          default: monthly
+        currency:
+          type: string
+          title: Currency
+          default: USD
+        seats_purchased:
+          anyOf:
+          - type: integer
+            maximum: 2147483647.0
+            minimum: 1.0
+          - type: 'null'
+          title: Seats Purchased
+        started_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Started On
+        ended_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Ended On
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        note:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Note
+        provider:
+          type: string
+          enum:
+          - anthropic
+          - openai
+          - github_copilot
+          - cursor
+          - other
+          title: Provider
+        external_ref:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+          - type: 'null'
+          title: External Ref
+      additionalProperties: false
+      type: object
+      required:
+      - provider
+      title: SubscriptionCreate
+      description: A provider is immutable once a subscription exists.
+    SubscriptionEdit:
+      properties:
+        plan_key:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Plan Key
+        plan_label:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+          - type: 'null'
+          title: Plan Label
+        price_amount:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
+          - type: 'null'
+          title: Price Amount
+        price_basis:
+          anyOf:
+          - type: string
+            enum:
+            - flat
+            - per_seat
+          - type: 'null'
+          title: Price Basis
+        billing_period:
+          type: string
+          enum:
+          - monthly
+          - annual
+          title: Billing Period
+          default: monthly
+        currency:
+          type: string
+          title: Currency
+          default: USD
+        seats_purchased:
+          anyOf:
+          - type: integer
+            maximum: 2147483647.0
+            minimum: 1.0
+          - type: 'null'
+          title: Seats Purchased
+        started_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Started On
+        ended_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Ended On
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        note:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Note
+      additionalProperties: false
+      type: object
+      title: SubscriptionEdit
+      description: Omitted fields are left unchanged. Null clears an optional field.
     SubscriptionHandbackDelivery:
       properties:
         delivery_key:

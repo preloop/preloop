@@ -1,0 +1,98 @@
+# USD list prices per billing period. Annual amounts cover the whole year.
+as_of: 2026-12-08
+plans:
+  - key: claude_pro
+    provider: anthropic
+    label: Claude Pro
+    device_labels: [pro, claude_pro, claude pro]
+    price_basis: flat
+    prices: {monthly: 20, annual: 200}
+    source: https://claude.com/pricing
+  - key: claude_max
+    provider: anthropic
+    label: Claude Max
+    device_labels: [max, claude_max, claude max]
+    price_basis: flat
+    prices: {monthly: 100}
+    source: https://claude.com/pricing
+  - key: claude_ultra
+    provider: anthropic
+    label: Claude Ultra
+    device_labels: [ultra, claude_ultra, claude ultra]
+    price_basis: flat
+    prices: {monthly: 200}
+    source: https://claude.com/pricing
+  - key: claude_team
+    provider: anthropic
+    label: Claude Team
+    device_labels: [team, claude_team, claude team]
+    price_basis: per_seat
+    tiers:
+      standard: {monthly: 25, annual: 240}
+      premium: {monthly: 125, annual: 1200}
+    source: https://claude.com/pricing
+  - key: chatgpt_plus
+    provider: openai
+    label: ChatGPT Plus
+    device_labels: [plus, chatgpt plus]
+    price_basis: flat
+    prices: {monthly: 20}
+    source: https://learn.chatgpt.com/docs/pricing
+  - key: chatgpt_pro
+    provider: openai
+    label: ChatGPT Pro
+    device_labels: [pro, chatgpt pro]
+    price_basis: flat
+    price_options: {monthly: [100, 200, 500]}
+    source: https://learn.chatgpt.com/docs/pricing
+  - key: chatgpt_business
+    provider: openai
+    label: ChatGPT Business
+    device_labels: [business, team, chatgpt business]
+    price_basis: per_seat
+    prices: {monthly: 25, annual: 240}
+    source: https://learn.chatgpt.com/docs/pricing
+  - key: copilot_pro
+    provider: github_copilot
+    label: GitHub Copilot Pro
+    price_basis: flat
+    prices: {monthly: 10}
+    allowance: {unit: ai_credits, monthly: 1500, resets: calendar_month_utc}
+    source: https://docs.github.com/en/copilot/get-started/plans
+  - key: copilot_pro_plus
+    provider: github_copilot
+    label: GitHub Copilot Pro+
+    price_basis: flat
+    prices: {monthly: 39}
+    allowance: {unit: ai_credits, monthly: 7000, resets: calendar_month_utc}
+    source: https://docs.github.com/en/copilot/get-started/plans
+  - key: copilot_max
+    provider: github_copilot
+    label: GitHub Copilot Max
+    price_basis: flat
+    prices: {monthly: 100}
+    allowance: {unit: ai_credits, monthly: 20000, resets: calendar_month_utc}
+    source: https://docs.github.com/en/copilot/get-started/plans
+  - key: copilot_business
+    provider: github_copilot
+    label: GitHub Copilot Business
+    price_basis: per_seat
+    prices: {monthly: 19}
+    source: https://docs.github.com/en/copilot/get-started/plans
+  - key: copilot_enterprise
+    provider: github_copilot
+    label: GitHub Copilot Enterprise
+    price_basis: per_seat
+    prices: {monthly: 39}
+    source: https://docs.github.com/en/copilot/get-started/plans
+  - key: cursor_pro
+    provider: cursor
+    label: Cursor Pro (legacy)
+    price_basis: flat
+    prices: {monthly: 20}
+    source: https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans
+  - key: custom
+    provider: other
+    label: Other
+    price_basis: flat
+    source: https://github.com/preloop/preloop/issues/3001

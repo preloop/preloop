@@ -954,6 +954,8 @@ type localEnrollmentState struct {
 	ClaudeOAuthWatchStartedAt string `json:"claude_oauth_watch_started_at,omitempty"`
 	ClaudeRecoveryIdentity    string `json:"claude_recovery_identity,omitempty"`
 	ClaudeRecoveryFailed      bool   `json:"claude_recovery_failed,omitempty"`
+	// A merged enrollment follows the surviving login's native refresh owner.
+	ClaudeOAuthMergedLoginID string `json:"claude_oauth_merged_login_id,omitempty"`
 	// ClaudeOAuthSyncModelIDs caches one model id per distinct Claude Code
 	// OAuth secret for this enrollment.
 	ClaudeOAuthSyncModelIDs []string `json:"claude_oauth_sync_model_ids,omitempty"`
