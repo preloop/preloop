@@ -13,6 +13,10 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { costLabel } from '../utils/cost-label';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
+import {
+  SESSION_SUMMARIES_HREF,
+  summariesOffClause,
+} from '../session-summary-api';
 import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
@@ -307,9 +311,18 @@ export class SessionCaseBlocks extends LitElement {
           ${
             result.summary
               ? agentText(readRunOutput(result.summary).text, 'summary')
-              : html`<p class="meta">
-                  ${missing ?? 'No summary was recorded.'}
-                </p>`
+              : result.summaries_off_reason
+                ? html`<p class="meta" data-testid="summaries-off">
+                    No summary.
+                    <a href=${SESSION_SUMMARIES_HREF}>Session summaries</a> are
+                    ${summariesOffClause(
+                      result.summaries_off_since,
+                      result.summaries_off_reason
+                    )}
+                  </p>`
+                : html`<p class="meta">
+                    ${missing ?? 'No summary was recorded.'}
+                  </p>`
           }
           ${result.summary && missing ? html`<p class="meta">${missing}</p>` : nothing}
           ${

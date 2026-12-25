@@ -16,6 +16,7 @@ from preloop.services.gateway_execution import GatewayModelSnapshot
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import OpenAIGatewayService
+from preloop.services.session_summary_queue import get_session_summary_queue
 
 
 def _service() -> OpenAIGatewayService:
@@ -26,6 +27,18 @@ def _service() -> OpenAIGatewayService:
         ),
         upstream_backend=MagicMock(),
     )
+
+
+def _account_setting(**kwargs: Any) -> Any:
+    """Patch the account's setting: on, no row, the given default model."""
+    crud = MagicMock()
+    crud.is_enabled.return_value = True
+    crud.get_for_account.return_value = None
+    crud.resolve_model.return_value = SimpleNamespace(
+        model=kwargs.get("model", _model())
+    )
+    crud.record_failure.return_value = False
+    return patch("preloop.services.openai_gateway.crud_session_summary_setting", crud)
 
 
 def _usage(status: int = 200) -> SimpleNamespace:
@@ -60,8 +73,8 @@ def _generate(service: OpenAIGatewayService) -> str | None:
         return service._generate_runtime_session_summary(
             summary_model=_model(),
             existing_summary=None,
-            request_payload={"messages": [{"role": "user", "content": "hello"}]},
-            response_payload={"choices": []},
+            latest_request={"messages": "hello"},
+            latest_response=None,
         )
 
 
@@ -155,10 +168,12 @@ def test_summary_cadence_survives_new_service_instances(result: Any) -> None:
         )
         with (
             patch.object(
-                service, "_runtime_session_summary_columns_available", return_value=True
+                OpenAIGatewayService,
+                "_runtime_session_summary_columns_available",
+                return_value=True,
             ),
             patch.object(
-                service,
+                OpenAIGatewayService,
                 "_runtime_session_summary_state",
                 return_value={"summary": existing},
             ),
@@ -166,13 +181,17 @@ def test_summary_cadence_survives_new_service_instances(result: Any) -> None:
                 "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session",
                 return_value=successful_count,
             ) as count,
+            _account_setting(),
             patch(
-                "preloop.services.openai_gateway.crud_ai_model.get_default_active_model",
-                return_value=_model(),
+                "preloop.services.openai_gateway.crud_runtime_session_activity.list_recent_model_gateway_call_payloads_for_session",
+                return_value=[],
             ),
-            patch.object(service, "_generate_runtime_session_summary", generate),
+            patch.object(
+                OpenAIGatewayService, "_generate_runtime_session_summary", generate
+            ),
             patch(
-                "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome"
+                "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome",
+                return_value=None,
             ),
         ):
             service._maybe_refresh_runtime_session_summary(
@@ -182,6 +201,7 @@ def test_summary_cadence_survives_new_service_instances(result: Any) -> None:
                 response_payload={},
                 observed_at=datetime.now(timezone.utc),
             )
+            get_session_summary_queue().drain()
         count.assert_called_once_with(
             service.db,
             account_id=service.auth_context.user.account_id,
@@ -198,8 +218,9 @@ def test_summary_cadence_survives_new_service_instances(result: Any) -> None:
 def test_failed_primary_requests_never_generate_summaries(status: int) -> None:
     service = _service()
     with (
-        patch.object(service, "_runtime_session_summary_columns_available") as columns,
-        patch.object(service, "_generate_runtime_session_summary") as generate,
+        patch(
+            "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session"
+        ) as count,
     ):
         service._maybe_refresh_runtime_session_summary(
             runtime_session=SimpleNamespace(id=uuid4()),
@@ -208,8 +229,8 @@ def test_failed_primary_requests_never_generate_summaries(status: int) -> None:
             response_payload=None,
             observed_at=datetime.now(timezone.utc),
         )
-    columns.assert_not_called()
-    generate.assert_not_called()
+    count.assert_not_called()
+    assert get_session_summary_queue().pending == 0
 
 
 def test_first_successful_flow_usage_after_failures_generates_initial_summary(
@@ -251,18 +272,9 @@ def test_first_successful_flow_usage_after_failures_generates_initial_summary(
         ),
     )
     with (
+        _account_setting(),
         patch.object(
-            service, "_runtime_session_summary_columns_available", return_value=True
-        ),
-        patch.object(
-            service, "_runtime_session_summary_state", return_value={"summary": None}
-        ),
-        patch(
-            "preloop.services.openai_gateway.crud_ai_model.get_default_active_model",
-            return_value=_model(),
-        ),
-        patch.object(
-            service,
+            OpenAIGatewayService,
             "_generate_runtime_session_summary",
             return_value="Reviewed changes",
         ) as generate,
@@ -287,6 +299,7 @@ def test_first_successful_flow_usage_after_failures_generates_initial_summary(
                 response_payload={},
                 observed_at=datetime.now(timezone.utc),
             )
+            get_session_summary_queue().drain()
             assert generate.call_count == (1 if status == 200 else 0)
     db_session.add(
         models.ApiUsage(
@@ -478,25 +491,26 @@ def test_summary_context_is_capped_keeping_newest_interactions() -> None:
 def _refresh_with(service: OpenAIGatewayService, **patches: Any) -> MagicMock:
     with (
         patch.object(
-            service, "_runtime_session_summary_columns_available", return_value=True
+            OpenAIGatewayService,
+            "_runtime_session_summary_columns_available",
+            return_value=True,
         ),
         patch.object(
-            service, "_runtime_session_summary_state", return_value={"summary": None}
+            OpenAIGatewayService,
+            "_runtime_session_summary_state",
+            return_value={"summary": None},
         ),
         patch(
             "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session",
             return_value=1,
         ),
-        patch(
-            "preloop.services.openai_gateway.crud_ai_model.get_default_active_model",
-            return_value=patches.get("model", _model()),
-        ),
+        _account_setting(**{k: v for k, v in patches.items() if k == "model"}),
         patch(
             "preloop.services.openai_gateway.crud_runtime_session_activity.list_recent_model_gateway_call_payloads_for_session",
             return_value=[],
         ),
         patch.object(
-            service,
+            OpenAIGatewayService,
             "_generate_runtime_session_summary",
             side_effect=patches.get("error"),
         ),
@@ -511,6 +525,7 @@ def _refresh_with(service: OpenAIGatewayService, **patches: Any) -> MagicMock:
             response_payload={},
             observed_at=datetime.now(timezone.utc),
         )
+        get_session_summary_queue().drain()
     return record
 
 
@@ -547,7 +562,7 @@ def test_outcome_store_failure_never_breaks_the_call() -> None:
         side_effect=RuntimeError("db down"),
     ):
         service._record_runtime_session_summary_outcome(
-            SimpleNamespace(id=uuid4()),
+            uuid4(),
             summary="x",
             failure_reason=None,
             observed_at=datetime.now(timezone.utc),
@@ -571,8 +586,8 @@ def _generate_for_session(
         return service._generate_runtime_session_summary(
             summary_model=_model(),
             existing_summary=None,
-            request_payload={"messages": [{"role": "user", "content": "hello"}]},
-            response_payload={"choices": []},
+            latest_request={"messages": "hello"},
+            latest_response=None,
             runtime_session_id=runtime_session_id,
         )
 

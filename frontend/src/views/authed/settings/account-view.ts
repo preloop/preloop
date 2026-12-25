@@ -10,6 +10,7 @@ import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import '../../../components/weekly-report-settings';
 import '../../../components/member-visibility-settings';
+import '../../../components/session-summary-settings';
 import '../../../components/delivery-report-policy-settings';
 import '../../../components/outcome-definition-settings';
 import { hasPermission, type UserPermissions } from '../../../permissions';
@@ -912,6 +913,9 @@ export class AccountView extends LitElement {
                   : ''
             }
             ${this.features?.features.billing ? this._renderBillingSummary() : ''}
+            <session-summary-settings
+              id="session-summaries"
+            ></session-summary-settings>
             ${
               canManageAccount
                 ? html`
@@ -1053,6 +1057,9 @@ export class AccountView extends LitElement {
                   : ''
               }
               <member-visibility-settings></member-visibility-settings>
+              <session-summary-settings
+                id="session-summaries"
+              ></session-summary-settings>
               <weekly-report-settings></weekly-report-settings>
               <delivery-report-policy-settings></delivery-report-policy-settings>
               <outcome-definition-settings></outcome-definition-settings>

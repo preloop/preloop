@@ -156,6 +156,24 @@ describe('session case blocks', () => {
     );
   });
 
+  it('says why there is no summary while summaries are off', async () => {
+    const data = evidence();
+    const without = await mount(data);
+    expect(without.shadowRoot!.textContent).to.contain(
+      'No summary was recorded.'
+    );
+    data.result.summaries_off_since = '2026-01-02T05:10:00Z';
+    data.result.summaries_off_reason = 'turned off in the account settings';
+    const el = await mount({ ...data });
+    const line = el.shadowRoot!.querySelector('[data-testid="summaries-off"]')!;
+    expect(line.textContent!.replace(/\s+/g, ' ')).to.match(
+      /Session summaries are off since .*2026.*: turned off in the account settings\./
+    );
+    expect(line.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/settings/account#session-summaries'
+    );
+  });
+
   it('says where a call that nobody answered went on', async () => {
     const data = evidence();
     const held = (id: string, local_prompt: 'ran' | 'unknown' | null) => ({
@@ -212,7 +230,7 @@ describe('session case blocks', () => {
       'No summary: the plan refused'
     );
     expect(await shown('no_default_model')).to.contain(
-      'No summary: this workspace has no default model'
+      'No summary: the account has no model that can write it'
     );
     // An older summary stays, with the reason it is not newer.
     const both = await shown('budget_denied', 'Checked the form.');
@@ -221,6 +239,21 @@ describe('session case blocks', () => {
     const other = await shown('provider_error:Example');
     expect(other).to.contain('No summary was recorded.');
     expect(other).not.to.contain('provider_error');
+  });
+
+  it('names the account setting before an older refusal', async () => {
+    const data = evidence();
+    data.result.summary = null;
+    data.result.summary_failure_reason = 'budget_denied';
+    data.result.summaries_off_since = '2026-01-02T10:00:00Z';
+    data.result.summaries_off_reason = 'turned off in the account settings';
+    const el = await mount(data);
+    const said = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(said).to.match(
+      /No summary\. Session summaries are off since .+: turned off in the account settings\./
+    );
+    expect(said).not.to.contain('a budget refused');
+    expect(said).not.to.contain('No summary was recorded.');
   });
 
   it('offers no split to a person who may not see cost', async () => {

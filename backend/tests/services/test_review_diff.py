@@ -220,3 +220,73 @@ async def test_only_pre_agent_diff_is_accepted(
 )
 def test_invalid_startup_diff_is_not_trusted(value: Any) -> None:
     assert parse_diff_line(DIFF_MARKER + json.dumps(value), "b" * 40, "a" * 40) is None
+
+
+def test_large_manifest_round_trip(repository: tuple[Path, str, str]) -> None:
+    from preloop.agents.codex import CodexAgent
+    from preloop.services.review_inspection import command_reads_change
+
+    root, base, _ = repository
+    for i in range(400):
+        (root / (str(i) + "a" * 170)).touch()
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "Many paths")
+    head = git(root, "rev-parse", "HEAD")
+    value = compute_diff(str(root), base, head)
+    assert len(value["diff"]["files"]) == 404
+    agent = CodexAgent({})
+    context = {
+        "read_only_review": True,
+        "read_only_base_sha": base,
+        "read_only_head_sha": head,
+        "git_clone_config": {"repositories": [{"commit": head}]},
+    }
+    with (
+        patch.object(agent, "_prepare_git_clone_command", return_value="true"),
+        patch.object(agent, "_primary_workspace_path", return_value=str(root)),
+        patch.object(agent, "_evidence_exclude_commands", return_value=[]),
+    ):
+        startup = agent._prepare_init_commands(context)
+    output = subprocess.check_output(["bash", "-c", startup], cwd=root, text=True)
+    lines = [
+        line for line in output.splitlines() if line.startswith("PRELOOP_REVIEW_DIFF")
+    ]
+    assert len(lines) > 2 and max(map(len, lines)) < 16384
+
+    def receive(sequence: list[str]) -> Any:
+        orch = FlowExecutionOrchestrator(MagicMock(), uuid4(), {}, AsyncMock())
+        orch.execution_log = SimpleNamespace(
+            ci_review_binding={"base_sha": base, "head_sha": head}
+        )
+        orch._read_only_admitted_commit = head
+        for line in sequence:
+            orch._note_read_only_startup_line(line)
+        orch.execution_log.startup_receipt = {
+            **getattr(orch, "_review_diff", {}),
+            "checkout_verified": True,
+            "setup_completed": True,
+            "_completion": {"other": "x" * 65536},
+        }
+        return orch.execution_log
+
+    execution = receive(lines)
+    assert review_diff_identity(execution) == value["diff"]
+    diff = execution.startup_receipt["diff"]
+    assert diff["merge_base_sha"] == base
+    assert command_reads_change(
+        "cat unicode-é.txt",
+        base=base,
+        head=head,
+        files=diff["files"],
+        root="",
+        merge_base=diff["merge_base_sha"],
+    )
+    execution.startup_receipt["diff"]["files"].pop()
+    assert review_diff_identity(execution) is None
+    for broken in (
+        lines[1:],
+        [lines[1], lines[0], *lines[2:]],
+        lines[:-1],
+        [lines[0], *lines],
+    ):
+        assert review_diff_identity(receive(broken)) is None

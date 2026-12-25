@@ -1,7 +1,7 @@
 const REASONS: Record<string, string> = {
   budget_denied: 'a budget refused the call that writes it',
   plan_refused: 'the plan refused the call that writes it',
-  no_default_model: 'this workspace has no default model to write it',
+  no_default_model: 'the account has no model that can write it',
 };
 
 /**

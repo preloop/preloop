@@ -721,6 +721,23 @@ class Settings(BaseSettings):
             "disables the thread even when this is true."
         ),
     )
+    session_summary_failure_threshold: int = Field(
+        5,
+        ge=1,
+        description=(
+            "Failed session summary attempts in a row, across one account's "
+            "sessions, that switch its summaries off "
+            "(SESSION_SUMMARY_FAILURE_THRESHOLD)."
+        ),
+    )
+    session_summary_timeout_seconds: float = Field(
+        20.0,
+        gt=0,
+        description=(
+            "Longest a single session summary attempt may take, retries "
+            "included (SESSION_SUMMARY_TIMEOUT_SECONDS)."
+        ),
+    )
     model_gateway_upstream_backend: str = Field(
         "litellm",
         description=(
@@ -2430,6 +2447,12 @@ class Settings(BaseSettings):
                 os.getenv("BILLING_BUDGET_CHARS_PER_TOKEN", "4.0")
             ),
             gateway_usage_index_queue_max_pending=gateway_usage_index_queue_max_pending,
+            session_summary_failure_threshold=_positive_int(
+                "SESSION_SUMMARY_FAILURE_THRESHOLD", 5
+            ),
+            session_summary_timeout_seconds=_positive_float(
+                "SESSION_SUMMARY_TIMEOUT_SECONDS", 20.0
+            ),
             gateway_usage_index_queue_enabled=os.getenv(
                 "GATEWAY_USAGE_INDEX_QUEUE_ENABLED", "true"
             ).lower()
