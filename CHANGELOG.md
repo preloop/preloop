@@ -186,6 +186,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the authenticator app or the account sign-in policy cannot be loaded, the page
   says so and offers **Try again**. Before, one failed request hid the card until
   the page was opened again.
+- Landing page: the Inter typeface it was designed in now reaches every
+  visitor. The page named Inter but no font file was served, so most people
+  saw their system font (Arial on Windows, with no light weight for the
+  headline). Inter is self-hosted as woff2, with no font CDN.
+- Landing page: a feature screenshot opens enlarged again. The dialog behind
+  it was never loaded, so the full-size picture was added under the footer
+  where nobody saw it. The enlarged picture can now be zoomed and moved
+  around, which makes a console page readable on a phone, and each screenshot
+  shows an **Enlarge** label on hover, on keyboard focus and on touch screens.
+- Public footer: links are in named, left-aligned groups (Product, Company,
+  Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
