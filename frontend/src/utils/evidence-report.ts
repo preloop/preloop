@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { marked, Renderer } from 'marked';
+import { imageAsLink } from './markdown';
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'unknown'];
 
@@ -194,6 +195,8 @@ export function renderReportMarkdown(source: string): RenderedReport {
     headings.push({ id, text: label, level: depth });
     return `<h${depth} id="${id}">${inner}</h${depth}>`;
   };
+  renderer.image = (token) => imageAsLink(token.href, token.text);
+  renderer.checkbox = ({ checked }) => (checked ? '[x] ' : '[ ] ');
   const parsed = marked.parse(source, {
     async: false,
     gfm: true,
@@ -202,6 +205,25 @@ export function renderReportMarkdown(source: string): RenderedReport {
   return {
     html: DOMPurify.sanitize(typeof parsed === 'string' ? parsed : '', {
       ADD_ATTR: ['id'],
+      // An agent wrote this. Opening a report loads nothing from elsewhere,
+      // restyles nothing and offers no form to fill in.
+      FORBID_TAGS: [
+        'audio',
+        'button',
+        'form',
+        'image',
+        'img',
+        'input',
+        'math',
+        'picture',
+        'select',
+        'source',
+        'style',
+        'svg',
+        'textarea',
+        'video',
+      ],
+      FORBID_ATTR: ['style', 'background', 'poster', 'src', 'srcset'],
     }),
     headings,
   };

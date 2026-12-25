@@ -9,6 +9,7 @@ from preloop.services.model_gateway_budget import (
 import atexit
 import asyncio
 from copy import deepcopy
+from difflib import SequenceMatcher
 import hashlib
 import json
 import logging
@@ -63,6 +64,7 @@ from preloop.config import settings
 from preloop.services.model_context_limits import resolve_model_context_limits
 from preloop.utils.sentry_filters import gateway_upstream_call
 from preloop.models.crud import (
+    crud_account_milestone,
     crud_ai_model,
     crud_user,
     crud_api_key,
@@ -145,22 +147,41 @@ from preloop.services.deepseek_responses_reasoning import (
 )
 from preloop.services.model_gateway_auth import (
     ModelGatewayAuthContext,
-    collect_subject_model_allowlists,
+    agent_follows_new_releases,
+    collect_subject_model_policies,
     compute_authorized_model_ids,
     resolve_managed_agent_id_for_context,
 )
 from preloop.services.subscription_flow_use import OWNER_FLOW_SUBSCRIPTION_USE
 from preloop.services.model_allowlist import (
     MODEL_NOT_ALLOWED_ERROR_CODE,
-    format_model_not_allowed_detail,
+    REASON_FOLLOW_OFF,
+    REASON_LISTED,
+    REASON_NEWER_RELEASE,
+    REASON_PINNED,
+    ModelDecision,
+    ModelDenial,
+    ModelScopePolicy,
+    evaluate_policies,
+    evaluate_scope,
     is_model_not_allowed_detail,
-    older_claude_family_sibling,
+    release_floor,
 )
+from preloop.services.model_access import (
+    audit_admitted_release,
+    bind_admitted_release,
+    build_model_denial,
+)
+from preloop.services.model_release import parse_release
 from preloop.services.model_gateway_budget import (
     BudgetCheckResult,
     ModelGatewayBudgetService,
+    model_not_allowed_error,
 )
-from preloop.services.subject_governance import build_subject_context_from_api_key
+from preloop.services.subject_governance import (
+    SUBJECT_TYPE_MANAGED_AGENTS,
+    build_subject_context_from_api_key,
+)
 from preloop.services.model_credential_health import (
     record_gateway_credential_outcome,
 )
@@ -174,6 +195,8 @@ from preloop.services.model_gateway_denials import (
 )
 from preloop.services.model_gateway_errors import (
     CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RENEWING_ERROR,
     ORIGIN_LABELLED_UPSTREAM_STATUSES,
     GatewayProvider,
     ModelGatewayAPIError,
@@ -263,6 +286,7 @@ from preloop.services.model_runtime_resolver import (
     is_agent_managed_model,
     resolve_ai_model_runtime,
 )
+from preloop.services.gateway_stored_payload import stored_usage, usage_facts
 from preloop.services.gateway_usage_index_queue import (
     get_gateway_usage_index_queue,
 )
@@ -282,6 +306,7 @@ from preloop.services.secret_service import (
     OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
     PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES,
     ResolvedModelCredentials,
+    TERMINAL_OAUTH_REFRESH_CODES,
     get_secret_service,
 )
 from preloop.utils.audit import log_model_gateway_request
@@ -917,6 +942,15 @@ def _sleep_before_upstream_retry(seconds: float) -> None:
 _PassthroughResultT = TypeVar("_PassthroughResultT")
 
 
+class _FirstUseRefusedError(Exception):
+    """A new release refused before its row or binding was written."""
+
+    def __init__(self, ai_model: GatewayModel, error: ModelGatewayAPIError) -> None:
+        super().__init__(error.message)
+        self.ai_model = ai_model
+        self.error = error
+
+
 class _AnthropicPassthroughRejectionError(Exception):
     """An Anthropic OAuth passthrough attempt answered with HTTP >= 400.
 
@@ -1314,6 +1348,107 @@ def _session_id_from_openai_payload(
 _GatewayCallPurpose = Literal["gateway", "runtime_session_summary"]
 
 
+def nearest_model_aliases(
+    requested: str, aliases: List[str], limit: int = 3
+) -> List[str]:
+    """Return the configured aliases most like the requested model name.
+
+    The model's own name counts for more than its provider prefix, so
+    ``claude-sonnet-4`` finds ``anthropic/claude-sonnet-4-5``.
+
+    Args:
+        requested: The model name the client sent.
+        aliases: Aliases the credential may use.
+        limit: How many to return.
+
+    Returns:
+        Up to ``limit`` aliases, closest first.
+    """
+    wanted = requested.strip().lower()
+    wanted_tail = wanted.rsplit("/", 1)[-1]
+
+    def similarity(alias: str) -> float:
+        lowered = alias.lower()
+        return max(
+            SequenceMatcher(None, wanted, lowered).ratio(),
+            SequenceMatcher(None, wanted_tail, lowered.rsplit("/", 1)[-1]).ratio(),
+        )
+
+    unique = sorted(set(aliases))
+    return sorted(unique, key=lambda alias: -similarity(alias))[:limit]
+
+
+def _unusable_credentials_message(resolved: Any) -> str:
+    """Say why a model's stored credential cannot serve this request.
+
+    Args:
+        resolved: The resolved credential, or ``None`` when there is none.
+
+    Returns:
+        One sentence naming the cause and the next step.
+    """
+    credential_type = getattr(resolved, "credential_type", None)
+    if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE and getattr(
+        resolved, "value", None
+    ):
+        return (
+            "This model uses a Claude subscription, which only Claude Code can "
+            "use. Choose a model with an API key, or add an Anthropic API key "
+            "model in the Preloop console."
+        )
+    return (
+        "Model credentials are not configured. Add an API key to this model in "
+        "the Preloop console."
+    )
+
+
+def _refresh_failure_error(
+    provider: GatewayProvider, exc: CredentialRefreshError
+) -> ModelGatewayAPIError:
+    """Turn a failed subscription refresh into the answer an agent can act on.
+
+    A rejected grant needs a new sign-in, so it stays a 401. A refresh that got
+    no answer, was throttled, or waits for Claude Code to renew its own login
+    says nothing about the sign-in: a 401 there makes an agent ask its user to
+    log in again minutes after they enrolled, so it is a 503 worth retrying.
+
+    Args:
+        provider: The protocol the client speaks.
+        exc: The refresh failure.
+
+    Returns:
+        The gateway error to raise.
+    """
+    retry_after = None
+    if exc.claude_login_renewing or (exc.status_code is None and exc.code is None):
+        status_code, retry_after = 503, 1 if exc.claude_login_renewing else 5
+    elif exc.status_code == 429:
+        status_code, retry_after = 503, 30
+    elif exc.status_code is not None and exc.status_code >= 500:
+        status_code = 502
+    else:
+        status_code = 401
+    return ModelGatewayAPIError(
+        provider=provider,
+        status_code=status_code,
+        message=exc.recovery_message(),
+        code=exc.code,
+        error_class=_refresh_failure_class(exc),
+        retry_after_seconds=retry_after,
+    )
+
+
+def _refresh_failure_class(exc: CredentialRefreshError) -> Optional[str]:
+    """Class a failed refresh, so the owner can be told a login has expired."""
+    if exc.claude_login_renewing:
+        return SUBSCRIPTION_RENEWING_ERROR
+    if exc.claude_reconnect_required:
+        return CLAUDE_SUBSCRIPTION_RECONNECT_ERROR
+    if exc.code in TERMINAL_OAUTH_REFRESH_CODES:
+        return SUBSCRIPTION_RECONNECT_ERROR
+    return None
+
+
 def checked_model_api_base(ai_model: Any, *, provider: str) -> Optional[str]:
     """Return the upstream base URL, or reject one the process would dial itself.
 
@@ -1659,6 +1794,7 @@ class OpenAIGatewayService:
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
         self._agent_reservation: uuid.UUID | None = None
+        self._model_denial: Optional[ModelDenial] = None
         self._agent_hosted_id: uuid.UUID | None = None
         self._agent_reported_tokens: tuple[int, int] | None = None
         self._agent_converted_response = False
@@ -2348,7 +2484,7 @@ class OpenAIGatewayService:
                 codex_models = self._filter_codex_catalog(
                     upstream_models, current_template, gateway_models, account_models
                 )
-        allowlists = self._subject_model_allowlists()
+        policies = self._subject_model_policies()
         data = [
             {
                 "id": alias,
@@ -2359,7 +2495,7 @@ class OpenAIGatewayService:
                 "owned_by": "preloop",
             }
             for ai_model, alias in gateway_models
-            if self._allowlists_permit(ai_model, allowlists)
+            if self._policies_permit(ai_model, policies)
         ]
         payload = {
             "object": "list",
@@ -2406,7 +2542,7 @@ class OpenAIGatewayService:
             authorize,
         )
 
-        allowlists = self._subject_model_allowlists()
+        policies = self._subject_model_policies()
         # A registered row excluded by binding or account authorization
         # cannot reappear through the prospective-model policy check.
         registered: Dict[str, List[tuple[models.AIModel, str]]] = {
@@ -2442,7 +2578,7 @@ class OpenAIGatewayService:
             routed = resolve_selector(slug)
             if slug in registered:
                 for model, alias in registered[slug]:
-                    if not self._allowlists_permit(model, allowlists):
+                    if not self._policies_permit(model, policies):
                         continue
                     if routed is model:
                         result.append(entry)
@@ -2472,7 +2608,7 @@ class OpenAIGatewayService:
                 meta_data={"gateway": {"enabled": True, "model_alias": alias}},
             )
             if (
-                self._allowlists_permit(prospective, allowlists)
+                self._first_use_decision(prospective, slug).allowed
                 and authorize(
                     AuthorizationContext(
                         account_id=self.auth_context.account_id,
@@ -2497,7 +2633,7 @@ class OpenAIGatewayService:
         its agent), so a model picker never offers a model the gateway
         would refuse.
         """
-        allowlists = self._subject_model_allowlists()
+        policies = self._subject_model_policies()
         data: List[Dict[str, Any]] = []
         account_models = self._get_account_models()
         authorized_ids = self._authorized_model_ids(account_models)
@@ -2513,7 +2649,7 @@ class OpenAIGatewayService:
             alias = runtime.model_gateway_model_alias
             if not runtime.model_gateway_enabled or not alias:
                 continue
-            if not self._allowlists_permit(ai_model, allowlists):
+            if not self._policies_permit(ai_model, policies):
                 continue
             created_at = ai_model.created_at
             if created_at is not None and created_at.tzinfo is None:
@@ -2537,34 +2673,24 @@ class OpenAIGatewayService:
             "last_id": data[-1]["id"] if data else None,
         }
 
-    def _subject_model_allowlists(self) -> List[tuple[List[str], bool]]:
-        """Non-empty ``allowed_models`` of every governance scope of this request.
+    def _subject_model_policies(self) -> List[ModelScopePolicy]:
+        """Model rules of every governance scope of this request.
 
-        Scopes: the gateway subject on a trusted upstream request, then the
-        API key, flow and managed agent. A model must be permitted by all.
-        Shared with the authorization chokepoint
-        (``collect_subject_model_allowlists``) so the configured-models default
-        and the allowlist preflight read the same policy.
+        Shared with the authorization chokepoint and the budget preflight, so
+        listing, first use and enforcement read the same policy.
         """
-        return collect_subject_model_allowlists(self.db, self.auth_context)
+        return collect_subject_model_policies(self.db, self.auth_context)
 
-    def _allowlists_permit(
-        self, ai_model: models.AIModel, allowlists: List[tuple[List[str], bool]]
+    @staticmethod
+    def _policies_permit(
+        ai_model: models.AIModel, policies: List[ModelScopePolicy]
     ) -> bool:
-        """True when every scope allowlist permits ``ai_model`` (none = all)."""
-        if not allowlists:
-            return True
-        from preloop.services.model_allowlist import allowlist_permits_model
-
-        spellings = gateway_model_alias_candidates(ai_model)
-        return all(
-            allowlist_permits_model(
-                allowed,
-                ai_model,
-                follow_claude=follow_claude,
-                requested_spellings=spellings,
-            )
-            for allowed, follow_claude in allowlists
+        """True when every scope permits ``ai_model`` (no scope = all)."""
+        return (
+            not policies
+            or evaluate_policies(
+                policies, ai_model, gateway_model_alias_candidates(ai_model)
+            ).allowed
         )
 
     @gateway_database_scope
@@ -2579,7 +2705,13 @@ class OpenAIGatewayService:
                 message="Use stream_chat_completion for stream=true",
             )
 
-        model = self._resolve_requested_model(payload.get("model"), provider="openai")
+        model = self._resolve_requested_model(
+            payload.get("model"),
+            provider="openai",
+            endpoint="/openai/v1/chat/completions",
+            endpoint_kind="chat_completions",
+            request_payload=payload,
+        )
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ModelGatewayAPIError(
@@ -2597,7 +2729,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/chat/completions",
+            endpoint_kind="chat_completions",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -2739,7 +2878,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="chat_completions",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -2793,7 +2932,13 @@ class OpenAIGatewayService:
                 message="Use stream_response for stream=true",
             )
 
-        model = self._resolve_requested_model(payload.get("model"), provider="openai")
+        model = self._resolve_requested_model(
+            payload.get("model"),
+            provider="openai",
+            endpoint="/openai/v1/responses",
+            endpoint_kind="responses",
+            request_payload=payload,
+        )
         payload = self._responses_output_budget(model, payload)
         messages = self._normalize_responses_input_recorded(
             payload, ai_model=model, endpoint_kind="responses"
@@ -2809,7 +2954,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/responses",
+            endpoint_kind="responses",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -2923,7 +3075,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="responses",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -2950,7 +3102,13 @@ class OpenAIGatewayService:
                 message="The embeddings endpoint does not support stream=true",
             )
 
-        model = self._resolve_requested_model(payload.get("model"), provider="openai")
+        model = self._resolve_requested_model(
+            payload.get("model"),
+            provider="openai",
+            endpoint="/openai/v1/embeddings",
+            endpoint_kind="embeddings",
+            request_payload=payload,
+        )
         embedding_input = payload.get("input")
         if embedding_input is None or (
             isinstance(embedding_input, (str, list)) and len(embedding_input) == 0
@@ -2970,7 +3128,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/embeddings",
+            endpoint_kind="embeddings",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -3042,7 +3207,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="embeddings",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3124,7 +3289,11 @@ class OpenAIGatewayService:
             )
 
         model = self._resolve_requested_model(
-            payload.get("model"), provider="anthropic"
+            payload.get("model"),
+            provider="anthropic",
+            endpoint="/anthropic/v1/messages",
+            endpoint_kind="anthropic_messages",
+            request_payload=payload,
         )
         messages = self._normalize_anthropic_messages_input(payload)
         started_at = time.perf_counter()
@@ -3137,8 +3306,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="anthropic",
         )
-        budget_result = self._check_budget(
-            model, {**payload, "messages": messages}, gateway_provider="anthropic"
+        budget_result = self._check_request_budget(
+            model,
+            {**payload, "messages": messages},
+            endpoint="/anthropic/v1/messages",
+            endpoint_kind="anthropic_messages",
+            started_at=started_at,
+            gateway_provider="anthropic",
+            request_payload=payload,
         )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
@@ -3263,7 +3438,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="anthropic_messages",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3289,7 +3464,11 @@ class OpenAIGatewayService:
         """
         started_at = time.perf_counter()
         model = self._resolve_requested_model(
-            payload.get("model"), provider="anthropic"
+            payload.get("model"),
+            provider="anthropic",
+            endpoint="/anthropic/v1/messages/count_tokens",
+            endpoint_kind="anthropic_count_tokens",
+            request_payload=payload,
         )
         self._reject_if_gateway_halted(
             endpoint="/anthropic/v1/messages/count_tokens",
@@ -3300,7 +3479,19 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="anthropic",
         )
-        self._raise_if_model_not_allowed(model, payload)
+        try:
+            self._raise_if_model_not_allowed(model, payload)
+        except ModelGatewayAPIError as exc:
+            self._record_model_refusal(
+                model,
+                exc,
+                requested_model=payload.get("model"),
+                endpoint="/anthropic/v1/messages/count_tokens",
+                endpoint_kind="anthropic_count_tokens",
+                request_payload=payload,
+                duration=time.perf_counter() - started_at,
+            )
+            raise
         upstream = self._anthropic_count_tokens_upstream(model)
         if upstream is None:
             estimate_payload = dict(payload)
@@ -3381,38 +3572,69 @@ class OpenAIGatewayService:
     def _raise_if_model_not_allowed(
         self, ai_model: GatewayModel, payload: Dict[str, Any]
     ) -> None:
-        """Apply subject ``allowed_models`` without any budget check.
+        """Apply the model rules without any budget check.
 
         Raises:
-            ModelGatewayAPIError: 403 ``model_not_allowed`` when any scope's
-                allowlist does not permit the model.
+            ModelGatewayAPIError: 403 ``model_not_allowed`` when any scope
+                does not permit the model.
         """
-        from preloop.services.model_allowlist import (
-            allowlist_permits_model,
-            format_model_not_allowed_detail,
-            requested_model_label,
+        requested = payload.get("model")
+        decision = evaluate_policies(
+            self._subject_model_policies(),
+            ai_model,
+            ModelGatewayBudgetService._governed_model_spellings(ai_model, payload),
+        )
+        if not decision.allowed:
+            raise self._model_refusal(ai_model, requested, decision, "anthropic")
+        self._note_followed_release(ai_model, requested, decision)
+
+    def _model_refusal(
+        self,
+        ai_model: GatewayModel,
+        requested_model: Optional[str],
+        decision: ModelDecision,
+        provider: GatewayProvider,
+    ) -> ModelGatewayAPIError:
+        """Build the client error for a refused model and keep its reason."""
+        denial = build_model_denial(
+            self.db, self.auth_context, ai_model, requested_model, decision
+        )
+        self._model_denial = denial
+        return ModelGatewayAPIError(
+            provider=provider,
+            status_code=403,
+            message=denial.message,
+            code=MODEL_NOT_ALLOWED_ERROR_CODE,
+            reason=denial.reason,
+            allowed_models=denial.allowed_models,
         )
 
-        spellings = ModelGatewayBudgetService._governed_model_spellings(
-            ai_model, payload
+    def _note_followed_release(
+        self,
+        ai_model: GatewayModel,
+        requested_model: Optional[str],
+        decision: Optional[ModelDecision],
+    ) -> None:
+        """Date and audit an agent's first use of a release nobody listed."""
+        if decision is None or decision.reason != REASON_NEWER_RELEASE:
+            return
+        agent_id = resolve_managed_agent_id_for_context(self.db, self.auth_context)
+        if (
+            agent_id is None
+            or ai_model.id is None
+            or not bind_admitted_release(
+                self.db, self.auth_context, agent_id=agent_id, ai_model=ai_model
+            )
+        ):
+            return
+        audit_admitted_release(
+            self.db,
+            self.auth_context,
+            agent_id=agent_id,
+            ai_model=ai_model,
+            requested_model=requested_model,
+            via_entry=decision.via_entry,
         )
-        for allowed, follow_claude in self._subject_model_allowlists():
-            if not allowlist_permits_model(
-                allowed,
-                ai_model,
-                follow_claude=follow_claude,
-                requested_spellings=spellings,
-            ):
-                raise ModelGatewayAPIError(
-                    provider="anthropic",
-                    status_code=403,
-                    message=format_model_not_allowed_detail(
-                        requested_model_label(ai_model, payload.get("model"))
-                        or "unknown",
-                        allowed,
-                    ),
-                    code=MODEL_NOT_ALLOWED_ERROR_CODE,
-                )
 
     def _anthropic_count_tokens_upstream(
         self, ai_model: GatewayModel
@@ -3465,7 +3687,11 @@ class OpenAIGatewayService:
         self._begin_request_accounting()
         self._adopt_native_session_id(payload)
         model = self._resolve_requested_model(
-            payload.get("model"), provider="anthropic"
+            payload.get("model"),
+            provider="anthropic",
+            endpoint="/anthropic/v1/messages",
+            endpoint_kind="anthropic_messages_stream",
+            request_payload=payload,
         )
         messages = self._normalize_anthropic_messages_input(payload)
         budget_payload = {**payload, "messages": messages}
@@ -3479,8 +3705,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="anthropic",
         )
-        budget_result = self._check_budget(
-            model, budget_payload, gateway_provider="anthropic"
+        budget_result = self._check_request_budget(
+            model,
+            budget_payload,
+            endpoint="/anthropic/v1/messages",
+            endpoint_kind="anthropic_messages_stream",
+            started_at=started_at,
+            gateway_provider="anthropic",
+            request_payload=payload,
         )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
@@ -3554,7 +3786,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="anthropic_messages_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -3860,7 +4092,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="anthropic_messages_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -3961,7 +4193,13 @@ class OpenAIGatewayService:
         """Handle streaming OpenAI-compatible chat completions."""
         self._begin_request_accounting()
         self._adopt_openai_native_session_id(payload)
-        model = self._resolve_requested_model(payload.get("model"), provider="openai")
+        model = self._resolve_requested_model(
+            payload.get("model"),
+            provider="openai",
+            endpoint="/openai/v1/chat/completions",
+            endpoint_kind="chat_completions_stream",
+            request_payload=payload,
+        )
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ModelGatewayAPIError(
@@ -3980,7 +4218,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/chat/completions",
+            endpoint_kind="chat_completions_stream",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -4047,7 +4292,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="chat_completions_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -4227,7 +4472,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="chat_completions_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -4288,7 +4533,13 @@ class OpenAIGatewayService:
         """Handle streaming OpenAI Responses API-compatible requests."""
         self._begin_request_accounting()
         self._adopt_openai_native_session_id(payload)
-        model = self._resolve_requested_model(payload.get("model"), provider="openai")
+        model = self._resolve_requested_model(
+            payload.get("model"),
+            provider="openai",
+            endpoint="/openai/v1/responses",
+            endpoint_kind="responses_stream",
+            request_payload=payload,
+        )
         payload = self._responses_output_budget(model, payload)
         messages = self._normalize_responses_input_recorded(
             payload, ai_model=model, endpoint_kind="responses_stream"
@@ -4304,7 +4555,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/responses",
+            endpoint_kind="responses_stream",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -4389,7 +4647,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind="responses_stream",
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 budget_result=budget_result,
                 request_payload=payload,
@@ -4869,7 +5127,7 @@ class OpenAIGatewayService:
                         },
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -4989,8 +5247,8 @@ class OpenAIGatewayService:
             for model in inventory
             if str(model.id) in allowed and effective_gateway_alias(model) == alias
         ]
-        if len(matches) != 1 or not self._allowlists_permit(
-            matches[0], self._subject_model_allowlists()
+        if len(matches) != 1 or not self._policies_permit(
+            matches[0], self._subject_model_policies()
         ):
             raise private_review.denied()
         return matches[0]
@@ -5003,9 +5261,68 @@ class OpenAIGatewayService:
         )
 
     def _resolve_requested_model(
+        self,
+        requested_model: Optional[str],
+        *,
+        provider: GatewayProvider,
+        endpoint: Optional[str] = None,
+        endpoint_kind: Optional[str] = None,
+        request_payload: Optional[Dict[str, Any]] = None,
+    ) -> GatewayModel:
+        """Resolve authorization and copy only immutable execution values.
+
+        The first use of a new release can be refused here, before the caller
+        reaches its own bookkeeping. ``endpoint`` and ``endpoint_kind`` let
+        that refusal be recorded like any other.
+        """
+        started_at = time.perf_counter()
+        try:
+            return self._resolve_requested_model_snapshot(
+                requested_model, provider=provider
+            )
+        except _FirstUseRefusedError as refused:
+            if endpoint and endpoint_kind:
+                self._record_model_refusal(
+                    refused.ai_model,
+                    refused.error,
+                    requested_model=requested_model,
+                    endpoint=endpoint,
+                    endpoint_kind=endpoint_kind,
+                    request_payload=request_payload,
+                    duration=time.perf_counter() - started_at,
+                )
+            raise refused.error from None
+
+    def _record_model_refusal(
+        self,
+        ai_model: GatewayModel,
+        error: ModelGatewayAPIError,
+        *,
+        requested_model: Optional[str],
+        endpoint: str,
+        endpoint_kind: str,
+        request_payload: Optional[Dict[str, Any]],
+        duration: float,
+    ) -> None:
+        """Record a refusal decided before the budget preflight."""
+        self._record_gateway_request(
+            endpoint=endpoint,
+            method="POST",
+            status_code=error.status_code,
+            duration=duration,
+            ai_model=ai_model,
+            requested_model=requested_model,
+            response_payload=None,
+            upstream_response=None,
+            endpoint_kind=endpoint_kind,
+            error_detail=error.recorded_message,
+            request_payload=request_payload,
+        )
+
+    def _resolve_requested_model_snapshot(
         self, requested_model: Optional[str], *, provider: GatewayProvider
     ) -> GatewayModel:
-        """Resolve authorization and copy only immutable execution values."""
+        """Resolve the row, apply route rules and detach it from the session."""
         if (
             review_privacy.strict_context(self.auth_context) is not None
             and provider != "openai"
@@ -5234,10 +5551,9 @@ class OpenAIGatewayService:
                     unauthorized_matches,
                     requested_model=str(requested_model),
                     gateway_enabled_models=gateway_enabled_models,
+                    provider=provider,
                 )
                 if rebound is not None:
-                    if provider == "anthropic":
-                        self._check_claude_invoke_policy(rebound)
                     return rebound
             autoregistered = self._maybe_autoregister_claude_family_model(
                 requested_model,
@@ -5245,7 +5561,6 @@ class OpenAIGatewayService:
                 gateway_enabled_models=gateway_enabled_models,
             )
             if autoregistered is not None:
-                self._check_claude_invoke_policy(autoregistered)
                 return autoregistered
             autoregistered = self._maybe_autoregister_codex_family_model(
                 requested_model,
@@ -5268,12 +5583,20 @@ class OpenAIGatewayService:
                 account_id=self.auth_context.account_id,
                 alias=str(requested_model),
             )
+            self._record_first_call_failure(404, "model_not_found", recorded=False)
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=404,
-                message="model no longer shared with this account"
+                message=(
+                    f"Model '{requested_model}' is no longer shared with this "
+                    "account. Choose another model or ask its owner to share it "
+                    "again."
+                )
                 if formerly_shared
-                else "Requested model not found",
+                else self._unknown_model_message(
+                    str(requested_model), gateway_enabled_models
+                ),
+                code="model_not_found",
             )
 
         if bound_model_id is not None:
@@ -5286,7 +5609,10 @@ class OpenAIGatewayService:
         raise ModelGatewayAPIError(
             provider=provider,
             status_code=404,
-            message="No gateway-enabled default model configured",
+            message=(
+                "No gateway-enabled default model configured. Choose a model in "
+                "the agent, or set a default model in the Preloop console."
+            ),
         )
 
     @staticmethod
@@ -5407,6 +5733,44 @@ class OpenAIGatewayService:
         """
         return strip_claude_context_window_suffix(model_ref)
 
+    def _unknown_model_message(
+        self,
+        requested_model: str,
+        gateway_enabled_models: List[tuple[models.AIModel, str]],
+    ) -> str:
+        """Say that a model is not set up and which ones come closest.
+
+        Only models this credential may use are named, the same set the model
+        listing endpoints return.
+
+        Args:
+            requested_model: The client's model string.
+            gateway_enabled_models: Authorized (model, alias) pairs.
+
+        Returns:
+            The message for the 404.
+        """
+        name = requested_model[:120]
+        policies = self._subject_model_policies()
+        nearest = nearest_model_aliases(
+            requested_model,
+            [
+                alias
+                for ai_model, alias in gateway_enabled_models
+                if self._policies_permit(ai_model, policies)
+            ],
+        )
+        if not nearest:
+            return (
+                f"Model '{name}' is not set up in Preloop, and this agent has no "
+                "other model to use. Add one in the Preloop console under Models."
+            )
+        return (
+            f"Model '{name}' is not set up in Preloop. Closest configured models: "
+            f"{', '.join(nearest)}. Choose one of these, or add the model in the "
+            "Preloop console under Models."
+        )
+
     def _unauthorized_model_error(
         self,
         unauthorized_matches: List[models.AIModel],
@@ -5433,12 +5797,12 @@ class OpenAIGatewayService:
         Returns:
             The error to raise.
         """
-        allowlists = self._subject_model_allowlists()
+        policies = self._subject_model_policies()
         available = (
             ", ".join(
                 alias
                 for ai_model, alias in gateway_enabled_models
-                if self._allowlists_permit(ai_model, allowlists)
+                if self._policies_permit(ai_model, policies)
             )
             or "none"
         )
@@ -5488,6 +5852,7 @@ class OpenAIGatewayService:
         *,
         requested_model: str,
         gateway_enabled_models: List[tuple[models.AIModel, str]],
+        provider: GatewayProvider,
     ) -> Optional[models.AIModel]:
         """Re-bind a principal-bound row that shares an authorized model's secret.
 
@@ -5510,6 +5875,7 @@ class OpenAIGatewayService:
             requested_model: The client's model string, for logging.
             gateway_enabled_models: Authorized (model, alias) pairs for this
                 principal.
+            provider: Gateway protocol of the request.
 
         Returns:
             The re-bound model, or ``None`` when no match shares a secret
@@ -5538,6 +5904,7 @@ class OpenAIGatewayService:
         )
         if managed_agent_id is None:
             return None
+        decision = self._admit_first_use(candidate, requested_model, provider)
 
         runtime = resolve_ai_model_runtime(candidate)
         alias = runtime.model_gateway_model_alias or str(requested_model)
@@ -5575,16 +5942,95 @@ class OpenAIGatewayService:
             requested_model,
         )
         self._authorized_model_ids_cache = None
+        audit_admitted_release(
+            self.db,
+            self.auth_context,
+            agent_id=managed_agent_id,
+            ai_model=candidate,
+            requested_model=requested_model,
+            via_entry=decision.via_entry,
+        )
         return candidate
 
-    def _check_claude_invoke_policy(self, model: models.AIModel) -> None:
+    def _first_use_decision(
+        self, ai_model: models.AIModel, requested_model: str
+    ) -> ModelDecision:
+        """Decide whether first use may add a model to the requesting agent.
+
+        Args:
+            ai_model: The stored or prospective row.
+            requested_model: The client's model string.
+
+        Returns:
+            The model rules' decision. An agent that does not follow new
+            releases is refused a model its own list does not name.
+        """
+        policies = self._subject_model_policies()
+        spellings = ModelGatewayBudgetService._governed_model_spellings(
+            ai_model, {"model": requested_model}
+        )
+        decision = evaluate_policies(policies, ai_model, spellings)
+        if not decision.allowed:
+            return decision
+        agent_id = resolve_managed_agent_id_for_context(self.db, self.auth_context)
+        if agent_id is None or agent_follows_new_releases(
+            self.db, self.auth_context, agent_id
+        ):
+            return decision
+        own = next(
+            (p for p in policies if p.scope_type == SUBJECT_TYPE_MANAGED_AGENTS), None
+        )
+        if own is not None and evaluate_scope(own, ai_model, spellings).reason in {
+            REASON_LISTED,
+            REASON_PINNED,
+        }:
+            return decision
+        return ModelDecision(False, REASON_FOLLOW_OFF, policy=own)
+
+    def _admit_first_use(
+        self,
+        ai_model: models.AIModel,
+        requested_model: str,
+        provider: GatewayProvider,
+    ) -> ModelDecision:
+        """Apply every rule to a first use before anything is written.
+
+        Args:
+            ai_model: The stored or prospective row.
+            requested_model: The client's model string.
+            provider: Gateway protocol of the request.
+
+        Returns:
+            The decision that admitted the model.
+
+        Raises:
+            _FirstUseRefusedError: A model rule or an organization rule
+                refuses the model.
+        """
+        decision = self._first_use_decision(ai_model, requested_model)
+        if not decision.allowed:
+            raise _FirstUseRefusedError(
+                ai_model,
+                self._model_refusal(ai_model, requested_model, decision, provider),
+            )
+        self._check_invoke_policy(ai_model, requested_model, provider)
+        return decision
+
+    def _check_invoke_policy(
+        self,
+        model: models.AIModel,
+        requested_model: str,
+        provider: GatewayProvider,
+    ) -> None:
         """Check account rules for a row outside the original authorized set.
 
         Args:
-            model: Newly registered or rebound Claude model.
+            model: Prospective, registered or rebound model.
+            requested_model: The client's model string.
+            provider: Gateway protocol of the request.
 
         Raises:
-            ModelGatewayAPIError: The account disallows invoking this release.
+            _FirstUseRefusedError: The account disallows invoking this release.
         """
         from preloop.plugins.account_hooks import (
             ACTION_MODEL_INVOKE,
@@ -5599,12 +6045,56 @@ class OpenAIGatewayService:
             principal=self.auth_context,
         )
         if not authorize(context, ACTION_MODEL_INVOKE, model).allowed:
-            raise ModelGatewayAPIError(
-                provider="anthropic",
-                status_code=403,
-                message="Requested model is not authorized",
-                code="model_not_authorized",
+            raise _FirstUseRefusedError(
+                model,
+                ModelGatewayAPIError(
+                    provider=provider,
+                    status_code=403,
+                    message=(
+                        f"Model '{requested_model}' is not authorized: an "
+                        "organization access rule refuses it."
+                    ),
+                    code="model_not_authorized",
+                ),
             )
+
+    def _sibling_row(
+        self,
+        *,
+        identifier: str,
+        alias: str,
+        template: models.AIModel,
+        provider_name: str,
+        name_prefix: str,
+    ) -> models.AIModel:
+        """Return the row a first use would run on, without writing it.
+
+        Args:
+            identifier: The provider's model id.
+            alias: Gateway alias of the release.
+            template: Authorized model whose credential the row shares.
+            provider_name: Provider of the row.
+            name_prefix: Prefix of the display name.
+
+        Returns:
+            The stored row on the same credential, or an unsaved one.
+        """
+        for model in crud_ai_model.get_by_account(
+            self.db, account_id=self.auth_context.account_id
+        ):
+            if (
+                (model.model_identifier or "").strip() == identifier
+                and model.credentials_secret_id == template.credentials_secret_id
+            ):
+                return model
+        return models.AIModel(
+            account_id=self.auth_context.account_id,
+            name=f"{name_prefix} {alias}",
+            provider_name=provider_name,
+            model_identifier=identifier,
+            credentials_secret_id=template.credentials_secret_id,
+            meta_data={"gateway": {"enabled": True, "model_alias": alias}},
+        )
 
     def _maybe_autoregister_claude_family_model(
         self,
@@ -5669,6 +6159,7 @@ class OpenAIGatewayService:
         if not base_requested.lower().startswith("claude-"):
             return None
 
+        release = parse_release("anthropic", base_requested)
         # Prefer the bound credential already serving this family. API keys
         # can only advance an existing binding on the native Anthropic endpoint.
         template: Optional[models.AIModel] = None
@@ -5679,8 +6170,8 @@ class OpenAIGatewayService:
                 ai_model.provider_name or ""
             ).strip().lower() != "anthropic" or ai_model.credentials_secret_id is None:
                 continue
-            sibling = older_claude_family_sibling(
-                base_requested, [ai_model.model_identifier]
+            sibling = release is not None and release_floor(
+                release, [ai_model.model_identifier]
             )
             if ai_model.credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
                 if sibling:
@@ -5721,16 +6212,17 @@ class OpenAIGatewayService:
             template = fallback_oauth
         if template is None:
             return None
-        if template.credential_type == "api_key":
-            alias = f"anthropic/{base_requested}"
-            prospective = models.AIModel(
-                account_id=self.auth_context.account_id,
-                name=f"Claude Code {alias}",
-                provider_name="anthropic",
-                model_identifier=base_requested,
-                meta_data={"gateway": {"enabled": True, "model_alias": alias}},
-            )
-            self._raise_if_model_not_allowed(prospective, {"model": requested_model})
+        alias = f"anthropic/{base_requested}"
+        candidate = self._sibling_row(
+            identifier=base_requested,
+            alias=alias,
+            template=template,
+            provider_name="anthropic",
+            name_prefix="Claude Code",
+        )
+        if resolve_managed_agent_id_for_context(self.db, self.auth_context) is None:
+            return None
+        decision = self._admit_first_use(candidate, str(requested_model), provider)
 
         verification_outcome: Optional[str] = None
         if (
@@ -5754,8 +6246,10 @@ class OpenAIGatewayService:
 
         return self._autoregister_gateway_sibling(
             identifier=base_requested,
-            alias=f"anthropic/{base_requested}",
+            alias=alias,
             template=template,
+            requested_model=str(requested_model),
+            via_entry=decision.via_entry,
             provider_name="anthropic",
             source_agent="claude_code",
             managed_by="model-gateway claude-family autoregister",
@@ -5915,11 +6409,9 @@ class OpenAIGatewayService:
         lineage — never a copy), binds it to the requesting managed agent,
         and serves the request.
 
-        An agent-bound native Anthropic API key can also advance within its
-        family after positive upstream verification and a policy check.
-
-        Only the registry check is relaxed. Budget preflight, subject-scoped
-        ``allowed_models``, attribution, and usage accounting run unchanged.
+        Only the registry check is relaxed. The model rules and the account's
+        invoke rule run before anything is written; budget preflight,
+        attribution, and usage accounting run unchanged.
 
         Args:
             requested_model: The client's requested model string.
@@ -5941,13 +6433,30 @@ class OpenAIGatewayService:
             return None
 
         template = self._codex_subscription_template(gateway_enabled_models)
-        if template is None:
+        if (
+            template is None
+            or resolve_managed_agent_id_for_context(self.db, self.auth_context) is None
+        ):
             return None
+        alias = f"openai/{base_requested}"
+        decision = self._admit_first_use(
+            self._sibling_row(
+                identifier=base_requested,
+                alias=alias,
+                template=template,
+                provider_name="openai-codex",
+                name_prefix="Codex CLI",
+            ),
+            str(requested_model),
+            provider,
+        )
 
         return self._autoregister_gateway_sibling(
             identifier=base_requested,
-            alias=f"openai/{base_requested}",
+            alias=alias,
             template=template,
+            requested_model=str(requested_model),
+            via_entry=decision.via_entry,
             provider_name="openai-codex",
             source_agent="codex",
             managed_by="model-gateway codex-family autoregister",
@@ -5971,6 +6480,8 @@ class OpenAIGatewayService:
         name_prefix: str,
         description: str,
         log_label: str,
+        requested_model: str,
+        via_entry: Optional[str] = None,
         verification_outcome: Optional[str] = None,
     ) -> Optional[models.AIModel]:
         """Create a sibling models.AIModel + agent binding under a savepoint.
@@ -6012,21 +6523,20 @@ class OpenAIGatewayService:
                 # principal-bound OAuth is authorized per binding, and
                 # another agent on the same secret must not 400. A slot a
                 # re-onboard deactivated is reactivated in place.
-                try:
-                    with self.db.begin_nested():
-                        crud_managed_agent_ai_model_binding.ensure_active_binding(
-                            self.db,
-                            account_id=str(account_id),
-                            agent_id=managed_agent_id,
-                            ai_model_id=str(model.id),
-                            gateway_alias=alias,
-                            config_key=f"{AUTOREGISTER_CONFIG_KEY_PREFIX}{identifier}",
-                            commit=False,
-                        )
-                    self.db.commit()
-                except (SQLAlchemyError, ValueError):
-                    logger.warning(
-                        "%s sibling binding failed for %s", log_label, identifier
+                if bind_admitted_release(
+                    self.db,
+                    self.auth_context,
+                    agent_id=managed_agent_id,
+                    ai_model=model,
+                ):
+                    audit_admitted_release(
+                        self.db,
+                        self.auth_context,
+                        agent_id=managed_agent_id,
+                        ai_model=model,
+                        requested_model=requested_model,
+                        via_entry=via_entry,
+                        upstream_verification=verification_outcome,
                     )
                 self._authorized_model_ids_cache = None
                 return model
@@ -6103,6 +6613,16 @@ class OpenAIGatewayService:
             alias,
             managed_agent_id,
         )
+        audit_admitted_release(
+            self.db,
+            self.auth_context,
+            agent_id=managed_agent_id,
+            ai_model=created,
+            requested_model=requested_model,
+            via_entry=via_entry,
+            row_created=True,
+            upstream_verification=verification_outcome,
+        )
         return created
 
     def _is_openai_codex_model(self, ai_model: GatewayModel) -> bool:
@@ -6129,18 +6649,7 @@ class OpenAIGatewayService:
                 rejected_access=rejected_access,
             )
         except CredentialRefreshError as exc:
-            # A failed subscription-OAuth refresh (e.g. refresh_token_reused
-            # after the ChatGPT session rotated elsewhere) means the stored
-            # credential needs re-authorization — an auth error, not a 500.
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         if (
             not resolved
             or resolved.credential_type != OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
@@ -7395,7 +7904,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -7648,7 +8157,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="chat_completions_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -7911,7 +8420,7 @@ class OpenAIGatewayService:
                 message=exc.recovery_message(),
                 code=exc.code,
                 retry_after_seconds=1 if exc.claude_login_renewing else None,
-                error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
+                error_class=_refresh_failure_class(exc),
                 terminal=reconnect,
             ) from exc
         if (
@@ -8195,6 +8704,7 @@ class OpenAIGatewayService:
                 status_code=503,
                 message=pending.recovery_message(),
                 code=pending.code,
+                error_class=SUBSCRIPTION_RENEWING_ERROR,
                 retry_after_seconds=1,
             )
         # A native renewal can invalidate the gateway's access token before
@@ -8585,7 +9095,7 @@ class OpenAIGatewayService:
                         upstream_response=None,
                         endpoint_kind="anthropic_messages_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                     )
@@ -8688,15 +9198,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         if (
             resolved is None
             or resolved.credential_type != "api_key"
@@ -8705,7 +9207,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved),
             )
         self._last_upstream_credential_type = "api_key"
         return str(resolved.value)
@@ -8847,7 +9349,7 @@ class OpenAIGatewayService:
             status_code = 502
         # Scrub before surfacing: upstream blobs can echo URLs and keys.
         message = (
-            extract_upstream_error_detail(body_text or "").message
+            extract_upstream_error_detail(body_text or "").full_message
             or "OpenAI Responses upstream error"
         )
         error_type: Optional[str] = None
@@ -9243,7 +9745,7 @@ class OpenAIGatewayService:
                         upstream_response={"usage": state["usage"]},
                         endpoint_kind="responses_stream",
                         budget_result=budget_result,
-                        error_detail=gateway_error.message,
+                        error_detail=gateway_error.recorded_message,
                         error_class=gateway_error.error_class,
                         request_payload=payload,
                         accumulated_output_text=_accumulated_text(),
@@ -9445,15 +9947,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider=provider,
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error(provider, exc) from exc
         supports_ambient = _supports_ambient_provider_credentials(ai_model)
         supports_entra = uses_azure_entra(ai_model)
         supports_oauth = (
@@ -9480,7 +9974,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider=provider,
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved_credentials),
             )
         # Record the upstream credential type for savings denomination. oauth
         # (e.g. Claude Code subscription) has no marginal dollar cost, so its
@@ -10211,15 +10705,7 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
-            raise ModelGatewayAPIError(
-                provider="openai",
-                status_code=status_code,
-                message=exc.recovery_message(),
-                code=exc.code,
-            ) from exc
+            raise _refresh_failure_error("openai", exc) from exc
         supports_ambient = _supports_ambient_provider_credentials(ai_model)
         supports_api_key = (
             resolved_credentials is not None
@@ -10231,7 +10717,7 @@ class OpenAIGatewayService:
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=400,
-                message="Model credentials are not configured",
+                message=_unusable_credentials_message(resolved_credentials),
             )
         self._last_upstream_credential_type = (
             "api_key" if supports_api_key and not supports_entra else "ambient"
@@ -10822,7 +11308,7 @@ class OpenAIGatewayService:
                 response_payload=None,
                 upstream_response=None,
                 endpoint_kind=endpoint_kind,
-                error_detail=exc.message,
+                error_detail=exc.recorded_message,
                 error_class=exc.error_class,
                 request_payload=payload,
             )
@@ -11631,6 +12117,9 @@ class OpenAIGatewayService:
             provider=provider,
             status_code=status_code,
             message=message,
+            full_message=message.replace(
+                surfaced_message, upstream_detail.full_message, 1
+            ),
             error_type=str(error_type) if error_type is not None else None,
             code=str(code) if code is not None else None,
             error_class=classified.error_class if classified is not None else None,
@@ -12384,7 +12873,7 @@ class OpenAIGatewayService:
                     upstream_response=None,
                     endpoint_kind=endpoint_kind,
                     budget_result=budget_result,
-                    error_detail=exc.message,
+                    error_detail=exc.recorded_message,
                     error_class="content_policy_unavailable",
                     request_payload=payload,
                 )
@@ -12666,10 +13155,42 @@ class OpenAIGatewayService:
                 error_detail=error_detail,
                 credential_type=self._last_upstream_credential_type,
                 hosted=model_billing_is_hosted(ai_model),
+                renewed_locally=getattr(self, "_claude_copied_expiry_ms", None)
+                is not None,
             )
         except Exception as exc:  # noqa: BLE001 - never break recording
             self._rollback_activity_recording(
                 exc, context="model credential health recording"
+            )
+
+    def _record_first_call_failure(
+        self, status_code: int, error_class: Optional[str], *, recorded: bool = True
+    ) -> None:
+        """Note when the account's first model call failed, never fatally.
+
+        A client that hung up (499) did not see a failure. Only the HTTP path,
+        which owns a short bookkeeping session, records it.
+
+        Args:
+            status_code: HTTP status the agent received.
+            error_class: The gateway's class for the failure.
+            recorded: The call has a usage row (``last_usage_id``). A call for
+                an unknown model has none.
+        """
+        if status_code < 400 or status_code == 499 or not self._owns_db_session:
+            return
+        usage_id = getattr(self, "last_usage_id", None) if recorded else None
+        try:
+            crud_account_milestone.record_first_call_failed(
+                self.db,
+                account_id=self.auth_context.account_id,
+                status_code=status_code,
+                error_class=error_class,
+                usage_id=uuid.UUID(str(usage_id)) if usage_id else None,
+            )
+        except Exception as exc:  # noqa: BLE001 - never break recording
+            self._rollback_activity_recording(
+                exc, context="first call failure recording"
             )
 
     def _record_gateway_request_inner(
@@ -12728,6 +13249,7 @@ class OpenAIGatewayService:
             if isinstance(usage, dict)
             else {}
         )
+        usage_details = stored_usage(usage_details)
         if cache_mode := getattr(self, "_last_alibaba_cache_mode", None):
             # Trusted routing metadata for tariff selection only. Copy the
             # provider usage so this annotation never enters the client stream.
@@ -12930,6 +13452,12 @@ class OpenAIGatewayService:
             # and status for attribution without copying diagnostics to audit.
             error_detail = None
         gateway_subject = getattr(self.auth_context, "gateway_subject", None)
+        refusal = getattr(self, "_model_denial", None)
+        model_denial = (
+            {"denial_reason": refusal.reason, "denying_scope": refusal.scope_type}
+            if refusal is not None and status_code == 403
+            else {}
+        )
         usage_row = crud_api_usage.log_gateway_request(
             self.db,
             endpoint=endpoint,
@@ -13013,10 +13541,11 @@ class OpenAIGatewayService:
                     else {}
                 ),
                 "budget": self._budget_meta_data(budget_result),
+                **model_denial,
                 "finish_reason": self._extract_finish_reason(upstream_response or {})
                 if upstream_response
                 else None,
-                "usage_details": usage_details or None,
+                "usage_details": usage_facts(usage_details) or None,
                 "input_token_estimate": input_estimate,
                 context_truncation.CONTEXT_TRUNCATED_SUSPECTED: truncation_signal,
                 "upstream_parameters": dict(self._last_upstream_parameters) or None,
@@ -13173,6 +13702,8 @@ class OpenAIGatewayService:
             error_class=error_class,
             error_detail=error_detail,
         )
+        if internal_purpose is None:
+            self._record_first_call_failure(status_code, error_class)
 
         late_execution_id = runtime_context.get("flow_execution_id")
         if late_execution_id:
@@ -13280,6 +13811,7 @@ class OpenAIGatewayService:
             error_detail=error_detail,
             error_type=audit_error_type,
             budget=self._budget_meta_data(budget_result),
+            model_denial=model_denial or None,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -13739,7 +14271,7 @@ class OpenAIGatewayService:
                 upstream_response=response_dict,
                 endpoint_kind="chat_completions",
                 budget_result=budget_result,
-                error_detail=error.message if error is not None else None,
+                error_detail=error.recorded_message if error is not None else None,
                 error_class=error.error_class if error is not None else None,
                 request_payload={"messages": messages, **payload},
                 internal_purpose=summary_job.USAGE_PURPOSE,
@@ -13751,6 +14283,7 @@ class OpenAIGatewayService:
                     summary_model,
                     {**payload, "messages": messages},
                     gateway_provider=summary_provider,
+                    internal_purpose=summary_job.USAGE_PURPOSE,
                 )
             except ModelGatewayAPIError as exc:
                 # The plan or an extension enforcer refused the call. Record
@@ -13911,7 +14444,7 @@ class OpenAIGatewayService:
             response_payload=None,
             upstream_response=None,
             endpoint_kind=endpoint_kind,
-            error_detail=error.message,
+            error_detail=error.recorded_message,
             error_class=kill_switch_service.KILL_SWITCH_ERROR_CLASS,
             request_payload=request_payload,
         )
@@ -14175,14 +14708,84 @@ class OpenAIGatewayService:
         if actual is not None:
             agent_reservation.settle(self.db, self._agent_reservation, actual)
 
+    def _check_request_budget(
+        self,
+        ai_model: GatewayModel,
+        payload: Dict[str, Any],
+        *,
+        endpoint: str,
+        endpoint_kind: str,
+        started_at: float,
+        gateway_provider: GatewayProvider,
+        request_payload: Optional[Dict[str, Any]] = None,
+    ) -> Optional[BudgetCheckResult]:
+        """Check budgets for a client request and record a refusal.
+
+        A refusal raised by the enforcer skips the caller's own recording, so
+        without this the only trace of a stopped agent is its error message.
+        A run past its own ceiling is not recorded here: the run is already
+        marked failed with that cause, and a usage row would count as a turn.
+
+        Args:
+            ai_model: Model the request resolved to.
+            payload: Request as budgets measure it.
+            endpoint: Public path of the request.
+            endpoint_kind: Ledger name of the request kind.
+            started_at: ``time.perf_counter`` when the request started.
+            gateway_provider: Error format of the active router.
+            request_payload: Client payload, when ``payload`` differs from it.
+
+        Returns:
+            The preflight result, if any budget applies.
+
+        Raises:
+            ModelGatewayAPIError: The request is refused.
+        """
+        try:
+            return self._check_budget(
+                ai_model, payload, gateway_provider=gateway_provider
+            )
+        except ModelGatewayAPIError as exc:
+            if is_budget_denial(exc) and exc.code != EXECUTION_BUDGET_EXCEEDED_CODE:
+                client_payload = payload if request_payload is None else request_payload
+                self._record_gateway_request(
+                    endpoint=endpoint,
+                    method="POST",
+                    status_code=exc.status_code,
+                    duration=time.perf_counter() - started_at,
+                    ai_model=ai_model,
+                    requested_model=client_payload.get("model"),
+                    response_payload=None,
+                    upstream_response=None,
+                    endpoint_kind=endpoint_kind,
+                    error_detail=exc.message,
+                    error_class=exc.error_class,
+                    request_payload=client_payload,
+                )
+            raise
+
     def _check_budget(
         self,
         ai_model: GatewayModel,
         payload: Dict[str, Any],
         *,
         gateway_provider: GatewayProvider = "openai",
+        internal_purpose: Optional[str] = None,
     ) -> Optional[BudgetCheckResult]:
-        """Check configured gateway budgets before the upstream call."""
+        """Check model rules and gateway budgets before the upstream call.
+
+        Args:
+            ai_model: The resolved model.
+            payload: The gateway request body.
+            gateway_provider: Protocol of the error to raise.
+            internal_purpose: Purpose of a call Preloop makes itself. It is
+                passed in process and never read from the request. A session
+                summary is Preloop's work, not the agent's, so the agent's
+                allowed and blocked models do not apply to it.
+
+        Returns:
+            The budget outcome.
+        """
         self._check_context_failure(gateway_provider=gateway_provider)
         # The run's own per-execution ceiling is independent of the account
         # budget policies below: it applies even when no BudgetPolicy exists,
@@ -14206,7 +14809,9 @@ class OpenAIGatewayService:
                 ) from exc
 
         result = ModelGatewayBudgetService(self.db, self.auth_context).preflight_check(
-            ai_model, payload
+            ai_model,
+            payload,
+            apply_model_rules=internal_purpose != summary_job.USAGE_PURPOSE,
         )
         if (
             result is not None
@@ -14223,6 +14828,12 @@ class OpenAIGatewayService:
             except Exception:  # noqa: BLE001 - never turn a 403 into a 500
                 logger.debug(
                     "Scheduling price lookup after denial failed", exc_info=True
+                )
+        if result is not None:
+            self._model_denial = result.model_denial
+            if not result.hard_limit_exceeded:
+                self._note_followed_release(
+                    ai_model, payload.get("model"), result.model_decision
                 )
         if not result or not result.hard_limit_exceeded:
             from preloop.services.model_gateway_budget_enforcer import (
@@ -14362,10 +14973,7 @@ class OpenAIGatewayService:
     @staticmethod
     def _budget_denial_detail(budget_result: BudgetCheckResult) -> str:
         if budget_result.enforcement_reason == "subject_model_not_allowed":
-            return format_model_not_allowed_detail(
-                budget_result.requested_model or "unknown",
-                budget_result.allowed_models,
-            )
+            return model_not_allowed_error(budget_result, "openai").message
         if budget_result.enforcement_reason == "account_budget_exceeded":
             return "Model gateway budget exceeded: account monthly limit reached"
         if budget_result.enforcement_reason == "flow_budget_exceeded":
@@ -14401,11 +15009,8 @@ class OpenAIGatewayService:
         a ``429`` budget denial with the window reset in ``retry-after``.
         """
         if budget_result.enforcement_reason == "subject_model_not_allowed":
-            return ModelGatewayAPIError(
-                provider=provider,
-                status_code=403,
-                message=detail,
-                code=cls._budget_denial_code(budget_result),
+            return replace(
+                model_not_allowed_error(budget_result, provider), message=detail
             )
         return budget_denial_error(
             provider,
@@ -14413,17 +15018,6 @@ class OpenAIGatewayService:
             detail,
             seconds_until(budget_result.reset_at) if budget_result.reset_at else None,
         )
-
-    @staticmethod
-    def _budget_denial_code(budget_result: BudgetCheckResult) -> Optional[str]:
-        """OpenAI-shaped ``error.code`` for a preflight denial.
-
-        Allowlist denials are policy, not spend, so they get their own code;
-        every other reason keeps the historical (unset) code.
-        """
-        if budget_result.enforcement_reason == "subject_model_not_allowed":
-            return MODEL_NOT_ALLOWED_ERROR_CODE
-        return None
 
     @staticmethod
     def _audit_outcome(status_code: int, error_detail: Optional[str]) -> str:

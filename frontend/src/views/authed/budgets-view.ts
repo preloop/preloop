@@ -12,6 +12,7 @@ import {
 } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
+  type BudgetBasis,
   type BudgetPolicy,
   type BudgetPolicyCreate,
   deleteBudgetPolicy,
@@ -45,6 +46,15 @@ import type { NotifyRecipientsValue } from '../../components/notify-recipients-f
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type { User, Team } from '../../types';
+import {
+  BASIS_CHOICES,
+  ESTIMATE_BASIS,
+  ESTIMATE_HELP,
+  ESTIMATE_LABEL,
+  allowsEstimate,
+  budgetAmount,
+  isEstimate,
+} from '../../utils/budget-basis';
 import { budgetForecast, forecastEndLabel } from '../../utils/budget-forecast';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import { formatUsd, formatUsdExact } from '../../utils/money';
@@ -81,6 +91,7 @@ interface Choice {
 }
 interface Review {
   current: number;
+  basis?: BudgetBasis;
   reset: string | null;
   token: string;
   conflict: string | null;
@@ -191,6 +202,7 @@ export class BudgetsView extends LitElement {
   @state() private advanced = false;
   @state() private capabilitiesReady = false;
   @state() private scope = 'account';
+  @state() private basis: BudgetBasis = 'metered';
   @state() private target = '';
   @state() private period = 'monthly';
   @state() private alias = '';
@@ -342,7 +354,12 @@ export class BudgetsView extends LitElement {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: Map<string, unknown>): void {
+    // The message sits under a long form: on a phone the footer can hide it.
+    if (changed.has('error') && this.error)
+      this.renderRoot
+        .querySelector('sl-dialog p[role="alert"].failure')
+        ?.scrollIntoView({ block: 'nearest' });
     if (
       this.launch &&
       this.capabilitiesReady &&
@@ -631,6 +648,7 @@ export class BudgetsView extends LitElement {
         ? 'account'
         : (row?.subject_type ?? this.subjectType ?? 'account');
     this.target = row ? (row.subject_id ?? '') : (this.subjectId ?? '');
+    this.basis = row?.basis ?? 'metered';
     this.alias = row?.model_alias ?? '';
     this.period = row?.period ?? 'monthly';
     this.limit = String(row?.hard_limit_usd ?? '');
@@ -640,6 +658,7 @@ export class BudgetsView extends LitElement {
     this.percentage = false;
     this.manualWarning = !!row;
     this.confirmed = false;
+    if (!row && this.scope === 'team') this.count(ESTIMATE_BASIS);
     this.sample = '1';
     this.notifySoft = row?.notify_on_soft ?? true;
     this.notifyHard = row?.notify_on_hard ?? true;
@@ -677,6 +696,17 @@ export class BudgetsView extends LitElement {
     this.verifyId = undefined;
     this.error = '';
     if (!this.embedded) replaceListFilters({ dialog: null });
+  }
+
+  /** Switch what the budget counts. An estimate may only warn. */
+  private count(basis: BudgetBasis): void {
+    if (basis === this.basis) return;
+    this.basis = basis;
+    this.warnOnly = basis === ESTIMATE_BASIS;
+    this.advance = true;
+    this.percentage = false;
+    this.confirmed = false;
+    if (this.warnOnly) this.limit = '';
   }
 
   private draft(): BudgetPolicyCreate & {
@@ -719,6 +749,7 @@ export class BudgetsView extends LitElement {
       version: this.selected?.version,
       subject_type: this.scope,
       subject_id: this.target || null,
+      basis: this.basis,
       period: this.period,
       model_alias: this.alias || null,
       hard_limit_usd: hard,
@@ -751,7 +782,12 @@ export class BudgetsView extends LitElement {
         new CustomEvent('budget-policies-changed', {
           bubbles: true,
           composed: true,
-          detail: { policies: this.pager?.rows ?? [] },
+          // Hosts add these to metered spend, so an estimate stays out.
+          detail: {
+            policies: (this.pager?.rows ?? []).filter(
+              (row) => !isEstimate(row)
+            ),
+          },
         })
       );
   }
@@ -818,9 +854,48 @@ export class BudgetsView extends LitElement {
       this.error =
         e instanceof Error ? e.message : 'Could not verify yet. Check again.';
       if (!this.verifyId) this.review = undefined;
+      if (this.dialog === 'edit' && (e as { status: number }).status === 409)
+        await this.takeCurrent(signal);
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Somebody saved or removed this budget while it was open here. Base the
+   * change on what is stored now, keep what the person typed, and say so.
+   */
+  private async takeCurrent(signal: AbortSignal): Promise<void> {
+    const opened = this.selected;
+    if (!opened) return;
+    let latest: Row | undefined;
+    try {
+      const page = await request<CursorPage<Row>>(
+        'page?policy=' + encodeURIComponent(opened.id),
+        signal
+      );
+      latest = page.items.find((row) => row.id === opened.id);
+    } catch {
+      return;
+    }
+    if (signal.aborted || (latest && latest.version === opened.version)) return;
+    this.selected = latest;
+    if (latest) {
+      const limit =
+        latest.hard_limit_usd == null
+          ? 'no limit, only a warning'
+          : `a limit of ${usd(latest.hard_limit_usd)}`;
+      this.error = `Somebody else changed this budget. It now has ${limit}${
+        latest.soft_limit_usd != null
+          ? ` and warns at ${usd(latest.soft_limit_usd)}`
+          : ''
+      }. Your values are still here. Review them to replace theirs.`;
+    } else {
+      this.dialog = 'create';
+      this.error =
+        'Somebody else removed this budget. Your values are still here. Review them to add it again.';
+    }
+    void this.invalidate();
   }
 
   /** Retry a readback without repeating any already acknowledged write. */
@@ -864,7 +939,7 @@ export class BudgetsView extends LitElement {
                 ? 'neutral'
                 : 'warning'
         ),
-        spent(row.current_spend_usd),
+        spent(budgetAmount(row)),
         usd(row.soft_limit_usd),
         usd(row.hard_limit_usd),
         row.period_end
@@ -878,7 +953,7 @@ export class BudgetsView extends LitElement {
       annotation: html`<small
         style="color:var(--console-meta-color);font-size:var(--console-text-meta)"
         >${periods[row.period]}
-        ${row.model_alias && row.scope !== 'ai_model' ? ' · ' + row.model_alias : ''}</small
+        ${row.model_alias && row.scope !== 'ai_model' ? ' · ' + row.model_alias : ''}${isEstimate(row) ? ' · ' + ESTIMATE_LABEL : ''}</small
       >`,
       actions: html`<sl-button
           size="small"
@@ -891,14 +966,15 @@ export class BudgetsView extends LitElement {
 
   private rowActions(row: Row, detail = false): unknown {
     if (this.readOnly) return nothing;
-    const supported = [
-      'account',
-      'global',
-      'api_key',
-      'managed_agent',
-      'user',
-      'ai_model',
-    ].includes(row.subject_type);
+    const supported =
+      [
+        'account',
+        'global',
+        'api_key',
+        'managed_agent',
+        'user',
+        'ai_model',
+      ].includes(row.subject_type) || isEstimate(row);
     const editable =
       supported &&
       (this.advanced ||
@@ -936,18 +1012,19 @@ export class BudgetsView extends LitElement {
     return html`<div class="summary">
       <div>
         ${periods[row.period]} · ${row.name}<b
-          >${spent(row.current_spend_usd)} est.</b
+          >${spent(budgetAmount(row))} est.</b
         >
       </div>
+      ${isEstimate(row) ? html`<div>Counts<b>${BASIS_CHOICES[ESTIMATE_BASIS]}</b></div>` : nothing}
       <div>Warn at<b>${usd(row.soft_limit_usd)}</b></div>
-      <div>Limit<b>${usd(row.hard_limit_usd)}</b></div>
+      ${isEstimate(row) ? nothing : html`<div>Limit<b>${usd(row.hard_limit_usd)}</b></div>`}
     </div>`;
   }
 
   private detail(row: Row): TemplateResult {
     const forecast = budgetForecast({
       period: row.period,
-      spend: row.current_spend_usd ?? 0,
+      spend: budgetAmount(row) ?? 0,
       periodStart: row.period_start,
       periodEnd: row.period_end,
       hardLimit: row.hard_limit_usd,
@@ -973,7 +1050,7 @@ export class BudgetsView extends LitElement {
                 est. by
                 ${forecastEndLabel(row.period, forecast.end, forecast.endBasis)}
               </summary>
-              ${spent(row.current_spend_usd)} divided by
+              ${spent(budgetAmount(row))} divided by
               ${(forecast.elapsedFraction * 100).toFixed(1)}% of the period
               elapsed.
               ${forecast.tone === 'danger' ? 'At this pace, spend could exceed the limit.' : ''}
@@ -994,11 +1071,11 @@ export class BudgetsView extends LitElement {
           </p>`
       )}
       <p>
-        ${row.hard_limit_usd === null ? 'This budget only warns.' : 'Only new priced calls projected above the limit are refused.'}
+        ${isEstimate(row) ? ESTIMATE_HELP : row.hard_limit_usd === null ? 'This budget only warns.' : 'Only new priced calls projected above the limit are refused.'}
         Other limits still apply.
       </p>
       <a
-        href=${'/console/spend?group=' + ({ user: 'person', managed_agent: 'agent', ai_model: 'model' }[row.scope] ?? 'model') + (row.scope !== 'account' ? '&q=' + encodeURIComponent(row.name) : '')}
+        href=${isEstimate(row) && row.scope === 'team' ? '/console/spend?group=person' : '/console/spend?group=' + ({ user: 'person', managed_agent: 'agent', ai_model: 'model' }[row.scope] ?? 'model') + (row.scope !== 'account' ? '&q=' + encodeURIComponent(row.name) : '')}
         >Open Spend</a
       >
       ${row.subject_id && ['managed_agent', 'ai_model'].includes(row.subject_type) ? html`<a href=${'/console/' + (row.subject_type === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(row.subject_id)}>Open ${scopes[row.subject_type]}</a>` : nothing}
@@ -1102,9 +1179,15 @@ export class BudgetsView extends LitElement {
     const locked = !!this.selected || !!this.subjectType;
     const scopeChoices = Object.fromEntries(
       Object.entries(scopes).filter(
-        ([v]) => v !== 'team' && (v !== 'user' || this.advanced)
+        ([v]) => !allowsEstimate(v) || this.advanced
       )
     );
+    const estimate = this.basis === ESTIMATE_BASIS;
+    // Only a person's budget has both; this form never sets metered team ones.
+    const counts =
+      this.scope === 'team'
+        ? { [ESTIMATE_BASIS]: BASIS_CHOICES[ESTIMATE_BASIS] }
+        : BASIS_CHOICES;
     const aliases = Object.fromEntries(
       this.models.filter((m) => m.alias).map((m) => [m.alias!, m.name])
     );
@@ -1122,10 +1205,13 @@ export class BudgetsView extends LitElement {
               this.target = '';
               this.alias = '';
               this.subjectQuery = '';
+              if (scope === 'team') this.count(ESTIMATE_BASIS);
+              else if (!allowsEstimate(scope)) this.count('metered');
               void this.subjects();
             },
             locked
           )}
+          ${allowsEstimate(this.scope) && this.advanced ? this.pick('Counts', this.basis, counts, (v) => this.count(v as BudgetBasis), !!this.selected) : nothing}
           ${this.pick('Period', this.period, periods, (v) => (this.period = v), !!this.selected)}
           ${
             this.scope === 'account'
@@ -1153,7 +1239,9 @@ export class BudgetsView extends LitElement {
             'Effect',
             this.warnOnly ? 'warn' : 'stop',
             {
-              stop: this.advance ? 'Warn and stop' : 'Stop only',
+              ...(estimate
+                ? {}
+                : { stop: this.advance ? 'Warn and stop' : 'Stop only' }),
               warn: 'Warn only',
             },
             (v) => {
@@ -1203,6 +1291,7 @@ export class BudgetsView extends LitElement {
               : nothing
           }
         </div>
+        ${estimate ? html`<small>${ESTIMATE_HELP}</small>` : nothing}
         ${this.percentage && !this.warnOnly ? html`<small>Warn at ${usd(this.warningAmount())}</small>` : nothing}
         ${
           !this.warnOnly
@@ -1244,11 +1333,14 @@ export class BudgetsView extends LitElement {
           ${this.advanced && this.moreTeams ? html`<sl-button size="small" @click=${() => void this.loadRecipients('team', true)}>Load more teams</sl-button>` : nothing}
           ${this.aliasCursor && !this.selected && this.scope !== 'ai_model' ? html`<sl-button ?disabled=${this.loadingAliases} @click=${() => void this.loadModels()}>More models</sl-button>` : nothing}
           ${this.optionsFailure ? html`<p role="alert">Some choices are unavailable. <sl-button size="small" @click=${() => void this.loadOptions()}>Retry</sl-button></p>` : nothing}
-          ${this.amount('Try another call · USD', this.sample, (v) => (this.sample = v))}
+          ${estimate ? nothing : this.amount('Try another call · USD', this.sample, (v) => (this.sample = v))}
         </details>
         <small
-          >Unpriced calls can pass. The Preloop agent requires a bounded
-          price.</small
+          >${
+            estimate
+              ? 'Usage without a known price is not counted.'
+              : 'Unpriced calls can pass. The Preloop agent requires a bounded price.'
+          }</small
         >
       </fieldset>`;
   }
@@ -1264,6 +1356,7 @@ export class BudgetsView extends LitElement {
   private renderReview(r: Review): TemplateResult {
     const hard = this.warnOnly ? null : Number(this.limit);
     const soft = this.warningAmount();
+    const estimate = this.basis === ESTIMATE_BASIS;
     const names = [
       ...this.recipients.userIds.map(
         (id) => this.people.find((u) => u.id === id)?.username ?? id
@@ -1275,7 +1368,8 @@ export class BudgetsView extends LitElement {
     ];
     return html`<p>
         ${scopes[this.scope]}${this.scope === 'account' ? '' : ' · ' + this.targetLabel()}
-        ${this.alias} · ${periods[this.period]}
+        ${this.alias} ·
+        ${periods[this.period]}${estimate ? ' · ' + ESTIMATE_LABEL : ''}
       </p>
       ${r.conflict ? html`<p role="alert">This scope and period already have a budget. <a href=${'/console/spend/budgets?policy=' + r.conflict}>Edit budget</a></p>` : nothing}
       <p>
@@ -1299,7 +1393,12 @@ export class BudgetsView extends LitElement {
       }
       ${soft != null && r.current >= soft ? html`<p>Already at the warning. It applies immediately.</p>` : nothing}
       ${r.recipients ? html`<p>Notify ${names.join(', ')} · ${r.recipients} ${r.recipients === 1 ? 'recipient' : 'recipients'}. ${r.email_enabled ? 'Email follows preferences.' : 'Email delivery is disabled.'}</p>` : nothing}
-      <h3>What this allows</h3>
+      ${estimate ? html`<p>${ESTIMATE_HELP}</p>` : this.renderAllowed(r, hard)}`;
+  }
+
+  /** What a metered budget lets through. An estimate stops nothing. */
+  private renderAllowed(r: Review, hard: number | null): TemplateResult {
+    return html`<h3>What this allows</h3>
       <div class="line">
         ${usd(Number(this.sample))} priced call ·
         ${r.sample_refused ? 'Refused' : 'Within this budget'}<small
@@ -1358,8 +1457,8 @@ export class BudgetsView extends LitElement {
             ? this.detail(row)
             : this.dialog === 'remove'
               ? html`<p>
-                  Remove the ${row?.name} budget? Removing this limit leaves
-                  other matching limits in force.
+                  Remove the ${row?.name} budget?
+                  ${row && isEstimate(row) ? 'Its alerts on estimated usage stop. Limits are not affected.' : 'Removing this limit leaves other matching limits in force.'}
                 </p>`
               : this.dialog === 'test'
                 ? html`<p>
@@ -1368,7 +1467,7 @@ export class BudgetsView extends LitElement {
                   </p>`
                 : nothing
       }
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${this.error ? html`<p class="failure" role="alert">${this.error}</p>` : nothing}
       ${form && this.review && !this.verifyId ? html`<sl-button slot="footer" ?disabled=${this.busy} @click=${() => (this.review = undefined)}>Back</sl-button>` : nothing}
       <sl-button slot="footer" ?disabled=${this.busy} @click=${this.close}
         >${this.dialog === 'detail' ? 'Close' : 'Cancel'}</sl-button

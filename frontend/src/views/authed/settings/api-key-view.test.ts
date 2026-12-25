@@ -125,7 +125,8 @@ describe('ApiKeyView', () => {
 
         if (url.endsWith('/api/v1/tools')) return json([]);
         if (url.endsWith('/api/v1/mcp-servers')) return json([]);
-        if (url.endsWith('/api/v1/approval-routes')) return json([]);
+        if (url.endsWith('/api/v1/approval-routes?include_generated=false'))
+          return json([]);
         if (url.endsWith('/api/v1/ai-models')) return json(opts.models ?? []);
         if (url.includes('/api/v1/features')) return json({ features: {} });
 
@@ -820,6 +821,24 @@ describe('ApiKeyView', () => {
     const total = element.shadowRoot!.querySelector('.spend-total')!;
     expect(total.textContent?.trim()).to.equal('$1.23');
     expect(total.getAttribute('title')).to.equal('$1.23');
+  });
+
+  it('names the start of the key, never a piece of its record id', async () => {
+    setNewConsoleForTest(true);
+    for (const [prefix, shown] of [
+      ['Ab3dEf6hIj9k', true],
+      [null, false],
+    ] as const) {
+      fetchStub?.restore();
+      fetchStub = createFetchStub({
+        key: { key_prefix: prefix },
+      });
+      const element = await mount();
+      const text = element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(text.includes('The key starts with Ab3dEf6hIj9k')).to.equal(shown);
+      expect(text).not.to.include('…key-1');
+      element.remove();
+    }
   });
 });
 

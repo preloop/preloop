@@ -570,7 +570,8 @@ func isCanonicalGatewayProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "openai", "openai-codex", "anthropic", "google", "gemini", "bedrock", "amazon-bedrock", "deepseek", "qwen",
 		"openrouter", "mistral", "moonshot", "zai", "openai-compatible", "custom",
-		"azure", "aws", "vertex", "vertex_ai", "nous", "nous-api", "google-gemini-cli":
+		"azure", "aws", "vertex", "vertex_ai", "nous", "nous-api", "google-gemini-cli",
+		"kimi-coding", "kimi-for-coding":
 		return true
 	}
 	return false

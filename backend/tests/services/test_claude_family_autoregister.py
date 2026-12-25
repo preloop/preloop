@@ -745,15 +745,12 @@ def test_autoregistered_model_outside_allowed_family_gets_generic_denial(
     )
     service = OpenAIGatewayService(db_session, service.auth_context)
 
-    resolved = service._resolve_requested_model(
-        "anthropic/claude-haiku-5-5", provider="anthropic"
-    )
     with pytest.raises(ModelGatewayAPIError) as err:
-        service._raise_if_model_not_allowed(
-            resolved, {"model": "anthropic/claude-haiku-5-5"}
+        service._resolve_requested_model(
+            "anthropic/claude-haiku-5-5", provider="anthropic"
         )
     detail = str(err.value.message)
-    assert "newer release" not in detail
+    assert "Haiku is not an allowed family for this agent" in detail
     assert "refresh" not in detail
 
 
@@ -838,9 +835,9 @@ def test_exact_agent_pin_and_independent_key_stay_exact(
     )
 
     agent, pinned, service = _enrolled_service(db_session, test_user)
-    _set_agent_allowlist(db_session, test_user, agent, [str(pinned.id)])
     new = "claude-fable-5-1"
     model = service._resolve_requested_model(new, provider="anthropic")
+    _set_agent_allowlist(db_session, test_user, agent, [str(pinned.id)])
     with pytest.raises(ModelGatewayAPIError):
         service._raise_if_model_not_allowed(model, {"model": new})
     _set_agent_allowlist(db_session, test_user, agent, [PINNED_ALIAS])

@@ -113,6 +113,23 @@ describe('session-live-transcript', () => {
     expect(rows[1]!.textContent).not.to.contain('No prompt text');
   });
 
+  it('renders the reply as Markdown and leaves the prompt as typed', async () => {
+    respond = () =>
+      json(
+        page([
+          turn(1, {
+            prompt: '**as typed**',
+            answer: '**Two** left\n\n<img src=x onerror=alert(1)>',
+          }),
+        ])
+      );
+    const el = await mount();
+    const row = el.shadowRoot!.querySelector('li.row')!;
+    expect(row.querySelector('.reply strong')!.textContent).to.equal('Two');
+    expect(row.querySelector('.text')!.textContent).to.equal('**as typed**');
+    expect(row.querySelector('img')).to.not.exist;
+  });
+
   it('never leaves a turn as an empty row', async () => {
     const bare = {
       prompt: null,
@@ -228,6 +245,58 @@ describe('session-live-transcript', () => {
     card.shadowRoot!.querySelector('summary')!.click();
     await waitUntil(() => text(card).includes('24 units'));
     expect(text(card)).to.include('inventory.json');
+  });
+
+  it('reads the whole of a reply and an opened result the page shortened', async () => {
+    const recorded = turn(1, { answer: null });
+    const reply = `Start ${'of the report. '.repeat(250)}End`;
+    const result = `First ${'line of output. '.repeat(250)}Last`;
+    const cut = (value: string) =>
+      `${value.slice(0, 900)}\n[... truncated ${value.length - 1800} chars ...]\n${value.slice(-900)}`;
+    const event = (id: string, answer: string, output: string) => ({
+      id,
+      timestamp: recorded.timestamp,
+      payload: {
+        conversation_preview: {
+          messages: [
+            {
+              position: 1,
+              role: 'assistant',
+              source: 'response',
+              text: answer,
+            },
+          ],
+        },
+        tools: [
+          { kind: 'call', call_id: 'abc', name: 'read', text: 'a.txt' },
+          { kind: 'result', call_id: 'abc', text: output },
+        ],
+      },
+    });
+    respond = (url) =>
+      url.pathname.endsWith('/gateway-events')
+        ? json({
+            logs: [
+              event('with-reply', cut(reply), 'ok'),
+              event('with-result', '', cut(result)),
+            ],
+          })
+        : url.pathname.endsWith('/gateway-events/with-reply')
+          ? json(event('with-reply', reply, 'ok'))
+          : url.pathname.endsWith('/gateway-events/with-result')
+            ? json(event('with-result', '', result))
+            : json(page([recorded]));
+    const reads = () =>
+      urls.filter((url) => /gateway-events\/with-/.test(url.pathname)).length;
+    const el = await mount();
+    await waitUntil(() => text(el).includes(reply));
+    expect(reads()).to.equal(1);
+
+    const card = el.shadowRoot!.querySelector('session-tool-card')!;
+    card.shadowRoot!.querySelector('summary')!.click();
+    await waitUntil(() => text(card).includes(result));
+    expect(reads()).to.equal(2);
+    expect(text(card)).not.to.contain('truncated');
   });
 
   it('retains the recorded reply and result across overlapping pages', async () => {

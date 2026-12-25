@@ -141,7 +141,7 @@ describe('Rules panels in the personal console', () => {
         [
           '/tools/rules',
           '/policies/model-io-rules',
-          '/approval-routes',
+          '/approval-routes?include_generated=false',
         ].includes(key)
       )
         return ok([]);

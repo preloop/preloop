@@ -298,7 +298,7 @@ describe('Sessions collection', () => {
       );
       expect(find(t, '.small').offsetWidth > 0).to.equal(width < 768);
       expect(find(t, 'td.cost').offsetWidth > 0).to.equal(width >= 1200);
-      expect(find(t, 'td.cost').textContent).to.include('est. $0.0400');
+      expect(find(t, 'td.cost').textContent).to.include('$0.0400 est.');
       expect(find(t, 'td.num').textContent).to.equal('8');
       expect(first.getAttribute('aria-rowindex')).to.equal('2');
       expect(requests.map((q) => q.limit)).to.deep.equal([50, 50]);
@@ -762,6 +762,31 @@ describe('Sessions collection', () => {
     expect(find(table(el), 'td.cost').textContent).not.to.include('$');
   });
 
+  it('keeps the facts of a two-line name below it on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const name = 'Compare the nightly export with the sample catalogue again';
+    read = () =>
+      json(page([session(0), { ...session(1), title: name, subject: name }]));
+    const el = await mount();
+    await waitUntil(
+      () => table(el).shadowRoot!.querySelectorAll('.subject').length === 2
+    );
+    await nextFrame();
+    const rows = table(el).shadowRoot!.querySelectorAll('tr.data[data-id]');
+    const heights = Array.from(rows, (row) => {
+      const box = (selector: string): DOMRect =>
+        row.querySelector(selector)!.getBoundingClientRect();
+      expect(box('.small').top).to.be.at.least(box('.title').bottom - 1);
+      expect(box('.small').bottom).to.be.at.most(
+        row.getBoundingClientRect().bottom
+      );
+      return box('.title').height;
+    });
+    expect(heights[0]).to.be.closeTo(21, 1);
+    expect(heights[1]).to.be.closeTo(42, 1);
+    await setViewport({ width: 1280, height: 800 });
+  });
+
   it('labels zero, incomplete, missing and mixed prices independently', async () => {
     const items = [
       { estimated_cost: 0 },
@@ -779,8 +804,8 @@ describe('Sessions collection', () => {
       table(el).shadowRoot!.querySelectorAll('td.cost'),
       (td) => td.textContent?.trim()
     );
-    expect(labels[0]).to.equal('est. $0.00');
-    expect(labels[1]).to.include('€').and.to.include('partial');
+    expect(labels[0]).to.equal('$0.00 est.');
+    expect(labels[1]).to.include('≥ €');
     expect(labels.slice(2)).to.deep.equal([
       'Unknown',
       'Multiple currencies',

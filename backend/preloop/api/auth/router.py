@@ -54,12 +54,14 @@ from preloop.services.instance_service import is_hosted_instance
 
 from preloop.api.auth.jwt import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    DATABASE_UNAVAILABLE,
     MAX_SESSION_DAYS,
     create_access_token,
     create_refresh_token,
     decode_token,
     get_current_active_user,
     get_password_hash,
+    identity_check_unavailable,
     reject_stale_token_generation,
     user_auth_generation,
     verify_password,
@@ -445,6 +447,7 @@ def _build_api_key_summary(
         tool_set_id=key.tool_set_id,
         id=key.id,
         name=key.name,
+        key_prefix=getattr(key, "key_prefix", None),
         created_at=key.created_at,
         expires_at=key.expires_at,
         # Legacy phone pairings store delivery credentials alongside scope names.
@@ -1524,7 +1527,8 @@ def refresh_token(
         New access token.
 
     Raises:
-        HTTPException: If the refresh token is invalid or expired.
+        HTTPException: 401 if the refresh token is invalid, revoked or
+            expired; 503 if the database could not be asked.
     """
     # Get synchronous database session
     session = db
@@ -1624,6 +1628,8 @@ def refresh_token(
         }
     except (HTTPException, SQLAlchemyTimeoutError):
         raise
+    except DATABASE_UNAVAILABLE as exc:
+        raise identity_check_unavailable(exc) from exc
     except Exception as e:
         logger.error("Unexpected error refreshing token: %s", type(e).__name__)
         raise HTTPException(
@@ -2712,7 +2718,11 @@ def update_api_key_governance(
 ) -> SubjectGovernanceResponse:
     try:
         account = key_governance.update_limits(
-            db, user=current_user, key_id=key_id, config=payload.model_dump()
+            db,
+            user=current_user,
+            key_id=key_id,
+            config=payload.model_dump(),
+            sent=payload.model_fields_set,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

@@ -702,6 +702,171 @@ def test_find_exact_and_authorized_page(
     ]
 
 
+def _started_by(
+    db: Session,
+    flow: models.Flow,
+    number: int,
+    *,
+    title: str = "",
+    age: int = 0,
+    path: str = "pull",
+) -> models.FlowExecution:
+    """Store a run with the subject its trigger left on it."""
+    reference = f"#{number}"
+    run = models.FlowExecution(
+        flow_id=flow.id,
+        status="SUCCEEDED",
+        start_time=datetime(2026, 1, 2) - timedelta(minutes=age),
+        trigger_event_details={
+            "_subject": {
+                "text": f"example/shop {reference} · Updated · abc{number}",
+                "title": title,
+                "repo": "example/shop",
+                "reference": reference,
+                "url": f"https://example.com/example/shop/{path}/{number}",
+            }
+        },
+    )
+    db.add(run)
+    db.flush()
+    return run
+
+
+def _find_work(client: TestClient, query: str, *kinds: str) -> list[dict[str, Any]]:
+    """Ask Find for runs and pull requests, as the console does."""
+    scope = client.get(NAV).json()["scope"]
+    response = client.post(
+        "/api/v1/console/search",
+        json={
+            "scope": scope,
+            "query": query,
+            "kinds": kinds or ("run", "pull_request"),
+        },
+    )
+    assert response.status_code == 200
+    rows: list[dict[str, Any]] = response.json()
+    return rows
+
+
+def test_find_runs_and_pull_requests(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A number, title, link or run id finds the work, newest first."""
+    flow = _seed(db_session, test_user, "flow")
+    flow.name = "Reviewer"
+    old = _started_by(db_session, flow, 3473, title="Fold sign-ins", age=60)
+    new = _started_by(db_session, flow, 3473, title="Fold sign-ins")
+    issue = _started_by(db_session, flow, 88, path="issues", age=5)
+    _started_by(db_session, flow, 4000, title="Other", age=1)
+
+    pull, *runs = _find_work(client, "3473")
+    assert pull == {
+        "kind": "pull_request",
+        "id": str(new.id),
+        "label": "example/shop #3473",
+        "detail": "Fold sign-ins",
+        "at": "2026-01-02T00:00:00",
+        "runs": "example/shop #3473",
+    }
+    assert [row["id"] for row in runs] == [str(new.id), str(old.id)]
+    assert (runs[0]["detail"], runs[0]["state"]) == ("Reviewer", "SUCCEEDED")
+    for words in (
+        "PR #3473",
+        "fold SIGN-INS",
+        "https://example.com/example/shop/pull/3473",
+    ):
+        found = _find_work(client, words)
+        assert [row["id"] for row in found] == [row["id"] for row in (pull, *runs)]
+    assert [row["kind"] for row in _find_work(client, "example/shop #88")] == ["run"]
+    for run_id in (str(issue.id), str(issue.id)[:8]):
+        assert str(issue.id) in [row["id"] for row in _find_work(client, run_id)]
+    assert [row["kind"] for row in _find_work(client, "3473", "run")] == ["run", "run"]
+    assert _find_work(client, "Reviewer") == []
+    assert _find_work(client, "%") == []
+
+    # Only the newest subjects are read; the pull request index finds the rest.
+    monkeypatch.setattr("preloop.models.crud.console_search.RECENT_RUNS", 1)
+    assert [row["id"] for row in _find_work(client, "3473", "run")] == [str(new.id)]
+    db_session.add(
+        models.IssueCostExecution(
+            account_id=test_user.account_id,
+            execution_id=old.id,
+            flow_id=flow.id,
+            pr_key="https://example.com/example/shop/pull/3473",
+            link="unassigned",
+            status="SUCCEEDED",
+            start_time=old.start_time,
+        )
+    )
+    db_session.flush()
+    both = [str(new.id), str(old.id)]
+    assert [row["id"] for row in _find_work(client, "pr 3473", "run")] == both
+    assert [row["id"] for row in _find_work(client, "shop 3473", "run")] == both
+    # The index is asked for the whole number.
+    assert _find_work(client, "shop 473", "run") == []
+
+
+def test_find_runs_only_as_the_runs_list_does(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another account, member, a denied flow or a missing grant shows nothing."""
+    from preloop.models.crud import crud_account
+
+    other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+    foreign = models.Flow(
+        account_id=other.id, name="Theirs", agent_config={}, prompt_template="x"
+    )
+    db_session.add(foreign)
+    db_session.flush()
+    hidden = _started_by(db_session, foreign, 3473)
+    db_session.add(
+        models.IssueCostExecution(
+            account_id=other.id,
+            execution_id=hidden.id,
+            flow_id=foreign.id,
+            pr_key="https://example.com/example/shop/pull/3473",
+            link="unassigned",
+            status="SUCCEEDED",
+            start_time=hidden.start_time,
+        )
+    )
+    flow = _seed(db_session, test_user, "flow")
+    run = _started_by(db_session, flow, 12)
+    assert _find_work(client, "3473") == []
+    assert _find_work(client, str(hidden.id)) == []
+    assert {row["id"] for row in _find_work(client, "12")} == {str(run.id)}
+
+    with monkeypatch.context() as patch:
+        # A member who sees only their own work, and did not make the flow.
+        patch.setattr(
+            "preloop.services.console_groups.own_work_user_id", lambda *_: uuid4()
+        )
+        assert _find_work(client, "12") == []
+        assert _find_work(client, str(run.id)) == []
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action == account_hooks.ACTION_RESOURCE_VIEW:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    with monkeypatch.context() as patch:
+        patch.setattr(account_hooks, "_authorizer", authorize)
+        assert _find_work(client, "12") == []
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: ["view_agents"])
+    assert _find_work(client, "12") == []
+
+
 def test_find_normalized_full_name_before_limit(
     client: TestClient,
     db_session: Session,

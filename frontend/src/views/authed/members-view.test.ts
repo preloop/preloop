@@ -473,6 +473,49 @@ describe('members-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('offers the join link instead of Resend when there is no email', async () => {
+    localStorage.setItem('accessToken', 't');
+    invalidateApiCaches();
+    session();
+    const asked: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/features'))
+        return Response.json({ features: { email_delivery: false } });
+      if (url.endsWith('/link')) {
+        asked.push(url);
+        return Response.json({
+          url: 'https://console.example.com/invitations/accept?token=synthetic',
+          expires_at: '2026-12-31T00:00:00Z',
+        });
+      }
+      return Response.json(page());
+    });
+    const el = await mount();
+    const list = el.shadowRoot!.querySelector('console-windowed-list')!;
+    const row = [
+      ...list.shadowRoot!.querySelectorAll<HTMLElement>('tbody tr'),
+    ].find((r) => r.textContent!.includes('new@example.com'))!;
+    row.querySelector<HTMLButtonElement>('td.action button')!.click();
+    const buttons = (): HTMLButtonElement[] => [
+      ...list.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+        'td.details button'
+      ),
+    ];
+    await waitUntil(() =>
+      buttons().some((b) => b.textContent!.includes('Copy invitation link'))
+    );
+    expect(buttons().map((b) => b.textContent!.trim())).to.deep.equal([
+      'Copy invitation link',
+      'Cancel invitation',
+    ]);
+    buttons()[0]!.click();
+    await waitUntil(() => asked.length === 1);
+    expect(asked[0]).to.contain('/invitations/2/link');
+    invalidateApiCaches();
+    localStorage.removeItem('accessToken');
+  });
+
   it('opens Create a member account in place from More', async () => {
     localStorage.setItem('accessToken', 't');
     session(['view_users', 'manage_users']);
@@ -764,7 +807,7 @@ describe('members-view', () => {
           });
         if (path.includes('/teams'))
           return Response.json({ teams: [{ id: 'one', name: 'Support' }] });
-        if (path.includes('/approval-routes'))
+        if (path.includes('/approval-routes?include_generated=false'))
           return Response.json([{ id: 'wf', name: 'Review' }]);
         if (path.endsWith('/tool-sets/mine'))
           return Response.json({ can_manage: true });
@@ -1006,7 +1049,7 @@ describe('members-view', () => {
       '/users',
       '/teams',
       '/invitations',
-      '/approval-routes',
+      '/approval-routes?include_generated=false',
       '/tool-sets',
     ];
     const invitePath = '/console/people/invitations?dialog=invite';

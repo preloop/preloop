@@ -365,6 +365,35 @@ describe('Home Activity and Delivery bodies', () => {
     expect(root.querySelector('.evidence')!.textContent).not.to.include('ran');
   });
 
+  it('says why a call to a silent server failed, in the words its caller got', async () => {
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${activity([
+          item({
+            subject: 'find_order',
+            status: 'failed',
+            unreachable: 'Shop',
+          }),
+          item({ id: 'other', subject: 'refund', status: 'failed' }),
+        ])}
+      ></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    const rows = [...root.querySelectorAll<HTMLButtonElement>('.disclose')];
+    rows[0].click();
+    await el.updateComplete;
+    const evidence = root.querySelector('.evidence')!;
+    expect(evidence.textContent!.replace(/\s+/g, ' ')).to.include(
+      "The 'Shop' MCP server is temporarily unavailable, so the 'find_order' tool could not run."
+    );
+    expect(evidence.querySelector('a[href="/console/tools"]')).to.exist;
+    rows[1].click();
+    await el.updateComplete;
+    expect(root.querySelector('.evidence')!.textContent).not.to.include(
+      'unavailable'
+    );
+  });
+
   it('folds identical calls, expands evidence with links and Copy id, and ends with the record line', async () => {
     const write = sinon.stub().resolves();
     sinon.stub(navigator, 'clipboard').value({ writeText: write });

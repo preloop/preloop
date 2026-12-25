@@ -34,6 +34,8 @@ FAILURE_WINDOW = timedelta(days=7)
 QUESTION_WINDOW = timedelta(days=30)
 #: Bounds a runaway account; the count is then reported as partial.
 ROW_LIMIT = 2000
+#: Reads of ``ROW_LIMIT`` rows made to get past those the person may not see.
+MAX_BATCHES = 5
 ITEM_PREFIX = "worker:"
 #: Longest answer: with the question, it fits one operator note.
 ANSWER_LIMIT = 2000
@@ -235,10 +237,23 @@ def _lost(note: models.AgentControlCommand | None, now: datetime) -> str | None:
     return "expired" if waiting and note.expires_at and note.expires_at < now else None
 
 
-def _failure_words(
+def failure_words(
     spawn: models.SessionSpawn, outcome: models.SessionOutcome | None, state: str
 ) -> str:
-    """The failure in one line: the worker's words, else the process facts."""
+    """The failure in one line: the worker's words, else the process facts.
+
+    Public because an enterprise plugin depends on it: the worker push uses
+    these words, so that a push and the Inbox cannot disagree. Keep the name
+    and the signature.
+
+    Args:
+        spawn: The invocation that failed.
+        outcome: Its newest declaration, if any.
+        state: The attention state, for example ``ended_without_outcome``.
+
+    Returns:
+        One bounded line.
+    """
     if outcome is not None and (outcome.summary or "").strip():
         return _line(outcome.summary)
     if state == "ended_without_outcome":
@@ -248,6 +263,10 @@ def _failure_words(
     if spawn.exit_code:
         return f"Exit code {spawn.exit_code}, no result recorded"
     return "No reason was given"
+
+
+#: The earlier name, which an enterprise plugin may still import.
+_failure_words = failure_words
 
 
 def _evidence(
@@ -286,7 +305,7 @@ def _where(spawn: models.SessionSpawn, parent: SessionLabel | None) -> str:
     return " · ".join(part for part in parts if part)
 
 
-def _visible_rows(
+def visible_rows(
     db: Session,
     user: models.User,
     rows: Sequence[tuple[models.SessionSpawn, Any]],
@@ -294,15 +313,28 @@ def _visible_rows(
     list[tuple[models.SessionSpawn, Any]],
     dict[UUID | None, SessionLabel],
 ]:
-    """Apply the own-work rule, and read the sessions this person may see.
+    """Apply the visibility rules, and read the sessions this person may see.
 
     A member kept to their own work sees a worker through its own session, or
     through its parent while it never registered, exactly as in Worker
     results. A parent that belongs to somebody else is not named.
+
+    Public because an enterprise plugin depends on it: the worker push applies
+    the same rules before it names a worker or its parent, so that a push and
+    the Inbox cannot disagree. Keep the name and the signature.
+
+    Args:
+        db: Active session.
+        user: The person who reads the rows.
+        rows: Invocations, each with any value that belongs to it.
+
+    Returns:
+        The rows this person may see, and the sessions they may see by id.
     """
     from preloop.services.member_scope import own_work_user_id
 
     account_id = str(user.account_id)
+    rows = session_supervision.without_private(db, account_id, list(rows))
     ids = {
         found
         for spawn, _ in rows
@@ -320,11 +352,15 @@ def _visible_rows(
     return list(rows), session_supervision.session_labels(db, account_id, list(ids))
 
 
+#: The earlier name, which an enterprise plugin may still import.
+_visible_rows = visible_rows
+
+
 def visible_target(
     db: Session, user: models.User, spawn: models.SessionSpawn
 ) -> AnswerTarget | None:
     """Find the reader of an answer among the sessions this person may see."""
-    _, sessions = _visible_rows(db, user, [(spawn, None)])
+    _, sessions = visible_rows(db, user, [(spawn, None)])
     return answer_target(
         spawn,
         sessions.get(spawn.runtime_session_id),
@@ -364,18 +400,38 @@ def waiting_entries(
 
     account_id = str(user.account_id)
     moment = now.astimezone(UTC).replace(tzinfo=None)
-    found = session_supervision.attention_results(
-        db,
-        account_id,
-        questions_since=moment - QUESTION_WINDOW,
-        failures_since=moment - FAILURE_WINDOW,
-        spawn_ids=spawn_ids,
-        limit=ROW_LIMIT + 1,
-    )
-    rows, sessions = _visible_rows(db, user, bounded(found, ROW_LIMIT, coverage))
+    rows: list[tuple[models.SessionSpawn, models.SessionOutcome | None]] = []
+    sessions: dict[UUID | None, SessionLabel] = {}
+    before = None
+    for _ in range(MAX_BATCHES):
+        found = session_supervision.attention_results(
+            db,
+            account_id,
+            questions_since=moment - QUESTION_WINDOW,
+            failures_since=moment - FAILURE_WINDOW,
+            spawn_ids=spawn_ids,
+            before=before,
+            limit=ROW_LIMIT + 1,
+        )
+        # Hidden rows count towards the limit of one read, not of the result.
+        seen, named = visible_rows(db, user, found)
+        rows += seen
+        sessions |= named
+        if len(found) <= ROW_LIMIT or len(rows) > ROW_LIMIT:
+            break
+        before = (found[-1][0].created_at, found[-1][0].id)
+    else:
+        if coverage is not None:
+            coverage.partial = True
+    rows = list(bounded(rows, ROW_LIMIT, coverage))
     answers: dict[str, session_supervision.WorkerAnswer] = {}
-    if any(outcome and outcome.state == "needs_owner" for _, outcome in rows):
-        answers = session_supervision.worker_answers(db, account_id)
+    asked = [
+        item_id(spawn.id)
+        for spawn, outcome in rows
+        if outcome and outcome.state == "needs_owner"
+    ]
+    if asked:
+        answers = session_supervision.worker_answers(db, account_id, item_ids=asked)
     entries = []
     for spawn, outcome in rows:
         state = session_supervision.state(spawn, outcome)
@@ -412,7 +468,7 @@ def waiting_entries(
         words = (
             _line(outcome.question)
             if question and outcome
-            else _failure_words(spawn, outcome, state)
+            else failure_words(spawn, outcome, state)
         )
         ending = {
             "needs_owner": "has a question",
@@ -501,25 +557,28 @@ def answered_entries(
     access: InboxAccess,
     since: datetime | None,
     now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Answered worker questions for Decided, with the answer and its reader."""
     if not access.view_sessions or not user.is_active:
         return []
     from preloop.models.crud.console_inbox import DECIDED, PRIORITY, InboxEntry
+    from preloop.models.crud.console_inbox_notices import bounded
 
     account_id = str(user.account_id)
     earliest = since.astimezone(UTC).replace(tzinfo=None) if since else None
+    given = session_supervision.worker_answers(
+        db, account_id, since=earliest, limit=ROW_LIMIT + 1
+    )
     answers = {
         answer.outcome_id: answer
-        for answer in session_supervision.worker_answers(db, account_id).values()
-        if (earliest is None or answer.answered_at >= earliest)
-        and not answer.sending
-        and _lost(answer.note, now) is None
+        for answer in bounded(list(given.values()), ROW_LIMIT, coverage)
+        if not answer.sending and _lost(answer.note, now) is None
     }
     if not answers:
         return []
     declared = session_supervision.declared_results(db, account_id, list(answers))
-    rows, sessions = _visible_rows(db, user, declared)
+    rows, sessions = visible_rows(db, user, declared)
     people: dict[UUID | None, str] = {
         person.id: person.full_name or person.username
         for person in crud_user.get_by_ids(

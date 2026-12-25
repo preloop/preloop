@@ -1,3 +1,4 @@
+import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { onLiveReturn } from '../../utils/live-return';
 import { callLabel } from '../../utils/tool-label';
@@ -46,7 +47,7 @@ import type {
   AnswerFieldError,
   ApprovalDecisionOptions,
   ApprovalRequest,
-  SubjectGovernanceConfig,
+  SubjectGovernanceResponse,
 } from '../../types';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import '../../components/legal-hold-control';
@@ -71,6 +72,7 @@ import {
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
   RUNS_WHEN_ASKED,
+  localPromptAsker,
   localPromptOutcome,
   formatNextWaitingLabel,
   isExpiringSoon,
@@ -2504,7 +2506,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                 ${
                   {
                     ran: 'nobody answered in Preloop, and Claude Code reported that the call ran.',
-                    unknown: 'Claude Code may have asked in its terminal.',
+                    unknown: localPromptAsker(
+                      this.approvalRequest.rule_context?.asked_locally_by
+                    ),
                     none: 'no response within the window',
                   }[localPromptOutcome(this.approvalRequest) ?? 'none']
                 }
@@ -2793,7 +2797,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                     ? 'The call did not run. The agent had stopped waiting.'
                     : 'The call did not run.'
                   : receipt?.state === 'missing' && localPromptOutcome(request)
-                    ? 'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.'
+                    ? `Preloop cannot tell whether the call ran. ${localPromptAsker(request.rule_context?.asked_locally_by)}`
                     : receipt?.state === 'missing'
                       ? data?.record.can_open
                         ? 'Cannot tell yet. No result was recorded for this call.'
@@ -3141,7 +3145,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     if (
       this.publicOnly ||
       !this.permissionsLoaded ||
-      !request.rule_context?.asked_locally_on_expiry
+      !request.rule_context?.asked_locally_on_expiry ||
+      request.rule_context.asked_locally_by
     )
       return nothing;
     return claudePromptSettingLink(request.managed_agent_id, this.permissions);
@@ -3370,15 +3375,15 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     try {
       const current = await getAgentGovernance(agentId);
       const config = current.config;
-      const previous = config.tool_rules || {};
-      const rules = normalizeScopedToolRules(previous);
+      const rules = normalizeScopedToolRules(config.tool_rules);
       const forTool = rules[request.tool_name] || [];
+      const ruleId = `scoped:${request.tool_name}:allow-from-${request.id.slice(
+        0,
+        8
+      )}`;
       rules[request.tool_name] = [
         {
-          id: `scoped:${request.tool_name}:allow-from-${request.id.slice(
-            0,
-            8
-          )}`,
+          id: ruleId,
           action: 'allow',
           condition_expression: null,
           condition_type: 'simple',
@@ -3392,7 +3397,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       ];
       await this.saveToolRules(
         agentId,
-        config,
+        current,
         serializeScopedToolRules(rules)
       );
       showToast(
@@ -3403,7 +3408,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         {
           label: 'Undo',
           onClick: () => {
-            void this.undoAlwaysAllow(agentId, config, previous);
+            void this.undoAlwaysAllow(agentId, request.tool_name, ruleId);
           },
         }
       );
@@ -3415,28 +3420,41 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     }
   }
 
+  /** Take back this one rule. Everything saved since then stays. */
   private async undoAlwaysAllow(
     agentId: string,
-    config: SubjectGovernanceConfig,
-    previous: Record<string, Array<Record<string, unknown>>>
+    toolName: string,
+    ruleId: string
   ) {
     try {
-      await this.saveToolRules(agentId, config, previous);
+      const current = await getAgentGovernance(agentId);
+      const rules = normalizeScopedToolRules(current.config.tool_rules);
+      const left = (rules[toolName] || []).filter((rule) => rule.id !== ruleId);
+      if (left.length) rules[toolName] = left;
+      else delete rules[toolName];
+      await this.saveToolRules(
+        agentId,
+        current,
+        serializeScopedToolRules(rules)
+      );
       showToast('Rule removed.', 'neutral');
     } catch {
       showToast('Could not remove the rule.', 'danger');
     }
   }
 
-  /** PUT the whole subject config back with only `tool_rules` changed. */
+  /** Save the subject config with only `tool_rules` changed. */
   private async saveToolRules(
     agentId: string,
-    config: SubjectGovernanceConfig,
+    base: SubjectGovernanceResponse,
     toolRules: Record<string, Array<Record<string, unknown>>>
   ) {
-    await updateAgentGovernance(agentId, {
-      ...config,
-      tool_rules: toolRules,
+    await saveGovernanceChange({
+      base,
+      mine: { ...base.config, tool_rules: toolRules },
+      read: () => getAgentGovernance(agentId),
+      write: (config, revision) =>
+        updateAgentGovernance(agentId, config, revision),
     });
   }
 

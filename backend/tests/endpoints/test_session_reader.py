@@ -1,6 +1,7 @@
 """Scoped session pages, typed aliases and bounded change reads."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +25,7 @@ from tests.services import test_flow_conversations
 
 thread = test_flow_conversations.thread
 
+CASE = "/api/v1/cases/session/"
 QUERY = "/api/v1/sessions/query"
 RESOLVE = "/api/v1/sessions/resolve"
 
@@ -737,6 +739,133 @@ def test_list_metering_and_safe_label_changes(
     )
     assert client.post(QUERY, json={"filters": {"sort": "cost"}}).status_code == 403
     assert client.post(QUERY, json={}).json()["items"][0]["estimated_cost"] is None
+
+
+def test_covered_requests_say_so_and_carry_their_list_price(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subscription's requests are neither free nor missing a price."""
+    runtime = _session(db_session, test_user)
+
+    def log(cost: float | None, source: str, **meta: Any) -> None:
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                endpoint="/example",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                total_tokens=10,
+                estimated_cost=cost,
+                cost_source=source,
+                meta_data=meta,
+            )
+        )
+
+    def read() -> tuple[dict[str, Any], dict[str, Any]]:
+        row = client.post(QUERY, json={}).json()["items"][0]
+        return row, client.get(CASE + str(runtime.id)).json()["cost"]
+
+    log(0, "subscription", api_equivalent_cost=1.5)
+    log(None, "subscription", api_equivalent_cost=2)
+    log(None, "subscription")
+    db_session.commit()
+    for view in read():
+        # The counters are not filled yet: the count is known, the value is not.
+        assert view["unpriced_requests"] == 0
+        assert view["subscription"] == {
+            "request_count": 3,
+            "covered_requests": None,
+            "api_equivalent_cost": None,
+        }
+
+    log(None, "unpriced")
+    state = db_session.get(models.AgentUsageBackfill, "agents")
+    if state is None:
+        state = models.AgentUsageBackfill(name="agents")
+        db_session.add(state)
+    state.ready = True
+    db_session.commit()
+    for view in read():
+        assert view["unpriced_requests"] == 1
+        assert view["subscription"] == {
+            "request_count": 3,
+            "covered_requests": 2,
+            "api_equivalent_cost": 3.5,
+        }
+
+    monkeypatch.setattr(
+        "preloop.services.session_reader.user_holds_permission", lambda *args: False
+    )
+    row, cost = read()
+    assert row["subscription"] is None and cost["subscription"] is None
+
+
+def test_a_hosted_thread_adds_up_the_list_price_of_its_runs(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    thread: models.FlowConversation,
+) -> None:
+    """The counters are kept per run, and the row stands for all of them."""
+    from preloop.models.crud import crud_flow_execution, flow_conversation
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+
+    def run(cost: float) -> None:
+        runtime = crud_runtime_session.upsert_by_source(
+            db_session,
+            account_id=test_user.account_id,
+            session_source_type="flow_execution",
+            session_source_id=str(thread.execution_id),
+            started_at=datetime.now(UTC),
+        )
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                endpoint="/example",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                estimated_cost=0,
+                cost_source="subscription",
+                meta_data={"api_equivalent_cost": cost},
+            )
+        )
+        db_session.commit()
+
+    run(1.5)
+    flow_conversation.runtime_turn(
+        db_session, thread, turn=1, answer="Ready", finished=True, error=False
+    )
+    thread.idle_deadline = datetime.now(UTC) - timedelta(seconds=30)
+    flow_conversation.admit(
+        db_session, thread, text="Again", request_id=uuid4(), starting=True
+    )
+    execution = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate.model_validate(
+            {"flow_id": thread.flow_id, "status": "RUNNING"}
+        ),
+    )
+    flow_conversation.bind_execution(db_session, thread, UUID(str(execution.id)))
+    run(2)
+    state = db_session.get(models.AgentUsageBackfill, "agents")
+    if state is None:
+        state = models.AgentUsageBackfill(name="agents")
+        db_session.add(state)
+    state.ready = True
+    db_session.commit()
+    rows = client.post(QUERY, json={}).json()["items"]
+    assert [row["subscription"] for row in rows] == [
+        {"request_count": 2, "covered_requests": 2, "api_equivalent_cost": 3.5}
+    ]
 
 
 def test_find_session_names_only_before_limit(

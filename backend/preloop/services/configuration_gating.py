@@ -46,6 +46,14 @@ def configuration_capabilities(db: Session, account_id: str) -> dict[str, bool]:
             if error.status_code != 402:
                 raise
             result[name] = False
+    if _authorizer is None:
+        # Nobody registered a plan check: this is an own server, not a plan
+        # without the feature. The installation itself says whether it has
+        # account prices, and the price routes there do not ask for a plan.
+        from preloop.plugins.base import get_plugin_manager
+
+        features = get_plugin_manager().get_enabled_features()["features"]
+        result["custom_model_prices"] = features.get("model_price_overrides") is True
     return result
 
 
@@ -90,8 +98,10 @@ def authorize_budget_configuration(
     db: Session, account_id: str, config: dict[str, Any], previous: Any = None
 ) -> None:
     """Basic limits are core; organizational scopes and notification routing are paid."""
+    from preloop.models.crud.budget import plain_budget_subject
+
     subject = config.get("subject_type", getattr(previous, "subject_type", None))
-    advanced = subject in {"user", "team"} or any(
+    advanced = plain_budget_subject(str(subject)) in {"user", "team"} or any(
         config.get(key, getattr(previous, key, False))
         for key in ("notify_on_soft", "notify_on_hard")
     )

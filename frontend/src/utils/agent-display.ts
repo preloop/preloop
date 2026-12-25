@@ -62,7 +62,7 @@ export function getAgentLifecycleLabel(agent: ManagedAgentSummary): string {
  * the word "remove" alone.
  */
 export const REMOVE_AGENT_CONSEQUENCE =
-  "Removal revokes this agent's Preloop credentials and deletes its enrollment history. Past sessions and activity remain. Subscription models stay in Preloop. Flows that use them may need another agent binding. To restore the local login and disconnect the machine, run `preloop agents offboard` there before removal.";
+  "Removal revokes this agent's Preloop credentials and deletes its enrollment history. Past sessions and activity remain. Subscription models stay in Preloop. Flows that use them may need another agent binding.";
 
 /**
  * Onboarding left a pending setup: the agent's config file could not be

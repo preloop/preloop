@@ -22,6 +22,8 @@ export interface AgentAccessSelection {
   reads: string[];
   /** Exact routes with an explicit write hint, each held for approval. */
   writes: string[];
+  /** Exact routes their server does not mark, which this person says only read. */
+  treat_as_read?: string[];
   workflow_id?: string;
 }
 

@@ -459,6 +459,8 @@ def answer_worker(
     if (
         outcome is None
         or outcome.id != payload.outcome_id
+        # A failure waits in the Inbox too, but it asked nothing.
+        or session_supervision.state(spawn, outcome) != "needs_owner"
         or item
         not in console_inbox.waiting_workers(
             db, current_user, inbox_access(db, current_user), [spawn.id]

@@ -8,7 +8,7 @@ from secrets import token_urlsafe
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, func, or_, select
+from sqlalchemy import String, and_, case, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import Session, aliased
 
@@ -338,7 +338,7 @@ def _private_among(
     )
 
 
-def _without_private(
+def without_private(
     db: Session,
     account_id: str,
     rows: list[tuple[models.SessionSpawn, Any]],
@@ -379,7 +379,7 @@ def _worker_query(
         parent_id: Only children of this parent session.
         search: Case-insensitive match on task or alias.
         hide_private: Leave out private sessions. When False the caller must
-            pass the rows through :func:`_without_private`.
+            pass the rows through :func:`without_private`.
 
     Returns:
         The select over (spawn, latest outcome) and its result expression.
@@ -658,18 +658,20 @@ def attention_results(
     questions_since: datetime,
     failures_since: datetime,
     spawn_ids: Sequence[UUID] | None = None,
+    before: tuple[datetime, UUID] | None = None,
     limit: int,
 ) -> list[tuple[models.SessionSpawn, models.SessionOutcome | None]]:
-    """Results that still need a person, newest first, before the owner rule.
+    """Results that still need a person, newest first, before visibility.
 
     The rules are those of the owner alert: a deliberate stop, a newer
     declaration and a restart of the same task each end the need. A failure
     also ends once the parent agent has taken the news into a turn, unless the
     owner was alerted: whoever was called must find what they were called for.
 
-    The own-work rule is not applied here. Pass the rows through
-    :func:`owned_sessions`; resolving the owner of every session in the
-    account first would cost far more than resolving it for these few.
+    Who may see a row is not decided here. Pass the rows through
+    :func:`without_private` and :func:`owned_sessions`; resolving both for every
+    session in the account first would cost far more than for these few. The
+    limit therefore counts rows the caller may drop: read on with ``before``.
 
     Args:
         db: Database session.
@@ -677,6 +679,7 @@ def attention_results(
         questions_since: Oldest question to return, naive UTC.
         failures_since: Oldest exit to return, naive UTC.
         spawn_ids: Only these invocations.
+        before: Creation time and id of the last row of the previous batch.
         limit: Largest number of rows.
 
     Returns:
@@ -729,6 +732,8 @@ def attention_results(
     )
     if spawn_ids is not None:
         query = query.where(spawn.id.in_(spawn_ids))
+    if before is not None:
+        query = query.where(tuple_(spawn.created_at, spawn.id) < before)
     # Few invocations need a person, so look for a restart only among those.
     # Without the fence it is looked up for every invocation of the window.
     found = (
@@ -744,7 +749,7 @@ def attention_results(
         .order_by(spawn.created_at.desc(), spawn.id.desc())
         .limit(limit)
     )
-    return _without_private(db, account_id, [(run, result) for run, result in rows])
+    return [(run, declaration) for run, declaration in rows]
 
 
 def owned_sessions(
@@ -777,7 +782,7 @@ def declared_results(
             outcome.id.in_(outcome_ids),
         )
     )
-    return _without_private(db, account_id, [(run, result) for run, result in rows])
+    return without_private(db, account_id, [(run, result) for run, result in rows])
 
 
 class SessionLabel(NamedTuple):
@@ -839,10 +844,33 @@ class WorkerAnswer:
     sending: bool = False
 
 
-def worker_answers(db: Session, account_id: str) -> dict[str, WorkerAnswer]:
-    """Read the answers given to workers of this account, by Inbox item id."""
+def worker_answers(
+    db: Session,
+    account_id: str,
+    *,
+    item_ids: Collection[str] | None = None,
+    since: datetime | None = None,
+    limit: int | None = None,
+) -> dict[str, WorkerAnswer]:
+    """Read answers given to workers, newest first, by Inbox item id.
+
+    Answers are kept for the life of an account, so bound the read: by the
+    items it is for, or by time and number.
+
+    Args:
+        db: Database session.
+        account_id: Account whose answers are read.
+        item_ids: Only answers to these items.
+        since: Oldest answer, naive UTC.
+        limit: Largest number of answers.
+
+    Returns:
+        The answers by item id.
+    """
+    if item_ids is not None and not item_ids:
+        return {}
     receipt, note = models.AttentionDismissal, models.AgentControlCommand
-    rows = db.execute(
+    query = (
         select(receipt, note)
         .outerjoin(
             note,
@@ -860,6 +888,12 @@ def worker_answers(db: Session, account_id: str) -> dict[str, WorkerAnswer]:
             receipt.fingerprint.startswith(ANSWER_PREFIX),
         )
     )
+    if item_ids is not None:
+        query = query.where(receipt.item_id.in_(item_ids))
+    if since is not None:
+        query = query.where(receipt.created_at >= since)
+    query = query.order_by(receipt.created_at.desc(), receipt.id.desc())
+    rows = db.execute(query.limit(limit) if limit is not None else query)
     answers = {}
     for row, record in rows:
         try:

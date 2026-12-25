@@ -30,6 +30,7 @@ from preloop.models import models
 from preloop.models.crud.approval_workflow import (
     reusable_workflow_async,
     subject_workflow_async,
+    timeout_decision_chosen_async,
 )
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
@@ -46,7 +47,9 @@ from preloop.services.approval_readiness import (
 )
 from preloop.services.approval_window import (
     AI_REVIEW_MAY_APPROVE,
+    ASKED_LOCALLY_BY,
     ASKED_LOCALLY_ON_EXPIRY,
+    is_timeout_protected_tool,
 )
 from preloop.services.approval_workflow_service import (
     AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
@@ -131,6 +134,34 @@ def is_claude_code_prompt(source: str | None, hook_event_name: str | None) -> bo
         True for Claude Code's own permission prompt.
     """
     return source == "claude_code" and hook_event_name == "PermissionRequest"
+
+
+def host_can_ask(
+    source: str | None, hook_event_name: str | None, evaluation_phase: str
+) -> bool:
+    """Whether this hook event can put a call to the agent's own prompt.
+
+    A hook answer that the agent ignores would run the tool unasked, so only
+    events whose agent documents a prompt count: Claude Code's ``PreToolUse``
+    and Cursor's shell and MCP hooks take ``ask``, and Codex goes on to its own
+    approval when ``PermissionRequest`` returns no decision.
+
+    Args:
+        source: Originating agent adapter.
+        hook_event_name: Harness event that carried the call.
+        evaluation_phase: Phase the hook asked for.
+
+    Returns:
+        True when an unanswered approval may go back to this agent.
+    """
+    if source == "codex_cli":
+        return evaluation_phase == "permission_request"
+    if source == "claude_code":
+        return hook_event_name == "PreToolUse"
+    return source == "cursor" and hook_event_name in (
+        "beforeShellExecution",
+        "beforeMCPExecution",
+    )
 
 
 def _managed_agent_governance_field(managed_agent_id: uuid.UUID, field: str):
@@ -520,6 +551,46 @@ def parse_mcp_tool_name(tool_name: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+#: Reason on the timeline row of a call that Preloop's firewall decides.
+FIREWALL_DECIDES_REASON = "Preloop's tool firewall decides this call"
+
+
+def names_preloop_server(tool_name: str) -> bool:
+    """Whether a hook reported the tool under Preloop's own server label."""
+    from preloop.services.builtin_tool_optimizer import PRELOOP_MCP_SERVERS
+
+    route = parse_mcp_tool_name(tool_name)
+    return route is not None and route[0] in PRELOOP_MCP_SERVERS
+
+
+def _served_by_firewall(db: Any, account_id: str, tool_name: str) -> bool:
+    """Whether Preloop itself serves this tool to the account.
+
+    A server label is chosen on the agent's machine, so the label alone proves
+    nothing. The tool must also be one that Preloop offers under that name.
+
+    Args:
+        db: Synchronous database session.
+        account_id: Account that owns the calling agent.
+        tool_name: Tool name as the hook reported it.
+
+    Returns:
+        True when the call reaches Preloop's own tool firewall.
+    """
+    from preloop.models.crud import crud_mcp_server, crud_mcp_tool
+    from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+
+    route = parse_mcp_tool_name(tool_name)
+    if route is None or not names_preloop_server(tool_name):
+        return False
+    if route[1] in BUILTIN_TOOL_ANNOTATIONS:
+        return True
+    servers = crud_mcp_server.get_active_visible_by_account(db, account_id=account_id)
+    return route[1] in crud_mcp_tool.get_tool_names_by_server_ids(
+        db, [server.id for server in servers]
+    )
+
+
 async def resolve_tool_config(
     db: Any, account_id: str, tool_name: str, workflow_id: uuid.UUID
 ) -> Any:
@@ -862,6 +933,7 @@ async def request_agent_permission(
     call_id: Optional[str] = None,
     accepts_prompt_answers: bool = False,
     runs_in_flow: bool = False,
+    accepts_local_prompt: bool = False,
 ) -> Tuple[str, str, Optional[str], bool]:
     """Decide whether an agent's native tool call may proceed.
 
@@ -927,6 +999,12 @@ async def request_agent_permission(
         runs_in_flow: The hook says the call belongs to a flow run, even when
             the run could not be verified. Its prompts are never answered
             without a person.
+        accepts_local_prompt: The hook says a person sits at the agent and
+            that it can put an unanswered call to the agent's own prompt. The
+            verdict stays a denial with ``timed_out``; the request's rule
+            context (``asked_locally_by``) tells the caller to hand it back.
+            Ignored for flows, protected tools and any account that chose a
+            timeout decision.
         tool_origin: Harness-observed MCP origin excludes native read defaults.
         evaluation_phase: ``pre_tool_use`` checks central native rules before
             the host permission decision, skipping no-rule automatic escalation.
@@ -1140,6 +1218,18 @@ async def request_agent_permission(
                 db, account_id, managed_agent_id, flow_id=flow_id
             )
         )
+        if (
+            approvals_off
+            and matched_require is None
+            and not flow_policy_label
+            and names_preloop_server(tool_name)
+            and await db.run_sync(
+                lambda sync_db: _served_by_firewall(sync_db, account_id, tool_name)
+            )
+        ):
+            # The firewall applies the tool's own rules and may ask a person. An
+            # auto-approval recorded here would contradict that decision.
+            return ("allow", FIREWALL_DECIDES_REASON, None, False)
         if approvals_off:
             logger.info(
                 "Native tool approvals are disabled for managed agent %s / flow %s "
@@ -1286,6 +1376,26 @@ async def request_agent_permission(
                         "approval_behavior": "every_call",
                         ASKED_LOCALLY_ON_EXPIRY: True,
                         **({AI_REVIEW_MAY_APPROVE: True} if prompt_ai else {}),
+                    }
+                elif (
+                    accepts_local_prompt
+                    and host_can_ask(source, hook_event_name, evaluation_phase)
+                    and not (
+                        flow_id
+                        or flow_execution_id
+                        or flow_policy_label
+                        or runs_in_flow
+                        or approvals_off
+                    )
+                    and not is_timeout_protected_tool(tool_name)
+                    and not await timeout_decision_chosen_async(db, account_id)
+                ):
+                    # Nobody decided that silence means no. If the approval
+                    # expires, the person at the agent answers instead.
+                    rule_context = {
+                        **rule_context,
+                        ASKED_LOCALLY_ON_EXPIRY: True,
+                        ASKED_LOCALLY_BY: source,
                     }
                 approval = await service.create_and_notify(
                     account_id=account_id,

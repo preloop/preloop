@@ -278,6 +278,61 @@ describe('Budget periods and delivery', () => {
     expect(writes.length).to.equal(2);
   });
 
+  it('keeps the typed values and can save after somebody else changed or removed the budget', async () => {
+    const el = await mount();
+    let stored: Record<string, unknown> | null = {
+      ...budget,
+      version: '2',
+      hard_limit_usd: 61,
+      soft_limit_usd: null,
+    };
+    const inner = window.fetch;
+    fetchStub.restore();
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/budget/page'))
+          return json({ items: stored ? [stored] : [], nextCursor: null });
+        if (url.pathname.endsWith('/budget/review')) {
+          const body = JSON.parse(String(init?.body));
+          if (body.policy_id && body.version !== stored?.version)
+            return json({ detail: 'Review the change again.' }, 409);
+        }
+        return inner(input, init);
+      });
+    el.openEditor({ ...budget, notification_user_ids: ['self'] } as never);
+    await el.updateComplete;
+    input(el, '55');
+    await el.updateComplete;
+    const press = async (): Promise<string> => {
+      primary(el).click();
+      await waitUntil(() => !(el as unknown as { busy: boolean }).busy);
+      await el.updateComplete;
+      return el.shadowRoot!.querySelector('sl-dialog')!.textContent!;
+    };
+    const scrolled = sinon.spy(Element.prototype, 'scrollIntoView');
+    expect(await press()).to.contain('It now has a limit of $61');
+    // The footer hides the end of this form on a phone.
+    expect(
+      scrolled.thisValues.some((node: Element) =>
+        node.textContent?.includes('It now has a limit of $61')
+      )
+    ).to.equal(true);
+    scrolled.restore();
+    expect(
+      el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
+        .value
+    ).to.equal('55');
+    expect(await press()).to.contain('Refuse new priced calls');
+    expect(writes.at(-1)).to.include({ version: '2', hard_limit_usd: 55 });
+
+    stored = null;
+    expect(await press()).to.contain('Somebody else removed this budget');
+    await press();
+    expect(writes.at(-1)!.policy_id).to.equal(undefined);
+    expect(writes.at(-1)!.hard_limit_usd).to.equal(55);
+  });
   it('pages model aliases and subjects, and cancels an unconfirmed launch', async () => {
     const el = await mount();
     const root = el.shadowRoot!;
@@ -433,5 +488,105 @@ describe('Budget periods and delivery', () => {
     expect(shown()).to.contain('Not among your open price gaps');
     expect(shown()).not.to.match(/deleted/i);
     expect(writes).to.be.empty;
+  });
+
+  const select = (el: BudgetsView, label: string): HTMLSelectElement | null =>
+    el.shadowRoot!.querySelector<HTMLSelectElement>(
+      `sl-dialog select[aria-label="${label}"]`
+    );
+  const choose = async (
+    el: BudgetsView,
+    label: string,
+    value: string
+  ): Promise<void> => {
+    const field = select(el, label)!;
+    field.value = value;
+    field.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+  };
+
+  it('reviews an alert-only budget on estimated usage without any stop option', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/spend/budgets?dialog=set&subject_type=user&subject_id=user-1'
+    );
+    const el = await mount();
+    await waitUntil(() => !!select(el, 'Counts'));
+    expect(select(el, 'Counts')!.value).to.equal('metered');
+    input(el, '50');
+    await choose(el, 'Counts', 'api_equivalent_estimate');
+    const words = (): string =>
+      el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(
+      [...select(el, 'Effect')!.options].map((o) => o.textContent!.trim())
+    ).to.eql(['Warn only']);
+    expect(words()).to.contain('This is an estimate, not a bill');
+    for (const gone of ['Limit · USD', 'Notify on refusal', 'Try another call'])
+      expect(words()).not.to.contain(gone);
+    input(el, '120');
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0]).to.include({
+      basis: 'api_equivalent_estimate',
+      subject_type: 'user',
+      subject_id: 'user-1',
+      hard_limit_usd: null,
+      soft_limit_usd: 120,
+      notify_on_soft: true,
+      notify_on_hard: false,
+    });
+    await waitUntil(() => words().includes('This budget will not stop calls.'));
+    expect(words()).to.contain('Estimated usage at API prices, not a bill');
+    expect(words()).not.to.contain('What this allows');
+  });
+
+  it('offers a team only the estimate and an agent only metered spend', async () => {
+    const el = await mount();
+    el.openEditor();
+    await waitUntil(() => !!select(el, 'Scope'));
+    expect(select(el, 'Counts')).to.equal(null);
+    await choose(el, 'Scope', 'team');
+    expect(
+      [...select(el, 'Counts')!.options].map((o) => o.textContent!.trim())
+    ).to.eql(['Estimated usage']);
+    await choose(el, 'Scope', 'managed_agent');
+    expect(select(el, 'Counts')).to.equal(null);
+    expect(select(el, 'Effect')!.options).to.have.length(2);
+  });
+
+  it('names the basis next to an estimated amount', async () => {
+    const saved = { ...budget };
+    try {
+      Object.assign(budget, {
+        name: 'Jane Doe',
+        scope: 'user',
+        subject_type: 'user',
+        basis: 'api_equivalent_estimate',
+        current_spend_usd: null,
+        current_estimate_usd: 131.4,
+        soft_limit_usd: 120,
+        hard_limit_usd: null,
+      });
+      history.replaceState({}, '', '/console/spend/budgets?policy=p1');
+      const el = await mount(true);
+      await waitUntil(() => el.shadowRoot!.querySelector('sl-dialog .summary'));
+      const list = el.shadowRoot!.querySelector('console-windowed-list')!;
+      await waitUntil(() => list.shadowRoot!.textContent!.includes('Jane Doe'));
+      const row = list.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(row).to.contain('$131.40');
+      expect(row).to.contain('Estimated usage at API prices, not a bill');
+      const detail = el
+        .shadowRoot!.querySelector('sl-dialog')!
+        .textContent!.replace(/\s+/g, ' ');
+      expect(detail).to.contain('$131.40 est.');
+      expect(detail).to.contain('This is an estimate, not a bill');
+      expect(detail).not.to.contain('Limit—');
+    } finally {
+      for (const key of Object.keys(budget))
+        if (!(key in saved)) delete (budget as Record<string, unknown>)[key];
+      Object.assign(budget, saved);
+    }
   });
 });

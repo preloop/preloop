@@ -128,9 +128,10 @@ def _server(
             *scope,
             server.last_scan_at.is_not(None),
             server.status == "active",
-            server.last_error.is_(None),
         ),
     )
+    # A server that is away for a moment was still connected. Tools shows
+    # that it cannot be reached; this step is not to do again.
     if tools:
         return Step(
             "server",
@@ -1051,7 +1052,13 @@ def _reports(db: Session, account_id: UUID) -> Step:
                 "/console/trackers",
                 facts,
             )
-        return Step("reports", TODO, "Not scheduled.", "/console/reports", facts)
+        return Step(
+            "reports",
+            TODO,
+            "Not scheduled.",
+            "/console/reports/delivery",
+            facts,
+        )
     latest = (
         delivery_schedule.report_query(db, account_id, {})
         .with_entities(run.id, run.status, run.result)
@@ -1064,7 +1071,7 @@ def _reports(db: Session, account_id: UUID) -> Step:
             "reports",
             WAITING,
             "Schedule saved. No report yet.",
-            "/console/reports",
+            "/console/reports/delivery",
             facts,
         )
     href = f"/console/reports/delivery/{latest.id}"

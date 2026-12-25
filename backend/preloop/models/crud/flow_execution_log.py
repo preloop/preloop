@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.utils.secret_scrubbing import scrub_secrets, scrub_structure
 from .base import CRUDBase
+from .gateway_call_body import crud_gateway_call_body
 
 #: Longest message stored for one log line. Agent streams can emit one huge
 #: line of binary garbage on a disconnect; the tail is not useful.
@@ -122,6 +123,28 @@ def _account_for_execution(db: Session, execution_id: Any) -> Optional[str]:
         _execution_accounts.clear()
     _execution_accounts[key] = account_id
     return account_id
+
+
+def stored_log_metadata(
+    db: Session, execution_id: Any, log_type: Any, metadata: Any
+) -> Any:
+    """Return the metadata a log row keeps, content of a model call excepted.
+
+    Args:
+        db: Database session. The content is written in its transaction.
+        execution_id: Execution the row belongs to.
+        log_type: Type of the row.
+        metadata: The metadata after :func:`storable_log_metadata`.
+    """
+    if log_type != "model_gateway_call":
+        return metadata
+    return crud_gateway_call_body.store(
+        db,
+        metadata,
+        account_id=_account_for_execution(db, execution_id),
+        occurred_at=datetime.now(timezone.utc),
+        flow_execution_id=execution_id,
+    )
 
 
 class CRUDFlowExecutionLog(CRUDBase[models.FlowExecutionLog]):
@@ -463,8 +486,13 @@ class CRUDFlowExecutionLog(CRUDBase[models.FlowExecutionLog]):
             message=storable_log_message(
                 message, _account_for_execution(db, execution_id)
             ),
-            metadata_=storable_log_metadata(
-                metadata, _account_for_execution(db, execution_id)
+            metadata_=stored_log_metadata(
+                db,
+                execution_id,
+                log_data.get("type"),
+                storable_log_metadata(
+                    metadata, _account_for_execution(db, execution_id)
+                ),
             ),
         )
         db.add(log_entry)

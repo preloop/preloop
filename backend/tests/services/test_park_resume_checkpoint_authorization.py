@@ -8,6 +8,7 @@ that link and authorizes them. A ``_resume`` payload without that link (for
 example one supplied in a webhook body) still raises.
 """
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -99,11 +100,18 @@ def _child_details(parked: SimpleNamespace) -> dict:
     return build_child_resume_details(parked, [outcome])
 
 
+def _saved_checkpoint(*_: object, **__: object) -> MagicMock:
+    """A checkpoint that can still be downloaded."""
+    return MagicMock(
+        ciphertext=b"sealed", expires_at=datetime.now(UTC) + timedelta(hours=1)
+    )
+
+
 def _checkpoint_env(context: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
     from preloop.models.crud import flow_artifact
 
     monkeypatch.setattr(settings, "flow_artifact_direct_upload", True)
-    monkeypatch.setattr(flow_artifact, "latest", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(flow_artifact, "latest", _saved_checkpoint)
     with (
         patch(
             "preloop.api.endpoints.flow_artifacts.mint_artifact_capability",
@@ -195,7 +203,7 @@ async def test_second_park_in_a_chain_reads_the_first_resume_checkpoint(
     calls: list[dict] = []
     monkeypatch.setattr(settings, "flow_artifact_direct_upload", True)
     monkeypatch.setattr(
-        flow_artifact, "latest", lambda *a, **k: calls.append(k) or MagicMock()
+        flow_artifact, "latest", lambda *a, **k: calls.append(k) or _saved_checkpoint()
     )
     with (
         patch(

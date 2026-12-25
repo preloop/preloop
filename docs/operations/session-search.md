@@ -40,15 +40,17 @@ become `transcript_message`, an operator note `operator_note`, and a
 session's title and summary a `session_summary` chunk. A `flow_log` writer
 exists but nothing calls it yet, so flow execution logs are not searchable.
 
-A gateway interaction's text is bounded (256 lines, 16000 characters, 2000
-per value). It is built newest first: the response, then the request
-conversation from the latest turn back. Every call of a long session resends
-the whole history, so the bound drops turns that an earlier call already
-indexed as its newest turn. Before this ordering the bound was spent on the
-opening turns, and the new turn and reply of a long session were never
-indexed. Chunks written that way stay as they are; the backfill below copies
-the stored gateway document text, which has the old order, so it cannot
-recover those turns.
+A gateway interaction's text holds only what the call added: new user and
+developer messages, the reply with its tool calls and their arguments, and new
+tool results. Every call of a session resends the whole history, so older
+turns are left to the call that introduced them, and a match points there.
+System prompts, tool definitions, ids, usage and cost are not indexed.
+
+The text is limited to 4000 characters per call and 2000 per value, shared
+between messages, reply and tool results so that none pushes out the others.
+The end of a very large tool result cannot be found by search. When Preloop
+first sees a session in the middle of its conversation, the turns before that
+are not indexed. Chunks written by earlier versions stay as they are.
 
 Text is split at about 1200
 characters with 200 of overlap, capped at 64 chunks per source, and the

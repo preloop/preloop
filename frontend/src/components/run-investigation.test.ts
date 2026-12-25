@@ -308,10 +308,9 @@ describe('Run investigation', () => {
     expect(api.callsTo(path + '/session-1')).to.be.empty;
   });
 
-  it('counts a linked session that is older than the first page', async () => {
+  it('lists a linked session that is older than the first page', async () => {
     const before = location.href;
     history.replaceState(null, '', '?sessionId=older');
-    const counts: number[] = [];
     try {
       api = mockApi({
         routes: [
@@ -322,16 +321,12 @@ describe('Run investigation', () => {
         ],
       });
       const host = await fixture(
-        html`<div
-          @run-sessions=${(event: CustomEvent) => counts.push(event.detail.count)}
-        >
+        html`<div>
           <run-investigation executionId="run-1"></run-investigation>
         </div>`
       );
-      await waitUntil(() => counts.length > 0);
       const root = host.querySelector('run-investigation')!.shadowRoot!;
       await waitUntil(() => root.querySelectorAll('article').length === 2);
-      expect(counts).to.eql([2]);
     } finally {
       history.replaceState(null, '', before);
     }

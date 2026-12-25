@@ -1,3 +1,4 @@
+import { unreachableSentence } from '../utils/server-contact';
 import { disclose } from '../console-motion';
 import { pinControl } from './pin-view';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
@@ -853,6 +854,14 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
           ? html`<span
               >The tool set ${item.tool_set} does not include this tool. An
               administrator can add it.</span
+            >`
+          : nothing
+      }
+      ${
+        item.unreachable != null
+          ? html`<span
+              >${unreachableSentence(item.unreachable, item.subject || 'called')}
+              <a href="/console/tools">Open Tools</a></span
             >`
           : nothing
       }

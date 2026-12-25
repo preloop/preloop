@@ -1,3 +1,10 @@
+import {
+  COMBINED_NOTICE,
+  GovernanceConflictError,
+  mergeGovernance,
+  saveGovernanceChange,
+  type GovernanceState,
+} from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { onLiveReturn } from '../../utils/live-return';
 import { pageCrumb } from '../../components/page-crumb';
@@ -44,6 +51,7 @@ import {
 import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import { confirmAgentRemoval } from '../../components/agent-remove-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
 import {
   CLAUDE_PROMPT_CHOICES,
@@ -70,7 +78,7 @@ import {
   watchAgentAccess,
   forgetAgentSnapshots,
 } from './agent-spend';
-import { subscriptionEstimate } from '../../utils/subscription-estimate';
+import { costLabel, type CostLabel } from '../../utils/cost-label';
 import {
   LitElement,
   css,
@@ -195,7 +203,6 @@ import {
 } from '../../utils/model-allowlist';
 import { hasInAppHistory } from '../../utils/in-app-history';
 import {
-  REMOVE_AGENT_CONSEQUENCE,
   getAgentLifecycleLabel,
   getAgentLifecycleVariant,
   getAgentSourceLabel,
@@ -569,10 +576,12 @@ export class AgentDetailView extends LitElement {
    * Last server-confirmed governance config; model-editor saves roll back to
    * this on failure so toggles never show unpersisted selections.
    */
-  private confirmedGovernance: SubjectGovernanceConfig | null = null;
+  private confirmedGovernance: GovernanceState | null = null;
+  /** The newest settings this page sent, stored or still on their way. */
+  private submittedGovernance: SubjectGovernanceConfig | null = null;
 
   /** Serializes available-model saves so rapid toggles cannot race. */
-  private modelSaveChain: Promise<void> = Promise.resolve();
+  private governanceSaveChain: Promise<void> = Promise.resolve();
 
   @state()
   private modelBudgetsText = '{}';
@@ -1178,6 +1187,12 @@ export class AgentDetailView extends LitElement {
         font-size: var(--console-text-card-title);
         font-weight: 600;
         font-variant-numeric: tabular-nums;
+      }
+      .ap-fact small {
+        display: block;
+        font-size: var(--console-text-meta);
+        font-weight: 400;
+        color: var(--console-meta-color);
       }
       .ap-fact sl-skeleton {
         width: 4rem;
@@ -2333,7 +2348,8 @@ export class AgentDetailView extends LitElement {
         this.toolLimitUnknown =
           isNewConsole() && !!governance.tool_limit_unknown;
         this.governance = governance.config;
-        this.confirmedGovernance = governance.config;
+        this.confirmedGovernance = governance;
+        this.submittedGovernance = governance.config;
         this.accountNativeApprovalDefault =
           defaults?.defaults.native_tool_approvals ?? null;
         this.accountClaudeCodePrompts =
@@ -2725,43 +2741,39 @@ export class AgentDetailView extends LitElement {
   }
 
   /**
-   * D-05: subscription requests are $0 spend, so the strip also says what the
-   * spend would have been at pay-per-use prices, as an estimate with the
-   * coverage the Cost page uses. Nothing for an agent with no subscription use.
+   * Subscription requests are not billed one by one, so the strip also says
+   * what they would have cost at list price. Nothing for an agent with none.
    */
   /** The strip's spend: a lower bound or "Unpriced", never a false zero. */
   private renderAggregateSpend(aggregate: ManagedAgentUsageAggregate) {
-    const words = spendWords(
-      aggregateSpend(aggregate),
-      formatUsd,
-      formatUsdExact
-    );
+    const words = this.spendLabel(aggregate);
     return html`<span data-testid="agent-spend" title=${words.title}
       >${words.text}</span
     >`;
   }
 
+  /** Billed, covered by a subscription, or without a price. */
+  private spendLabel(aggregate: ManagedAgentUsageAggregate): CostLabel {
+    return costLabel({
+      amount: aggregate.estimated_cost,
+      requests: aggregate.total_requests,
+      unpriced: aggregate.unpriced_requests,
+      covered: this.spendWithheld ? undefined : aggregate.subscription_usage,
+    });
+  }
+
   private renderWithoutSubscriptions(
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
-    if (
-      !aggregate?.subscription_usage?.request_count ||
-      this.spendWithheld ||
-      aggregate.unpriced_requests === null ||
-      aggregate.unpriced_requests ||
-      !Number.isFinite(aggregate.estimated_cost) ||
-      aggregate.estimated_cost == null
-    )
+    if (!aggregate?.subscription_usage?.request_count || this.spendWithheld)
       return nothing;
-    const estimate = subscriptionEstimate(
-      aggregate.estimated_cost,
-      aggregate.subscription_usage
-    );
+    const { note, title } = this.spendLabel(aggregate);
+    if (!note) return nothing;
     return html`<span
       class="strip-estimate"
       data-testid="agent-without-subscriptions"
-      title=${estimate.title}
-      >Without subscriptions: ${estimate.text} (estimate)</span
+      title=${title}
+      >${note}</span
     >`;
   }
 
@@ -3973,7 +3985,6 @@ export class AgentDetailView extends LitElement {
       return;
     }
     this.actionLoading = true;
-    const generation = this.editorContextGeneration;
     try {
       const parsedBudgets = JSON.parse(this.modelBudgetsText || '{}');
       const config: SubjectGovernanceConfig = {
@@ -3987,26 +3998,15 @@ export class AgentDetailView extends LitElement {
         native_tool_approvals: this.governance.native_tool_approvals ?? null,
         claude_code_prompts: this.governance.claude_code_prompts ?? null,
       };
-      const response = await updateAgentGovernance(this.agentId, config);
-      if (generation !== this.editorContextGeneration) return;
-      this.governance = response.config;
-      this.confirmedGovernance = response.config;
-      this.scopedToolRules = normalizeScopedToolRules(
-        response.config.tool_rules
-      );
-      this.toolEnabledOverrides = response.config.tool_enabled_overrides || {};
-      this.allowedModelsText = this.formatAllowedModelsText(
-        response.config.allowed_models
-      );
-      this.modelBudgetsText = JSON.stringify(
-        response.config.model_budgets || {},
-        null,
-        2
-      );
+      await this.storeGovernance(config);
     } catch (error) {
-      console.error('Failed to update agent governance:', error);
-      this.error =
-        error instanceof Error ? error.message : 'Failed to update governance';
+      if (!(error instanceof GovernanceConflictError)) {
+        console.error('Failed to update agent governance:', error);
+        this.error =
+          error instanceof Error
+            ? error.message
+            : 'Failed to update governance';
+      } else if (!propagateError) this.reportGovernanceConflict(error);
       if (propagateError) throw error;
     } finally {
       this.actionLoading = false;
@@ -4014,13 +4014,89 @@ export class AgentDetailView extends LitElement {
   }
 
   /**
+   * Save one change to the stored settings, after any save still running.
+   *
+   * Only what this person changed is applied. When somebody else saved in
+   * between, their change stays: both are combined, or the person is told
+   * when both changed the same part.
+   */
+  private storeGovernance(mine: SubjectGovernanceConfig): Promise<void> {
+    const generation = this.editorContextGeneration;
+    const agentId = this.agentId;
+    const before = this.submittedGovernance ?? mine;
+    this.submittedGovernance = mine;
+    const current = () =>
+      generation === this.editorContextGeneration &&
+      agentId === this.agentId &&
+      this.canSaveEditorContext();
+    const task = this.governanceSaveChain.then(async () => {
+      if (!current()) return;
+      const stored = this.confirmedGovernance ?? { config: before };
+      try {
+        const own = mergeGovernance(before, mine, stored.config);
+        if (own.conflicts.length)
+          throw new GovernanceConflictError(own.conflicts, stored);
+        const { saved, combined } = await saveGovernanceChange({
+          base: stored,
+          mine: own.config,
+          read: () => getAgentGovernance(agentId),
+          write: (config, revision) =>
+            updateAgentGovernance(agentId, config, revision),
+        });
+        if (!current()) return;
+        this.confirmedGovernance = saved;
+        // A later change waits in line and already shows on the page.
+        if (this.submittedGovernance === mine)
+          this.showGovernance(saved.config);
+        if (combined) this.toast(COMBINED_NOTICE, 'success');
+      } catch (error) {
+        if (current()) {
+          if (error instanceof GovernanceConflictError) {
+            this.confirmedGovernance = error.current;
+            this.showGovernance(error.current.config);
+          } else if (this.submittedGovernance === mine)
+            this.submittedGovernance = this.confirmedGovernance?.config ?? null;
+        }
+        throw error;
+      }
+    });
+    this.governanceSaveChain = task.catch(() => undefined);
+    return task;
+  }
+
+  /** Put the stored settings into every editor of this page. */
+  private showGovernance(config: SubjectGovernanceConfig): void {
+    this.submittedGovernance = config;
+    this.governance = config;
+    this.scopedToolRules = normalizeScopedToolRules(config.tool_rules);
+    this.toolEnabledOverrides = config.tool_enabled_overrides || {};
+    this.allowedModelsText = this.formatAllowedModelsText(
+      config.allowed_models
+    );
+    this.modelBudgetsText = JSON.stringify(config.model_budgets || {}, null, 2);
+  }
+
+  private reportGovernanceConflict(error: GovernanceConflictError): void {
+    this.toast(error.message, 'warning');
+  }
+
+  private toast(message: string, variant?: string): void {
+    this.dispatchEvent(
+      new CustomEvent('show-toast', {
+        detail: { message, variant },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  /**
    * Persist an explicit available-model list for this agent through the
    * governance endpoint, preserving every other governance field.
    *
-   * Updates are applied optimistically for immediate checkbox feedback, then
-   * serialized through a promise chain so rapid toggles cannot resolve out of
-   * order; a failed PUT rolls the editor back to the last server-confirmed
-   * state instead of leaving unpersisted selections on screen.
+   * The change shows at once. A failed save rolls the editor back to the last
+   * settings the server confirmed instead of leaving an unsaved selection on
+   * screen.
    */
   private async saveAllowedModels(models: string[]): Promise<void> {
     if (!this.canSaveEditorContext()) {
@@ -4029,58 +4105,29 @@ export class AgentDetailView extends LitElement {
     this.governance = { ...this.governance, allowed_models: [...models] };
     this.allowedModelsText = this.formatAllowedModelsText(models);
     this.actionLoading = true;
-    const generation = this.editorContextGeneration;
-    const agentId = this.agentId;
-    const task = this.modelSaveChain.then(() => {
-      if (
-        generation === this.editorContextGeneration &&
-        agentId === this.agentId
-      )
-        return this.persistAllowedModels();
-    });
-    this.modelSaveChain = task.then(
-      () => undefined,
-      () => undefined
-    );
     try {
-      await task;
-    } finally {
-      this.actionLoading = false;
-    }
-  }
-
-  private async persistAllowedModels(): Promise<void> {
-    if (!this.canSaveEditorContext()) {
-      return;
-    }
-    const generation = this.editorContextGeneration;
-    try {
-      const response = await updateAgentGovernance(this.agentId, {
-        ...this.governance,
+      await this.storeGovernance({
+        ...(this.submittedGovernance ?? this.governance),
+        allowed_models: [...models],
       });
-      if (generation !== this.editorContextGeneration) return;
-      this.confirmedGovernance = response.config;
-      this.governance = response.config;
-      this.scopedToolRules = normalizeScopedToolRules(
-        response.config.tool_rules
-      );
-      this.toolEnabledOverrides = response.config.tool_enabled_overrides || {};
-      this.allowedModelsText = this.formatAllowedModelsText(
-        response.config.allowed_models
-      );
       this.error = null;
     } catch (error) {
+      if (error instanceof GovernanceConflictError) {
+        this.reportGovernanceConflict(error);
+        return;
+      }
       console.error('Failed to update agent models:', error);
       this.error =
         error instanceof Error ? error.message : 'Failed to update models';
-      // Roll back to the last state the server confirmed so the toggles do
-      // not keep showing a selection that was never persisted.
       if (this.confirmedGovernance) {
-        this.governance = { ...this.confirmedGovernance };
+        const { config } = this.confirmedGovernance;
+        this.governance = { ...config };
         this.allowedModelsText = this.formatAllowedModelsText(
-          this.confirmedGovernance.allowed_models
+          config.allowed_models
         );
       }
+    } finally {
+      this.actionLoading = false;
     }
   }
 
@@ -4404,7 +4451,9 @@ export class AgentDetailView extends LitElement {
         })
       );
     } catch (err) {
-      this.scopedToolRules = previous;
+      // After a conflict the page already shows the other person's rules.
+      if (!(err instanceof GovernanceConflictError))
+        this.scopedToolRules = previous;
       settlement?.reject?.(
         err instanceof Error ? err.message : 'Failed to save rule'
       );
@@ -4465,13 +4514,10 @@ export class AgentDetailView extends LitElement {
     if (!this.agentId || !this.agent) {
       return;
     }
-    const confirmed = await confirmDialog({
-      title: 'Remove agent',
-      message: `Remove ${this.agent.display_name} from the managed agents list?`,
-      detail: REMOVE_AGENT_CONSEQUENCE,
-      confirmLabel: 'Remove agent',
-      variant: 'danger',
-    });
+    const confirmed = await confirmAgentRemoval(
+      this.agent.display_name,
+      this.agent.agent_kind || this.agent.session_source_type
+    );
     if (!confirmed) {
       return;
     }
@@ -6279,9 +6325,7 @@ export class AgentDetailView extends LitElement {
       !!aggregate &&
       aggregate.total_requests === 0 &&
       aggregate.session_count > 0;
-    const factSpend = aggregate
-      ? spendWords(aggregateSpend(aggregate), formatUsd, formatUsdExact)
-      : null;
+    const factSpend = aggregate ? this.spendLabel(aggregate) : null;
     const fact = (label: string, value: unknown, title = '') =>
       html`<div class="ap-fact">
         <dt>${label}</dt>
@@ -6307,13 +6351,12 @@ export class AgentDetailView extends LitElement {
         ${fact('Held', count(activity?.totals.held, canSeeCases))}
         ${fact('Denied', count(activity?.totals.denied, canSeeSessions && canSeeCases))}
         ${fact(
-          'Estimated cost',
+          'Cost',
           !aggregate
             ? '—'
             : notMetered
               ? 'Cost not metered'
-              : factSpend!.text +
-                (factSpend!.text === 'Unpriced' ? '' : ' est.'),
+              : html`${factSpend!.text}${factSpend!.note ? html`<small>${factSpend!.note}</small>` : nothing}`,
           factSpend ? factSpend.title : ''
         )}
         ${fact(
@@ -6595,7 +6638,7 @@ export class AgentDetailView extends LitElement {
             'Tool calls',
             'Held',
             'Denied',
-            'Estimated cost',
+            'Cost',
             'Last seen',
           ].map(
             (label) =>

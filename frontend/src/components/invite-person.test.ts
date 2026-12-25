@@ -71,6 +71,7 @@ function stubApi(
     canManage?: boolean;
     privateSet?: boolean;
     samples?: unknown[];
+    planLimit?: boolean;
   } = {}
 ) {
   const writes: { url: string; body: unknown }[] = [];
@@ -112,6 +113,13 @@ function stubApi(
             },
             201
           );
+    }
+    if (url.endsWith('/invitations/inv-1/link')) {
+      writes.push({ url, body: null });
+      return json({
+        url: 'https://console.example.com/invitations/accept?token=synthetic',
+        expires_at: '2026-12-31T00:00:00Z',
+      });
     }
     if (url.includes('/resend')) {
       writes.push({ url, body: null });
@@ -167,7 +175,10 @@ function stubApi(
         can_manage: options.canManage ?? options.setsStatus !== 403,
         assignments: [],
       });
-    if (url.includes('/roles')) return json({ roles, total: 2 });
+    if (url.includes('/roles'))
+      return options.planLimit
+        ? json({ detail: { code: 'upgrade_required', feature: 'rbac' } }, 402)
+        : json({ roles, total: 2 });
     if (url.includes('/teams'))
       return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
     if (url.includes('/tool-sets'))
@@ -343,6 +354,21 @@ describe('invite-person', () => {
     setConsoleSession(null);
     sinon.restore();
     localStorage.removeItem('accessToken');
+  });
+
+  it('names the plan limit instead of blaming roles', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    stubApi({ planLimit: true });
+    const el = await fixture<InvitePerson>(
+      html`<invite-person open></invite-person>`
+    );
+    await waitUntil(() => root(el).querySelector('[role=alert]'));
+    const body = root(el).textContent!.replace(/\s+/g, ' ');
+    expect(body).to.include('The Team plan adds members and roles.');
+    expect(body).not.to.include('account admin');
+    expect(body).not.to.include('Retry');
+    expect(root(el).querySelector('sl-button[href$="/settings/plan"]')).to
+      .exist;
   });
 
   it('does not infer agent access from an admin name or missing permissions', async () => {
@@ -888,13 +914,62 @@ describe('invite-person', () => {
       '[data-testid=invite-direct] a'
     )!;
     expect(link.getAttribute('href')).to.equal('/console/people?dialog=create');
-    let asked = 0;
+    await fillPerson(el);
+    const drafts: unknown[] = [];
     el.addEventListener('invite-create-direct', (e) => {
-      asked += 1;
+      drafts.push((e as CustomEvent).detail);
       e.preventDefault();
     });
     link.click();
-    expect(asked).to.equal(1);
+    expect(drafts).to.deep.equal([{ email: 'invite@example.com' }]);
+    permissions.pop();
+    invalidateApiCaches();
+  });
+
+  it('ends with a link to share when the server cannot send email', async () => {
+    localStorage.setItem('accessToken', 'test');
+    invalidateApiCaches();
+    permissions.push('manage_users');
+    const writes = stubApi({ mail: false, emailSent: false });
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(
+      () =>
+        primary(el).textContent!.trim() === 'Create invitation' &&
+        !primary(el).hasAttribute('disabled')
+    );
+    primary(el).click();
+    await waitUntil(() => root(el).querySelector('invitation-link'));
+    expect(root(el).textContent).to.contain('share the link yourself');
+    expect(root(el).textContent).not.to.contain('Retry delivery');
+    const share = root(el).querySelector('invitation-link')!;
+    await share.updateComplete;
+    // The link is a credential: nothing asks for it before the person does.
+    expect(writes.some((w) => w.url.endsWith('/link'))).to.equal(false);
+    share.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => share.shadowRoot!.querySelector('input'));
+    expect(share.shadowRoot!.querySelector('input')!.value).to.equal(
+      'https://console.example.com/invitations/accept?token=synthetic'
+    );
+    const drafts: unknown[] = [];
+    el.addEventListener('invite-create-direct', (e) => {
+      drafts.push((e as CustomEvent).detail);
+      e.preventDefault();
+    });
+    root(el)
+      .querySelector<HTMLAnchorElement>('[data-testid=invite-direct] a')!
+      .click();
+    expect(drafts).to.deep.equal([
+      {
+        email: 'invite@example.com',
+        invitation: { id: 'inv-1', access: 'Member · Support tools' },
+      },
+    ]);
     permissions.pop();
     invalidateApiCaches();
   });

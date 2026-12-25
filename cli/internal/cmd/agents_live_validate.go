@@ -300,22 +300,7 @@ func runGatewayLiveValidationFrom(
 	}
 
 	passed := requestErr == nil && searchErr == nil && searchHit != nil && searchHit.StatusCode < 400
-	liveValidationStatus := "failed"
-	if passed {
-		liveValidationStatus = "passed"
-	} else if isUpstreamRateLimitedValidationError(requestErr) {
-		liveValidationStatus = "throttled"
-	} else if isUpstreamBillingValidationError(requestErr) {
-		liveValidationStatus = "upstream_unavailable"
-	} else if isLiveValidationTimeout(requestErr) {
-		liveValidationStatus = "timeout"
-	} else if isUpstreamTransientValidationError(requestErr) {
-		liveValidationStatus = "upstream_transient"
-	}
-	if isTerminalSubscriptionValidationError(agent, requestErr) {
-		liveValidationStatus = "credential_repair_required"
-	}
-	budgetDenied := !passed && isPreloopBudgetDenialValidationError(requestErr)
+	liveValidationStatus, failureReason := classifyLiveValidation(agent, passed, requestErr)
 	result := mergeStringMaps(validationResult, map[string]interface{}{
 		"live_validation_attempted":      true,
 		"live_validation_attempts":       probeAttempts,
@@ -328,16 +313,8 @@ func runGatewayLiveValidationFrom(
 		"live_validation_runtime_source": runtimePrincipalIDForAgent(agent),
 		"live_validation_endpoint":       endpointKey,
 	})
-	switch liveValidationStatus {
-	case "throttled":
-		result["live_validation_failure_reason"] = "upstream_rate_limited"
-	case "upstream_unavailable":
-		result["live_validation_failure_reason"] = "upstream_billing"
-	case "upstream_transient":
-		result["live_validation_failure_reason"] = "upstream_transient"
-	}
-	if budgetDenied {
-		result["live_validation_failure_reason"] = "preloop_budget_exceeded"
+	if failureReason != "" {
+		result["live_validation_failure_reason"] = failureReason
 	}
 	// Intentionally omit api key ids from the result map so they cannot
 	// flow into validation status logging (go/clear-text-logging).
@@ -373,6 +350,28 @@ func runGatewayLiveValidationFrom(
 		Passed:           passed,
 		ValidationResult: result,
 	}, validationErr
+}
+
+// classifyLiveValidation names the outcome of a probe the same way for every
+// agent kind: the status the console shows and, when known, the reason.
+func classifyLiveValidation(agent AgentConfig, passed bool, requestErr error) (string, string) {
+	switch {
+	case passed:
+		return "passed", ""
+	case isTerminalSubscriptionValidationError(agent, requestErr):
+		return "credential_repair_required", ""
+	case isPreloopBudgetDenialValidationError(requestErr):
+		return "failed", "preloop_budget_exceeded"
+	case isUpstreamRateLimitedValidationError(requestErr):
+		return "throttled", "upstream_rate_limited"
+	case isUpstreamBillingValidationError(requestErr):
+		return "upstream_unavailable", "upstream_billing"
+	case isLiveValidationTimeout(requestErr):
+		return "timeout", ""
+	case isUpstreamTransientValidationError(requestErr):
+		return "upstream_transient", "upstream_transient"
+	}
+	return "failed", ""
 }
 
 // isPreloopBudgetDenialValidationError reports whether the probe was refused
@@ -566,23 +565,17 @@ func liveValidationStatusGatewayVerified(validationResult map[string]interface{}
 	return status == "throttled" || status == "upstream_unavailable"
 }
 
-// liveValidationStatusKeepsGatewayConfig reports whether a failed or
-// inconclusive live validation must keep the managed gateway configuration
-// in place. This covers everything gateway-verified (throttled / billing)
-// plus transient upstream 5xx failures: rolling the routing back over a
-// temporary provider outage would leave the enrollment in a state where
-// “preloop agents validate <agent> --live“ can never succeed again
-// (“managed model gateway provider is not configured“), forcing a full
-// re-onboard for what is likely a passing check five minutes later.
-func liveValidationStatusKeepsGatewayConfig(validationResult map[string]interface{}) bool {
+// liveValidationStatusInconclusive reports whether a probe failed for a reason
+// that says nothing about the enrollment itself: the provider throttled it,
+// refused it over billing, answered 5xx, or did not answer in time. The
+// status persisted for the console differs from a definitive failure; what
+// happens to the agent's configuration does not (see keepAfterFailedProbe).
+func liveValidationStatusInconclusive(validationResult map[string]interface{}) bool {
 	if liveValidationStatusGatewayVerified(validationResult) {
 		return true
 	}
-	if validationResult == nil {
-		return false
-	}
 	status, _ := validationResult["live_validation_status"].(string)
-	return status == "upstream_transient" || status == "timeout" || status == "credential_repair_required"
+	return status == "upstream_transient" || status == "timeout"
 }
 
 // liveValidationUpstreamNote explains an upstream-side refusal to the operator,
@@ -609,8 +602,8 @@ func liveValidationOutcomeGatewayVerified(outcome *managedLiveValidationOutcome)
 	return outcome != nil && liveValidationStatusGatewayVerified(outcome.ValidationResult)
 }
 
-func liveValidationOutcomeKeepsGatewayConfig(outcome *managedLiveValidationOutcome) bool {
-	return outcome != nil && liveValidationStatusKeepsGatewayConfig(outcome.ValidationResult)
+func liveValidationOutcomeInconclusive(outcome *managedLiveValidationOutcome) bool {
+	return outcome != nil && liveValidationStatusInconclusive(outcome.ValidationResult)
 }
 
 // liveValidationGatewayRolledBack reports whether the managed gateway
@@ -876,27 +869,24 @@ func resolveClaudeSelectionGatewayModelAlias(
 		if alias == "" ||
 			claudeSelectionFromModelRef(alias) != "" ||
 			claudeSelectionFromModelRef(identifier) != "" ||
-			!claudeModelMatchesSelection(selection, alias, identifier) {
+			!claudeModelMatchesSelection(selection, alias, identifier) ||
+			isPrereleaseModel(firstNonEmpty(identifier, alias)) {
 			continue
 		}
-		candidates = append(candidates, candidate{
-			alias: alias,
-			key:   modelVersionSortKey(alias + " " + identifier),
-		})
+		key, _ := claudeModelVersionKey(firstNonEmpty(identifier, alias))
+		candidates = append(candidates, candidate{alias: alias, key: key})
 	}
 	for _, model := range models {
 		provider := strings.ToLower(strings.TrimSpace(model.ProviderName))
 		identifier := strings.TrimSpace(model.ModelIdentifier)
 		if provider != "anthropic" ||
 			claudeSelectionFromModelRef(identifier) != "" ||
-			!claudeModelMatchesSelection(selection, identifier, model.Name) {
+			!claudeModelMatchesSelection(selection, identifier, model.Name) ||
+			isPrereleaseModel(identifier) {
 			continue
 		}
-		alias := "anthropic/" + identifier
-		candidates = append(candidates, candidate{
-			alias: alias,
-			key:   modelVersionSortKey(identifier + " " + model.Name),
-		})
+		key, _ := claudeModelVersionKey(identifier)
+		candidates = append(candidates, candidate{alias: "anthropic/" + identifier, key: key})
 	}
 	if len(candidates) == 0 {
 		if alias := resolveClaudeSelectionFromAnthropicModels(selection); alias != "" {
@@ -1042,13 +1032,12 @@ func selectHighestClaudeModelAlias(selection string, modelIDs []string) string {
 	candidates := make([]candidate, 0)
 	for _, id := range modelIDs {
 		if !claudeModelMatchesSelection(selection, id) ||
-			claudeSelectionFromModelRef(id) != "" {
+			claudeSelectionFromModelRef(id) != "" ||
+			isPrereleaseModel(id) {
 			continue
 		}
-		candidates = append(candidates, candidate{
-			id:  id,
-			key: modelVersionSortKey(id),
-		})
+		key, _ := claudeModelVersionKey(id)
+		candidates = append(candidates, candidate{id: id, key: key})
 	}
 	if len(candidates) == 0 {
 		return ""
@@ -1320,7 +1309,13 @@ func runGeminiLiveValidation(
 // Parallel post-onboarding live-validate orchestrator.
 // ---------------------------------------------------------------------------
 
-type enrollmentProbeTransaction struct{ finish func(error) }
+// enrollmentProbeTransaction is what a deferred probe may still do to the
+// enrollment it checks: keep asks whether to keep the configuration after a
+// failed probe, finish commits the enrollment or undoes it.
+type enrollmentProbeTransaction struct {
+	keep   func(failure error) bool
+	finish func(failure error)
+}
 
 // deferredLiveValidationResult is the payload “runDeferredLiveValidationsParallel“
 // returns about a single agent — used by callers (e.g. the “--all“
@@ -1419,10 +1414,11 @@ func runDeferredLiveValidationsParallel(
 		// the new status immediately. Persistence failures are non-fatal:
 		// the on-disk validation_result has already been computed and we
 		// still print a clear status line to the user.
+		failure := deferredProbeFailure(result)
 		if result.Outcome != nil {
 			persistDeferredLiveValidationResult(client, result)
 		}
-		recoverDeferredGatewayValidationFailure(output, result)
+		finishDeferredProbe(result, failure)
 		printDeferredLiveValidationLine(output, result)
 		results = append(results, result)
 	}
@@ -1430,23 +1426,31 @@ func runDeferredLiveValidationsParallel(
 	return results
 }
 
-func recoverDeferredGatewayValidationFailure(
-	output interface{ Write(p []byte) (int, error) },
-	result deferredLiveValidationResult,
-) {
+// deferredProbeFailure returns why the enrollment must be undone, or nil when
+// the probe passed or the person keeps the configuration anyway.
+func deferredProbeFailure(result deferredLiveValidationResult) error {
 	failure := result.Err
 	if failure == nil && result.Outcome != nil && !result.Outcome.Passed {
 		failure = errors.New("gateway probe did not pass")
 	}
-	if failure != nil && result.Outcome != nil && result.Outcome.ValidationResult["live_validation_status"] != "credential_repair_required" && liveValidationStatusKeepsGatewayConfig(result.Outcome.ValidationResult) {
-		fmt.Fprintf(output, "      Note: %s; keeping the Preloop gateway configuration in place. Re-verify with: preloop agents validate %s --live\n", liveValidationUpstreamNote(result.Outcome.ValidationResult), shellQuoteAgentName(resolveAgentDisplayName(result.Agent)))
-		failure = nil
+	tx := result.Agent.deferredProbe
+	if failure == nil || tx == nil || tx.keep == nil || !tx.keep(failure) {
+		return failure
 	}
-	if tx := result.Agent.deferredProbe; tx != nil && tx.finish != nil {
-		tx.finish(failure)
-		if failure != nil && result.Outcome != nil && result.Outcome.ValidationResult != nil {
-			clearManagedGatewayValidationFlags(result.Outcome.ValidationResult)
-		}
+	if result.Outcome != nil && result.Outcome.ValidationResult != nil {
+		result.Outcome.ValidationResult[liveValidationKeptKey] = true
+	}
+	return nil
+}
+
+func finishDeferredProbe(result deferredLiveValidationResult, failure error) {
+	tx := result.Agent.deferredProbe
+	if tx == nil || tx.finish == nil {
+		return
+	}
+	tx.finish(failure)
+	if failure != nil && result.Outcome != nil && result.Outcome.ValidationResult != nil {
+		clearManagedGatewayValidationFlags(result.Outcome.ValidationResult)
 	}
 }
 
@@ -1506,10 +1510,7 @@ func deferredLiveValidationPersistStatus(outcome *managedLiveValidationOutcome) 
 	if outcome.Passed {
 		return "validated"
 	}
-	if outcome.ValidationResult["live_validation_status"] == "credential_repair_required" {
-		return "validation_failed"
-	}
-	if liveValidationOutcomeKeepsGatewayConfig(outcome) {
+	if liveValidationOutcomeInconclusive(outcome) {
 		return "validation_inconclusive"
 	}
 	return "validation_failed"
@@ -1605,56 +1606,8 @@ func printDeferredLiveValidationLine(
 		return
 	}
 	if result.Err != nil {
-		status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
-		if status == "credential_repair_required" {
-			if result.Agent.deferredProbe != nil {
-				fmt.Fprintf(output, "  %s: the provider rejected the imported login. Refresh the login and run preloop agents onboard %s.\n", name, shellQuoteAgentName(result.Agent.Name))
-				return
-			}
-			fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result))                     //nolint:errcheck
-			fmt.Fprintf(output, "      Repair: %s\n", subscriptionReconnectCommand(result.Agent)) //nolint:errcheck
-			return
-		}
-		switch status {
-		case "throttled", "upstream_unavailable", "upstream_transient", "timeout":
-			// Keep the nuanced status wording for inconclusive upstream outcomes.
-			label := "failed"
-			switch status {
-			case "timeout":
-				label = "inconclusive (request timed out)"
-			case "throttled":
-				label = "throttled"
-			case "upstream_unavailable":
-				label = "inconclusive (upstream provider refused)"
-			case "upstream_transient":
-				label = "failed (transient upstream error after retries)"
-			}
-			fmt.Fprint(output, formatCLIError(fmt.Sprintf(
-				"  ✗ %s: direct gateway route/accounting probe FAILED (%s), model=%s, latency=%.1fs: %v\n",
-				name,
-				label,
-				deferredLiveValidationModelAlias(result),
-				result.Duration.Seconds(),
-				result.Err,
-			))) //nolint:errcheck
-		default:
-			fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result)) //nolint:errcheck
-		}
-		if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
-			// The gateway config was reverted: ``validate --live`` can no
-			// longer succeed, so the only useful recovery is a re-onboard.
-			fmt.Fprintf(
-				output,
-				"      Run: preloop agents onboard %s\n",
-				shellQuoteAgentName(result.Agent.Name),
-			)
-		} else {
-			fmt.Fprintf(
-				output,
-				"      Run: preloop agents validate %s --live\n",
-				shellQuoteAgentName(name),
-			)
-		}
+		fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result)) //nolint:errcheck
+		fmt.Fprintf(output, "      %s\n", failedProbeNextStep(result))    //nolint:errcheck
 		return
 	}
 	fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result)) //nolint:errcheck
@@ -1691,6 +1644,10 @@ func applyLiveValidationOutcomesToSummary(
 			}
 			if result.Outcome != nil && !result.Outcome.Passed && outcomes[i].Status == agentOnboardingStatusOnboarded {
 				outcomes[i].Status = agentOnboardingStatusPartial
+				if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
+					// Nothing of this enrollment is left on the machine.
+					outcomes[i].Status = agentOnboardingStatusFailed
+				}
 				outcomes[i].Reason = reason
 				break
 			}
@@ -1719,41 +1676,17 @@ func liveValidationSummaryReason(result deferredLiveValidationResult) string {
 	if result.Outcome.Passed {
 		return directGatewayProbeEvidence
 	}
-	quotedName := shellQuoteAgentName(resolveAgentDisplayName(result.Agent))
-	revalidate := fmt.Sprintf(
-		"re-verify with: preloop agents validate %s --live",
-		quotedName,
-	)
-	status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
-	switch status {
-	case "credential_repair_required":
-		if result.Agent.deferredProbe != nil {
-			return "the provider rejected the imported login; refresh the login and run preloop agents onboard " + quotedName
-		}
-		return "gateway validation failed: " + firstErrorLine(result.Err) + "; repair: " + subscriptionReconnectCommand(result.Agent)
-	case "timeout":
-		return "live validation inconclusive (request timed out); model routing retained; " + revalidate
-	case "throttled":
-		return "live validation throttled — model traffic unverified; " + revalidate
-	case "upstream_unavailable":
-		return "live validation inconclusive (upstream billing/quota); " + revalidate
-	case "upstream_transient":
-		return "live validation failed (transient upstream 5xx after retries) — model traffic unverified; " + revalidate
+	cause := liveValidationCause(result.Err)
+	if message, _ := result.Outcome.ValidationResult["live_validation_error"].(string); cause == "" && message != "" {
+		cause = liveValidationCause(errors.New(message))
 	}
-	detail := ""
-	if result.Err != nil {
-		detail = ": " + firstErrorLine(result.Err)
-	} else if message, _ := result.Outcome.ValidationResult["live_validation_error"].(string); message != "" {
-		message, _, _ = strings.Cut(message, "\n")
-		detail = ": " + strings.TrimSpace(message)
+	if cause == "" {
+		cause = "the test request through Preloop did not pass"
 	}
 	if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
-		// The gateway routing was reverted — pointing at ``validate --live``
-		// would send the user to a command that can never succeed.
-		return "live validation failed" + detail +
-			"; model routing reverted — re-run: preloop agents onboard " + quotedName
+		cause += "; previous configuration restored"
 	}
-	return "live validation failed" + detail + "; " + revalidate
+	return "test request failed: " + cause + ". " + failedProbeNextStep(result)
 }
 
 func shellQuoteAgentName(name string) string {

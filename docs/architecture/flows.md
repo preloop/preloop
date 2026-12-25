@@ -347,6 +347,14 @@ The controller writes the chosen rule or default onto the execution under reserv
 
 **Eval / observe runs (structured result artifact).** The `Observe / Eval` preset (`backend/presets/003-observe-eval.yaml`) establishes a run → capture → serve contract: the agent writes its final report to `/workspace/result.json` (`preloop.eval.result/v1`: `status`, `summary`, `metrics`, `checks`, optional `artifacts`), the orchestrator captures it first-class on every terminal path (success, failure, stop, timeout) via the Docker archive API (no log scraping or sentinels) and persists it to `flow_execution.result` (JSONB, size-capped; malformed or unfetchable artifacts are recorded as wrapped `{"error": ...}` objects so failures stay visible). It is served on `GET /api/v1/flows/executions/{id}` and `GET /api/v1/flows/executions/{id}/result` (404 when the run reported nothing); list payloads exclude it. The artifact is also an active success-confirmation channel alongside `FLOW_EXECUTION_SUCCESS`: `success` confirms the flow; `error`, `failed`, and `failure` fail it; and eval `fail` remains a subject verdict rather than a flow failure. Preloop transports and meters the artifact; scoring is owned by the customer's own verifier. On the Kubernetes backend a completed pod's filesystem is unreachable through the API, so the agent script is wrapped to emit `result.json` (and the evidence pack, see below) into the pod's log stream as base64 between structured `PRELOOP_ARTIFACT_*` marker lines; the runner parses the emission back out of the pod log with the same validation and error surfaces as the Docker archive path, and the marker lines are filtered out of operator-facing logs and summaries.
 
+**Results of a run that was stopped.** A run ended by a turn, token or cost
+ceiling, the tool loop detector, its time limit or a person keeps the last
+`result.json` the agent wrote, on container and private-runner backends. The
+status and failure category still say why it stopped. `GET .../result` and the
+stored row serve the document, and `partial: true` marks it as unfinished work.
+The prompt of a run with a turn or token ceiling states that ceiling and asks
+for a first result early, so there is a document to keep.
+
 **Hosted review completion evidence.** The read-only startup chain computes an
 offline merge-base-to-head diff identity before setup and model startup. The
 controller accepts the bounded receipt only before observing agent start;
@@ -673,7 +681,7 @@ reattribute them.
 
 Implementation PRs can use [durable feedback subscriptions](../guide/flows/durable-implementation-feedback.md): PostgreSQL threads and inbox leases coordinate new execution turns, while native conversation artifacts remain isolated from workspace checkpoints. Repository events and bounded reconciliation advance CI/review gates without idle agent containers. Bitbucket review feedback requires a current changes-requested participant state and excludes automated summary comments; metadata updates skip successful reviews of the same pull request head. Feedback opt-in applies to future executions; a preview-and-adopt API binds one older publication explicitly. Live policy changes are checked again at atomic repair reservation. Missing native checkpoints fail closed unless the operator explicitly selected a source-only published-branch handoff. Unreadable repository requirements prevent readiness while fully verified feedback can still authorize bounded repairs.
 
-Forge reconciliation keeps one forge truth for pull request state. Feedback reads split merged from closed (`pr_merged`, `pr_closed`) on GitHub, GitLab and Bitbucket, and a throttled read waits out the provider's `Retry-After` instead of blocking. `services/pull_request_refresh.py` refreshes `IssueCostPullRequest.head_sha`, `state` and `merged_at` for open or not-yet-observed pull requests: at most 25 records and 25 API reads per one-minute tick, including fallback trackers and Bitbucket commit lookups, each open record re-armed after five minutes. Reads use `If-None-Match` when the forge supplies an ETag; Bitbucket Cloud PR reads explicitly fall back to plain GETs without a validator (see [forge reconciliation](../guide/forge-reconciliation.md)). A pull request webhook only marks its record due; a merge is never reverted by a later read. Webhook ingress claims each `X-GitHub-Delivery`, `X-Gitlab-Event-UUID` or Bitbucket `X-Request-UUID` in `forge_webhook_delivery` before queueing, answers a redelivery as a duplicate, and releases the claim when publication is not acknowledged. An unpublished claim can be taken over after two minutes; publication and release match the claim timestamp so a late holder cannot mutate its replacement. Copilot records follow the same bounded refresh and ingress dedupe paths.
+Forge reconciliation keeps one forge truth for pull request state. Feedback reads split merged from closed (`pr_merged`, `pr_closed`) on GitHub, GitLab and Bitbucket, and a throttled read waits out the provider's `Retry-After` instead of blocking. `services/pull_request_refresh.py` refreshes `IssueCostPullRequest.head_sha`, `state` and `merged_at` for open or not-yet-observed pull requests: at most 25 records and 25 API reads per one-minute tick, including fallback trackers and Bitbucket commit lookups, each open record re-armed after five minutes. Reads use `If-None-Match` when the forge supplies an ETag; Bitbucket Cloud PR reads explicitly fall back to plain GETs without a validator (see [forge reconciliation](../guide/forge-reconciliation.md)). A pull request webhook only marks its record due; a merge is never reverted by a later read. Webhook ingress claims each `X-GitHub-Delivery`, `X-Gitlab-Event-UUID` or Bitbucket `X-Request-UUID` in `forge_webhook_delivery` before queueing, answers a redelivery as a duplicate, and releases the claim when publication is not acknowledged. An unpublished claim can be taken over after two minutes; publication and release match the claim timestamp so a late holder cannot mutate its replacement. Copilot records follow the same bounded refresh and ingress dedupe paths. Before the refresh, the same tick drains `pushed_branch`: an allowed `git push` of an interactive session queues its repository and branch, and `services/pushed_branches.py` asks the forge for the pull request of that branch, at most 10 reads per tick. A confirmed match is stored as the `work_ref` of the recorded tool call, which the cost readers already follow (see [pull requests of interactive sessions](../guide/forge-reconciliation.md#pull-requests-of-interactive-sessions)).
 
 ## Delivery reports
 
@@ -688,10 +696,17 @@ the account's assessment budgets and tracker-write rules.
 Delivery Report automatic checkout skips repositories with no synced activity
 in the report window and preserves unknowns. Setup and git credentials travel
 as a gzip file: a Job-owned Kubernetes Secret, Docker pre-start upload, or the
-private runner's existing chunked seed transport. Launch scripts contain a
-constant file reader. Failed runs remain visible without a result document;
-account-scoped row locking claims one owner/lead failure email per execution.
+private runner's existing chunked seed transport. A Kubernetes identity that
+may not create Secrets (asked with a SelfSubjectAccessReview) also gets the
+chunked seed. Launch scripts contain a constant file reader. Failed runs remain
+visible without a result document; account-scoped row locking claims one
+owner/lead failure email per execution.
+Consecutive failed scheduled runs are one derived Inbox row per flow
+(`failure:{flow_id}:scheduled_report`), gone after the next scheduled success.
 See [launch verification](../testing/delivery-report-launch-size.md).
+
+Jira verdicts come only from published `merge_audit` lifecycle rows, never from
+the audit run's raw result.
 
 Delivery Report repository checkouts never generate post-execution push or
 publication credential-refresh scripts, including for older presets using

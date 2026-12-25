@@ -213,6 +213,11 @@ class ApprovalWorkflow(Base):
     timeout_decision: Mapped[str] = mapped_column(
         String(7), nullable=False, default="decline", server_default="decline"
     )
+    # True once a person or a policy file chose ``timeout_decision``. False
+    # means the value is only the default and nobody decided anything.
+    timeout_decision_set: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     # workflow identification
     account_id: Mapped[uuid.UUID] = mapped_column(

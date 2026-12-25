@@ -1,10 +1,12 @@
 """Approval payloads remain permission gated even without topic subscriptions."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
+from preloop.models import models
 from preloop.api.endpoints.websockets import _set_approval_visibility
 from preloop.services.websocket_manager import WebSocketManager
 
@@ -27,6 +29,30 @@ async def test_approval_visibility_is_independent_of_subscription(
     socket.send_text.assert_awaited_once()
     manager.disconnect(connection)
     assert connection not in manager.approval_visibility
+
+
+def test_opening_a_page_records_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """protects=a member who opens a page leaves no "Refused" event for rights
+    they never used; fails_when=the live connection asks through the endpoint
+    check, which audits every refusal; no_claim=real requests, still audited."""
+    from preloop.api.endpoints import websockets
+    from preloop.plugins import account_hooks
+    from preloop.services import work_selection
+
+    held = {"view_users"}
+    monkeypatch.setattr(
+        work_selection, "has_permission", lambda user, name, db: name in held
+    )
+    user = models.User(id=uuid4(), account_id=uuid4())
+    assert websockets._presence_visibility(current_user=user, db=MagicMock())
+    assert not websockets._approval_visibility(current_user=user, db=MagicMock())
+    # The account settings can refuse what the role grants.
+    monkeypatch.setattr(
+        account_hooks, "_authorizer", lambda *_: account_hooks.Decision("deny")
+    )
+    assert not websockets._presence_visibility(current_user=user, db=MagicMock())
+    for check in (websockets._presence_visibility, websockets._approval_visibility):
+        assert not hasattr(check, "__wrapped__")
 
 
 @pytest.mark.asyncio

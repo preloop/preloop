@@ -22,6 +22,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
+from preloop.services.console_groups import build_run_filter
 from preloop.services.member_scope import own_work_user_id
 from preloop.utils.permissions import members_have_full_access
 
@@ -251,12 +252,12 @@ class ConsoleNameQuery(BaseModel):
     query: str = Field(min_length=1, max_length=256)
     kinds: set[console_search.Kind] = Field(
         default_factory=lambda: set[console_search.Kind](
-            ("agent", "flow", "server", "model", "person")
+            ("agent", "flow", "server", "model", "person", "run", "pull_request")
         )
     )
 
 
-@router.post("/search")
+@router.post("/search", response_model_exclude_none=True)
 def search_names(
     query: ConsoleNameQuery,
     user: models.User = Depends(get_current_active_user),
@@ -274,6 +275,8 @@ def search_names(
         kinds.add("flow")
     if "models" in children.get("models", []):
         kinds.add("model")
+    if "runs" in children.get("runs", []):
+        kinds.update(("run", "pull_request"))
     if "members" in children.get("people", []):
         kinds.add("person")
     if "tools" in children and "server" in query.kinds:
@@ -283,4 +286,10 @@ def search_names(
             or "view_mcp_servers" in get_user_permissions(user, db)
         ) and authorize(context, "view_mcp_servers").allowed:
             kinds.add("server")
-    return console_search.find_names(db, user, query.kinds & kinds, query.query)
+    asked = query.kinds & kinds
+    found = console_search.find_names(db, user, asked, query.query)
+    if asked & {"run", "pull_request"}:
+        # The same rows the person may open in Runs.
+        scope = build_run_filter(db, user, as_of=None)
+        found += console_search.find_runs(db, scope, asked, query.query)
+    return found

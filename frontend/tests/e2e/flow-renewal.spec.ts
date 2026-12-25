@@ -41,11 +41,22 @@ async function open(
         if (url.origin !== location.origin && url.protocol !== 'data:')
           throw Error('Unexpected origin');
         if (!url.pathname.startsWith('/api/v1/')) return original(input, init);
+        const method =
+          init?.method ?? (input instanceof Request ? input.method : 'GET');
+        // Choosing a schedule asks for its next run times. That is a dry run
+        // which stores nothing; it uses POST only to carry the draft.
         if (
-          (init?.method ??
-            (input instanceof Request ? input.method : 'GET')) !== 'GET'
-        ) {
-          state.writeAttempted = 'true';
+          method === 'POST' &&
+          url.pathname === '/api/v1/flows/schedule/preview'
+        )
+          return Response.json({
+            type: 'interval',
+            description: 'Every hour',
+            timezone: 'UTC',
+            next_run_times: [],
+          });
+        if (method !== 'GET') {
+          state.writeAttempted = `${method} ${url.pathname}`;
           throw Error('Read-only test');
         }
         const path = url.pathname.slice(7).replace(/\/$/, '');
@@ -214,6 +225,18 @@ async function open(
     page.locator('preloop-flow-form, [data-testid=recover-review]')
   ).toHaveCount(0);
   await reply(page, 1);
+  if (choice === '503') {
+    // A failed preference read does not guess a console. Classic is one of the
+    // two offered choices, and opening it loads the page again.
+    await expect(
+      page.getByRole('heading', { name: 'Console preference unavailable' })
+    ).toBeVisible();
+    await expect(page.locator('preloop-flow-form')).toHaveCount(0);
+    await page.getByRole('link', { name: 'Open the classic console' }).click();
+    await page.waitForURL(/[?&]ui=classic/);
+    await expect(page.locator('html')).toHaveAttribute('data-profiles', '1');
+    await reply(page, 1);
+  }
   if (choice === 'on')
     await expect(
       page.locator('console-navigation a[href="/console/spend"]').first()
@@ -223,7 +246,7 @@ async function open(
 test.afterEach(async ({ page }) => {
   await expect(page.locator('html')).not.toHaveAttribute(
     'data-write-attempted',
-    'true'
+    /.+/
   );
 });
 
@@ -241,6 +264,20 @@ async function reply(page: Page, read: number, result = ''): Promise<void> {
     },
     { read, result }
   );
+}
+
+/**
+ * Losing only edit access discards the draft and reads the flow once more: a
+ * saved or in-flight answer may predate the withdrawal. What comes back is
+ * read-only.
+ */
+async function expectReadOnly(page: Page): Promise<void> {
+  await expect(page.locator('html')).toHaveAttribute('data-flows', '2');
+  await expect(page.getByText('This flow cannot be edited.')).toBeVisible();
+  await expect(
+    page.getByRole('link', { name: 'Open flow', exact: true })
+  ).toHaveAttribute('href', new RegExp(`/${flow}$`));
+  await expect(page.locator('preloop-flow-form')).toHaveCount(0);
 }
 
 async function recheck(page: Page): Promise<void> {
@@ -308,7 +345,7 @@ for (const choice of choices) {
     await page.evaluate(renew);
     await expect(page.locator('html')).toHaveAttribute('data-profiles', '2');
     await expect(form).toHaveCount(0);
-    await expect(page.locator('html')).toHaveAttribute('data-flows', '1');
+    await expectReadOnly(page);
   });
 
   test(`keeps the working copy through cost-only renewal (${choice})`, async ({
@@ -363,6 +400,10 @@ for (const [result, reason] of [
     await recheck(page);
     await reply(page, 3, result);
     await expect(form).toHaveCount(0);
+    if (result === 'read') return expectReadOnly(page);
     await expect(page.locator('html')).toHaveAttribute('data-flows', '1');
+    await expect(
+      page.getByRole('link', { name: 'Open flow', exact: true })
+    ).toHaveCount(0);
   });
 }

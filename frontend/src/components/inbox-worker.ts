@@ -130,6 +130,8 @@ export class InboxWorker extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private opened = false;
+  /** The draft was written for an earlier question. */
+  @state() private outdated = false;
   private asked?: string | null;
 
   static styles = [
@@ -220,10 +222,13 @@ export class InboxWorker extends LitElement {
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!changed.has('row')) return;
     const asked = this.evidence?.outcome_id;
-    // A draft for one question must not go out as the answer to the next.
-    if (this.asked && asked !== this.asked && this.draft.trim())
+    // A draft for one question must not go out as the answer to the next. It is
+    // kept, but Send waits until the person edits it for the new question.
+    if (this.asked && asked !== this.asked && this.draft.trim()) {
+      this.outdated = true;
       this.error =
-        'The worker asked something else. Read the question before you send.';
+        'The worker asked something else. Edit your answer for this question to send it.';
+    }
     this.asked = asked;
   }
 
@@ -249,7 +254,8 @@ export class InboxWorker extends LitElement {
   private async send(): Promise<void> {
     const { row, evidence } = this;
     const answer = this.draft.trim();
-    if (!row || !evidence?.outcome_id || !answer || this.busy) return;
+    if (!row || !evidence?.outcome_id || !answer || this.busy || this.outdated)
+      return;
     this.busy = true;
     this.error = '';
     const settle = pendingDecision();
@@ -383,8 +389,11 @@ export class InboxWorker extends LitElement {
                 help-text=${this.destination(evidence)}
                 .value=${this.draft}
                 ?disabled=${this.busy}
-                @sl-input=${(event: Event) =>
-                  (this.draft = (event.target as HTMLTextAreaElement).value)}
+                @sl-input=${(event: Event) => {
+                  this.draft = (event.target as HTMLTextAreaElement).value;
+                  if (this.outdated) this.error = '';
+                  this.outdated = false;
+                }}
               ></sl-textarea>
               ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`
           : html`<p class="note" data-blocked>
@@ -416,7 +425,7 @@ export class InboxWorker extends LitElement {
                 variant="primary"
                 data-send
                 ?loading=${this.busy}
-                ?disabled=${this.busy || !this.draft.trim()}
+                ?disabled=${this.busy || this.outdated || !this.draft.trim()}
                 @click=${() => void this.send()}
                 >Send answer</sl-button
               >`

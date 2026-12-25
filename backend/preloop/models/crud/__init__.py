@@ -25,6 +25,8 @@ from ..models import (
     AccountSsoPolicy,
     AccountVerifiedDomain,
     ScimToken,
+    SsoDirectoryMember,
+    SsoDirectorySync,
     SsoGroupMapping,
     SsoReplayGuard,
     ApiUsage,
@@ -97,6 +99,7 @@ from .enterprise_sso import (
     CRUDSsoGroupMapping,
     CRUDSsoReplayGuard,
 )
+from .sso_directory import CRUDSsoDirectoryMember, CRUDSsoDirectorySync
 from .api_usage import CRUDApiUsage
 from .agent_control_attachment import (
     CRUDAgentControlAttachment,
@@ -184,6 +187,7 @@ from .identity_directory import identity_directory
 from .flow import CRUDFlow  # Import CRUDFlow class
 from .flow_execution import CRUDFlowExecution
 from .flow_execution_log import CRUDFlowExecutionLog
+from .gateway_call_body import CRUDGatewayCallBody, crud_gateway_call_body
 from .flow_feedback import crud_flow_feedback
 from .forge_reconciliation import (
     crud_forge_webhook_delivery,
@@ -344,6 +348,8 @@ crud_account_verified_domain = CRUDAccountVerifiedDomain(AccountVerifiedDomain)
 crud_account_sso_policy = CRUDAccountSsoPolicy(AccountSsoPolicy)
 crud_sso_group_mapping = CRUDSsoGroupMapping(SsoGroupMapping)
 crud_scim_token = CRUDScimToken(ScimToken)
+crud_sso_directory_sync = CRUDSsoDirectorySync(SsoDirectorySync)
+crud_sso_directory_member = CRUDSsoDirectoryMember(SsoDirectoryMember)
 crud_sso_replay_guard = CRUDSsoReplayGuard(SsoReplayGuard)
 crud_api_usage = CRUDApiUsage(ApiUsage)
 crud_audit_log = CRUDAuditLog(AuditLog)
@@ -466,6 +472,8 @@ __all__ = [
     "CRUDFlow",
     "CRUDFlowExecution",
     "CRUDFlowExecutionLog",
+    "CRUDGatewayCallBody",
+    "crud_gateway_call_body",
     "CRUDFlowRunner",
     "crud_flow_runner",
     "CRUDWorkSelection",
@@ -523,6 +531,8 @@ __all__ = [
     "crud_account_sso_policy",
     "crud_sso_group_mapping",
     "crud_scim_token",
+    "crud_sso_directory_sync",
+    "crud_sso_directory_member",
     "crud_sso_replay_guard",
     "crud_api_usage",
     "crud_audit_log",

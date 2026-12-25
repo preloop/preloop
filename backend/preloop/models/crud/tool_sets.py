@@ -40,6 +40,11 @@ def can_manage(db: Session, user: models.User) -> bool:
     )
 
 
+#: A person said that a tool its server does not mark only reads. The rule is
+#: void as soon as the server marks the tool as a change.
+TREAT_AS_READ = "treat_as_read"
+
+
 @dataclass(frozen=True)
 class ToolSurface:
     """Membership for one authenticated request, keyed by upstream identity."""
@@ -148,6 +153,16 @@ def snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
     )
 
 
+def is_read(hints: Any, preset: str | None = None) -> bool:
+    """A read is what the server marks as one, or a person treats as one.
+
+    A person decides only where the server says nothing. An explicit "this
+    changes something" always wins.
+    """
+    hint = hints.get("readOnlyHint") if isinstance(hints, dict) else None
+    return hint is True or (hint is None and preset == TREAT_AS_READ)
+
+
 def rule_presets(row: models.ToolSet) -> dict[Member, str]:
     """Collect conditional decisions when previewing or copying a saved set."""
     return {(r.mcp_server_id, r.tool_name): r.preset for r in row.rules if r.preset}
@@ -202,7 +217,7 @@ def surface_from(
                 tool.mcp_server_id.in_(server_ids)
             )
         ):
-            if isinstance(hints, dict) and hints.get("readOnlyHint") is True:
+            if is_read(hints, presets.get((server_id, tool_name))):
                 reads.add((server_id, tool_name))
     if reads is not None or presets:
         from preloop.services.code_call_profiles import EXECUTOR_NAMES, resolve_profile
@@ -455,6 +470,7 @@ def agent_limit(
         raise LookupError("Agent owner unavailable")
     reads = {(UUID(s), t) for s, t in selection["reads"]}
     writes = {(UUID(s), t) for s, t in selection["writes"]}
+    trusted = {(UUID(s), t) for s, t in selection.get("treat_as_read", [])}
     workflows: dict[Member, UUID] = {}
     if writes:
         workflow_id = UUID(selection["workflow_id"])
@@ -471,23 +487,29 @@ def agent_limit(
         workflows = {identity: workflow_id for identity in writes}
     # A disappearing hint can never turn a reviewed read into a write.
     tool = models.MCPTool
-    hinted = set(
-        db.execute(
-            select(tool.mcp_server_id, tool.name)
+    known = {
+        (server_id, name): hints
+        for server_id, name, hints in db.execute(
+            select(tool.mcp_server_id, tool.name, tool.annotations)
             .join(models.MCPServer, models.MCPServer.id == tool.mcp_server_id)
             .where(
                 models.MCPServer.account_id == account_id,
-                tool.mcp_server_id.in_({s for s, _ in reads}),
-                tool.annotations.contains({"readOnlyHint": True}),
+                tool.mcp_server_id.in_({s for s, _ in reads | trusted}),
                 ~tool.shadowed,
             )
-        ).tuples()
-    )
+        )
+    }
+    allowed = {item for item in reads if is_read(known.get(item))}
+    allowed |= {
+        item
+        for item in trusted
+        if item in known and is_read(known[item], TREAT_AS_READ)
+    }
     inherited = resolve(db, account_id, None, None, user_id=owner_id)
     return ToolSurface(
         True,
         False,
-        frozenset((reads & hinted) | writes),
+        frozenset(allowed | writes),
         "Agent selection",
         rules={identity: "require_approval" for identity in writes},
         write_workflows=workflows,
@@ -1262,10 +1284,14 @@ def review_selection(
             or any(not name for _, name in members)
         ):
             raise ValueError("Choose individual tools for approved changes.")
+        chosen = {
+            (r["mcp_server_id"], r["tool_name"]): r.get("preset")
+            for r in draft["rules"]
+        }
         hints = {
             (server, name)
             for server, name, annotations, _ in inventory
-            if isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+            if is_read(annotations, chosen.get((server, name)))
         }
         hints.update(
             (None, name)

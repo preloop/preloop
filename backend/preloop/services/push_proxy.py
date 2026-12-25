@@ -36,6 +36,7 @@ async def send_push_via_proxy(
     body: str,
     data: Optional[Dict[str, Any]] = None,
     apns_environment: Optional[str] = None,
+    subtitle: Optional[str] = None,
     **kwargs,
 ) -> Dict[str, Any]:
     """Send a push notification via the proxy service.
@@ -49,10 +50,14 @@ async def send_push_via_proxy(
         apns_environment: iOS only: 'sandbox' or 'production', the APNs
             environment that issued the token, so the hosted instance can
             send it to the matching host. Omitted when unknown.
-        **kwargs: Additional options (badge, sound, priority)
+        subtitle: Optional second line of the notification.
+        **kwargs: Additional options (badge, sound, priority, and for iOS
+            category and thread_id)
 
     Returns:
-        Dict with success status and details
+        Dict with success status and details. When the proxy could not
+        deliver, ``should_prune`` says whether it reported the token as dead.
+        It is False for a proxy that does not send a verdict.
     """
     if not is_push_proxy_configured():
         return {
@@ -71,6 +76,8 @@ async def send_push_via_proxy(
         }
         if platform == "ios" and apns_environment:
             payload["apns_environment"] = apns_environment
+        if subtitle:
+            payload["subtitle"] = subtitle
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(
@@ -90,7 +97,12 @@ async def send_push_via_proxy(
                     logger.debug("Push sent via proxy")
                     return {"success": True, "result": result.get("details")}
                 else:
-                    return {"success": False, "error": result.get("error")}
+                    return {
+                        "success": False,
+                        "error": result.get("error"),
+                        # Only an explicit verdict may cost a device its token.
+                        "should_prune": result.get("should_prune") is True,
+                    }
             elif response.status_code == 401:
                 return {"success": False, "error": "Invalid API key for push proxy"}
             elif response.status_code == 403:

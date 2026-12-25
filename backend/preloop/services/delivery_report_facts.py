@@ -248,6 +248,63 @@ def parse_pr_key(pr_key: str) -> Optional[tuple[str, int]]:
     return match.group("repo"), int(match.group("number"))
 
 
+def _patches(diff: str) -> Dict[str, str]:
+    """Split a unified git diff into one patch per new (or removed) path."""
+    patches: Dict[str, str] = {}
+    for part in re.split(r"^(?=diff --git )", diff, flags=re.MULTILINE):
+        paths = re.findall(r"^(?:---|\+\+\+) (?:[ab]/)?(.+?)\t?$", part, re.MULTILINE)
+        name = next((p for p in reversed(paths[:2]) if p != "/dev/null"), None)
+        if name is not None:
+            patches[name] = part
+    return patches
+
+
+async def _read_bitbucket(client: Any, number: int, repository: str) -> Dict[str, Any]:
+    """One Bitbucket Cloud pull request with its file list.
+
+    The pull request object has no files, so the diffstat is read too. The
+    diff itself is read only when a migration changed, for the downgrade rule.
+
+    Args:
+        client: The Bitbucket tracker client.
+        number: Pull request id.
+        repository: ``workspace/repo``.
+
+    Returns:
+        The response in the shape :func:`details_from_forge` reads.
+    """
+    pr = await client.get_pull_request(number, repository)
+    files: List[Dict[str, Any]] = []
+    for entry in await client.get_pull_request_diffstat(number, repository):
+        name = (entry.get("new") or {}).get("path") or (entry.get("old") or {}).get(
+            "path"
+        )
+        files.append(
+            {
+                "filename": name,
+                "status": entry.get("status"),
+                "additions": entry.get("lines_added"),
+                "deletions": entry.get("lines_removed"),
+            }
+        )
+    if any(_MIGRATION_RE.search(str(f["filename"] or "")) for f in files):
+        try:
+            patches = _patches(await client.get_pull_request_diff(number, repository))
+        except Exception:  # noqa: BLE001 - the file list alone still counts
+            logger.info("Could not read a Bitbucket diff for its migrations")
+            patches = {}
+        for item in files:
+            item["patch"] = patches.get(str(item["filename"]))
+    author = pr.get("author") or {}
+    return {
+        "title": pr.get("title"),
+        "description": pr.get("description"),
+        "author": author.get("nickname") or author.get("display_name"),
+        "author_id": author.get("account_id") or author.get("uuid"),
+        "changes": {"changed_files": files, "files_changed": len(files)},
+    }
+
+
 async def _read_forge(
     db: Any, *, row: Any, owner: Any, include_reviews: bool = False
 ) -> Optional[Dict[str, Any]]:
@@ -276,8 +333,8 @@ async def _read_forge(
             if include_reviews
             else await client.get_pull_request(str(number))
         )
-    # Bitbucket returns the raw object without a file list; the diffstat
-    # endpoint is separate and not read here.
+    elif tracker_type == "bitbucket" and not include_reviews:
+        response = await _read_bitbucket(client, number, repository)
     return (
         {**dict(response), "_forge": tracker_type}
         if isinstance(response, Mapping)
