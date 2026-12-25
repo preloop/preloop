@@ -22,6 +22,7 @@ import { outcomeSentence } from './effective-access-preview';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { recordRead } from '../views/authed/record-list';
+import { approvalStatusLabel } from '../utils/approvals';
 import { statusBadge } from '../utils/status-badge';
 
 interface FieldChange {
@@ -516,12 +517,12 @@ export class AgentApproval extends LitElement {
       data-testid="approval-card"
     >
       <div class="head" id="title-${card.request_id}">
-        ${statusBadge(this.expired ? 'Expired' : 'Held', this.expired ? 'neutral' : 'warning')}
+        ${statusBadge(this.expired ? approvalStatusLabel('expired') : 'Held', this.expired ? 'neutral' : 'warning')}
         ${heldTitle(card)}
       </div>
       <p class="meta">
         Acts as ${card.actor} ·
-        ${this.expired ? 'Expired' : 'Waiting for you · expires in ' + minutesLeft(card.expires_at, Date.now()) + ' min'}.
+        ${this.expired ? approvalStatusLabel('expired') : 'Waiting for you · expires in ' + minutesLeft(card.expires_at, Date.now()) + ' min'}.
         The built-in rule needs your OK. Otherwise nothing changes.
       </p>
       <dl>
