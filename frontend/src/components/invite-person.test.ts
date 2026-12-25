@@ -946,7 +946,10 @@ describe('invite-person', () => {
       .querySelector<HTMLAnchorElement>('[data-testid=invite-direct] a')!
       .click();
     expect(drafts).to.deep.equal([
-      { email: 'invite@example.com', access: 'Member · Support tools' },
+      {
+        email: 'invite@example.com',
+        invitation: { id: 'inv-1', access: 'Member · Support tools' },
+      },
     ]);
     permissions.pop();
     invalidateApiCaches();

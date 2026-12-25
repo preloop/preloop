@@ -2812,6 +2812,8 @@ export interface UserCreate {
   /** Neither is set: everything the account allows. */
   tool_set_id?: string;
   no_tools?: boolean;
+  /** The pending invitation that was reviewed, null when there was none. */
+  invitation_id?: string | null;
 }
 
 export interface UserUpdate {
