@@ -216,6 +216,33 @@ def test_cases_say_when_an_approved_call_has_not_run(
     } == expected
 
 
+def test_a_case_carries_what_its_title_and_badge_need(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """The agent's words, the command and the automatic reason, nothing else."""
+    agent, _ = _agent(db_session, test_user)
+    row = _case(db_session, test_user, agent, status="approved", ago_minutes=1)
+    row.auto_approved_reason = "bypass"
+    row.tool_args = {
+        "command": "make build",
+        "description": "Build the site",
+        "token": "never returned",
+    }
+    _case(db_session, test_user, agent, status="pending", ago_minutes=2)
+    db_session.commit()
+
+    response = client.get(URL.format(agent_id=agent.id))
+    first, second = response.json()["cases"]
+    assert first["auto_approved_reason"] == "bypass"
+    assert first["decided_by_ai"] is False
+    assert first["arguments"] == {
+        "command": "make build",
+        "description": "Build the site",
+    }
+    assert second["arguments"] == {}
+    assert "never returned" not in response.text
+
+
 def test_only_a_denial_shows_its_reason(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

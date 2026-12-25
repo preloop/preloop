@@ -2,6 +2,7 @@ import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import type { ApprovalRuleContext } from '../types';
 import {
   approvalOutcomeLabel,
+  automaticApproval,
   type LocalPromptFacts,
 } from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
@@ -226,9 +227,7 @@ export function decidedBy(
       : 'Nobody answered in time';
   if (status === 'cancelled') return 'Cancelled before anyone decided';
   if (!word) return '';
-  if (auto === 'timeout') return 'Approved at the deadline, nobody answered';
-  if (auto === 'bypass') return 'Approved by a bypass, nobody looked at it';
-  if (auto) return 'Approved by a setting, nobody looked at it';
+  if (auto) return automaticApproval(auto);
   if (evidence.decided_by_ai) return `${word} by the AI approver`;
   const people = (evidence.votes ?? [])
     .filter((vote) => vote.approved === (status === 'approved'))

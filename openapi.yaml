@@ -62250,6 +62250,19 @@ components:
           type: boolean
           title: Decided By Rule
           default: false
+        auto_approved_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auto Approved Reason
+        decided_by_ai:
+          type: boolean
+          title: Decided By Ai
+          default: false
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
         denial_reason:
           anyOf:
           - type: string
