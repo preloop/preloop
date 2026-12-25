@@ -2,16 +2,22 @@
 
 from collections.abc import AsyncIterator
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import aiodocker
 import pytest
 from aiodocker.exceptions import DockerError
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from sqlalchemy.orm import Session
 
 from preloop.agents import docker_lifecycle as lifecycle
 from preloop.agents.container import ContainerAgentExecutor
+from preloop.config import settings
+from preloop.models import models
 from preloop.models.crud import crud_flow_execution
 
 
@@ -330,3 +336,109 @@ async def test_a_launch_without_docker_says_to_connect_a_runner(
 async def test_a_sweep_without_docker_has_nothing_to_do(no_docker: None) -> None:
     """A server that starts no containers does not log a failure every pass."""
     await lifecycle.sweep_docker_agents(MagicMock())
+
+
+class _VolumeDaemon:
+    """The volume routes of a Docker daemon, spoken to by the real client."""
+
+    def __init__(self, volumes: list[dict[str, str]], in_use: set[str]) -> None:
+        self.volumes = {volume["Name"]: volume for volume in volumes}
+        self.in_use = in_use
+        self.lists = 0
+
+    async def version(self, _request: web.Request) -> web.Response:
+        return web.json_response({"ApiVersion": "1.48"})
+
+    async def list(self, _request: web.Request) -> web.Response:
+        self.lists += 1
+        return web.json_response({"Volumes": list(self.volumes.values())})
+
+    async def show(self, request: web.Request) -> web.Response:
+        return web.json_response(self.volumes[request.match_info["name"]])
+
+    async def delete(self, request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        if name in self.in_use:
+            return web.json_response({"message": "volume is in use"}, status=409)
+        del self.volumes[name]
+        return web.Response(status=204)
+
+    async def containers(self, _request: web.Request) -> web.Response:
+        return web.json_response([])
+
+    def app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_get("/version", self.version)
+        for prefix in ("", "/{version:v[0-9.]+}"):
+            app.router.add_get(prefix + "/volumes", self.list)
+            app.router.add_get(prefix + "/volumes/{name}", self.show)
+            app.router.add_delete(prefix + "/volumes/{name}", self.delete)
+            app.router.add_get(prefix + "/containers/json", self.containers)
+        return app
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_removes_only_workspaces_of_runs_that_are_over(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker with the socket removes expired volumes, once an hour."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    old = now - timedelta(hours=48)
+    flow = models.Flow(
+        name="Volume sweep",
+        prompt_template="test",
+        agent_type="codex",
+        agent_config={},
+        account_id=test_user.account_id,
+    )
+    db_session.add(flow)
+    db_session.flush()
+
+    def run(status: str, ended: datetime | None) -> str:
+        row = models.FlowExecution(
+            flow_id=flow.id, status=status, start_time=old, end_time=ended
+        )
+        db_session.add(row)
+        db_session.flush()
+        return f"agent-workspace-{row.id}"
+
+    done, failed = run("SUCCEEDED", old), run("FAILED", old)
+    kept = {
+        "still mounted": run("FAILED", old),
+        "waiting for a person": run("WAITING_FOR_HUMAN", None),
+        "ended an hour ago": run("SUCCEEDED", now - timedelta(hours=1)),
+        "another installation": f"agent-workspace-{uuid4()}",
+        "not a run": "agent-workspace-notes",
+        "not ours": "postgres-data",
+    }
+    db_session.commit()
+    created = old.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    daemon = _VolumeDaemon(
+        [{"Name": name, "CreatedAt": created} for name in (done, failed)]
+        + [{"Name": name, "CreatedAt": created} for name in kept.values()],
+        in_use={kept["still mounted"]},
+    )
+    monkeypatch.setattr(lifecycle, "_volumes_swept_at", None)
+    monkeypatch.setattr(
+        "preloop.agents.kubernetes.detect_kubernetes_environment", lambda: False
+    )
+    monkeypatch.setattr(settings, "workspace_snapshot_ttl_hours", 24, raising=False)
+    async with TestServer(daemon.app()) as server:
+        # An explicit URL: aiodocker prefers the machine's Docker context to
+        # DOCKER_HOST, and this must never reach a real daemon.
+        url = f"http://{server.host}:{server.port}"
+        monkeypatch.setattr(
+            lifecycle, "open_docker_client", lambda: aiodocker.Docker(url=url)
+        )
+        await lifecycle.sweep_docker_agents(db_session)
+        assert set(daemon.volumes) == set(kept.values())
+        # The next 30 second pass does not list the volumes again.
+        await lifecycle.sweep_docker_agents(db_session)
+        assert daemon.lists == 1
+        monkeypatch.setattr(
+            lifecycle,
+            "_volumes_swept_at",
+            time.monotonic() - lifecycle.VOLUME_SWEEP_INTERVAL_SECONDS,
+        )
+        await lifecycle.sweep_docker_agents(db_session)
+        assert daemon.lists == 2

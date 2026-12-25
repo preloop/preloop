@@ -20,6 +20,7 @@ from preloop.utils.execve_limits import (
 )
 from preloop.services.flow_failure_category import FAILURE_CATEGORY_MODEL_CONFIG
 from preloop.services.mcp_config_service import MCPConfigService
+from preloop.services.mcp_tool_timeout import resolve_mcp_tool_timeout
 from preloop.services.model_api_protocol import CODEX_RESPONSES_REQUIRED
 from preloop.services.model_context_limits import (
     ModelContextLimits,
@@ -1916,63 +1917,8 @@ exclude = ["*TOKEN*", "*KEY*", "*SECRET*", "*PASSWORD*", "*CREDENTIAL*", "*CAPAB
         env["CODEX_ENV_RUBY_VERSION"] = os.getenv("CODEX_ENV_RUBY_VERSION", "3.4.4")
         env["CODEX_ENV_PHP_VERSION"] = os.getenv("CODEX_ENV_PHP_VERSION", "8.4")
 
-        # Configure MCP tool timeout based on approval workflows
-        # Base timeout is 600 seconds (10 minutes) - increased from 5 minutes
-        # This is higher than the default 60s to account for approval workflows
-        mcp_timeout = 600
-
-        # Check if there are approval workflows that may require longer timeouts
-        account_id = execution_context.get("account_id")
-        if account_id:
-            try:
-                # Query all tool configurations and approval workflows for this account
-                from preloop.models.db.session import get_db_context
-                from preloop.models.crud import tool_configuration as tool_config_crud
-                from preloop.models.crud import (
-                    approval_workflow as approval_workflow_crud,
-                )
-
-                with get_db_context() as db:
-                    max_approval_timeout = 0
-                    has_escalation = False
-
-                    # Get all tool configurations for this account
-                    tool_configs = tool_config_crud.get_multi_by_account(
-                        db, account_id=account_id, limit=None
-                    )
-
-                    # Check each tool configuration for approval workflows
-                    for config in tool_configs:
-                        if config.approval_workflow_id:
-                            # Get approval workflow
-                            workflow = approval_workflow_crud.get(
-                                db, id=config.approval_workflow_id
-                            )
-                            if workflow and workflow.timeout_seconds:
-                                max_approval_timeout = max(
-                                    max_approval_timeout, workflow.timeout_seconds
-                                )
-                                # Check for escalation
-                                if workflow.escalation_workflow:
-                                    has_escalation = True
-
-                    # Set MCP timeout based on approval workflows
-                    if max_approval_timeout > 0:
-                        # Use twice the approval timeout if there's escalation
-                        if has_escalation:
-                            mcp_timeout = max_approval_timeout * 2
-                        else:
-                            mcp_timeout = max_approval_timeout
-
-                        self.logger.info(
-                            f"Set MCP_TOOL_TIMEOUT to {mcp_timeout}s based on approval workflows "
-                            f"(max_approval_timeout={max_approval_timeout}, has_escalation={has_escalation})"
-                        )
-            except Exception as e:
-                self.logger.warning(
-                    f"Failed to query approval workflows for MCP timeout calculation: {type(e).__name__}. Using default timeout of {mcp_timeout}s"
-                )
-
+        # A held tool call must outlast the approval route it waits on.
+        mcp_timeout = await resolve_mcp_tool_timeout(execution_context)
         env["MCP_TOOL_TIMEOUT"] = str(mcp_timeout)
         # Store timeout in context for use in config.toml generation
         execution_context["_mcp_tool_timeout"] = mcp_timeout

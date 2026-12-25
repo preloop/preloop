@@ -4,6 +4,7 @@
  * read the same rules. `flow-view.ts` renders them behind the per-person
  * switch; with the switch off the page is the one it was.
  */
+import { runsOnThisInstallation } from '../../utils/run-location';
 import { randomUuid } from '../../utils/random-uuid';
 import { consoleHref } from '../../console-route-aliases';
 import type { ConsoleReadCache } from '../../console-read-cache';
@@ -132,7 +133,9 @@ export function flowNeighbours(
       ? `Runner pool ${flow.runner_pool}`
       : config.execution_path === 'persistent'
         ? 'Persistent agent'
-        : 'Hosted runner',
+        : runsOnThisInstallation()
+          ? 'This installation'
+          : 'Hosted runner',
     href: consoleHref('/console/runners'),
     icon: 'hdd-stack',
   });

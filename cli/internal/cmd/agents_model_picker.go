@@ -148,7 +148,7 @@ func pickManagedModel(
 
 	defaultAlias := defaultManagedModelAlias(agent, choices)
 	if defaultAlias == "" && !interactive {
-		return selection, errNoAnthropicDefault(agent)
+		return selection, errNoClaudeDefault(agent)
 	}
 
 	if !interactive {
@@ -194,8 +194,9 @@ func pickManagedModel(
 // Anthropic models. When its login could not be read (a locked keychain over
 // SSH, say) there is no inferred choice, and the first account model may be
 // another provider's, such as the account's built-in model. For Claude agents
-// the default is therefore the first Anthropic choice, and "" when there is
-// none: the operator then has to name a model, it is never picked silently.
+// the default is therefore the first Anthropic choice, then the first Claude
+// model of another provider (Bedrock, Vertex AI), and "" when there is none:
+// the operator then has to name a model, it is never picked silently.
 func defaultManagedModelAlias(agent AgentConfig, choices []gatewayModelChoice) string {
 	for _, choice := range choices {
 		if choice.Inferred {
@@ -210,7 +211,22 @@ func defaultManagedModelAlias(agent AgentConfig, choices []gatewayModelChoice) s
 			return choice.Alias
 		}
 	}
+	for _, choice := range choices {
+		if isClaudeModelChoice(choice) {
+			return choice.Alias
+		}
+	}
 	return ""
+}
+
+// isClaudeModelChoice reports whether the choice is a Claude model, whoever
+// serves it: bedrock/eu.anthropic.claude-... and vertex_ai/claude-... are.
+func isClaudeModelChoice(choice gatewayModelChoice) bool {
+	name := choice.Alias
+	if choice.Model != nil {
+		name += " " + choice.Model.ModelIdentifier
+	}
+	return strings.Contains(strings.ToLower(name), "claude")
 }
 
 // defaultChoiceInferred reports whether the default came from the agent's own
@@ -234,10 +250,10 @@ func gatewayModelChoiceFamily(choice gatewayModelChoice) string {
 	return gatewayProviderFamily(provider)
 }
 
-// errNoAnthropicDefault explains why a Claude agent was not routed to a model.
-func errNoAnthropicDefault(agent AgentConfig) error {
+// errNoClaudeDefault explains why a Claude agent was not routed to a model.
+func errNoClaudeDefault(agent AgentConfig) error {
 	return fmt.Errorf(
-		"%s: no Claude login was readable here and the account has no Anthropic model, "+
+		"%s: no Claude login was readable here and the account has no Claude model, "+
 			"so there is no model to route it to by default; run `claude /login` and onboard again, "+
 			"pass --model <alias> to route it to another model on purpose, "+
 			"or use --level native to keep its own login",
@@ -447,7 +463,7 @@ func promptForManagedModel(
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		if defaultAlias == "" {
-			return "", errNoAnthropicDefault(agent)
+			return "", errNoClaudeDefault(agent)
 		}
 		return defaultAlias, nil
 	}

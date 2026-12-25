@@ -285,3 +285,46 @@ async def test_missing_process_bucket_is_an_empty_fleet() -> None:
         result = await plugin_status.read_status()
     assert result["workers"] == []
     assert result["timestamp"] > 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("misses", "errors"), [(1, 0), (2, 0), (3, 1), (6, 1)])
+async def test_only_a_lasting_outage_is_an_error(
+    misses: int, errors: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that connects on its second try did not lose reporting."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from preloop.sync import plugin_status
+
+    attempts = 0
+    waits: list[float] = []
+
+    @asynccontextmanager
+    async def connection():
+        nonlocal attempts
+        attempts += 1
+        if attempts <= misses:
+            raise TimeoutError("nats://user:example-secret@nats:4222")
+        yield SimpleNamespace(key_value=AsyncMock())
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if attempts > misses:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(plugin_status, "_connection", connection)
+    monkeypatch.setattr(plugin_status, "report", AsyncMock())
+    monkeypatch.setattr(plugin_status.asyncio, "sleep", sleep)
+    with patch.object(plugin_status, "logger") as log:
+        with pytest.raises(asyncio.CancelledError):
+            await plugin_status._heartbeat("example", "worker", [])
+    assert log.error.call_count == errors
+    assert log.info.call_count == errors
+    assert waits == ([5, 5] + [30] * 5)[:misses] + [30]
+    if errors:
+        text = log.error.call_args.args[0] % log.error.call_args.args[1:]
+        assert "(TimeoutError)" in text
+        assert "example-secret" not in text

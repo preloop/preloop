@@ -1562,8 +1562,8 @@ export class TrackerDetailView extends LitElement {
   }
 
   /** Projects of one organization, sub-grouped by `group` when present. */
-  private _renderProjectList(projects: Project[]) {
-    const groups = groupProjectsByGroup(projects);
+  private _renderProjectList(projects: Project[], organization: string) {
+    const groups = groupProjectsByGroup(projects, organization);
     if (groups.length <= 1 && !groups[0]?.name) {
       return projects.map((project) => this._renderProjectRow(project));
     }
@@ -2173,7 +2173,7 @@ export class TrackerDetailView extends LitElement {
               >
             </div>
             <div class="projects-list">
-              ${this._renderProjectList(group.projects)}
+              ${this._renderProjectList(group.projects, group.organization.name)}
             </div>
           </div>
         `

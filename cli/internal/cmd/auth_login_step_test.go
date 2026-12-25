@@ -204,7 +204,7 @@ func TestLoopbackLoginOpensThePageAgainOnEnter(t *testing.T) {
 	if openedCount() != 2 || opened[0] != opened[1] {
 		t.Fatalf("want the same URL opened twice, got %v", opened)
 	}
-	for _, want := range []string{"Enter: open the page again", "Still waiting. The page must show Authorize CLI", "Opened the page again.", "Successfully authenticated!"} {
+	for _, want := range []string{"Enter: open the page again", "Still waiting. Choose Allow (Authorize CLI in the Classic console)", "Opened the page again.", "Successfully authenticated!"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("output misses %q:\n%s", want, output)
 		}

@@ -3,6 +3,8 @@ import '../../components/runner-compliance';
 import { hasPermission, type UserPermissions } from '../../permissions';
 import { onLiveReturn } from '../../utils/live-return';
 import { resolveAccountPoolLabel } from '../../utils/runner-pool';
+import { RunLocation } from '../../controllers/run-location';
+import { runsOnThisInstallation } from '../../utils/run-location';
 import {
   hostExecRunnerChoices,
   runnerToken,
@@ -119,6 +121,8 @@ export class RunnersView extends LitElement {
 
   @state()
   protected hostedMinutesLeft: number | null = null;
+
+  protected readonly runLocation = new RunLocation(this);
 
   @state()
   protected savingDefault = false;
@@ -674,13 +678,19 @@ export class RunnersView extends LitElement {
     </div>`;
   }
 
+  /** Minutes left on the hosted runner, which only Preloop Cloud has. */
+  protected get hostedBalance(): number | null {
+    return runsOnThisInstallation() ? null : this.hostedMinutesLeft;
+  }
+
   /**
    * Preloop's hosted runner has no runner row of its own; when the account
    * can use it, it is listed first so the page shows every place a flow can
    * run.
    */
   protected renderHostedRow() {
-    if (this.hostedMinutesLeft === null) return nothing;
+    const minutes = this.hostedBalance;
+    if (minutes === null) return nothing;
     const columns = this.fleetEnabled ? 10 : 9;
     return html`<tr class="hosted-row" data-runner-id="hosted">
       <td>
@@ -700,7 +710,7 @@ export class RunnersView extends LitElement {
       </td>
       <td>
         ${
-          this.hostedMinutesLeft > 0
+          minutes > 0
             ? html`<sl-badge class="chip presence" pill variant="success"
                 >Available</sl-badge
               >`
@@ -710,8 +720,7 @@ export class RunnersView extends LitElement {
         }
       </td>
       <td class="muted" colspan=${columns - 2}>
-        ${Math.max(0, Math.round(this.hostedMinutesLeft))} hosted minutes left
-        this period
+        ${Math.max(0, Math.round(minutes))} hosted minutes left this period
       </td>
     </tr>`;
   }
@@ -1369,7 +1378,7 @@ export class RunnersView extends LitElement {
     return html`
       <view-header
         headerText="Runners"
-        description="Self-hosted CLI runners and Preloop hosted runs for this account."
+        description=${runsOnThisInstallation() ? 'Private runners connected to this account. Other runs stay on this installation.' : 'Self-hosted CLI runners and Preloop hosted runs for this account.'}
         >${this.fleetEnabled ? html`<a slot="main-column" href=${fleetHref()}>Device fleet</a>` : nothing}</view-header
       >
       ${
@@ -1405,7 +1414,7 @@ export class RunnersView extends LitElement {
                   >
                 </div>
               </sl-alert>`
-            : this.runners.length === 0 && this.hostedMinutesLeft === null
+            : this.runners.length === 0 && this.hostedBalance === null
               ? html`
                   <p class="empty-state" tabindex="-1">
                     <span>No runners registered. Start one:</span>

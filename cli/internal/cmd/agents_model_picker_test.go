@@ -771,6 +771,40 @@ func TestClaudeCodeWithoutLoginDefaultsToAnAnthropicAccountModel(t *testing.T) {
 	}
 }
 
+// Claude on Bedrock is a Claude model: an account with nothing else can still
+// onboard, and the review names the provider nobody chose.
+func TestClaudeCodeWithoutLoginDefaultsToClaudeOnBedrock(t *testing.T) {
+	bedrock := aiModelResponse{
+		ID:              "b1",
+		ProviderName:    "bedrock",
+		ModelIdentifier: "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+		HasAPIKey:       true,
+	}
+	server := claudeSeatCatalogServer(t, []aiModelResponse{builtInHostedModel(), bedrock})
+	client := api.NewClientWithToken(server.URL, "token")
+	agent := AgentConfig{Name: "Claude Code"}
+	alias, model, err := resolveManagedModelSelection(
+		client, agent, nil,
+		managedEnrollmentOptions{AutoApprove: true, Output: io.Discard},
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if alias != "bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0" {
+		t.Fatalf("expected Claude on Bedrock, got %q", alias)
+	}
+	state := &enrollmentPlanState{agent: agent}
+	state.gatewayHints.SelectedAIModel = model
+	state.mcp.ManagedModelAlias = "preloop/" + alias
+	if line := state.claudeProviderLine(); !strings.Contains(line, "on bedrock: "+alias) {
+		t.Fatalf("the review does not name the provider: %q", line)
+	}
+	state.opts.PreferredModel = alias
+	if line := state.claudeProviderLine(); line != "" {
+		t.Fatalf("a chosen model needs no notice: %q", line)
+	}
+}
+
 func TestClaudeCodePickerRequiresAnExplicitChoiceWithoutAnthropicModel(t *testing.T) {
 	choices := []gatewayModelChoice{{Alias: "deepseek/hosted-flash", Label: "Hosted flash  [built-in]"}}
 	if got := defaultManagedModelAlias(AgentConfig{Name: "Claude Code"}, choices); got != "" {

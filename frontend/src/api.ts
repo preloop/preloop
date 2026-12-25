@@ -1,3 +1,4 @@
+import { noteEdition } from './utils/run-location';
 import { requestStarted } from './utils/after-page-reads';
 import { GovernanceStaleError } from './utils/governance-change';
 import { setBuiltinPrefix } from './utils/tool-label';
@@ -1517,6 +1518,12 @@ export function invalidateUsageNudges(): void {
 }
 
 async function fetchUsageNudges(): Promise<UsageNudges> {
+  // Only the billing plugin has the route. Asking an install without it
+  // answered 404 on every console page. A server that does not say is asked.
+  const features = await getFeatures().catch(() => null);
+  if (features?.features && features.features.billing !== true) {
+    return NO_USAGE_NUDGES;
+  }
   try {
     const response = await fetchWithAuth(REST_API_PREFIX + '/billing/nudges', {
       passive: true,
@@ -10680,6 +10687,7 @@ export async function getFeatures(): Promise<FeaturesResponse> {
         );
       }
       const data = (await response.json()) as FeaturesResponse;
+      noteEdition(data?.edition);
       if (epoch === featuresEpoch) {
         featuresCache = {
           data,

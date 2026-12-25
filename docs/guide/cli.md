@@ -227,7 +227,7 @@ Offboard lists flows targeting the agent or using any model sharing its login. C
 
 Use `preloop agents onboard <agent> --yes` to confirm setup for an explicit target. The interactive discovery command opens an empty picker. The old `discover --yes` shortcut directs you to `onboard`.
 
-With closed or piped stdin, name the agents or pass `--all`, and set `PRELOOP_CONFIRM=1` for unattended acceptance.
+With closed or piped stdin, name the agents or pass `--all`, and add `--yes` (or set `PRELOOP_CONFIRM=1`) for unattended acceptance.
 A subscription transfer still requires a person to confirm the review. Choosing
 a lower level on an already configured agent adds the requested settings.
 To remove an earlier setup, use `preloop agents offboard "<agent>"`.

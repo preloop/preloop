@@ -274,12 +274,10 @@ func TestClaudeRecoveryReplansBeforeReview(t *testing.T) {
 	}
 	for _, mode := range []string{"interactive", "noninteractive", "preview"} {
 		t.Run(mode, func(t *testing.T) {
-			fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "n\n", mode != "interactive")
+			fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "n\n", mode == "noninteractive")
 			home := setPreflightTestEnv(t)
 			setStdinTerminal(t, mode == "interactive")
-			if mode == "noninteractive" {
-				t.Setenv("PRELOOP_CONFIRM", "1")
-			}
+			t.Setenv("PRELOOP_CONFIRM", "")
 			writePreflightFixture(t, filepath.Join(home, ".claude.json"), recoveryAccountFixture)
 			dir := filepath.Join(home, ".claude")
 			t.Setenv("CLAUDE_CONFIG_DIR", dir)

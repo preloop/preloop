@@ -576,11 +576,11 @@ async def sync_model_catalog(account_id: str | None = None) -> dict[str, int] | 
 
 
 async def cleanup_flow_workspaces() -> dict[str, int] | None:
-    """Retention pass over workspace snapshots and Docker workspace volumes.
+    """Retention pass over workspace snapshots.
 
-    Deletes snapshots (and ``agent-workspace-*`` Docker volumes) older than
-    ``WORKSPACE_SNAPSHOT_TTL_HOURS``. Scheduled hourly; safe to run anywhere,
-    since the volume half no-ops without a Docker socket.
+    Deletes snapshots older than ``WORKSPACE_SNAPSHOT_TTL_HOURS``. Scheduled
+    hourly; safe to run anywhere. The matching Docker volumes are removed by the
+    worker that has the Docker socket, see ``sweep_docker_agents``.
     """
     from preloop.services.workspace_snapshot_cleanup import (
         cleanup_workspace_artifacts,

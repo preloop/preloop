@@ -1218,8 +1218,9 @@ export class ConsoleRunnersPage extends RunnersView {
   }
 
   private renderHosted(): unknown {
-    if (this.hostedMinutesLeft === null) return nothing;
-    const left = Math.max(0, Math.round(this.hostedMinutesLeft));
+    const minutes = this.hostedBalance;
+    if (minutes === null) return nothing;
+    const left = Math.max(0, Math.round(minutes));
     return html`<div class="block hosted-row" data-runner-id="hosted">
       <div class="group">
         <span class="toggle static">

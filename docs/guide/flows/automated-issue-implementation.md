@@ -208,6 +208,11 @@ environment problem, visible as `verification_blocked`, and a runnable
 setup (see `setup_commands` in
 [Flows architecture](../../architecture/flows.md)) is how you repair it.
 
+The run also leaves one comment on the issue, work item or Jira ticket that
+started it. The comment names the required check that stopped the pull request,
+says what to do next and links to the run. It never contains the check's output
+or text from the agent.
+
 ## Choosing which issues qualify
 
 The prompt does not check labels. `trigger_config` does:

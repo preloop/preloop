@@ -4,10 +4,13 @@ import {
   fixtureCleanup,
   html,
   oneEvent,
+  waitUntil,
 } from '@open-wc/testing';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import sinon, { SinonSandbox } from 'sinon';
+import { invalidateApiCaches } from '../api';
+import { resetRunLocation } from '../utils/run-location';
 import './preloop-flow-form.ts';
 import type { PreloopFlowForm } from './preloop-flow-form';
 
@@ -37,13 +40,20 @@ describe('PreloopFlowForm runner pool field', () => {
 
 describe('PreloopFlowForm runner pool behaviour', () => {
   let sandbox: SinonSandbox;
+  let edition: string;
 
   beforeEach(() => {
+    edition = 'cloud';
+    invalidateApiCaches();
+    resetRunLocation();
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     sandbox = sinon.createSandbox();
     sandbox.stub(window, 'fetch').callsFake(async (url: any) => {
       const target = String(url);
+      if (target.includes('/api/v1/features')) {
+        return new Response(JSON.stringify({ edition, features: {} }));
+      }
       if (target.includes('/api/v1/runners')) {
         return new Response(
           JSON.stringify([
@@ -79,6 +89,8 @@ describe('PreloopFlowForm runner pool behaviour', () => {
     fixtureCleanup();
     sandbox.restore();
     localStorage.clear();
+    invalidateApiCaches();
+    resetRunLocation();
   });
 
   const mount = async (flow: Record<string, unknown>) => {
@@ -130,6 +142,25 @@ describe('PreloopFlowForm runner pool behaviour', () => {
     const payload = await submit(element);
     expect(payload.runner_pool).to.equal('office-mac');
   });
+
+  for (const selfHosted of ['oss', 'enterprise']) {
+    it(`says runs stay on this installation on ${selfHosted}`, async () => {
+      edition = selfHosted;
+      const element = await mount({
+        id: 'flow-1',
+        name: 'Review',
+        prompt_template: 'review',
+        agent_type: 'codex',
+        runner_pool: 'server',
+      });
+      const text = () => poolSelect(element)?.shadowRoot?.textContent ?? '';
+      await waitUntil(() => text().includes('Next run: on this installation.'));
+      expect(text()).to.contain('This installation only');
+      expect(text().toLowerCase()).to.not.contain('hosted');
+      const payload = await submit(element);
+      expect(payload.runner_pool).to.equal('server');
+    });
+  }
 
   it('submits a typed label and hosted sentinel', async () => {
     const element = await mount({

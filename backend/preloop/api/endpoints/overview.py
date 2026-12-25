@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
+from preloop.plugins.base import get_plugin_manager
 from preloop.services.configuration_gating import configuration_capabilities
 from sqlalchemy.orm import Session
 
@@ -325,13 +326,14 @@ async def overview_shell(
 
     The update and licence states are instance-admin reads; other users would
     get a 403 on every refresh, so they are only in the manifest of people who
-    can read them.
+    can read them. Usage nudges exist only with the billing plugin.
     """
+    installed = get_plugin_manager().get_enabled_features()["features"]
     paths = [
         "features",
         "auth/users/me",
         *(["version/status", "licence/status"] if current_user.is_superuser else []),
-        "billing/nudges",
+        *(["billing/nudges"] if installed.get("billing") is True else []),
         "approval-bypasses/status",
         "account/kill-switch/status",
         "approval-requests?status=pending",

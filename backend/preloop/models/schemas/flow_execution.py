@@ -139,7 +139,7 @@ class ExecutionRunner(BaseModel):
     )
     name: str = Field(
         ...,
-        description='Display name. "Preloop hosted" when kind is hosted.',
+        description='Display name. "Preloop hosted" when kind is hosted, or "This installation" on a self-hosted server.',
     )
     pool: Optional[str] = Field(
         None,
@@ -158,7 +158,7 @@ class ExecutionRunnerSummary(BaseModel):
     )
     name: str = Field(
         ...,
-        description='Display name. "Preloop hosted" when kind is hosted.',
+        description='Display name. "Preloop hosted" when kind is hosted, or "This installation" on a self-hosted server.',
     )
 
     model_config = ConfigDict(from_attributes=True)
