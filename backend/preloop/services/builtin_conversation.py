@@ -329,7 +329,9 @@ def eligibility(
     )
     can_manage = admin and allowed("manage_account")
     can_rules = admin and allowed("manage_policies")
-    needs_host = default_on and enabled and (not policy or not policy.flow_id)
+    # A rule edit can persist an enabled policy before the first Send.
+    # Once present, that policy takes precedence over the instance default.
+    needs_host = enabled and (not policy or not policy.flow_id)
     needs_model = bool(flow and flow.ai_model_id != model_id)
     reason = "available"
     if not flag:

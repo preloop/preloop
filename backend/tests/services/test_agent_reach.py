@@ -239,6 +239,54 @@ def test_dispatch_requires_the_current_private_execution(
             agent.authorize_dispatch(panel.db, flow, execution(**{key: str(uuid4())}))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["dispatch_execute", "dispatch_resume"])
+async def test_oss_redispatch_requires_private_binding(
+    panel: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    """Without a plugin, recovery must still reject an incomplete owner binding."""
+    enable(monkeypatch)
+    monkeypatch.setattr(hooks, "_authorizer", None)
+    body = ask(panel)
+    assert panel.client.post(CHAT, json=body).status_code == 200
+    thread = flow_conversation.get(
+        panel.db, UUID(body["request_id"]), panel.user.account_id
+    )
+    assert thread and thread.execution_id
+    # The fixture launch records the conversation ID alone, without the
+    # worker event's owner and session alias. Share its isolated transaction.
+    monkeypatch.setattr("preloop.models.db.session.get_engine", panel.db.get_bind)
+    publish = AsyncMock()
+    monkeypatch.setattr(dispatcher, "_dispatch", publish)
+    with pytest.raises(PermissionError, match="Private conversation"):
+        await getattr(dispatcher, operation)(thread.execution_id)
+    publish.assert_not_awaited()
+
+
+def test_rule_before_first_send_preserves_enabled_policy(
+    panel: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule can persist the enabled policy before the first host exists."""
+    enable(monkeypatch)
+    state = panel.state()
+    saved = panel.client.put(
+        "/api/v1/agent/rule",
+        json={"held": state["held"], "revision": state["revision"]},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["enabled"] and saved.json()["flow_id"] is None
+    monkeypatch.delenv("PRELOOP_AGENT_DEFAULT_ON")
+    assert panel.state()["available"]
+    result = panel.client.post(CHAT, json=ask(panel))
+    assert result.status_code == 200, result.text
+    policy = agent_settings.get(panel.db, panel.user.account_id)
+    assert policy and policy.flow_id == UUID(result.json()["flow_id"])
+    assert policy.daily_usd == Decimal("2.50")
+
+
 def test_rollout_requires_active_membership(
     panel: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
