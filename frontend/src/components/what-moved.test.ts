@@ -9,6 +9,9 @@ import {
 } from '../utils/console-preferences';
 import { openPersonHelp, personHelpLinks } from './console-header';
 
+/** Pages that load on demand can need longer than the default second. */
+const SLOW = 5000;
+
 describe('What moved', () => {
   let fetchStub: sinon.SinonStub;
   const children = (over: Record<string, string[]> = {}) => {
@@ -104,7 +107,9 @@ describe('What moved', () => {
       () =>
         document
           .querySelector('what-moved')
-          ?.shadowRoot?.querySelector('sl-dialog')?.open
+          ?.shadowRoot?.querySelector('sl-dialog')?.open,
+      'page loaded',
+      { timeout: SLOW }
     );
     const root = document.querySelector('what-moved')!.shadowRoot!;
     expect(root.querySelectorAll('li')).to.have.length(

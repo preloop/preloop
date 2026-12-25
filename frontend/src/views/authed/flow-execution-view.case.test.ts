@@ -1842,4 +1842,53 @@ describe('FlowExecutionView in the new console', () => {
     expect(actions.actions.map((a) => a.id)).not.to.include('retry');
     expect(text(view.shadowRoot)).not.to.include('Fix and run again');
   });
+
+  it('asks for the case and the timeline beside the run, and for each thing once', async () => {
+    const run = Promise.withResolvers<Response>();
+    const seen: string[] = [];
+    stubFetch(execution(), runCase(), undefined, null, (url, method) => {
+      if (method === 'GET') seen.push(url.split('/api/v1')[1] ?? url);
+      return url.endsWith('/flows/executions/exec-1') ? run.promise : null;
+    });
+    await activate('reader', ['view_flows', 'view_cost']);
+    const mounting = mount();
+    const first = (part: string) => (url: string) => url.includes(part);
+    await waitUntil(
+      () =>
+        seen.includes('/cases/run/exec-1') &&
+        seen.some(first('/exec-1/logs')) &&
+        seen.some(first('/exec-1/gateway-events'))
+    );
+    run.resolve(json(execution()));
+    const { view } = await mounting;
+    await waitUntil(() =>
+      view.shadowRoot!.querySelector('execution-records-card')
+    );
+    await waitUntil(() => seen.some((url) => url.endsWith('/evidence-status')));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const times = (end: string) =>
+      seen.filter((url) => url.endsWith(end)).length;
+    expect(times('/cases/run/exec-1')).to.equal(1);
+    expect(seen.filter(first('/exec-1/logs')).length).to.equal(1);
+    expect(seen.filter(first('/exec-1/gateway-events')).length).to.equal(1);
+    // The stub refuses the first, so the card asks once more for itself.
+    expect(times('/evidence-status')).to.equal(2);
+  });
+
+  it('shares the evidence status with the records card', async () => {
+    let reads = 0;
+    stubFetch(execution(), runCase(), undefined, null, (url) =>
+      url.endsWith('/evidence-status')
+        ? (reads++,
+          Promise.resolve(
+            json({ execution_id: 'exec-1', status: 'not_retained' })
+          ))
+        : null
+    );
+    const { view } = await mount();
+    const card = () =>
+      view.shadowRoot!.querySelector('execution-records-card')?.shadowRoot;
+    await waitUntil(() => card()?.querySelector('.facts'));
+    expect(reads).to.equal(1);
+  });
 });

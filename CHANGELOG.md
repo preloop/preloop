@@ -147,6 +147,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An invited person is signed in after choosing a password. An account that asks
   for a second factor or single sign-on still sends them to sign in.
 - **Notifications**: email is shown as unavailable when the server cannot send.
+- New console: agent, run and session pages and Home open faster. Their parts
+  are read side by side, and nothing is read twice. The Inbox badge shows its
+  last known number until the page has loaded, two seconds at most.
+  Home reads the Inbox rows and count in one request.
+  On a busy agent, recent cases show at once and no longer wait for the
+  counts. Those, and the cost, are counted several times faster. A Spend
+  breakdown reads its rows beside the totals.
 - New console: one wording for what use cost, on Agents, Sessions, Spend and
   Home. Use that a subscription covers says **Covered by subscription** with its
   value at list price where there is one, instead of $0.00. **Spend** also shows
@@ -373,7 +380,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and MCP calls, while nobody on the account has chosen a timeout decision. Any
   saved choice keeps its effect for the whole account, and flows, headless runs,
   runner sessions and protected tools still deny. To keep the denial, save an
-  approval route with **If nobody answers in time** set to **Decline**. The audit
+  approval route with **If nobody answers in time** set to **Deny**. The audit
   log says which of the two happened. Needs an updated CLI.
 
 - Model gateway calls take less database space. Text a call only resends is no
@@ -418,6 +425,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flow or retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
   with **Details** to open it. A running run has one **Stop**.
+- A request a person denied is called **Denied** wherever its state shows, in
+  both consoles. Before, the agent page, the activity feed, the session page and
+  the bell said "Declined". When a call went back to the agent's own prompt, the
+  agent page and the session say **Not answered in Preloop**.
 - Self-hosted servers that push through the hosted push proxy: iPhone and iPad
   notifications now carry their action buttons and are grouped by subject, and
   an Android phone that Google reports as gone is removed. The last part needs a

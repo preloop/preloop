@@ -33,8 +33,8 @@ const NATIVE_DECISION_LABELS: Record<
   allowed: 'Allowed',
   denied: 'Denied',
   approved: 'Approved',
-  declined: 'Declined',
-  timed_out: 'Timed out',
+  declined: 'Denied',
+  timed_out: 'Not answered',
 };
 
 /**

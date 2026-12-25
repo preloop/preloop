@@ -11,9 +11,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence, TypeVar
 from uuid import UUID
 
 from sqlalchemy import (
@@ -66,6 +67,10 @@ from preloop.models.schemas.approval_request import (
     approval_question_context,
     names_danger,
 )
+
+logger = logging.getLogger(__name__)
+
+_Part = TypeVar("_Part")
 
 WAITING = "waiting"
 DECIDED = "decided"
@@ -2287,6 +2292,8 @@ def read_page(
     routed_to_me: bool = False,
     group: str | None = None,
     for_others: bool = False,
+    grouped: Sequence[InboxEntry] | None = None,
+    workers: Sequence[InboxEntry] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return one page of the routed queue in tab order and the next cursor.
 
@@ -2311,6 +2318,9 @@ def read_page(
         group: Only the kinds of one place, a key of ``GROUPS``.
         for_others: Only approvals and questions that other people decide, as
             far as the caller may see them.
+        grouped: Notices already read for this caller, search and moment, so
+            that several answers of one request share one evaluation.
+        workers: The waiting worker rows, read in the same way.
 
     Returns:
         Serialized rows and the cursor of the next page, or ``None``.
@@ -2409,8 +2419,8 @@ def read_page(
     routed_to_me = routed_to_me or for_others
     worker_kinds = [name for name in ("questions", "failures") if name in kinds]
     if not routed_to_me and not history_filter and worker_kinds:
-        candidates.extend(
-            _workers(
+        if workers is None:
+            workers = _workers(
                 db,
                 user,
                 access,
@@ -2420,14 +2430,15 @@ def read_page(
                 since=since,
                 now=moment,
             )
-        )
+        candidates.extend(entry for entry in workers if entry.kind in worker_kinds)
     if not routed_to_me and not history_filter and "access" in kinds:
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
         candidates.extend(_server_requests(db, user, access, state, search, since))
     if not routed_to_me and state == WAITING and set(kinds) - set(DECISION_KINDS):
-        grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
+        if grouped is None:
+            grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
         candidates.extend(entry for entry in grouped if entry.kind in kinds)
     if not routed_to_me and not history_filter and "discoveries" in kinds:
         from . import discovery_review
@@ -2519,6 +2530,8 @@ def read_counts(
     tool: str | None = None,
     history: bool = False,
     now: datetime | None = None,
+    grouped: tuple[Sequence[InboxEntry], InboxCoverage] | None = None,
+    workers: Sequence[InboxEntry] | None = None,
 ) -> dict[str, Any]:
     """Count routed items independently of paging.
 
@@ -2531,7 +2544,9 @@ def read_counts(
     questions within ``decided``, counts the answered workers beside them, and
     is read only with ``history``.
     ``for_others`` counts what other people decide, in the state asked for, and
-    is never part of the other numbers.
+    is never part of the other numbers. ``grouped`` holds the notices and their
+    coverage when the same request has read them already, and ``workers`` the
+    waiting worker rows.
     """
     moment = now or datetime.now(UTC)
     by_kind: dict[str, int] = {kind: 0 for kind in KINDS}
@@ -2646,22 +2661,28 @@ def read_counts(
                 .scalar()
                 or 0
             )
-    coverage = InboxCoverage()
-    for entry in _grouped(
-        db, user, access, kind=None, search=search, now=moment, coverage=coverage
-    ):
+    if grouped is None:
+        coverage = InboxCoverage()
+        notices: Sequence[InboxEntry] = _grouped(
+            db, user, access, kind=None, search=search, now=moment, coverage=coverage
+        )
+    else:
+        notices, coverage = grouped
+    for entry in notices:
         by_kind[entry.kind] += 1
-    for entry in _workers(
-        db,
-        user,
-        access,
-        WAITING,
-        kind=None,
-        search=search,
-        since=None,
-        now=moment,
-        coverage=coverage,
-    ):
+    if workers is None:
+        workers = _workers(
+            db,
+            user,
+            access,
+            WAITING,
+            kind=None,
+            search=search,
+            since=None,
+            now=moment,
+            coverage=coverage,
+        )
+    for entry in workers:
         by_kind[entry.kind] += 1
     if not status and not tool:
         answered = len(
@@ -2722,6 +2743,143 @@ def read_counts(
         "outcomes": outcomes,
         "by_kind": by_kind,
     }
+
+
+@dataclass
+class HomeInbox:
+    """What Home shows of the waiting queue. A part that failed is ``None``."""
+
+    items: list[dict[str, Any]] | None = None
+    next_cursor: str | None = None
+    #: The first notices of each kind that ``items`` may not reach.
+    behind: dict[str, list[dict[str, Any]]] | None = None
+    counts: dict[str, Any] | None = None
+    #: The parts that failed: ``notices``, ``workers``, ``items`` or ``counts``.
+    failed: list[str] = field(default_factory=list)
+
+
+#: Notice kinds that Home names even when many requests come first.
+HOME_BEHIND = ("limits", "failures")
+
+
+def read_home(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    since: datetime | None,
+    cursor_scope: str,
+    period: str,
+    limit: int,
+    behind_limit: int,
+    now: datetime | None = None,
+) -> HomeInbox:
+    """Read the first waiting rows, the notices behind them and the counts.
+
+    The three answers are those of ``read_page`` and ``read_counts``, for one
+    moment and with one evaluation of the notices, so they agree with each
+    other and with the Inbox page. Each part runs in its own savepoint: a part
+    that fails is named and does not take the others with it.
+
+    Args:
+        db: Active session.
+        user: The caller; every source is filtered to their routing.
+        access: The caller's rights per source.
+        since: Lower bound for the decided count.
+        cursor_scope: Membership and operator identity.
+        period: Relative range the cursor is bound to.
+        limit: Rows of the first page.
+        behind_limit: Rows per notice kind behind it.
+        now: Clock for tests.
+
+    Returns:
+        The parts that could be read.
+    """
+    moment = now or datetime.now(UTC)
+    result = HomeInbox()
+
+    def part(name: str, read: Callable[[], _Part]) -> _Part | None:
+        try:
+            with db.begin_nested():
+                return read()
+        except Exception as exc:
+            logger.error(
+                "Could not read the %s of the Home inbox: %s", name, type(exc).__name__
+            )
+            result.failed.append(name)
+            return None
+
+    coverage = InboxCoverage()
+
+    def read_notices() -> tuple[list[InboxEntry], InboxCoverage]:
+        return (
+            _grouped(
+                db, user, access, kind=None, search=None, now=moment, coverage=coverage
+            ),
+            coverage,
+        )
+
+    def read_workers() -> list[InboxEntry]:
+        return _workers(
+            db,
+            user,
+            access,
+            WAITING,
+            kind=None,
+            search=None,
+            since=None,
+            now=moment,
+            coverage=coverage,
+        )
+
+    notices = part("notices", read_notices)
+    workers = part("workers", read_workers)
+    page = part(
+        "items",
+        lambda: read_page(
+            db,
+            user,
+            access,
+            since=since,
+            cursor_scope=cursor_scope,
+            period=period,
+            limit=limit,
+            now=moment,
+            # Requests still show when the notices could not be read.
+            grouped=notices[0] if notices else (),
+            workers=workers or (),
+        ),
+    )
+    if page is not None:
+        result.items, result.next_cursor = page
+    if notices is None:
+        # Without the notices a total would be too low, and look exact.
+        result.failed.append("counts")
+        return result
+    result.behind = {
+        kind: [
+            entry.to_dict()
+            for entry in sorted(
+                (
+                    entry
+                    for entry in [*notices[0], *(workers or ())]
+                    if entry.kind == kind
+                ),
+                key=lambda entry: entry.key(WAITING),
+            )[:behind_limit]
+        ]
+        for kind in HOME_BEHIND
+    }
+    if workers is None:
+        result.failed.append("counts")
+        return result
+    result.counts = part(
+        "counts",
+        lambda: read_counts(
+            db, user, access, since=since, now=moment, grouped=notices, workers=workers
+        ),
+    )
+    return result
 
 
 def read_dismissed(

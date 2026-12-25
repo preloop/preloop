@@ -6,6 +6,8 @@
  * accessible name that opens the dropdown on activation. These tests pin that
  * contract so a future restyle cannot silently drop keyboard access.
  */
+import { APPROVAL_DECIDED } from '../api';
+import { requestStarted } from '../utils/after-page-reads';
 import { skipTime } from '../test-helpers/skip-time';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setConsoleSession } from '../console-session';
@@ -594,6 +596,68 @@ describe('console-header in the new frame', () => {
     await el.updateComplete;
     expect(root.querySelector('sl-dialog[open]')).to.be.null;
     expect(root.querySelector('[aria-keyshortcuts="Alt+I"]')).to.be.null;
+  });
+
+  describe('the first count of a visit', () => {
+    const original = window.fetch;
+    let counts = 0;
+    let done: (() => void) | undefined;
+    beforeEach(() => {
+      counts = 0;
+      window.fetch = async (input, init) =>
+        String(input).endsWith('/console/inbox/count')
+          ? (counts++, Response.json({ scope: 'one', count: 2, waiting: 2 }))
+          : original(input, init);
+      // The page that is opening has a read under way.
+      done = requestStarted();
+    });
+    afterEach(() => {
+      done?.();
+      window.fetch = original;
+    });
+    const mount = () =>
+      fixture<ConsoleHeader>(
+        html`<console-header new-frame .inboxScope=${'one'}></console-header>`
+      );
+    const pause = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    it('waits for the page', async () => {
+      await mount();
+      await pause(400);
+      expect(counts).to.equal(0);
+      done!();
+      await waitUntil(() => counts === 1);
+      await pause(200);
+      expect(counts).to.equal(1);
+    });
+
+    it('is read after two seconds even if the page never ends', async () => {
+      await mount();
+      await waitUntil(() => counts === 1, 'count', { timeout: 2_600 });
+    });
+
+    it('is read at once after the person decided something', async () => {
+      await mount();
+      window.dispatchEvent(new CustomEvent(APPROVAL_DECIDED));
+      await waitUntil(() => counts === 1, 'count', { timeout: 300 });
+    });
+
+    it('is read at once when the person opens the review', async () => {
+      const el = await mount();
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '[aria-keyshortcuts="Alt+I"]'
+      )!.click();
+      await waitUntil(() => counts === 1, 'count', { timeout: 300 });
+    });
+
+    it('is not read for a bar that has gone', async () => {
+      const el = await mount();
+      el.remove();
+      done!();
+      await pause(300);
+      expect(counts).to.equal(0);
+    });
   });
 
   it('ignores late count responses and never accepts a different scope', async () => {

@@ -464,6 +464,74 @@ export function readInboxPage(
   return readJson(`${INBOX}?${query(filters, extra)}`, signal);
 }
 
+/** The waiting queue as Home shows it. A part that failed is null. */
+export interface HomeInbox {
+  page: { items: InboxRow[]; next_cursor: string | null } | null;
+  behind: Partial<Record<'limits' | 'failures', InboxRow[]>> | null;
+  counts: InboxCounts | null;
+  failed: ('notices' | 'workers' | 'items' | 'counts')[];
+}
+
+/** When an older server said that it has no answer for Home as a whole. */
+let homeMissingAt: number | undefined;
+const HOME_RETRY_MS = 60_000;
+
+/** For tests: a server with or without an answer for Home as a whole. */
+export function setHomeInboxForTest(known: boolean): void {
+  homeMissingAt = known ? undefined : Date.now();
+}
+
+/**
+ * One request for the rows, the notices behind them and the count of one Home
+ * load. It ends early only when everybody who asked has left.
+ *
+ * @returns A reader that answers null when the parts must be read apart.
+ */
+export function homeInboxReader(): (
+  signal?: AbortSignal
+) => Promise<HomeInbox | null> {
+  let controller: AbortController | undefined;
+  let answer: Promise<HomeInbox | null> | undefined;
+  let readers = 0;
+  return async (signal) => {
+    signal?.throwIfAborted();
+    if (
+      homeMissingAt !== undefined &&
+      Date.now() - homeMissingAt < HOME_RETRY_MS
+    )
+      return null;
+    if (!answer || controller?.signal.aborted) {
+      controller = new AbortController();
+      readers = 0;
+      answer = readHomeInbox(controller.signal);
+    }
+    const shared = controller!;
+    readers++;
+    signal?.addEventListener(
+      'abort',
+      () => {
+        if (shared === controller && !--readers) shared.abort();
+      },
+      { once: true }
+    );
+    return answer;
+  };
+}
+
+async function readHomeInbox(signal: AbortSignal): Promise<HomeInbox | null> {
+  try {
+    const home = await readJson<HomeInbox>(`${INBOX}/home`, signal);
+    homeMissingAt = undefined;
+    return home;
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    // During an update an older server may answer. It has the parts.
+    if (status === 404 || status === 405) homeMissingAt = Date.now();
+    else if (status !== 500) throw error;
+    return null;
+  }
+}
+
 export function inboxCountKey(filters: Partial<InboxFilters>) {
   const { q = '', range = '30d' } = filters;
   const history =
@@ -496,17 +564,21 @@ export function cachedInboxCounts(
 export function readInboxCounts(
   filters: Partial<InboxFilters> = {},
   signal?: AbortSignal,
-  cache = currentConsoleSession()?.cache
+  cache = currentConsoleSession()?.cache,
+  /** The count of a wider answer, or null to ask for it alone. */
+  wider?: (signal?: AbortSignal) => Promise<InboxCounts | null>
 ): Promise<InboxCounts> {
   const key = inboxCountKey(filters);
   const { params } = key.filters;
   const url = `${INBOX}/count${params ? '?' + params : ''}`;
-  if (!cache) return readJson(url, signal);
+  const load = async (request?: AbortSignal): Promise<InboxCounts> =>
+    (await wider?.(request)) ?? readJson<InboxCounts>(url, request);
+  if (!cache) return load(signal);
   const scope = bindCount();
   return cache.read(
     key,
     async (request) => {
-      const counts = await readJson<InboxCounts>(url, request);
+      const counts = await load(request);
       request.throwIfAborted();
       if (
         (counts.scope !== undefined &&
@@ -632,7 +704,9 @@ export class InboxCountEvent extends CustomEvent<number> {
     count: number,
     readonly partial: boolean,
     /** The decisions within `count`, when the server reports them. */
-    readonly decisions?: number
+    readonly decisions?: number,
+    /** False when the count was dropped, so nothing is known yet. */
+    readonly known = true
   ) {
     super(INBOX_COUNT_EVENT, { detail: count });
   }
@@ -657,7 +731,8 @@ function resetInboxCount(): void {
   const clear = published !== undefined;
   published = undefined;
   pendingDelta = 0;
-  if (clear) window.dispatchEvent(new InboxCountEvent(0, false));
+  if (clear)
+    window.dispatchEvent(new InboxCountEvent(0, false, undefined, false));
 }
 
 function bindCount(): number {

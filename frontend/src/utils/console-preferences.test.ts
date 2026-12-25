@@ -9,7 +9,11 @@ import {
 import { LOCATION_CHANGED, router, type RouterCommands } from '../router';
 import {
   CONSOLE_FRAME_HINT_KEY,
+  CONSOLE_BADGE_HINT_KEY,
   CONSOLE_NAVIGATION_HINT_KEY,
+  forgetBadge,
+  getRememberedBadge,
+  rememberBadge,
   consoleSwitchState,
   getConsolePreferences,
   getNavigation,
@@ -92,6 +96,7 @@ describe('console preferences', () => {
     localStorage.removeItem('preloop.console.changed');
     localStorage.removeItem('preloop.console.frame');
     localStorage.removeItem('preloop.console.navigation');
+    localStorage.removeItem('preloop.console.badge');
   });
 
   describe('frame bootstrap', () => {
@@ -379,6 +384,57 @@ describe('console preferences', () => {
         localStorage.setItem(CONSOLE_NAVIGATION_HINT_KEY, '{"children":1');
         await reload();
         expect(getRememberedNavigation()).to.equal(null);
+      });
+
+      describe('the last number on the Inbox badge', () => {
+        beforeEach(() => rememberBadge({ waiting: 7, partial: true }));
+
+        it('is there after a reload', async () => {
+          await reload();
+          expect(getRememberedBadge()).to.deep.equal({
+            waiting: 7,
+            partial: true,
+          });
+        });
+
+        it('goes when the count fails, and is unknown rather than 0', async () => {
+          forgetBadge();
+          await reload();
+          expect(getRememberedBadge()).to.equal(null);
+        });
+
+        for (const [who, person, account, permissions] of [
+          [
+            'another person',
+            'other',
+            'current',
+            ['view_flows', 'view_ai_models'],
+          ],
+          [
+            'another account',
+            'member',
+            'other',
+            ['view_flows', 'view_ai_models'],
+          ],
+          ['fewer permissions', 'member', 'current', ['view_flows']],
+        ] as const) {
+          it('is never shown to ' + who, async () => {
+            allow(person, account, [...permissions]);
+            await reload();
+            expect(getRememberedBadge()).to.equal(null);
+          });
+        }
+
+        it('is dropped at sign-out', async () => {
+          window.dispatchEvent(new Event('auth-change'));
+          expect(localStorage.getItem(CONSOLE_BADGE_HINT_KEY)).to.equal(null);
+        });
+
+        it('ignores a damaged copy', async () => {
+          localStorage.setItem(CONSOLE_BADGE_HINT_KEY, '{"waiting":');
+          await reload();
+          expect(getRememberedBadge()).to.equal(null);
+        });
       });
     });
 
