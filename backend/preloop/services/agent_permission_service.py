@@ -378,15 +378,21 @@ CLAUDE_CODE_PROMPTS_AUTO_TEXT = (
     "No person looked at this call."
 )
 
+#: What an approver reads when a rule asks, whatever the setting says.
+CLAUDE_CODE_PROMPT_RULE_EXPLANATION = (
+    "Claude Code itself asked for confirmation, and a rule requires approval "
+    "for this call."
+)
+
 #: What an approver reads about a prompt, by the setting that applied.
 CLAUDE_CODE_PROMPT_EXPLANATIONS = {
     CLAUDE_CODE_PROMPTS_ASK: (
-        "Claude Code itself asked for confirmation. An allow rule or an "
-        "earlier approval does not answer this."
+        "Claude Code itself asked for confirmation. This agent's setting asks "
+        "a person, so an allow rule or an earlier approval does not answer this."
     ),
     CLAUDE_CODE_PROMPTS_RULES: (
-        "Claude Code itself asked for confirmation, and no allow rule you "
-        "wrote matches this call."
+        "Claude Code itself asked for confirmation. This agent's setting "
+        "follows your rules, and no allow rule a person wrote matches this call."
     ),
     CLAUDE_CODE_PROMPTS_AUTO: (
         "Claude Code itself asked for confirmation, and this agent's setting "
@@ -1243,7 +1249,9 @@ async def request_agent_permission(
                             else "Agent permission hook"
                         ),
                         explanation=(
-                            CLAUDE_CODE_PROMPT_EXPLANATIONS[prompt_mode]
+                            CLAUDE_CODE_PROMPT_RULE_EXPLANATION
+                            if claude_code_prompt and matched_require
+                            else CLAUDE_CODE_PROMPT_EXPLANATIONS[prompt_mode]
                             if claude_code_prompt
                             else None
                         ),

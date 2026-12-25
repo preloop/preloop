@@ -779,6 +779,19 @@ describe('inbox-decision', () => {
     }
   });
 
+  it('says that an unanswered Claude Code prompt goes to the terminal', async () => {
+    for (const timeout_decision of ['deny', 'approve']) {
+      const el = await mount(
+        row({ asked_locally_on_expiry: true, timeout_decision })
+      );
+      const said = el.shadowRoot!.querySelector('.consequence')!.textContent!;
+      expect(said).to.contain(
+        'With no answer in 4 min, Claude Code asks in its terminal.'
+      );
+      expect(said).not.to.contain('does not run');
+    }
+  });
+
   it("links one of Claude Code's own prompts to its setting", async () => {
     const link = (el: { shadowRoot: ShadowRoot | null }) =>
       el.shadowRoot!.querySelector('[data-prompt-setting]');

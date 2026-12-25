@@ -863,9 +863,11 @@ export class InboxDecision extends LitElement {
     const denying = 'Deny stops it and tells the agent.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
-      ? evidence.timeout_decision === 'approve'
-        ? ` With no answer in ${left}, it is approved.`
-        : ` With no answer in ${left}, it expires and does not run.`
+      ? evidence.asked_locally_on_expiry
+        ? ` With no answer in ${left}, Claude Code asks in its terminal.`
+        : evidence.timeout_decision === 'approve'
+          ? ` With no answer in ${left}, it is approved.`
+          : ` With no answer in ${left}, it expires and does not run.`
       : '';
     return `${approving} ${denying}${fallback}`;
   }

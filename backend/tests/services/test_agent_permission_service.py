@@ -3052,6 +3052,40 @@ async def test_what_an_allow_rule_does_in_each_prompt_mode(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompts,said",
+    [
+        ("ask", "an allow rule or an earlier approval does not answer this"),
+        ("rules", "no allow rule a person wrote matches this call"),
+        ("auto", "approves such prompts automatically"),
+    ],
+)
+async def test_the_reason_shown_follows_the_prompt_mode(
+    prompts: str, said: str
+) -> None:
+    _result, create = await _prompt(
+        prompts, decided=_AUTO if prompts == "auto" else _BY_PERSON
+    )
+    explanation = create.await_args.kwargs["rule_context"]["explanation"]
+    assert said in explanation
+    if prompts != "ask":
+        assert "does not answer this" not in explanation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompts", ["ask", "rules", "auto", "terminal"])
+async def test_a_required_approval_is_not_explained_by_the_setting(
+    prompts: str,
+) -> None:
+    """A rule without stored context still asks, whatever the setting says."""
+    _result, create = await _prompt(
+        prompts, rule_outcome=("require_approval", "Ask", None, None)
+    )
+    explanation = create.await_args.kwargs["rule_context"]["explanation"]
+    assert "a rule requires approval for this call" in explanation
+
+
+@pytest.mark.asyncio
 async def test_terminal_ignores_an_allow_rule() -> None:
     result, create = await _prompt("terminal", rule_outcome=_written())
     assert result[0] == "release"
