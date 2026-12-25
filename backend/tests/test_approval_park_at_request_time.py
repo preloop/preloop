@@ -13,6 +13,7 @@ import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -134,12 +135,15 @@ async def test_a_window_over_the_threshold_parks_before_any_poll(monkeypatch):
     execution_id = str(uuid4())
     pending = _request()
     clock = _Clock()
-    write = MagicMock(return_value=True)
+    event_loop_thread = get_ident()
+    write_threads: list[int] = []
+
+    def record_park(*args, **kwargs):
+        write_threads.append(get_ident())
+        return True
+
+    write = MagicMock(side_effect=record_park)
     monkeypatch.setattr("preloop.models.db.session.get_session_factory", MagicMock)
-    monkeypatch.setattr(
-        "preloop.api.loop_safety.run_db_off_loop",
-        AsyncMock(side_effect=lambda fn: fn()),
-    )
     monkeypatch.setattr(approval_park, "request_park", write)
 
     patches = _patches(
@@ -160,6 +164,8 @@ async def test_a_window_over_the_threshold_parks_before_any_poll(monkeypatch):
     assert parsed["status"] == "parked_for_human"
     assert "resumes" in parsed["message"]
     assert clock.sleeps == 0
+    assert len(write_threads) == 1
+    assert write_threads[0] != event_loop_thread
     assert write.call_args.kwargs["execution_id"] == execution_id
 
     request_id = write.call_args.kwargs["approval_request_id"]
