@@ -1,3 +1,4 @@
+import { noteEdition } from './utils/run-location';
 import { setBuiltinPrefix } from './utils/tool-label';
 import {
   getConsoleAuthIdentity,
@@ -10635,6 +10636,7 @@ export async function getFeatures(): Promise<FeaturesResponse> {
         );
       }
       const data = (await response.json()) as FeaturesResponse;
+      noteEdition(data?.edition);
       if (epoch === featuresEpoch) {
         featuresCache = {
           data,

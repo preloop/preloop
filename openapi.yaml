@@ -79255,7 +79255,8 @@ components:
         name:
           type: string
           title: Name
-          description: Display name. "Preloop hosted" when kind is hosted.
+          description: Display name. "Preloop hosted" when kind is hosted, or "This
+            installation" on a self-hosted server.
         pool:
           anyOf:
           - type: string
@@ -79289,7 +79290,8 @@ components:
         name:
           type: string
           title: Name
-          description: Display name. "Preloop hosted" when kind is hosted.
+          description: Display name. "Preloop hosted" when kind is hosted, or "This
+            installation" on a self-hosted server.
       type: object
       required:
       - kind

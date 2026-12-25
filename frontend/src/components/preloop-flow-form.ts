@@ -91,6 +91,7 @@ import {
   parseMatchValue,
   type ChainErrorField,
 } from '../utils/flow-chain-trigger';
+import { RunLocation } from '../controllers/run-location';
 import {
   resolveAccountPoolLabel,
   runnerSelectionKind,
@@ -410,6 +411,9 @@ export interface CreationEditor {
 
 @customElement('preloop-flow-form')
 export class PreloopFlowForm extends LitElement {
+  /** Words where runs go once the server's edition is known. */
+  private readonly runLocation = new RunLocation(this);
+
   static styles = [
     unsafeCSS(consoleStyles),
     consoleDialogStyles,
@@ -5008,16 +5012,19 @@ export class PreloopFlowForm extends LitElement {
       return {
         visible: false,
         inherited: false,
-        reason:
-          'Preloop hosted runs use the harness default image. Select a private runner to set a custom image.',
+        reason: `${this.runLocation.installation ? 'Runs on this installation' : 'Preloop hosted runs'} use the harness default image. Select a private runner to set a custom image.`,
       };
     }
+    const auto = resolveAccountPoolLabel(null);
+    const place = this.runLocation.installation
+      ? 'this installation'
+      : 'Preloop hosted';
     return {
       visible: false,
       inherited: false,
       reason: inherited
-        ? 'The account default is Auto (private first, then hosted), which can fall back to Preloop hosted. Select a private runner to set a custom image.'
-        : 'Auto (private first, then hosted) can fall back to Preloop hosted. Select a private runner to set a custom image.',
+        ? `The account default is ${auto}, which can fall back to ${place}. Select a private runner to set a custom image.`
+        : `${auto} can fall back to ${place}. Select a private runner to set a custom image.`,
     };
   }
 

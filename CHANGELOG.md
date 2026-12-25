@@ -722,6 +722,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses a Claude model of any provider when the account has no Anthropic one, for
   example Claude on Amazon Bedrock. `--yes` is enough without a terminal, and
   the login steps name the button as each console labels it.
+- The console of a self-hosted install says runs without a private runner stay
+  on this installation. It said they ran on Preloop's hosted servers and used
+  hosted minutes.
 
 ### Added
 

@@ -49,6 +49,7 @@ from preloop.services.host_exec import (
     is_host_exec_agent_type,
 )
 from preloop.services.hosted_spend_guard import hosted_model_selectable
+from preloop.services.instance_service import is_hosted_instance
 from preloop.services.model_executor_eligibility import flow_executor_eligibility
 from preloop.services.work_selection import holds_permission
 
@@ -544,6 +545,8 @@ def _runtime(
     minutes = getattr(account, "hosted_minutes_remaining", None)
     if minutes is not None and minutes <= 0:
         needs.append("No hosted minutes left. Select a compatible private pool.")
+    if not is_hosted_instance():
+        return "This installation"
     return "Hosted fallback" if host or harness or pool else "Hosted runner"
 
 

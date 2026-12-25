@@ -1,3 +1,4 @@
+import { hostedPlace, runsOnThisInstallation } from './run-location';
 import { consoleHref } from '../console-route-aliases';
 import { html, nothing, TemplateResult } from 'lit';
 
@@ -378,7 +379,7 @@ export function executionRunner(
   if (runner && ['private', 'hosted', 'unknown'].includes(runner.kind)) {
     const fallback =
       runner.kind === 'hosted'
-        ? 'Preloop hosted'
+        ? hostedPlace()
         : runner.kind === 'private'
           ? 'Private runner'
           : 'Not recorded';
@@ -419,7 +420,9 @@ export function renderExecutionRunnerKind(
     resolved.kind === 'private'
       ? 'Private'
       : resolved.kind === 'hosted'
-        ? 'Hosted'
+        ? runsOnThisInstallation()
+          ? 'This installation'
+          : 'Hosted'
         : 'Unknown';
   return html`<sl-badge
     class="chip runner-kind-badge"
@@ -448,7 +451,7 @@ export function renderExecutionRunner(
         >`
       : html`<span class="execution-runner-name">${resolved.name}</span>`;
   return html`<span class="execution-runner" data-testid="execution-runner"
-    >${name}${renderExecutionRunnerKind(resolved)}${
+    >${name}${resolved.kind === 'hosted' && runsOnThisInstallation() ? '' : renderExecutionRunnerKind(resolved)}${
       resolved.pool
         ? html`<span class="execution-runner-pool">${resolved.pool}</span>`
         : ''

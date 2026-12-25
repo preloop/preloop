@@ -10,6 +10,7 @@ import {
   type RunnersView,
 } from './runners-view';
 import { invalidateApiCaches } from '../../api';
+import { resetRunLocation } from '../../utils/run-location';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 
@@ -102,6 +103,9 @@ describe('RunnersView', () => {
         if (url.includes('/api/v1/auth/users/me') && options.permissions) {
           return json({ id: 'user-1', permissions: options.permissions });
         }
+        if (url.includes('/api/v1/features')) {
+          return json({ edition, features: {} });
+        }
         if (url.includes('/api/v1/runner-flow-grants')) {
           if (method === 'DELETE') return json({ id: 'grant-1' });
           return json(options.flowGrants ?? []);
@@ -145,6 +149,8 @@ describe('RunnersView', () => {
       });
   }
 
+  let edition = 'cloud';
+
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -161,6 +167,8 @@ describe('RunnersView', () => {
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
+    resetRunLocation();
+    edition = 'cloud';
     resetConfirmDialogForTests();
   });
 
@@ -520,6 +528,20 @@ describe('RunnersView', () => {
     expect(rows[0].textContent).to.contain('Preloop hosted');
     expect(rows[0].textContent).to.contain('Available');
     expect(rows[0].textContent).to.contain('412 hosted minutes left');
+  });
+
+  it('says where runs go on a self-hosted server and shows no minutes', async () => {
+    edition = 'oss';
+    fetchStub = createFetchStub([], { hosted_minutes_remaining: 0 });
+    const element = await fixture<RunnersView>(
+      html`<runners-view></runners-view>`
+    );
+    const text = () =>
+      element.shadowRoot!.querySelector('view-header')!.outerHTML +
+      element.shadowRoot!.textContent;
+    await waitUntil(() => text().includes('this installation'));
+    expect(text()).to.not.contain('Preloop hosted');
+    expect(text()).to.not.contain('minutes');
   });
 
   it('shows the hosted runner instead of the empty state when no runner is registered', async () => {

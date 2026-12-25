@@ -3,7 +3,8 @@ import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
-import { invalidateUserProfileCache } from '../api';
+import { invalidateApiCaches, invalidateUserProfileCache } from '../api';
+import { resetRunLocation } from '../utils/run-location';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 import './review-setup';
 import { clearDraft, offerDraft } from './agent-suggestion';
@@ -80,7 +81,10 @@ describe('Hosted review setup', () => {
     writes = [];
     enables = [];
     status = {};
+    invalidateApiCaches();
+    resetRunLocation();
     data = {
+      features: { edition: 'cloud', features: {} },
       'auth/users/me': {
         id: 'member',
         account_id: 'account',
@@ -174,6 +178,8 @@ describe('Hosted review setup', () => {
     localStorage.removeItem('accessToken');
     sinon.restore();
     invalidateUserProfileCache();
+    invalidateApiCaches();
+    resetRunLocation();
     sessionStorage.removeItem('review-setup:account:member');
   });
 
@@ -1075,6 +1081,41 @@ describe('Hosted review setup', () => {
     expect(access.shadowRoot!.textContent).to.include('Cannot tell yet');
     expect(access.shadowRoot!.textContent).to.include('Refused');
     expect(root.activeElement?.id).to.equal('review-title');
+  });
+
+  it('says reviews run on this installation when Preloop is self-hosted', async () => {
+    data.features = { edition: 'oss', features: {} };
+    Object.assign(data['flows/review-setup/coverage']!, {
+      preview: {
+        sentence: '{reviewer} uses {model} in {repositories}.',
+        what_this_allows: true,
+      },
+    });
+    const root = await setup();
+    const seen: string[] = [];
+    const text = () => root.textContent!.replace(/\s+/g, ' ');
+    await waitUntil(() =>
+      text().includes('The reviewer runs on this installation.')
+    );
+    seen.push(text());
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    seen.push(text());
+    await click(root, 'Check coverage');
+    await waitUntil(
+      () => !!root.querySelector('[aria-label="What this allows"]')
+    );
+    seen.push(text());
+    expect(seen[1]).to.include('Runs on this installation.');
+    expect(seen[2]).to.include(
+      'Each review runs on this installation and may incur model charges.'
+    );
+    expect(seen[2]).to.include('The reviewer uses Model');
+    for (const step of seen) {
+      expect(step.toLowerCase()).to.not.include('hosted');
+      expect(step).to.not.include('minutes');
+      expect(step).to.not.include('Preloop runs');
+    }
   });
 
   for (const project of ['web', 'outside']) {

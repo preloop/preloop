@@ -6,6 +6,7 @@ import {
 } from '../pull-request-cost';
 import './console-windowed-list';
 import { readStatus } from '../console-read-cache';
+import { RunLocation } from '../controllers/run-location';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { enterConsolePage, pressConsoleLink } from '../console-transition';
 import './what-this-allows';
@@ -263,6 +264,9 @@ function duplicateLabels(labels: string[]): Set<string> {
 
 @customElement('review-setup')
 export class ReviewSetup extends LitElement {
+  /** Words where runs go once the server's edition is known. */
+  private readonly runLocation = new RunLocation(this);
+
   static styles = [
     unsafeCSS(consoleStyles),
     css`
@@ -776,7 +780,7 @@ export class ReviewSetup extends LitElement {
         (models as AIModel[]).find(
           (m) => m.executor_eligibility?.hosted?.message
         )?.executor_eligibility?.hosted?.message ||
-        'Add a model available for hosted review.';
+        `Add a model available for ${this.runLocation.installation ? 'review' : 'hosted review'}.`;
       const saved = this.restore();
       // A draft opened from the Preloop agent fills only the repository
       // search and the trigger, never a selection, and never replaces
@@ -1037,8 +1041,7 @@ export class ReviewSetup extends LitElement {
           : eligible.find((m) => m.is_default) ||
             (eligible.length === 1 ? eligible[0] : undefined);
         if (preferred)
-          this.error =
-            'That model is unavailable for hosted review. Choose an eligible model.';
+          this.error = `That model is unavailable for ${this.runLocation.installation ? 'review' : 'hosted review'}. Choose an eligible model.`;
         this.draft = {
           ...this.draft,
           model: replacement?.id || '',
@@ -1449,7 +1452,9 @@ export class ReviewSetup extends LitElement {
     return html`<div class="stack">
       <div>
         <div class="row-end">
-          <b class="name grow">Hosted review</b>
+          <b class="name grow"
+            >${this.runLocation.installation ? 'Pull request review' : 'Hosted review'}</b
+          >
           ${this.canConnect && this.projects.length ? html`<a href=${this.connectHref()} @click=${() => this.save()}>Connect a tracker</a>` : nothing}
         </div>
         <span class="meta">No agent install. No unrelated setup prompts.</span>
@@ -1610,8 +1615,7 @@ export class ReviewSetup extends LitElement {
           )}
         </select>
         <span class="meta"
-          >${selected ? selected.provider_name + ' · ' : ''}${selected?.is_default ? 'Account default. ' : ''}Available
-          on the hosted runner.</span
+          >${selected ? selected.provider_name + ' · ' : ''}${selected?.is_default ? 'Account default. ' : ''}${this.runLocation.installation ? 'Runs on this installation.' : 'Available on the hosted runner.'}</span
         >
       </label>
       ${this.addModelLink()}
@@ -1643,7 +1647,7 @@ export class ReviewSetup extends LitElement {
         <span class="meta">Review once or review later changes too.</span>
       </label>
       ${
-        this.minutes != null
+        this.minutes != null && !this.runLocation.installation
           ? html`<p class="meta">${this.minutes} hosted minutes remaining.</p>`
           : nothing
       }
@@ -1836,7 +1840,9 @@ export class ReviewSetup extends LitElement {
     const sentence = reviewSentence(
       coverage.preview,
       {
-        reviewer: 'The hosted reviewer',
+        reviewer: this.runLocation.installation
+          ? 'The reviewer'
+          : 'The hosted reviewer',
         repositories:
           uncovered.size === 1
             ? coverage.repositories.find((r) => uncovered.has(r.project_id))
@@ -1942,8 +1948,8 @@ export class ReviewSetup extends LitElement {
         canEnable
           ? html`<p class="meta">
                 ${sentence || 'The reviewer will request the diff and try to post comments on matching pull requests.'}
-                The provider checks access. Each review uses hosted minutes and
-                may incur model charges.
+                The provider checks access.
+                ${this.runLocation.installation ? 'Each review runs on this installation and may incur model charges.' : 'Each review uses hosted minutes and may incur model charges.'}
               </p>
               ${this.renderPrivacy(coverage.privacy, coverage.repositories.length === 1 && uncovered.size ? rows[0]?.project_id : undefined)}
               <sl-checkbox
@@ -2165,7 +2171,7 @@ export class ReviewSetup extends LitElement {
         <h1 id="review-title" aria-describedby="review-step" tabindex="-1">
           Set up review
         </h1>
-        ${this.step < 2 ? html`<span class="meta">Preloop runs the reviewer for you.</span>` : nothing}
+        ${this.step < 2 ? html`<span class="meta">${this.runLocation.installation ? 'The reviewer runs on this installation.' : 'Preloop runs the reviewer for you.'}</span>` : nothing}
       </header>
       <div class="inside stack">
         ${body}
