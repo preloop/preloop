@@ -16,6 +16,7 @@ import pytest
 
 from preloop.models import models
 from preloop.services.approval_service import ApprovalService
+from preloop.services.push_notifications.fcm_service import _send_fcm_sync
 from preloop.services.push_notifications.notification_payloads import (
     PUSH_PAYLOAD_BUDGET_BYTES,
     NotificationPayloadBuilder,
@@ -339,3 +340,41 @@ async def test_every_path_knows_a_call_the_server_kept_back(
     assert sent["category"] == "REVIEW_APPROVAL"
     assert sent["data"]["shows_whole_call"] is False
     assert sent["body"].startswith(SUMMARY_NOTE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["fcm", "android proxy"])
+@pytest.mark.parametrize(
+    "method", ["_send_push_notification", "_send_escalation_notifications"]
+)
+@pytest.mark.parametrize("rule_context", [None, {"tool_args_redacted": True}])
+async def test_android_never_draws_an_approval_itself(
+    method: str, transport: str, rule_context: dict[str, Any] | None
+) -> None:
+    """With a notification block, Android draws the alert without its buttons."""
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        account_id=uuid4(),
+        tool_name="pay",
+        tool_args={"amount": 25},
+        summary="Pay 25 EUR to Example Ltd",
+        rule_context=rule_context,
+        status="pending",
+    )
+    sent = await _sent(method, transport, request)
+    if transport == "android proxy":
+        assert sent["data_only"] is True
+        assert sent["priority"] == "high"
+    # A proxy that sends with this code reads the same data.
+    with patch("firebase_admin.messaging.send", return_value="projects/x/1") as send:
+        result = _send_fcm_sync(
+            ANDROID_TOKEN, sent["title"], sent["body"], sent["data"], sent["priority"]
+        )
+    assert result["success"] is True
+    message = send.call_args.args[0]
+    assert message.notification is None
+    assert message.android.notification is None
+    assert message.android.priority == "high"
+    # What every released app draws the alert from.
+    assert message.data["title"] and message.data["body"]
+    assert message.data["approval_request_id"] == str(request.id)
