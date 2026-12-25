@@ -80,6 +80,7 @@ import {
   RUNS_WHEN_ASKED,
   localPromptOutcome,
   formatNextWaitingLabel,
+  historyDetail,
   isExpiringSoon,
   awaitsMyDecision,
   isUnexpiredPendingRequest,
@@ -2392,7 +2393,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                         ></sl-icon>
                         <div class="timeline-body">
                           <p class="timeline-detail">
-                            ${this.undeliveredNotification(event) ?? event.detail?.replace(/^Expired:/, 'Not answered:')}
+                            ${this.undeliveredNotification(event) ?? historyDetail(event.detail)}
                           </p>
                           <p class="timeline-meta">
                             ${
