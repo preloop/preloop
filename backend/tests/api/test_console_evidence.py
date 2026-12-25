@@ -197,6 +197,92 @@ def agent_calls(
     return rows
 
 
+def test_enrolled_agent_and_owner_are_named_for_its_own_calls(
+    console: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key of an enrolled agent carries the agent's own runtime kind."""
+    agent = models.ManagedAgent(
+        account_id=test_user.account_id,
+        display_name="Build bot",
+        agent_kind="claude_code",
+        session_source_type="claude_code",
+        session_source_id=f"source-{uuid4()}",
+        owner_user_id=test_user.id,
+        last_seen_at=START.replace(tzinfo=None),
+        lifecycle_updated_at=START.replace(tzinfo=None),
+    )
+    db_session.add(agent)
+    db_session.flush()
+    rows = {}
+    for action, details in (
+        (
+            "model_gateway_request",
+            {
+                "runtime_principal_type": "claude_code",
+                "runtime_principal_id": agent.session_source_id,
+                "runtime_principal_name": "Build bot",
+                "api_key_name": "Build key",
+                "total_tokens": 120,
+                "estimated_cost": 0.25,
+            },
+        ),
+        (
+            "policy_allow",
+            {"managed_agent_id": str(agent.id), "managed_agent_name": "Build bot"},
+        ),
+        # A bare key and an outside client are not agents.
+        (
+            "session_timeout",
+            {"runtime_principal_type": "api_key", "runtime_principal_name": "CI key"},
+        ),
+    ):
+        log = crud_audit_log.log_action(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=None,
+            action=action,
+            resource_type="example",
+            resource_id="example",
+            status="success",
+            details=details,
+            commit=False,
+        )
+        log.timestamp = START.replace(tzinfo=None)
+        rows[action] = log
+    db_session.flush()
+
+    def page(**chosen: Any) -> dict[str, dict[str, Any]]:
+        body = console.post(EVENTS + "/page", json={**WINDOW, **chosen}).json()
+        return {item["action"]: item for item in body["items"]}
+
+    owner = test_user.full_name or test_user.username
+    shown = page()
+    for action in ("model_gateway_request", "policy_allow"):
+        assert (shown[action]["actor"], shown[action]["actor_kind"]) == (
+            "Build bot",
+            "agent",
+        )
+        assert shown[action]["agent_owner"] == owner
+    assert shown["session_timeout"]["actor"] is None
+    assert shown["session_timeout"]["agent_owner"] is None
+    assert shown["model_gateway_request"]["details"]["estimated_cost"] == 0.25
+    for chosen in ({"actor": "Build bot"}, {"agent": "Build bot"}, {"q": "build bot"}):
+        assert set(page(**chosen)) == {"model_gateway_request", "policy_allow"}, chosen
+
+    # Prices need their own permission; the counts do not.
+    monkeypatch.setattr(
+        "preloop.services.evidence_selection.can_view_session_cost",
+        lambda db, user: False,
+    )
+    details = page()["model_gateway_request"]["details"]
+    assert "estimated_cost" not in details
+    assert details["total_tokens"] == 120
+    assert details["api_key_name"] == "Build key"
+
+
 def test_agent_is_named_and_found_for_every_outcome(
     console: TestClient, db_session: Session, test_user: models.User
 ) -> None:

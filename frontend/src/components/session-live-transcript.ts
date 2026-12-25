@@ -26,9 +26,15 @@ import {
   getRuntimeSessionGatewayEvents,
 } from '../api';
 import { getGatewayEventPreviewMessages } from '../utils/session-observer';
-import { sessionTools, type SessionTool } from '../utils/session-live';
+import {
+  argumentLine,
+  sessionTools,
+  type SessionTool,
+} from '../utils/session-live';
 import './session-tool-card';
 import { formatEstimate } from '../work-case-api';
+import type { RuntimeSessionActivityItem } from '../types';
+import { parseUTCDate } from '../utils/date';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -131,23 +137,34 @@ interface Recording {
   lastEventId: string | null;
 }
 
-/** The parts of a call its activity row keeps. */
+/** What was recorded about a call: its row, and the audit log's values. */
 interface CallFacts {
   /** Argument names; empty for a call without any, null when unrecorded. */
   names: string | null;
   /** Result or error text. Never the arguments. */
   note: string;
+  /** The values, masked as the audit log shows them. */
+  values: Record<string, unknown> | null;
+  state: RuntimeSessionActivityItem['arguments_state'];
+  auditEventId: string | null;
 }
 
+/** Why a reader sees the names of a call's arguments and not the values. */
+const NO_VALUES: Record<string, string> = {
+  withheld: 'You need permission to view the audit log to see their values.',
+  names_only: 'A rule keeps only the names, also in the audit log.',
+  absent: 'The audit log has no values for this call.',
+};
+/** The audit log is written after the call, so a new call can lack its row. */
+const AUDIT_SETTLES_MS = 60_000;
+
 /**
- * The record holds the names and sizes of a call's arguments, never their
- * values. The sizes are left out: beside a name they would read as values.
+ * The row holds the names and sizes of a call's arguments. The values come
+ * from the audit log, for people who may view it. The sizes are left out:
+ * beside a name they would read as values.
  */
-function callFacts(
-  metadata: Record<string, unknown> | null | undefined,
-  summary: string | null | undefined
-): CallFacts {
-  const sizes = metadata?.arguments_summary;
+function callFacts(item: RuntimeSessionActivityItem): CallFacts {
+  const sizes = item.metadata?.arguments_summary;
   let names: string | null = null;
   if (sizes && typeof sizes === 'object' && !Array.isArray(sizes)) {
     const { '...': more, ...known } = sizes as Record<string, unknown>;
@@ -155,8 +172,18 @@ function callFacts(
       Object.keys(known).join(', ') +
       (Number(more) > 0 ? ` and ${Number(more)} more` : '');
   }
-  return { names, note: summary?.trim() ?? '' };
+  return {
+    names,
+    note: item.summary?.trim() ?? '',
+    values: item.arguments ?? null,
+    state: item.arguments_state,
+    auditEventId: item.audit_event_id ?? null,
+  };
 }
+
+/** One argument as text: a command keeps its lines, the rest reads as JSON. */
+const argumentText = (value: unknown): string =>
+  typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? '');
 
 @customElement('session-live-transcript')
 export class SessionLiveTranscript extends LitElement {
@@ -561,6 +588,8 @@ export class SessionLiveTranscript extends LitElement {
       this.total = window.total;
       if (window.items.length) {
         this.arrive(window.items);
+        // The page around it shows counts, cost and time of the same turns.
+        this.dispatchEvent(new CustomEvent('session-turns-changed'));
         if (!this.nextAfter) void this.loadRecordings(null);
       }
     } catch (error) {
@@ -692,32 +721,82 @@ export class SessionLiveTranscript extends LitElement {
   /**
    * Turns carry decisions only. The arguments come from the session's
    * activity, which the server filters for this reader, once per call.
+   *
+   * One page may not reach every shown call. The next one is centred on a call
+   * that is still open, so each page settles at least one of them.
    */
   private async loadArguments(around: string | null): Promise<void> {
-    const wanted = this.turns
-      .flatMap((turn) => turn.tools)
-      .filter((tool) => !this.argumentsRead.has(tool.id));
-    if (!wanted.length) return;
+    const open = new Set(
+      this.turns
+        .flatMap((turn) => turn.tools)
+        .map((tool) => tool.id)
+        .filter((id) => !this.argumentsRead.has(id))
+    );
+    if (!open.size) return;
     const generation = this.generation;
-    for (const tool of wanted) this.argumentsRead.add(tool.id);
+    for (const id of open) this.argumentsRead.add(id);
     try {
-      const { items } = await getAccountRuntimeSessionActivityTimeline(
-        this.sessionId,
-        { limit: ARGUMENT_TURNS, around }
-      );
-      if (generation !== this.generation) return;
-      const next = new Map(this.callFacts);
-      for (const item of items) {
-        if (item.activity_type !== 'tool_call' || !item.activity_id) continue;
-        next.set(item.activity_id, callFacts(item.metadata, item.summary));
-        this.argumentsRead.add(item.activity_id);
-      }
-      this.callFacts = next;
+      let target = around;
+      let sought: string | undefined;
+      do {
+        const { items } = await getAccountRuntimeSessionActivityTimeline(
+          this.sessionId,
+          { limit: ARGUMENT_TURNS, around: target, arguments: true }
+        );
+        if (generation !== this.generation) return;
+        const next = new Map(this.callFacts);
+        for (const item of items) {
+          if (item.activity_type !== 'tool_call' || !item.activity_id) continue;
+          open.delete(item.activity_id);
+          next.set(item.activity_id, callFacts(item));
+          if (
+            item.arguments_state === 'absent' &&
+            Date.now() - parseUTCDate(item.timestamp).getTime() <
+              AUDIT_SETTLES_MS
+          )
+            this.argumentsRead.delete(item.activity_id);
+          else this.argumentsRead.add(item.activity_id);
+        }
+        this.callFacts = next;
+        // A page centred on a call that lacks it: the record has no such call.
+        if (sought && open.has(sought)) return;
+        // The newest first: that is where a reader starts.
+        sought = [...open].pop();
+        target = sought ?? null;
+      } while (sought);
     } catch {
       // The transcript stays readable; the next read may try these again.
       if (generation === this.generation)
-        for (const tool of wanted) this.argumentsRead.delete(tool.id);
+        for (const id of open) this.argumentsRead.delete(id);
     }
+  }
+
+  /** What the call was asked to do, or why that cannot be shown. */
+  private renderArguments(facts: CallFacts | undefined): unknown {
+    const event = facts?.auditEventId
+      ? html`<a
+          href=${'/console/audit?event=' + encodeURIComponent(facts.auditEventId)}
+          >Open audit event</a
+        >`
+      : nothing;
+    if (facts?.values)
+      return html`${Object.entries(facts.values).map(
+          ([name, value]) =>
+            html`<p>${name}</p>
+              <pre>${argumentText(value)}</pre>`
+        )}
+        <p>
+          ${facts.state === 'cut' ? 'Shown in part. The audit event has the rest. ' : ''}${event}
+        </p>`;
+    if (facts?.names)
+      return html`<p>
+        Arguments: <code>${facts.names}</code>.
+        ${NO_VALUES[facts.state ?? ''] ?? 'Their values are not kept in this record.'}
+        ${event}
+      </p>`;
+    return html`<p>
+      ${facts?.names === '' ? 'Called without arguments.' : 'Arguments were not recorded.'}
+    </p>`;
   }
 
   /** Read the same capture-policy-filtered delta page as Replay. */
@@ -836,6 +915,16 @@ export class SessionLiveTranscript extends LitElement {
         .map((reply) => reply.text)
         .join('\n\n');
     const tools = [...(recording?.tools.values() ?? [])];
+    const unread =
+      !turn.answer &&
+      this.sessionId &&
+      (turn.last_gateway_id
+        ? recording?.lastEventId !== turn.last_gateway_id
+        : !answer && !recording && turn.model);
+    const prompted = turn.prompt !== null || turn.prompt_missing;
+    const facts = html`<span class="facts"
+      >${turnFacts(turn, this.hideCost || this.windowWithheld)}</span
+    >`;
     return html`<li
       class="row"
       data-turn=${turn.id}
@@ -843,14 +932,12 @@ export class SessionLiveTranscript extends LitElement {
       @focusin=${() => this.follow.pause()}
     >
       ${
-        turn.prompt !== null
+        prompted
           ? html`<div class="head">
                 <span class="who">Prompt</span>
-                <span class="facts"
-                  >${turnFacts(turn, this.hideCost || this.windowWithheld)}</span
-                >
+                ${facts}
               </div>
-              <p class="text">${turn.prompt}</p>`
+              ${turn.prompt !== null ? html`<p class="text">${turn.prompt}</p>` : html`<p class="text missing">No prompt text was recorded for this turn.</p>`}`
           : nothing
       }
       ${turn.tools.map((tool) => {
@@ -863,6 +950,7 @@ export class SessionLiveTranscript extends LitElement {
           : -1;
         const capture = index < 0 ? null : tools.splice(index, 1)[0];
         const facts = this.callFacts.get(tool.id);
+        const line = facts?.values ? argumentLine(facts.values) : facts?.names;
         return html`<div class="tool">
           ${
             capture
@@ -870,18 +958,9 @@ export class SessionLiveTranscript extends LitElement {
               : html`<details>
                   <summary>
                     ${tool.name ?? 'Tool call'}
-                    ${facts?.names ? html`<code>${facts.names}</code>` : nothing}
+                    ${line ? html`<code>${line}</code>` : nothing}
                   </summary>
-                  ${
-                    facts?.names
-                      ? html`<p>
-                          Arguments: <code>${facts.names}</code>. Their values
-                          are not kept in this record.
-                        </p>`
-                      : html`<p>
-                          ${facts?.names === '' ? 'Called without arguments.' : 'Arguments were not recorded.'}
-                        </p>`
-                  }
+                  ${this.renderArguments(facts)}
                   ${facts?.note ? html`<p>Recorded summary: ${facts.note}</p>` : nothing}
                   <p>No result is linked to this call.</p>
                   <button @click=${() => void this.loadRecordings(tool.id)}>
@@ -900,15 +979,21 @@ export class SessionLiveTranscript extends LitElement {
             </p>`
           : nothing
       }
-      ${!turn.answer && this.sessionId && (turn.last_gateway_id ? recording?.lastEventId !== turn.last_gateway_id : !answer && !recording && turn.model) ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
+      ${unread ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
       ${
         answer
           ? html`<div class="head" style="margin-top:6px">
                 <span class="who">${this.agentName || 'Agent'}</span>
-                ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn, this.hideCost || this.windowWithheld)}</span>` : nothing}
+                ${prompted ? nothing : facts}
               </div>
               <p class="text">${answer}${turn.truncated ? '…' : ''}</p>`
-          : nothing
+          : prompted || turn.tool_count || recording?.tools.size
+            ? nothing
+            : html`<div class="head">
+                  <span class="who">${this.agentName || 'Agent'}</span>
+                  ${facts}
+                </div>
+                ${unread ? nothing : html`<p class="text missing">${this.ended || turn.next_timestamp ? 'No text was recorded for this turn.' : 'Nothing is recorded for this turn yet.'}</p>`}`
       }
     </li>`;
   }

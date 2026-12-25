@@ -88,7 +88,8 @@ export function warmSessions(session: ConsoleSession): Promise<void> {
       hasPermission(session.permissions, 'view_runtime_sessions'),
     load: consoleRouteLoaders['runtime-sessions-view'],
     query: { ...queryKey(all), cursor: null },
-    summary: async (signal) => project(await querySessions(all, signal)),
+    summary: async (signal) =>
+      project(await querySessions({ ...all, nest: true }, signal)),
   })();
 }
 
@@ -109,6 +110,8 @@ export class SessionsCollection extends LitElement {
   private missing = false;
   private pager?: ConsolePager<SessionRow>;
   @state() private confirmed = false;
+  /** Matching subagents the list folds under their parents. */
+  private nested = 0;
   private sourceRows?: SessionRow[];
   private rows: SessionRow[] = [];
   private previous: SessionRow[] = [];
@@ -374,26 +377,32 @@ export class SessionsCollection extends LitElement {
               throw error;
             }
           } else
-            page = await querySessions({ ...query, cursor, limit }, signal);
+            page = await querySessions(
+              { ...query, nest: true, cursor, limit },
+              signal
+            );
           signal.throwIfAborted();
           check(page);
           this.partial = page.coverage === 'names_only';
           return project(page);
         },
         count: async (signal) => {
+          let nested = 0;
           const count = async (value: Criteria): Promise<number> => {
             const page = await querySessions(
-              { ...value, count_only: true },
+              { ...value, nest: true, count_only: true },
               signal
             );
             signal.throwIfAborted();
             check(page);
+            if (value === query) nested = page.nested ?? 0;
             return page.total;
           };
           const [matched, total] = await Promise.all([
             count(query),
             filtered ? count(all) : undefined,
           ]);
+          this.nested = nested;
           return { matched, total: total ?? matched };
         },
       },
@@ -538,7 +547,11 @@ export class SessionsCollection extends LitElement {
       matched === total
         ? 'sessions'
         : 'matches · ' + total.toLocaleString() + ' total';
-    return `${this.rows.length.toLocaleString()} of ${matched.toLocaleString()} ${suffix}`;
+    const nested = this.nested;
+    const inside = nested
+      ? ` · ${nested.toLocaleString()} ${nested === 1 ? 'subagent' : 'subagents'} inside`
+      : '';
+    return `${this.rows.length.toLocaleString()} of ${matched.toLocaleString()} ${suffix}${inside}`;
   }
 
   private renderBody(): unknown {

@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -477,6 +478,10 @@ async def test_runner_log_batch_replay_has_stable_persistence_ids(monkeypatch) -
     assert first == replay
     assert len({entry[1]["_persistence_id"] for entry in first}) == 2
 
+    assert all(
+        datetime.fromisoformat(call.args[1]["timestamp"]).tzinfo
+        for call in publish.call_args_list
+    )
     assert [call.args[1]["log_id"] for call in publish.call_args_list] == [
         entry[1]["_persistence_id"] for entry in first + replay
     ]
