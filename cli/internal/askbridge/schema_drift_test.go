@@ -58,17 +58,30 @@ func pydanticFields(t *testing.T, src, class string) map[string]bool {
 	return fields
 }
 
+func addRouteAliases(fields map[string]bool, src string) {
+	for _, pair := range regexp.MustCompile(`(?m)^    "([a-z_]+)": "([a-z_]+)",\r?$`).FindAllStringSubmatch(src, -1) {
+		if fields[pair[1]] {
+			fields[pair[2]] = true
+		}
+	}
+}
+
+func TestRouteAliasesMatchCRLF(t *testing.T) {
+	fields := map[string]bool{"approval_workflow": true}
+	src := backendFile(t, "route_fields.py")
+	crlf := strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\n", "\r\n")
+	addRouteAliases(fields, crlf)
+	if !fields["approval_route"] {
+		t.Fatal("approval_route alias was not found in CRLF source")
+	}
+}
+
 func TestEmbeddedSchemaMatchesHumanItemArguments(t *testing.T) {
 	src := backendFile(t, filepath.Join("schemas", "human_items.py"))
 	want := pydanticFields(t, src, "HumanItemArguments")
 	// RouteFields exposes the canonical spellings alongside the annotated fields.
 	if strings.Contains(src, "class HumanItemArguments(RouteFields):") {
-		aliases := backendFile(t, "route_fields.py")
-		for _, pair := range regexp.MustCompile(`(?m)^    "([a-z_]+)": "([a-z_]+)",$`).FindAllStringSubmatch(aliases, -1) {
-			if want[pair[1]] {
-				want[pair[2]] = true
-			}
-		}
+		addRouteAliases(want, backendFile(t, "route_fields.py"))
 	}
 	got := map[string]bool{}
 	for k := range embeddedProps(t) {
