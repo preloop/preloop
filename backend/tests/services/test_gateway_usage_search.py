@@ -1,9 +1,11 @@
 """Tests for gateway interaction search corpus helpers."""
 
-import pytest
-from datetime import timedelta
 import hashlib
+from datetime import timedelta
+from typing import Any, Optional
 from unittest.mock import patch
+
+import pytest
 
 from preloop.config import settings
 from preloop.models.crud import crud_api_usage, crud_gateway_usage_search_document
@@ -14,153 +16,216 @@ from preloop.models.models.gateway_usage_search_document import (
 from preloop.services.gateway_usage_search import GatewayUsageSearchService
 
 
-def test_build_searchable_text_normalizes_and_redacts_gateway_payloads():
-    """Gateway search text should normalize whitespace and redact secrets."""
-    usage = ApiUsage(
+def _usage(**meta_data: Any) -> ApiUsage:
+    return ApiUsage(
         endpoint="/openai/v1/responses",
         method="POST",
         status_code=200,
         duration=0.25,
         provider_name="openai",
         model_alias="openai/gpt-5",
-        runtime_principal_type="flow_execution",
-        runtime_principal_name="Gateway Flow",
-        meta_data={
-            "requested_model": "openai/gpt-5",
-            "gateway_provider": "preloop",
-            "endpoint_kind": "responses",
-            "finish_reason": "stop",
-            "error_detail": None,
-        },
+        meta_data=meta_data,
     )
 
-    text = GatewayUsageSearchService().build_searchable_text(
-        usage=usage,
-        request_payload={
-            "instructions": "  summarize\nthis request  ",
+
+def _text(
+    request: Optional[dict[str, Any]],
+    response: Optional[dict[str, Any]],
+    **meta_data: Any,
+) -> str:
+    return GatewayUsageSearchService().build_searchable_text(
+        usage=_usage(**meta_data), request_payload=request, response_payload=response
+    )
+
+
+def test_text_holds_content_fields_only() -> None:
+    """Whitespace is normalized; metadata, tools and system text are left out."""
+    text = _text(
+        {
+            "instructions": "system words",
             "input": "hello   world",
             "api_key": "sk-secret",
-            "messages": [{"role": "user", "content": "hi there"}],
-            "nested": {"session_token": "abc123", "temperature": 0.2},
+            "tools": [{"name": "unused", "description": "tool words"}],
+            "temperature": 0.2,
         },
-        response_payload={
-            "output_text": "final  answer",
+        {
+            "id": "resp_1",
+            "output_text": "done now",
             "output": [
+                {"type": "reasoning", "encrypted_content": "gAAAA"},
                 {
                     "type": "message",
-                    "content": [{"type": "output_text", "text": "done now"}],
-                }
+                    "content": [{"type": "output_text", "text": "done  now"}],
+                },
+                {
+                    "type": "function_call",
+                    "name": "shell",
+                    "arguments": {"command": "ls", "api_key": "sk-secret"},
+                },
             ],
+            "usage": {"cost": 27.89, "attribution": {"items": {"item_1": 1}}},
         },
+        requested_model="openai/gpt-5",
     )
 
-    assert "kind: gateway_interaction" in text
-    assert "provider_name: openai" in text
-    assert "requested_model: openai/gpt-5" in text
-    assert "request.instructions: summarize this request" in text
-    assert "request.input: hello world" in text
-    assert "request.messages.0.content: hi there" in text
-    assert "request.nested.temperature: 0.2" in text
-    assert "response.output_text: final answer" in text
-    assert "response.output.0.content.0.text: done now" in text
-    assert "request.api_key: [redacted]" in text
-    assert "request.nested.session_token: [redacted]" in text
-    assert "sk-secret" not in text
-    assert "abc123" not in text
-
-
-def test_newest_first_keeps_the_latest_turn_and_reply_under_the_ceiling():
-    """A long history fills the ceiling with its oldest turns only in request order.
-
-    Newest first, the reply and the turn a call added come before the history
-    that earlier calls already indexed, and each turn keeps its own index.
-    """
-    usage = ApiUsage(
-        endpoint="/openai/v1/chat/completions",
-        method="POST",
-        status_code=200,
-        duration=0.1,
-        meta_data={},
-    )
-    messages = [
-        {"role": "user", "content": f"turn {index} " + "history " * 200}
-        for index in range(40)
+    assert text.splitlines() == [
+        "user: hello world",
+        "assistant: done now",
+        "tool_call: shell",
+        "tool_call.api_key: [redacted]",
+        "tool_call.command: ls",
     ]
-    messages.append({"role": "user", "content": "latest turn lumenwick"})
-    request = {"model": "gpt-5", "messages": messages}
-    response = {"choices": [{"message": {"content": "reply brambleton"}}]}
-    service = GatewayUsageSearchService()
-
-    in_order = service.build_searchable_text(
-        usage=usage, request_payload=request, response_payload=response
-    )
-    newest = service.build_searchable_text(
-        usage=usage,
-        request_payload=request,
-        response_payload=response,
-        newest_first=True,
-    )
-
-    assert "lumenwick" not in in_order
-    assert "brambleton" not in in_order
-    assert "request.messages.40.content: latest turn lumenwick" in newest
-    assert "response.choices.0.message.content: reply brambleton" in newest
-    assert newest.index("brambleton") < newest.index("lumenwick")
-    assert newest.index("messages.40.") < newest.index("messages.39.")
-    assert "request.messages.0." not in newest
 
 
 @pytest.mark.parametrize(
-    ("endpoint_kind", "request_payload", "prefix", "reversed_expected"),
+    ("request_payload", "response_payload", "expected"),
     [
-        (
-            "responses",
-            {"input": [{"role": "user", "content": f"turn {i}"} for i in range(3)]},
-            "request.input",
-            True,
-        ),
-        (
-            "gemini",
+        pytest.param(
             {
-                "contents": [
-                    {"role": "user", "parts": [{"text": f"turn {i}"}]} for i in range(3)
+                "messages": [
+                    {"role": "system", "content": "system words"},
+                    {"role": "user", "content": "old prompt"},
+                    {"role": "assistant", "content": "old reply"},
+                    {"role": "tool", "content": "new result"},
+                    {"role": "user", "content": "new prompt"},
                 ]
             },
-            "request.contents",
-            True,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "new reply",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "function": {"name": "shell", "arguments": "ls"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            [
+                "user: new prompt",
+                "assistant: new reply",
+                "tool_call: shell",
+                "tool_call: ls",
+                "tool_result: new result",
+            ],
+            id="chat",
         ),
-        (
-            "embeddings",
-            {"input": ["first text", "second text", "third text"]},
-            "request.input",
-            False,
+        pytest.param(
+            {
+                "system": "system words",
+                "messages": [
+                    {"role": "user", "content": "old prompt"},
+                    {"role": "assistant", "content": [{"type": "text", "text": "old"}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_1",
+                                "content": [{"type": "text", "text": "new result"}],
+                            },
+                            {"type": "text", "text": "new prompt"},
+                        ],
+                    },
+                    {"role": "assistant", "content": "prefill"},
+                ],
+            },
+            {
+                "content": [
+                    {"type": "thinking", "thinking": "a thought", "signature": "sig"},
+                    {"type": "redacted_thinking", "data": "cipher"},
+                    {"type": "tool_use", "name": "shell", "input": {"command": "ls"}},
+                ]
+            },
+            [
+                "user: new prompt",
+                "assistant: a thought",
+                "tool_call: shell",
+                "tool_call.command: ls",
+                "tool_result: new result",
+            ],
+            id="anthropic",
+        ),
+        pytest.param(
+            {
+                "input": [
+                    {"role": "user", "content": "old prompt"},
+                    {"type": "reasoning", "encrypted_content": "gAAAA"},
+                    {"type": "function_call", "name": "shell", "arguments": "old"},
+                    {"type": "function_call_output", "output": "new result"},
+                ]
+            },
+            None,
+            ["tool_result: new result"],
+            id="responses",
+        ),
+        pytest.param(
+            {
+                "contents": [
+                    {"role": "user", "parts": [{"text": "old prompt"}]},
+                    {"role": "model", "parts": [{"functionCall": {"name": "old"}}]},
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "functionResponse": {
+                                    "name": "shell",
+                                    "response": {"out": "new result"},
+                                }
+                            }
+                        ],
+                    },
+                ]
+            },
+            {"candidates": [{"content": {"parts": [{"text": "new reply"}]}}]},
+            ["assistant: new reply", "tool_result.out: new result"],
+            id="gemini",
+        ),
+        pytest.param(
+            {"input": ["first text", "second text"]},
+            None,
+            ["user: first text", "user: second text"],
+            id="embeddings",
         ),
     ],
 )
-def test_newest_first_reverses_only_conversation_shapes(
-    endpoint_kind: str,
-    request_payload: dict,
-    prefix: str,
-    reversed_expected: bool,
+def test_text_holds_only_what_the_call_added(
+    request: pytest.FixtureRequest,
+    request_payload: dict[str, Any],
+    response_payload: Optional[dict[str, Any]],
+    expected: list[str],
 ) -> None:
-    """Turn histories walk newest first; an embeddings batch keeps its order."""
-    usage = ApiUsage(
-        endpoint="/v1/x",
-        method="POST",
-        status_code=200,
-        duration=0.1,
-        meta_data={"endpoint_kind": endpoint_kind},
-    )
-    text = GatewayUsageSearchService().build_searchable_text(
-        usage=usage,
-        request_payload=request_payload,
-        response_payload=None,
-        newest_first=True,
+    """Older turns, system prompts and ciphertext stay out, in every wire shape."""
+    kind = request.node.callspec.id
+    text = _text(request_payload, response_payload, endpoint_kind=kind)
+    assert text.splitlines() == expected
+
+
+def test_a_large_tool_result_does_not_push_out_the_prompt_or_the_reply() -> None:
+    """The three groups share the ceiling, and the total never exceeds it."""
+    text = _text(
+        {
+            "messages": [
+                {"role": "user", "content": "promptword " + "p " * 5_000},
+                *(
+                    {"role": "tool", "content": f"resultword{i} " + "r " * 50_000}
+                    for i in range(3)
+                ),
+            ]
+        },
+        {"choices": [{"message": {"content": "replyword"}}]},
     )
 
-    first = text.index(f"{prefix}.0")
-    last = text.index(f"{prefix}.2")
-    assert (last < first) is reversed_expected
+    assert GatewayUsageSearchService.MAX_TEXT_CHARS == 4000
+    assert 3_900 < len(text) <= 4_000
+    assert "promptword" in text
+    assert "replyword" in text
+    # The newest result is the one kept.
+    assert "resultword2" in text
 
 
 def test_index_interaction_upserts_gateway_search_document(db_session, test_user):
@@ -290,8 +355,7 @@ def test_auto_index_interaction_uses_metadata_only_when_capture_disabled(
 
     assert indexed is not None
     assert "requested_model: openai/gpt-5" in indexed.searchable_text
-    assert "request.input" not in indexed.searchable_text
-    assert "response.output_text" not in indexed.searchable_text
+    assert "should not be indexed" not in indexed.searchable_text
     assert indexed.meta_data["request_payload_present"] is False
     assert indexed.meta_data["response_payload_present"] is False
 
@@ -345,9 +409,10 @@ def test_auto_index_interaction_skips_failures_unless_explicitly_enabled(
         )
 
     assert indexed is not None
-    assert "outcome: error" in indexed.searchable_text
-    assert "error_detail: Rate limit exceeded" in indexed.searchable_text
-    assert "request.input: retry later" in indexed.searchable_text
+    assert indexed.searchable_text.splitlines() == [
+        "error_detail: Rate limit exceeded",
+        "user: retry later",
+    ]
 
 
 def test_search_account_documents_matches_non_contiguous_terms(db_session, test_user):

@@ -30,6 +30,7 @@ from preloop.models.crud.session_search_document import SessionSearchChunk
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.session_search_document import (
     EMBEDDING_STATE_PENDING,
+    EMBEDDING_STATE_SKIPPED,
     REDACTION_STATE_CLEAR,
     REDACTION_STATE_METADATA_ONLY,
     REDACTION_STATE_REDACTED,
@@ -219,13 +220,20 @@ def _build_chunks(
 ) -> List[SessionSearchChunk]:
     spans = chunk_spans(text, max_chunks=max_chunks)
     total = len(spans)
+    # The embedding worker only ever claims clear chunks. Leaving the others
+    # pending would keep them in its partial index forever.
+    embedding_state = (
+        EMBEDDING_STATE_PENDING
+        if redaction_state == REDACTION_STATE_CLEAR
+        else EMBEDDING_STATE_SKIPPED
+    )
     return [
         SessionSearchChunk(
             content=piece,
             chunk_index=index,
             role=role,
             redaction_state=redaction_state,
-            embedding_state=EMBEDDING_STATE_PENDING,
+            embedding_state=embedding_state,
             model_alias=model_alias,
             provider_name=provider_name,
             runtime_principal_id=runtime_principal_id,
@@ -404,12 +412,10 @@ def index_gateway_interaction(
 ) -> List[SessionSearchDocument]:
     """Index one metered gateway interaction as session chunks.
 
-    The text is built by the shipped gateway search service, sanitiser
-    included and unchanged, so the corpus and the gateway document agree on
-    what a captured interaction looks like. It is built newest first: the
-    reply, then the conversation from the latest turn back, so the text
-    ceiling drops the history earlier calls of the session already indexed
-    rather than the turn this call added.
+    The text is built by the gateway search service, sanitiser included, so
+    the corpus and the gateway document agree on what a captured interaction
+    looks like. It holds only what this call added; replayed history belongs
+    to the calls that introduced it.
     """
     if not indexing_enabled():
         return []
@@ -429,7 +435,6 @@ def index_gateway_interaction(
             usage=usage,
             request_payload=prepared_request,
             response_payload=prepared_response,
-            newest_first=True,
         )
         meta_data = service.build_document_metadata(
             usage=usage,

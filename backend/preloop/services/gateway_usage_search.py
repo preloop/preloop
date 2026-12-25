@@ -1,4 +1,10 @@
-"""Helpers for building an opt-in gateway interaction search corpus."""
+"""Helpers for building the gateway interaction search corpus.
+
+A gateway call resends the whole conversation, so the text indexed for it is
+only what the call added: the new messages and tool results of the request,
+and the response. Fields are picked from an allow-list, so provider metadata,
+ids, usage and tool definitions never reach the corpus.
+"""
 
 from __future__ import annotations
 
@@ -35,7 +41,6 @@ class _LineBuffer:
         self._chars = 0
         self._max_lines = max_lines
         self._max_chars = max_chars
-        self.truncated = False
 
     def __len__(self) -> int:
         return len(self._lines)
@@ -45,20 +50,62 @@ class _LineBuffer:
         """Whether the document has reached either ceiling."""
         return len(self._lines) >= self._max_lines or self._chars >= self._max_chars
 
-    def append(self, line: str, *, force: bool = False) -> None:
+    def append(self, line: str) -> None:
         """Add one line, unless the document is already full."""
-        if self.full and not force:
-            self.truncated = True
+        if self.full:
             return
         self._lines.append(line)
         self._chars += len(line) + 1
 
     def render(self) -> str:
-        """Join the lines, flagging a document that lost content."""
-        text = "\n".join(self._lines)
-        if self.truncated:
-            return text + "\ntruncated: true"
-        return text
+        """Join the lines."""
+        return "\n".join(self._lines)
+
+
+def _is_model_item(item: Any) -> bool:
+    """Return whether a conversation item was produced by the model.
+
+    Covers assistant and Gemini ``model`` turns, and the Responses items that
+    carry no role: ``reasoning`` and every ``*_call``.
+    """
+    if not isinstance(item, dict):
+        return False
+    if str(item.get("role") or "").lower() in ("assistant", "model"):
+        return True
+    item_type = str(item.get("type") or "")
+    return item_type == "reasoning" or item_type.endswith("_call")
+
+
+def added_items(items: list[Any]) -> list[Any]:
+    """Return the conversation items one call added, oldest first.
+
+    That is the run after the previous model turn. A trailing model turn is a
+    response prefill, so the run before it is the one the call added.
+
+    Args:
+        items: The request's full conversation, oldest first.
+    """
+    end = len(items)
+    while end and _is_model_item(items[end - 1]):
+        end -= 1
+    start = end
+    while start and not _is_model_item(items[start - 1]):
+        start -= 1
+    return items[start:end]
+
+
+def _share_budget(sizes: list[int], budget: int) -> list[int]:
+    """Split a character budget so no section starves another.
+
+    Every section may use an equal share; what a short one leaves unused goes
+    to the longer ones.
+    """
+    shares = [0] * len(sizes)
+    order = sorted(range(len(sizes)), key=lambda index: sizes[index])
+    for position, index in enumerate(order):
+        shares[index] = min(sizes[index], budget // (len(order) - position))
+        budget -= shares[index]
+    return shares
 
 
 @dataclass(frozen=True)
@@ -80,38 +127,9 @@ class GatewayUsageSearchService:
 
     MAX_VALUE_CHARS = 2000
     MAX_LINE_COUNT = 256
-    MAX_TEXT_CHARS = 16000
+    #: Characters indexed for one call, over everything it added.
+    MAX_TEXT_CHARS = 4000
     REDACTED_VALUE = "[redacted]"
-    #: Request lists that hold a conversation, oldest turn first, in the chat
-    #: completions, Responses and Gemini shapes.
-    _CONVERSATION_PREFIXES = frozenset(
-        {"request.messages", "request.input", "request.contents"}
-    )
-    _CONTENT_FIELD_NAMES = {
-        "content",
-        "input",
-        "instructions",
-        "output_text",
-        "system",
-        "text",
-    }
-
-    @classmethod
-    def _conversation_prefixes(cls, endpoint_kind: Any) -> frozenset[str]:
-        """Return the request lists that hold a conversation for an endpoint.
-
-        The embeddings endpoint's ``input`` is a batch of independent texts,
-        not a turn history, so it keeps its original order.
-
-        Args:
-            endpoint_kind: The gateway's ``endpoint_kind`` for the call.
-
-        Returns:
-            The prefixes to walk newest first.
-        """
-        if endpoint_kind == "embeddings":
-            return cls._CONVERSATION_PREFIXES - {"request.input"}
-        return cls._CONVERSATION_PREFIXES
 
     def __init__(self, db: Optional[Session] = None) -> None:
         self.db = db
@@ -122,81 +140,217 @@ class GatewayUsageSearchService:
         usage: ApiUsage,
         request_payload: Optional[dict[str, Any]],
         response_payload: Optional[dict[str, Any]],
-        newest_first: bool = False,
     ) -> str:
-        """Build a normalized plain-text document for one gateway interaction.
+        """Build the plain text indexed for one gateway interaction.
+
+        Only what the call added is indexed: new user and developer messages,
+        the response with its tool calls, and new tool results. Older turns
+        were added, and indexed, by an earlier call. Messages and results are
+        walked newest first. The three groups share the text ceiling, so a
+        large tool result cannot push out the prompt or the reply.
 
         Args:
             usage: The metered gateway call.
             request_payload: The captured request, or ``None``.
             response_payload: The captured response, or ``None``.
-            newest_first: Put the response first and walk the conversation
-                from the latest turn back. Every call of a session resends
-                the whole history, so in request order the text ceiling is
-                spent on the opening turns and the new turn and the reply
-                are cut off. The session search corpus wants what is new in
-                this call; older turns were the newest turn of an earlier
-                call and were indexed then.
 
         Returns:
-            The document text, bounded by ``MAX_LINE_COUNT`` and
-            ``MAX_TEXT_CHARS``.
+            At most ``MAX_TEXT_CHARS`` characters. A call without indexable
+            content yields a short descriptor instead, because the lists that
+            read this corpus need a row for every call.
         """
         meta_data = usage.meta_data or {}
-        lines = _LineBuffer(
-            max_lines=self.MAX_LINE_COUNT, max_chars=self.MAX_TEXT_CHARS
-        )
-        for header in (
-            "kind: gateway_interaction",
-            f"endpoint: {usage.endpoint}",
-            f"method: {usage.method}",
-            f"status_code: {usage.status_code}",
-            f"outcome: {self._derive_outcome(usage.status_code)}",
-        ):
-            lines.append(header)
+        messages, reply, results = self._buffer(), self._buffer(), self._buffer()
+        self._append_scalar(messages, "error_detail", meta_data.get("error_detail"))
+        if request_payload is not None:
+            self._append_request(
+                messages,
+                results,
+                request_payload,
+                batch=meta_data.get("endpoint_kind") == "embeddings",
+            )
+        if response_payload is not None:
+            self._append_response(reply, response_payload)
 
+        sections = [
+            text
+            for text in (part.render() for part in (messages, reply, results))
+            if text
+        ]
+        if not sections:
+            return self._descriptor(usage)
+        budget = self.MAX_TEXT_CHARS - (len(sections) - 1)
+        shares = _share_budget([len(text) for text in sections], budget)
+        return "\n".join(
+            text[:share] for text, share in zip(sections, shares, strict=True)
+        )
+
+    @classmethod
+    def _buffer(cls) -> _LineBuffer:
+        return _LineBuffer(max_lines=cls.MAX_LINE_COUNT, max_chars=cls.MAX_TEXT_CHARS)
+
+    @classmethod
+    def _descriptor(cls, usage: ApiUsage) -> str:
+        """Describe a call that has no indexable content."""
+        meta_data = usage.meta_data or {}
+        lines = cls._buffer()
         for key, value in (
+            ("kind", "gateway_interaction"),
+            ("endpoint", usage.endpoint),
+            ("method", usage.method),
+            ("status_code", usage.status_code),
+            ("outcome", cls._derive_outcome(usage.status_code)),
             ("provider_name", usage.provider_name),
             ("model_alias", usage.model_alias),
             ("requested_model", meta_data.get("requested_model")),
-            ("gateway_provider", meta_data.get("gateway_provider")),
             ("endpoint_kind", meta_data.get("endpoint_kind")),
-            ("finish_reason", meta_data.get("finish_reason")),
-            ("runtime_principal_type", usage.runtime_principal_type),
             ("runtime_principal_name", usage.runtime_principal_name),
-            ("error_detail", meta_data.get("error_detail")),
         ):
-            self._append_scalar(lines, key, value)
+            cls._append_scalar(lines, key, value)
+        return lines.render()
 
-        def append_request() -> int:
-            before = len(lines)
-            self._append_payload(
-                lines,
-                "request",
-                request_payload,
-                reversed_prefixes=(
-                    self._conversation_prefixes(meta_data.get("endpoint_kind"))
-                    if newest_first
-                    else frozenset()
-                ),
+    @classmethod
+    def _append_request(
+        cls,
+        messages: _LineBuffer,
+        results: _LineBuffer,
+        payload: dict[str, Any],
+        *,
+        batch: bool,
+    ) -> None:
+        """Append the messages and tool results a request added.
+
+        Args:
+            messages: Receives user and developer text.
+            results: Receives tool results.
+            payload: The request in any supported wire shape.
+            batch: The input is a list of independent texts (embeddings), not
+                a conversation, so all of it is new and keeps its order.
+        """
+        cls._append_content(messages, results, "user", payload.get("prompt"))
+        for key in ("messages", "input", "contents"):
+            value = payload.get(key)
+            if not isinstance(value, list) or batch:
+                cls._append_content(messages, results, "user", value)
+                continue
+            for item in reversed(added_items(value)):
+                role = "user"
+                if isinstance(item, dict):
+                    role = str(item.get("role") or "user").lower()
+                    if role == "system":
+                        continue
+                    if role in ("tool", "function"):
+                        cls._append_content(
+                            results, results, "tool_result", item.get("content")
+                        )
+                        continue
+                    if isinstance(item.get("content"), list):
+                        # The prompt is usually the last block, after context
+                        # the client put in front of it.
+                        item = {**item, "content": item["content"][::-1]}
+                cls._append_content(messages, results, role, item)
+
+    @classmethod
+    def _append_response(cls, lines: _LineBuffer, payload: dict[str, Any]) -> None:
+        """Append the reply text and the tool calls of a response."""
+        before = len(lines)
+        for key in ("output", "content"):
+            cls._append_content(lines, lines, "assistant", payload.get(key))
+        for key in ("choices", "candidates"):
+            choices = payload.get(key)
+            for choice in choices if isinstance(choices, list) else []:
+                if isinstance(choice, dict):
+                    cls._append_content(
+                        lines,
+                        lines,
+                        "assistant",
+                        choice.get("message") or choice.get("content") or choice,
+                    )
+        if len(lines) == before:
+            # A convenience copy of the text in ``output``.
+            cls._append_content(lines, lines, "assistant", payload.get("output_text"))
+
+    @classmethod
+    def _append_content(
+        cls,
+        lines: _LineBuffer,
+        results: _LineBuffer,
+        label: str,
+        value: Any,
+    ) -> None:
+        """Append the readable parts of one message, item or content block.
+
+        This is the allow-list: a field not named here is not indexed, which
+        is what keeps the next unknown provider field out of the corpus.
+
+        Args:
+            lines: Receives text and tool calls.
+            results: Receives tool results.
+            label: Line label for text, normally the role.
+            value: A string, a content block, an item, or a list of those.
+        """
+        if isinstance(value, str):
+            if not value.startswith("data:"):
+                cls._append_scalar(lines, label, value)
+            return
+        if isinstance(value, list):
+            for item in value:
+                if lines.full and results.full:
+                    return
+                cls._append_content(lines, results, label, item)
+            return
+        if not isinstance(value, dict):
+            return
+        if value.get("redacted") is True:
+            cls._append_value(lines, label, value)
+            return
+
+        kind = str(value.get("type") or "")
+        if kind.endswith("tool_result") or kind.endswith("_output"):
+            cls._append_content(
+                results,
+                results,
+                "tool_result",
+                value.get("output", value.get("content")),
             )
-            return len(lines) - before
+            return
+        if kind.endswith("tool_use") or kind.endswith("_call"):
+            cls._append_tool_call(lines, value, fallback_name=kind)
+            return
+        for key in (
+            "summary",
+            "reasoning_content",
+            "thinking",
+            "text",
+            "refusal",
+            "content",
+            "parts",
+        ):
+            cls._append_content(lines, results, label, value.get(key))
+        tool_calls = value.get("tool_calls")
+        for call in tool_calls if isinstance(tool_calls, list) else []:
+            if isinstance(call, dict):
+                cls._append_tool_call(lines, call, fallback_name="function")
+        for key in ("function_call", "functionCall"):
+            if isinstance(value.get(key), dict):
+                cls._append_tool_call(lines, value[key], fallback_name="function")
+        if isinstance(value.get("functionResponse"), dict):
+            cls._append_value(
+                results, "tool_result", value["functionResponse"].get("response")
+            )
 
-        def append_response() -> int:
-            before = len(lines)
-            self._append_payload(lines, "response", response_payload)
-            return len(lines) - before
-
-        if newest_first:
-            response_line_count = append_response()
-            request_line_count = append_request()
-        else:
-            request_line_count = append_request()
-            response_line_count = append_response()
-
-        lines.append(f"request_line_count: {request_line_count}", force=True)
-        lines.append(f"response_line_count: {response_line_count}", force=True)
-        return self._truncate_document(lines.render())
+    @classmethod
+    def _append_tool_call(
+        cls, lines: _LineBuffer, call: dict[str, Any], *, fallback_name: str
+    ) -> None:
+        """Append a tool call's name and arguments, secret keys masked."""
+        function = call.get("function")
+        spec = function if isinstance(function, dict) else call
+        cls._append_scalar(lines, "tool_call", spec.get("name") or fallback_name)
+        for key in ("arguments", "input", "args", "action"):
+            if spec.get(key) is not None:
+                cls._append_value(lines, "tool_call", spec[key])
+                return
 
     def build_document_metadata(
         self,
@@ -282,10 +436,10 @@ class GatewayUsageSearchService:
     ) -> Optional[GatewayUsageIndexDocument]:
         """Prepare a corpus row for one interaction, or ``None`` when policy says no.
 
-        The payloads are read once and never copied: the output is bounded by
-        ``MAX_LINE_COUNT`` lines of at most ``MAX_VALUE_CHARS`` each, capped
-        again at ``MAX_TEXT_CHARS``. Callers on the response path can release
-        the payloads as soon as this returns.
+        The payloads are read once and never copied: no value contributes more
+        than ``MAX_VALUE_CHARS`` and the text ends at ``MAX_TEXT_CHARS``.
+        Callers on the response path can release the payloads as soon as this
+        returns.
         """
         if not settings.model_gateway_auto_index_interactions:
             return None
@@ -380,26 +534,11 @@ class GatewayUsageSearchService:
         return payload
 
     @classmethod
-    def _append_payload(
-        cls,
-        lines: _LineBuffer,
-        prefix: str,
-        payload: Optional[dict[str, Any]],
-        *,
-        reversed_prefixes: frozenset[str] = frozenset(),
-    ) -> None:
-        if payload is None:
-            return
-        cls._append_value(lines, prefix, payload, reversed_prefixes=reversed_prefixes)
-
-    @classmethod
     def _append_value(
         cls,
         lines: _LineBuffer,
         prefix: str,
         value: Any,
-        *,
-        reversed_prefixes: frozenset[str] = frozenset(),
     ) -> None:
         if lines.full or value is None:
             return
@@ -420,23 +559,13 @@ class GatewayUsageSearchService:
                     if lines.full:
                         return
                     continue
-                cls._append_value(
-                    lines,
-                    next_prefix,
-                    value[key],
-                    reversed_prefixes=reversed_prefixes,
-                )
+                cls._append_value(lines, next_prefix, value[key])
                 if lines.full:
                     return
             return
 
         if isinstance(value, list):
-            # A reversed list keeps its original indices in the labels, so a
-            # snippet still names the turn it came from.
-            items = list(enumerate(value))
-            if prefix in reversed_prefixes:
-                items.reverse()
-            for index, item in items:
+            for index, item in enumerate(value):
                 cls._append_value(lines, f"{prefix}.{index}", item)
                 if lines.full:
                     return
@@ -486,12 +615,6 @@ class GatewayUsageSearchService:
         if truncated:
             return normalized + "... [truncated]"
         return normalized
-
-    @classmethod
-    def _truncate_document(cls, value: str) -> str:
-        if len(value) <= cls.MAX_TEXT_CHARS:
-            return value
-        return value[: cls.MAX_TEXT_CHARS] + "\ntruncated: true"
 
     @staticmethod
     def _derive_outcome(status_code: int) -> str:

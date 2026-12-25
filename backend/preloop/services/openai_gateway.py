@@ -263,6 +263,7 @@ from preloop.services.model_runtime_resolver import (
     is_agent_managed_model,
     resolve_ai_model_runtime,
 )
+from preloop.services.gateway_stored_payload import stored_usage
 from preloop.services.gateway_usage_index_queue import (
     get_gateway_usage_index_queue,
 )
@@ -12728,6 +12729,7 @@ class OpenAIGatewayService:
             if isinstance(usage, dict)
             else {}
         )
+        usage_details = stored_usage(usage_details)
         if cache_mode := getattr(self, "_last_alibaba_cache_mode", None):
             # Trusted routing metadata for tariff selection only. Copy the
             # provider usage so this annotation never enters the client stream.

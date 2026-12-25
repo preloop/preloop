@@ -199,6 +199,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
   guide gains a section on changed PDFs, and both guides name the current image.
 
+- Model gateway calls take less database space. Text a call only resends is no
+  longer indexed again: session search finds text at the call that introduced it,
+  with up to 4,000 characters indexed per call. The provider's per-item usage
+  attribution and encrypted reasoning are no longer stored. Existing rows are
+  unchanged.
+- The scheduler logs database and table sizes with their growth every hour, and
+  exports them as metrics when OTLP export is on.
+
 ### Fixed
 
 - Landing page: the Inter typeface it was designed in now reaches every
