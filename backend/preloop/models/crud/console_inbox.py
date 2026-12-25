@@ -41,9 +41,11 @@ from preloop.models.crud import budget_notice, owner_consent, price_gap, server_
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.budget import (
+    budget_basis,
     budget_crossing,
     get_period_end,
     get_period_start,
+    plain_budget_subject,
 )
 from preloop.models.crud.console_inbox_notices import (
     InboxCoverage,
@@ -58,6 +60,7 @@ from preloop.models.crud.console_inbox_usage import (
     visible_flows,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
+from preloop.models.models.access_values import BUDGET_BASIS_ESTIMATE
 from preloop.models.models.budget import BudgetPeriod
 from preloop.models.schemas.approval_request import (
     approval_question_context,
@@ -203,6 +206,7 @@ class InboxAccess:
     decide_owner_consent: bool = False
     view_mcp_findings: bool = False
     connect_servers: bool = False
+    answer_workers: bool = False
     # Under the own-work rule nobody else is named, as on the approval case.
     name_people: bool = False
 
@@ -1072,8 +1076,9 @@ def _settled_failure(account_id: Any, since: datetime) -> Any:
 
     Either a retry of it succeeded, or the flow runs without an event and has
     succeeded since. A flow that reviews many pull requests keeps the failure
-    of one of them when another succeeds. Only indexed columns are read: the
-    Inbox count runs on every page.
+    of one of them when another succeeds, and so does one that answers chat
+    questions. Of the runs only indexed columns are read: the Inbox count runs
+    on every page.
     """
     run = models.FlowExecution
     good, parent, later = aliased(run), aliased(run), aliased(run)
@@ -1093,17 +1098,89 @@ def _settled_failure(account_id: Any, since: datetime) -> Any:
         .join(retried, parent.id == retried.c.id)
         .where(parent.retry_of_execution_id.is_not(None))
     )
-    source = models.Flow.trigger_event_source
+    source = func.coalesce(models.Flow.trigger_event_source, "")
+    events = models.Flow.trigger_event_types
+    without_event = or_(
+        source.in_(("manual", "schedule")),
+        # Older manual flows store no source. With event types, no source means
+        # events of every tracker.
+        and_(source == "", func.coalesce(func.cardinality(events), 0) == 0),
+    )
     return or_(
         run.id.in_(select(retried.c.id)),
         and_(
-            or_(source.is_(None), source == "schedule"),
+            without_event,
             exists().where(
                 later.flow_id == run.flow_id,
                 later.status == "SUCCEEDED",
                 later.start_time > run.start_time,
             ),
         ),
+    )
+
+
+def _failing_reports(
+    db: Session, user: models.User, allowed: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """Enabled, visible report flows whose latest scheduled runs failed."""
+    from preloop.models.crud import crud_flow_execution
+
+    streaks = crud_flow_execution.report_scheduled_failure_streaks(
+        db, account_id=str(user.account_id), threshold=1
+    )
+    if not streaks:
+        return []
+    flow = models.Flow
+    visible = set(
+        db.scalars(
+            select(flow.id).where(
+                *allowed,
+                flow.id.in_([entry["flow_id"] for entry in streaks]),
+                flow.is_enabled.is_(True),
+            )
+        )
+    )
+    return [entry for entry in streaks if entry["flow_id"] in visible]
+
+
+def _failing_report_entry(entry: dict[str, Any], access: InboxAccess) -> InboxEntry:
+    """One row for a scheduled report's whole run of failures.
+
+    The id is the flow's, so consecutive failures never add a row. The newest
+    failure is in the fingerprint, so a dismissed row returns with the next.
+    """
+    from preloop.services.delivery_report_failure import failure_reason
+
+    count, newest = entry["consecutive_failures"], entry["latest_failed_at"]
+    times = "its scheduled run" if count == 1 else f"{count} scheduled runs in a row"
+    return InboxEntry(
+        id=f"failure:{entry['flow_id']}:scheduled_report",
+        kind="failures",
+        priority=PRIORITY["failures"],
+        deadline=None,
+        requested=_aware(entry["first_failed_at"]) or datetime.now(UTC),
+        latest=_aware(newest),
+        count=count,
+        revision=f"{count}:{_epoch(newest)}",
+        eligible=True,
+        title=f"{entry['flow_name']} failed {times}",
+        detail=failure_reason(
+            entry["latest_failure_category"], entry["latest_error_message"]
+        ),
+        evidence={
+            "flow_id": str(entry["flow_id"]),
+            "flow": entry["flow_name"],
+            "cause": entry["latest_failure_category"],
+            "count": count,
+            "scheduled_streak": count,
+            "first_at": _iso(entry["first_failed_at"]),
+            "newest_at": _iso(newest),
+            "execution_id": str(entry["latest_execution_id"]),
+            "builtin": False,
+            "limit": None,
+            "can_edit_limits": access.view_cost and access.manage_budgets,
+        },
+        fingerprint=f"scheduled_report:{_epoch(newest)}",
     )
 
 
@@ -1117,11 +1194,19 @@ def _failure_entries(
     """Failed runs of the last week by flow and cause, while one needs someone.
 
     The count covers the whole week, like the list the entry links to.
+    Scheduled Delivery Report runs are one row per flow instead, whatever the
+    causes and however old the first failure: a weekly report that stopped
+    working must stay visible until a scheduled run succeeds. A streak that
+    ended leaves no row.
     """
     if not access.view_flows:
         return []
     from preloop.plugins import account_hooks
-    from preloop.models.crud.flow_execution import failure_cause_expression
+    from preloop.models.crud.flow_execution import (
+        failure_cause_expression,
+        scheduled_run_expression,
+    )
+    from preloop.models.crud.flow_visibility import ordinary_flow
     from preloop.services.flow_failure_category import FAILURE_STATUSES
     from preloop.services.member_scope import own_work_user_id
     from preloop.services.run_limits import cause_label, describe_limit
@@ -1145,6 +1230,7 @@ def _failure_entries(
             db, user, account_hooks.VISIBLE_FLOW, candidates
         )
         allowed.append(flow.id.in_([item.id for item in visible]))
+    reports = _failing_reports(db, user, allowed)
     ranked = (
         select(
             run.id,
@@ -1166,6 +1252,16 @@ def _failure_entries(
             *allowed,
             run.status.in_(FAILURE_STATUSES),
             started >= since,
+            not_(
+                and_(
+                    ordinary_flow(),
+                    func.coalesce(
+                        flow.agent_config["report_kind"].as_string(), literal("")
+                    )
+                    == "delivery_report",
+                    func.coalesce(scheduled_run_expression(), False),
+                )
+            ),
         )
         .subquery()
     ).c
@@ -1199,7 +1295,7 @@ def _failure_entries(
             )
         )
     }
-    entries = []
+    entries = [_failing_report_entry(entry, access) for entry in reports]
     for row in bounded(rows, GROUP_LIMIT, coverage):
         flow_id, name, category, count, newest, oldest, newest_run, builtin = row
         label = cause_label(category)
@@ -1463,6 +1559,7 @@ def _limit_entries(
             if actual
             else "has a projected warning"
         )
+        estimate = budget_basis(policy.subject_type) == BUDGET_BASIS_ESTIMATE
         event = budget_crossing(policy, spent, start)
         if crossing and (not event or (refused and not hard)):
             level = "hard" if crossing.kind == "refusal" else "soft"
@@ -1481,12 +1578,22 @@ def _limit_entries(
                 or now,
                 revision=revision,
                 eligible=True,
-                title=f"The {period.replace('_', ' ')} {scope} budget {state_word}",
-                detail=f"${spent:,.2f} est. this period",
+                title=(
+                    f"The {period.replace('_', ' ')} {scope} estimated usage "
+                    f"budget {state_word}"
+                    if estimate
+                    else f"The {period.replace('_', ' ')} {scope} budget {state_word}"
+                ),
+                detail=(
+                    f"${spent:,.2f} estimated at API prices this period, not a bill"
+                    if estimate
+                    else f"${spent:,.2f} est. this period"
+                ),
                 evidence={
                     "policy_id": str(policy.id),
                     "scope": scope,
-                    "subject_type": policy.subject_type,
+                    "subject_type": plain_budget_subject(policy.subject_type),
+                    "basis": budget_basis(policy.subject_type),
                     "period": period,
                     "spent_usd": spent,
                     "soft_limit_usd": policy.soft_limit_usd,
@@ -2061,6 +2168,51 @@ def _server_requests(
     return [entry for entry in entries if _matches(entry, search)]
 
 
+def _workers(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    state: str,
+    *,
+    kind: str | None,
+    search: str | None,
+    since: datetime | None,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Questions and failures of supervised workers, and answered questions."""
+    from preloop.services import worker_inbox
+
+    if kind not in (None, "questions", "failures"):
+        return []
+    if state == DECIDED:
+        entries = (
+            []
+            if kind == "failures"
+            else worker_inbox.answered_entries(db, user, access, since, now, coverage)
+        )
+    else:
+        entries = worker_inbox.waiting_entries(
+            db, user, access, now, kind=kind, coverage=coverage
+        )
+        if entries:
+            entries = _without_dismissed(db, user, entries, now)
+    return [entry for entry in entries if _matches(entry, search)]
+
+
+def waiting_workers(
+    db: Session, user: models.User, access: InboxAccess, spawn_ids: Sequence[UUID]
+) -> set[str]:
+    """Which of these invocations wait in the caller's Inbox, by item id."""
+    from preloop.services import worker_inbox
+
+    if not spawn_ids:
+        return set()
+    now = datetime.now(UTC)
+    entries = worker_inbox.waiting_entries(db, user, access, now, spawn_ids=spawn_ids)
+    return {entry.id for entry in _without_dismissed(db, user, entries, now)}
+
+
 def read_page(
     db: Session,
     user: models.User,
@@ -2200,6 +2352,20 @@ def read_page(
                 )
     # Only approvals and questions have a route.
     routed_to_me = routed_to_me or for_others
+    worker_kinds = [name for name in ("questions", "failures") if name in kinds]
+    if not routed_to_me and not history_filter and worker_kinds:
+        candidates.extend(
+            _workers(
+                db,
+                user,
+                access,
+                state,
+                kind=worker_kinds[0] if len(worker_kinds) == 1 else None,
+                search=search,
+                since=since,
+                now=moment,
+            )
+        )
     if not routed_to_me and not history_filter and "access" in kinds:
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
@@ -2227,6 +2393,10 @@ def read_page(
     if after is not None:
         candidates = [e for e in candidates if tuple(e.key(state)) > tuple(after)]
     page = candidates[:limit]
+    if state == WAITING:
+        from preloop.services import worker_inbox
+
+        worker_inbox.mark_delivery(db, user, page)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None
@@ -2303,7 +2473,8 @@ def read_counts(
     requests), so a page can count it apart from notices. ``routed_to_me`` is
     the part of the waiting approvals and questions whose rule names the
     caller or one of their teams. ``outcomes`` splits the approvals and
-    questions within ``decided`` and is read only with ``history``.
+    questions within ``decided``, counts the answered workers beside them, and
+    is read only with ``history``.
     ``for_others`` counts what other people decide, in the state asked for, and
     is never part of the other numbers.
     """
@@ -2425,6 +2596,35 @@ def read_counts(
         db, user, access, kind=None, search=search, now=moment, coverage=coverage
     ):
         by_kind[entry.kind] += 1
+    for entry in _workers(
+        db,
+        user,
+        access,
+        WAITING,
+        kind=None,
+        search=search,
+        since=None,
+        now=moment,
+        coverage=coverage,
+    ):
+        by_kind[entry.kind] += 1
+    if not status and not tool:
+        answered = len(
+            _workers(
+                db,
+                user,
+                access,
+                DECIDED,
+                kind=kind,
+                search=search,
+                since=since,
+                now=moment,
+                coverage=coverage,
+            )
+        )
+        decided += answered
+        if history:
+            outcomes["worker_answers"] = answered
     for tab in (WAITING, DECIDED):
         if tab == DECIDED and (kind not in (None, "access") or status or tool):
             continue
@@ -2491,6 +2691,10 @@ def read_dismissed(
         )
     if "governor-hold" in prefixes:
         entries.extend(_governor_entries(db, user, access, moment))
+    if "worker" in prefixes:
+        from preloop.services import worker_inbox
+
+        entries.extend(worker_inbox.waiting_entries(db, user, access, moment))
     entries.extend(notice_entries(db, user, access, moment, prefixes=prefixes))
     by_id = {entry.id: entry for entry in entries}
     hidden = []

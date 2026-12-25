@@ -598,9 +598,14 @@ class CRUDResourceShare:
         account_id: Any,
         agent_id: Any,
     ) -> dict[str, Any]:
-        """Load the live owner's agent policy for a consuming runtime."""
-        from copy import deepcopy
-        from preloop.services.subject_governance import get_subject_governance
+        """Load the live owner's agent policy for a consuming runtime.
+
+        ``follow_new_releases`` is resolved against the owner's account default.
+        """
+        from preloop.services.subject_governance import (
+            follows_new_releases,
+            get_subject_governance,
+        )
 
         if not agent_id or not sharing_enabled():
             return {}
@@ -617,17 +622,16 @@ class CRUDResourceShare:
         if agent is None or str(agent.account_id) == str(account_id):
             return {}
         owner = db.get(models.Account, agent.account_id)
-        return (
-            deepcopy(
-                get_subject_governance(
-                    owner.meta_data or {},
-                    subject_type="managed_agents",
-                    subject_id=str(agent.id),
-                )
-            )
-            if owner
-            else {}
+        if owner is None:
+            return {}
+        meta_data = owner.meta_data or {}
+        config = get_subject_governance(
+            meta_data, subject_type="managed_agents", subject_id=str(agent.id)
         )
+        config["follow_new_releases"] = follows_new_releases(
+            meta_data, subject_type="managed_agents", config=config
+        )
+        return config
 
     def owner_tool_rules(
         self,

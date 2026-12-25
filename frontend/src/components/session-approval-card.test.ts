@@ -50,6 +50,22 @@ describe('inline session decisions', () => {
       ></session-approval-card>`
     );
   }
+  it('says that the agent has gone instead of showing a live countdown', async () => {
+    const el = await mount(
+      request({
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        execution_notice:
+          'The agent stopped waiting, so this call will not run.',
+        rule_context: { caller_stopped_at: '2026-10-02T10:01:00Z' } as never,
+      })
+    );
+    const text = el.shadowRoot!.textContent!;
+    expect(el.shadowRoot!.querySelector('sl-badge')!.textContent).to.equal(
+      'Agent no longer waiting'
+    );
+    expect(text).to.contain('this call will not run');
+    expect(text).to.not.contain('Expires');
+  });
   it('labels agent intent before the command in the card payload', async () => {
     const el = await mount(
       request({

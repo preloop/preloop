@@ -1,4 +1,10 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -494,6 +500,58 @@ describe('Tracker work in the new console', () => {
     expect(!!button(page, 'Disconnect')).to.be.false;
     expect(request.getCalls().some((c) => c.args[1]?.method === 'DELETE')).to.be
       .false;
+  });
+
+  it('offers the repository of a Jira project to people who may set it', async () => {
+    history.replaceState({}, '', root + '/example');
+    request.callsFake(async (url: string) => {
+      if (url.includes('count=true')) return json({ matched: 1, total: 1 });
+      const row = { ...rows[0], id: 'example', tracker_type: 'jira' };
+      return json({
+        items: [
+          !url.includes('projects=true')
+            ? row
+            : { ...row, id: 'app', name: 'APP', open_issues: 0 },
+        ],
+      });
+    });
+    const deep = (node: ParentNode): Element[] =>
+      [...node.querySelectorAll('*')].flatMap((child) => [
+        child,
+        ...(child.shadowRoot ? deep(child.shadowRoot) : []),
+      ]);
+    const details = async () => {
+      fixtureCleanup();
+      const page = await fixture<TrackerWork>(
+        html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+      );
+      const all = () => deep(page.shadowRoot!);
+      const toggle = () =>
+        all().find(
+          (node) => node.getAttribute('aria-label') === 'Details for APP'
+        ) as HTMLElement | undefined;
+      await waitUntil(() => !!toggle());
+      toggle()!.click();
+      await waitUntil(() =>
+        all().some((node) => node.textContent?.trim() === 'Report policy')
+      );
+      return all;
+    };
+    const action = (nodes: Element[]) =>
+      nodes.find((node) => node.getAttribute('data-action') === 'repository');
+
+    let all = await details();
+    (action(all()) as HTMLElement).click();
+    await waitUntil(() =>
+      all().some(
+        (node) =>
+          node.localName === 'jira-repository-binding' &&
+          node.getAttribute('project-id') === 'app'
+      )
+    );
+    enable(['view_trackers', 'view_projects', 'view_organizations']);
+    all = await details();
+    expect(action(all())).to.not.exist;
   });
 
   it('keeps the Jira signing secret out of the connection page', async () => {

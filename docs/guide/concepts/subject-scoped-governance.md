@@ -24,9 +24,62 @@ The same subject context flows through MCP tool listing, approval evaluation, an
 Subject-scoped configuration can carry:
 
 - **allowed_models**: restrict which AI models a runtime may call through the gateway
+- **denied_models**: block models, also for an agent without a list
+- **follow_new_releases**: whether listed releases also allow newer ones of the same family
 - **tool access rules**: ordered allow / deny / approval rules beyond account defaults
 - **tool_enabled_overrides**: hide or expose specific tools for one enrolled agent
 - **budget metadata**: per-subject spend limits where configured
+
+---
+
+## New model releases and blocked models
+
+An agent that may use one release of a model family may also use newer ones.
+An agent allowed `openai/gpt-6.1-sol` can use `gpt-6.2-sol` on the day it
+appears, but not `gpt-6-sol`, `gpt-6.2-luna` or `gpt-6.2-sol-preview`. The rule
+runs on every request and never rewrites the stored list.
+
+- **Providers.** Anthropic (`claude-<family>-<version>`), OpenAI and Codex
+  (`gpt-<version>-<name>`, `o<version>`) and Google
+  (`gemini-<version>-<name>`). Every other id matches exactly. Snapshot dates
+  and `[1m]` are builds of the same release.
+- **Previews** never arrive on their own. List one by name to allow it.
+- **One exact model.** Enter its AI model ID instead of its alias.
+- **Agents without a list** use their configured models. On a Claude or ChatGPT
+  subscription they may also use anything that subscription serves.
+
+`follow_new_releases` is on for agents by default. Set it to `false` on one
+agent, or in the account defaults for every agent that has no value of its own.
+The agent then keeps exactly the models it has. API keys, flows and gateway
+subjects follow only when you set it to `true` on them. A list on one of those
+still limits an agent that follows.
+
+`denied_models` blocks a release and also holds back later ones. Blocking
+`openai/gpt-6.2-sol` keeps the agent on 6.1 when 6.3 appears. To move on, add
+the newer release to `allowed_models` or remove the block.
+
+```bash
+curl -X PUT https://preloop.example.com/api/v1/agents/$AGENT_ID/governance \
+  -H "Authorization: Bearer $PRELOOP_TOKEN" -H "Content-Type: application/json" \
+  -d '{"allowed_models": ["openai/gpt-6.1-sol"],
+       "denied_models": ["openai/gpt-6.2-sol"],
+       "follow_new_releases": true}'
+```
+
+This call replaces the agent's other governance settings, so start from the
+`config` that `GET` returns. The response shows the switch after inheritance as
+`follow_new_releases_effective`, and `model_access` with one row per model:
+`listed`, `pinned`, `newer_release` (with the entry that admitted it),
+`configured` or `blocked`. `PUT /api/v1/account/governance-defaults` sets the
+account default.
+
+These rules limit what the agent asks for. Automatic session summaries are
+Preloop's own calls: they use the account's default model, even when the agent
+may not use it. Budgets still apply to them.
+
+A refused request names the reason and the models that work now, and is
+recorded with the scope that refused it. The audit log also records the first
+use of a followed release and every change to these three settings.
 
 ---
 

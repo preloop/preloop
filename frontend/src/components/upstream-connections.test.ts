@@ -642,6 +642,65 @@ describe('Your connections', () => {
     expect(panel.shadowRoot!.textContent).not.to.contain('Calendar');
   });
 
+  for (const administrator of [true, false]) {
+    it(`explains an expired sign-in to ${administrator ? 'an administrator' : 'a member'}`, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      sinon.stub(window, 'fetch').callsFake(async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/members'))
+          return Response.json([
+            {
+              user_id: 'jane',
+              username: 'Jane Doe',
+              state: 'reconnect_required',
+              expired_attempts: 2,
+            },
+            {
+              user_id: 'john',
+              username: 'John Doe',
+              state: 'reconnect_required',
+              expired_attempts: 1,
+            },
+          ]);
+        if (url.endsWith('/machines')) return Response.json([]);
+        return Response.json([
+          {
+            server_id: 'calendar',
+            name: 'Calendar',
+            auth_type: 'oauth',
+            state: 'reconnect_required',
+            sign_in_error: 'expired',
+            can_administer: administrator,
+            assignments: [],
+          },
+        ]);
+      });
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections serverId="calendar"></upstream-connections>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('.guidance'));
+      const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain(
+        'Calendar did not send you back within 10 minutes.'
+      );
+      expect(text).to.contain('You need your own account at Calendar.');
+      expect(text).to.contain('Retry');
+      const register = el.shadowRoot!.querySelector('[data-register-client]');
+      if (administrator) {
+        expect(register).to.exist;
+        const notices = el.shadowRoot!.querySelectorAll('.stuck');
+        expect(notices.length).to.equal(1);
+        expect(notices[0].textContent!.replace(/\s+/g, ' ')).to.contain(
+          'Jane Doe started sign-in to Calendar 2 times in a row'
+        );
+      } else {
+        expect(register).not.to.exist;
+        expect(text).to.contain('ask your administrator');
+        expect(text).not.to.contain('Jane Doe');
+      }
+    });
+  }
+
   it('keeps self-service available without a refused roster', async () => {
     localStorage.setItem('accessToken', 'inert');
     sinon
@@ -861,6 +920,37 @@ describe('Your connections', () => {
     expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
       .true;
   });
+
+  for (const administrator of [true, false]) {
+    it(`offers registering again for an expired service sign-in only to administrators: ${administrator}`, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      sinon.stub(window, 'fetch').callsFake(async (url) => {
+        if (String(url).endsWith('/members')) return Response.json([]);
+        if (String(url).includes('/assignments/'))
+          return Response.json({
+            mode: 'service',
+            id: 'binding',
+            state: 'reconnect_required',
+            sign_in_error: 'expired',
+            agent_id: 'agent',
+          });
+        return Response.json([
+          { ...calendar, auth_type: 'oauth', can_administer: administrator },
+        ]);
+      });
+      const panel = await fixture<UpstreamConnections>(
+        html`<upstream-connections principalId="agent"></upstream-connections>`
+      );
+      const text = (): string =>
+        panel.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      const [register, ask] = [
+        'did not send you back within 10 minutes. If it showed an error, choose Register again on the server.',
+        'Ask an account admin to check the provider assignment.',
+      ];
+      await waitUntil(() => text().includes(administrator ? register : ask));
+      expect(text()).not.to.contain(administrator ? ask : register);
+    });
+  }
 
   it('does not authorize an old key after it becomes agent-bound', async () => {
     localStorage.setItem('accessToken', 'inert');

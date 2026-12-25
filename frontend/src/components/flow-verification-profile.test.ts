@@ -319,4 +319,30 @@ describe('flow-verification-profile', () => {
     rule.commands[0].command = 'make lint-all';
     expect(profileError(p)).to.contain('identical');
   });
+
+  it('opens the editor once when a blocked run links to it', async () => {
+    const element = await fixture<FlowVerificationProfile>(
+      html`<flow-verification-profile
+        .flow=${flow()}
+        .editable=${undefined}
+        openEditor
+      ></flow-verification-profile>`
+    );
+    let opened = 0;
+    element.addEventListener('editor-opened', () => opened++);
+    const dialog = () =>
+      element.shadowRoot!.querySelector<HTMLElement & { open: boolean }>(
+        'sl-dialog'
+      );
+    expect(dialog()).to.not.exist;
+    element.editable = true;
+    await waitUntil(() => dialog()?.open);
+    [...element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+      .find((button) => button.textContent!.trim() === 'Cancel')!
+      .click();
+    await waitUntil(() => !dialog()!.open);
+    await element.updateComplete;
+    expect(dialog()!.open).to.be.false;
+    expect(opened).to.equal(1);
+  });
 });

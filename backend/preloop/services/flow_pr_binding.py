@@ -803,6 +803,44 @@ def resume_cli_session_of(execution: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _audit_opened_pr(
+    db: Session,
+    execution: FlowExecution,
+    pr_url: str,
+    source_branch: Optional[str],
+) -> None:
+    """Put the pull request in the audit log under its ticket. Never raises.
+
+    Args:
+        db: Database session.
+        execution: Run that opened the pull request.
+        pr_url: Normalized pull request URL.
+        source_branch: Its head branch, when known.
+    """
+    try:
+        from preloop.services.audit import get_audit_service
+        from preloop.services.azure_work_item_pr_link import azure_work_item_key
+        from preloop.services.jira_pr_writeback import (
+            jira_issue_key,
+            split_pull_request_url,
+        )
+
+        trigger = execution.trigger_event_details
+        _, repository, number = split_pull_request_url(pr_url)
+        get_audit_service().log_pull_request_opened(
+            db,
+            account_id=execution.flow.account_id,
+            execution_id=execution.id,
+            flow_id=execution.flow_id,
+            pr_url=pr_url,
+            reference=f"{repository}#{number}" if number else repository,
+            issue_key=jira_issue_key(trigger) or azure_work_item_key(trigger),
+            source_branch=source_branch,
+        )
+    except Exception:
+        logger.warning("Failed to audit the opened PR of execution %s", execution.id)
+
+
 def record_opened_pr(
     db: Session,
     execution_id: Any,
@@ -852,6 +890,7 @@ def record_opened_pr(
             from preloop.services.flow_feedback import register_thread
 
             register_thread(db, execution, stored_url, source_branch)
+        _audit_opened_pr(db, execution, stored_url, source_branch)
     except Exception:
         logger.warning("Failed to record opened PR on execution %s", execution_id)
         try:

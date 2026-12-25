@@ -176,7 +176,7 @@ def test_runtime_session_summary_skips_recent_refresh():
             False,
             False,
             403,
-            "private-marker is not in this agent's allowed models",
+            "Model 'private-marker' is not in this agent's allowed models",
             "model_not_allowed",
             False,
         ),

@@ -525,6 +525,22 @@ describe('deriveLiveSessionState', () => {
     expect(state.since).to.equal(Date.parse('2026-10-02T09:00:10Z'));
   });
 
+  it('does not wait for an approval whose agent has gone', () => {
+    const state = deriveLiveSessionState({
+      events: [activity({ activity_type: 'session_started' }) as never],
+      pendingApprovals: [
+        {
+          status: 'pending',
+          rule_context: { caller_stopped_at: '2026-10-02T09:00:10Z' },
+        } as never,
+      ],
+      now,
+    });
+
+    expect(state.status).to.equal('idle');
+    expect(state.pendingApprovalCount).to.equal(0);
+  });
+
   it('ignores an already-resolved approval', () => {
     const state = deriveLiveSessionState({
       events: [activity({ activity_type: 'session_started' }) as never],

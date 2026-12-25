@@ -758,4 +758,119 @@ describe('BudgetPolicyEditor', () => {
       'Soft $0.005 · Hard $12,345.00'
     );
   });
+
+  it('sets an alert-only limit on estimated usage and offers no hard limit', async () => {
+    stubBillingFetch({
+      users: [{ id: 'user-1', email: 'jane@example.com', username: 'jane' }],
+    });
+    const element = await mountEditor();
+    (element as any).startAdd();
+    await waitUntil(() => (element as any).subjectsLoaded);
+    const query = (selector: string) =>
+      element.shadowRoot!.querySelector(selector);
+    expect(query('sl-select[name="basis"]')).to.not.exist;
+
+    Object.assign(element, { newSubjectType: 'user', newSubjectId: 'user-1' });
+    // A hard limit typed before the switch must not be sent either.
+    Object.assign(element, { newHardLimit: '90', newNotifyHard: true });
+    await element.updateComplete;
+    expect(query('sl-input[label="Hard limit (USD)"]')).to.exist;
+    const basis = query('sl-select[name="basis"]') as HTMLInputElement;
+    basis.value = 'api_equivalent_estimate';
+    basis.dispatchEvent(new CustomEvent('sl-change'));
+    await element.updateComplete;
+
+    expect(query('sl-input[label="Hard limit (USD)"]')).to.not.exist;
+    expect(element.shadowRoot!.textContent).to.not.contain('Notify on hard');
+    expect(basis.getAttribute('help-text')).to.contain(
+      'This is an estimate, not a bill, so this budget can only alert.'
+    );
+
+    await (element as any).handleSave();
+    expect((element as any).formError).to.equal('Set a soft limit above zero.');
+    (element as any).newSoftLimit = '120';
+    await (element as any).handleSave();
+    const post = fetchStub
+      .getCalls()
+      .find((call) => (call.args[1] as any)?.method === 'POST')!;
+    expect(JSON.parse(String((post.args[1] as any).body))).to.include({
+      basis: 'api_equivalent_estimate',
+      subject_type: 'user',
+      subject_id: 'user-1',
+      soft_limit_usd: 120,
+      hard_limit_usd: null,
+      notify_on_soft: true,
+      notify_on_hard: false,
+    });
+  });
+
+  it('offers a team only the estimate and goes back to metered elsewhere', async () => {
+    stubBillingFetch();
+    const element = await mountEditor();
+    (element as any).startAdd();
+    await waitUntil(() => (element as any).subjectsLoaded);
+    const scope = element.shadowRoot!.querySelector(
+      'sl-radio-group'
+    ) as HTMLInputElement & HTMLElement;
+    const choose = async (value: string) => {
+      scope.value = value;
+      scope.dispatchEvent(new CustomEvent('sl-change'));
+      await element.updateComplete;
+    };
+    await choose('team');
+    const options = () =>
+      Array.from(
+        element.shadowRoot!.querySelectorAll(
+          'sl-select[name="basis"] sl-option'
+        )
+      ).map((option) => option.textContent!.trim());
+    expect(options()).to.eql(['Estimated usage']);
+    expect((element as any).newBasis).to.equal('api_equivalent_estimate');
+    await choose('managed_agent');
+    expect(options()).to.eql([]);
+    expect((element as any).newBasis).to.equal('metered');
+  });
+
+  it('labels an estimate in the list and keeps it out of metered totals', async () => {
+    const policy = {
+      subject_type: 'user',
+      subject_id: 'user-1',
+      model_alias: null,
+      period: 'monthly',
+      soft_limit_usd: 120,
+      notify_on_soft: false,
+      notify_on_hard: false,
+    };
+    stubBillingFetch({
+      policies: [
+        { ...policy, id: 'metered', current_spend_usd: 4, hard_limit_usd: 200 },
+        {
+          ...policy,
+          id: 'estimate',
+          basis: 'api_equivalent_estimate',
+          current_spend_usd: null,
+          current_estimate_usd: 131.4,
+          hard_limit_usd: null,
+        },
+      ],
+    });
+    const element = await mountEditor();
+    const rows = element.shadowRoot!.querySelectorAll('.limit-row');
+    expect(rows[0].textContent).to.not.contain('not a bill');
+    expect(rows[1].textContent!.replace(/\s+/g, ' ')).to.contain(
+      '$131.40 est. usage, not a bill'
+    );
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('basis=all'))
+    ).to.be.true;
+
+    let heard: Array<{ id: string }> = [];
+    element.addEventListener('budget-policies-changed', (event) => {
+      heard = (event as CustomEvent).detail.policies;
+    });
+    (element as any).dispatchPoliciesChanged();
+    expect(heard.map((p) => p.id)).to.eql(['metered']);
+  });
 });

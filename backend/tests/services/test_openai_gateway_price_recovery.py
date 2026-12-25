@@ -41,7 +41,9 @@ def test_pricing_required_denial_schedules_a_price_lookup(
     """
     service = _gateway_service()
     ai_model = SimpleNamespace(id="model-801")
-    denial = SimpleNamespace(hard_limit_exceeded=True, enforcement_reason=reason)
+    denial = SimpleNamespace(
+        hard_limit_exceeded=True, enforcement_reason=reason, model_denial=None
+    )
 
     with (
         patch.object(service, "_check_per_execution_limits"),

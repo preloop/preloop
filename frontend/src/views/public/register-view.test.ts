@@ -10,6 +10,7 @@ import {
   registerFieldErrors,
 } from './register-view';
 import { invalidateApiCaches } from '../../api';
+import { startupRetry } from '../../utils/startup-retry';
 import { Router } from '../../router';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -221,6 +222,49 @@ describe('RegisterView', () => {
     // Announced, so a screen-reader user hears that sign-up failed.
     expect(errorMessage?.getAttribute('role')).to.equal('alert');
     expect(fetchStub).to.have.been.calledOnce;
+  });
+
+  it('says Preloop is still starting and retries by itself', async () => {
+    const { delayMs } = startupRetry;
+    startupRetry.delayMs = 150;
+    let attempts = 0;
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      if (!String(input).includes('/auth/register')) return new Response('{}');
+      attempts += 1;
+      return attempts < 3
+        ? new Response('<html>502 Bad Gateway</html>', { status: 502 })
+        : new Response(
+            JSON.stringify({
+              id: 'user-1',
+              email_verification_required: true,
+              email: 'jane@example.com',
+            })
+          );
+    });
+    const notice = () =>
+      element.shadowRoot?.querySelector('.starting-message[role="status"]');
+    for (const [name, value] of Object.entries({
+      username: 'janedoe',
+      email: 'jane@example.com',
+      password: 'long-enough',
+    }))
+      element.shadowRoot!.querySelector<any>(`#${name}`).value = value;
+    await element.updateComplete;
+
+    element
+      .shadowRoot!.querySelector('form')!
+      .dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
+
+    await waitUntil(notice, 'the starting notice did not appear');
+    expect(notice()!.textContent).to.contain(
+      'Preloop is still starting, retrying'
+    );
+    expect(element.shadowRoot?.querySelector('.error-message')).to.not.exist;
+    await waitUntil(() => attempts === 3 && !notice());
+    await waitUntil(() =>
+      element.shadowRoot?.textContent?.includes('jane@example.com')
+    );
+    startupRetry.delayMs = delayMs;
   });
 
   it('should not show an error message on successful registration', async () => {

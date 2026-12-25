@@ -876,27 +876,24 @@ func resolveClaudeSelectionGatewayModelAlias(
 		if alias == "" ||
 			claudeSelectionFromModelRef(alias) != "" ||
 			claudeSelectionFromModelRef(identifier) != "" ||
-			!claudeModelMatchesSelection(selection, alias, identifier) {
+			!claudeModelMatchesSelection(selection, alias, identifier) ||
+			isPrereleaseModel(firstNonEmpty(identifier, alias)) {
 			continue
 		}
-		candidates = append(candidates, candidate{
-			alias: alias,
-			key:   modelVersionSortKey(alias + " " + identifier),
-		})
+		key, _ := claudeModelVersionKey(firstNonEmpty(identifier, alias))
+		candidates = append(candidates, candidate{alias: alias, key: key})
 	}
 	for _, model := range models {
 		provider := strings.ToLower(strings.TrimSpace(model.ProviderName))
 		identifier := strings.TrimSpace(model.ModelIdentifier)
 		if provider != "anthropic" ||
 			claudeSelectionFromModelRef(identifier) != "" ||
-			!claudeModelMatchesSelection(selection, identifier, model.Name) {
+			!claudeModelMatchesSelection(selection, identifier, model.Name) ||
+			isPrereleaseModel(identifier) {
 			continue
 		}
-		alias := "anthropic/" + identifier
-		candidates = append(candidates, candidate{
-			alias: alias,
-			key:   modelVersionSortKey(identifier + " " + model.Name),
-		})
+		key, _ := claudeModelVersionKey(identifier)
+		candidates = append(candidates, candidate{alias: "anthropic/" + identifier, key: key})
 	}
 	if len(candidates) == 0 {
 		if alias := resolveClaudeSelectionFromAnthropicModels(selection); alias != "" {
@@ -1042,13 +1039,12 @@ func selectHighestClaudeModelAlias(selection string, modelIDs []string) string {
 	candidates := make([]candidate, 0)
 	for _, id := range modelIDs {
 		if !claudeModelMatchesSelection(selection, id) ||
-			claudeSelectionFromModelRef(id) != "" {
+			claudeSelectionFromModelRef(id) != "" ||
+			isPrereleaseModel(id) {
 			continue
 		}
-		candidates = append(candidates, candidate{
-			id:  id,
-			key: modelVersionSortKey(id),
-		})
+		key, _ := claudeModelVersionKey(id)
+		candidates = append(candidates, candidate{id: id, key: key})
 	}
 	if len(candidates) == 0 {
 		return ""

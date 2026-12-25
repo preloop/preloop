@@ -31,6 +31,32 @@ CLIENT_REJECTION_ERRORS = frozenset(
     {"invalid_client", "invalid_client_metadata", "unauthorized_client"}
 )
 
+#: Protocol codes that may be stored or shown. Free-form provider text may hold
+#: secrets or details about another person.
+PROTOCOL_ERRORS = frozenset(
+    {
+        "invalid_request",
+        "unauthorized_client",
+        "access_denied",
+        "unsupported_response_type",
+        "invalid_scope",
+        "server_error",
+        "temporarily_unavailable",
+        "interaction_required",
+        "login_required",
+        "account_selection_required",
+        "consent_required",
+        "invalid_client",
+        "invalid_redirect_uri",
+        "invalid_grant",
+        "invalid_target",
+    }
+)
+
+#: Marks a configuration whose client Preloop registered itself. It travels with
+#: the attempt and is never stored in a grant or in the server configuration.
+REGISTERED_CLIENT = "client_registered_by_preloop"
+
 #: Advertised issuer spellings mapped to the issuer the authorization server
 #: metadata actually reports. Google's protected-resource metadata lists
 #: ``https://accounts.google.com/`` while its metadata says
@@ -96,13 +122,22 @@ class OAuthRedirectRejectedError(OAuthError):
 class OAuthTokenError(OAuthError):
     """Token failure; ambiguous responses require a fresh authorization."""
 
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after: float | None = None,
+        provider_error: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        #: A ``PROTOCOL_ERRORS`` code, ``refused`` for a refusal without one, or
+        #: None when the provider did not answer.
+        self.provider_error = provider_error
 
 
 class OAuthClientRejectedError(OAuthTokenError):
-    """The issuer explicitly rejected the client during authorization."""
+    """The issuer explicitly rejected the client."""
 
 
 async def resolve_addresses(host: str, port: int) -> list[str]:
@@ -379,33 +414,41 @@ class OAuthHTTP:
                 retry_after=max(1, retry_delay(response)),
             )
         if response.status_code not in {200, 201}:
-            if body is not None or (
-                data and data.get("grant_type") == "authorization_code"
+            try:
+                error = response.json()
+            except (ValueError, UnicodeError):
+                error = None
+            reason = error.get("error") if isinstance(error, dict) else None
+            if not isinstance(reason, str):
+                reason = None
+            if (
+                body is None
+                and response.status_code in {400, 401}
+                and reason in CLIENT_REJECTION_ERRORS
             ):
-                try:
-                    error = response.json()
-                except (ValueError, UnicodeError):
-                    error = None
-                reason = error.get("error") if isinstance(error, dict) else None
-                if (
-                    body is None
-                    and response.status_code in {400, 401}
-                    and isinstance(reason, str)
-                    and reason in CLIENT_REJECTION_ERRORS
-                ):
-                    raise OAuthClientRejectedError("OAuth client rejected.")
-                if body is not None and reason == "invalid_redirect_uri":
-                    raise OAuthRedirectRejectedError(
-                        "OAuth registration failed. Register the Preloop callback URI "
-                        "with the provider, then reconnect using that client ID."
-                    )
+                raise OAuthClientRejectedError(
+                    "OAuth client rejected.",
+                    provider_error=reason if reason in PROTOCOL_ERRORS else "refused",
+                )
+            if body is not None and reason == "invalid_redirect_uri":
+                raise OAuthRedirectRejectedError(
+                    "OAuth registration failed. Register the Preloop callback URI "
+                    "with the provider, then reconnect using that client ID."
+                )
             raise OAuthTokenError(
                 f"OAuth {step} failed (HTTP {response.status_code}). "
                 + (
                     "Check the registered client and redirect URI."
                     if body is not None
                     else "Reconnect the account."
-                )
+                ),
+                provider_error=(
+                    reason
+                    if reason in PROTOCOL_ERRORS
+                    else "refused"
+                    if 400 <= response.status_code < 500
+                    else None
+                ),
             )
         return metadata_object(response)
 
@@ -853,6 +896,9 @@ async def configure_client(
                 "OAuth registration did not return a required client_secret."
             )
         result["client_id"] = client_id
+        result.pop(REGISTERED_CLIENT, None)
+        if client_id != client_metadata_url(redirect_uri):
+            result[REGISTERED_CLIENT] = True
         result.pop("client_secret", None)
         if secret is not None:
             result["client_secret"] = secret
@@ -1114,7 +1160,14 @@ class UpstreamMCPOAuthService:
             retry_after = (
                 error.retry_after if isinstance(error, OAuthTokenError) else None
             )
-            await self._db("fail", snapshot, retry_after=retry_after)
+            await self._db(
+                "fail",
+                snapshot,
+                retry_after=retry_after,
+                provider_error=error.provider_error
+                if isinstance(error, OAuthTokenError)
+                else None,
+            )
             raise OAuthError(
                 "OAuth refresh failed. Reconnect the account or retry after the provider rate limit."
             ) from None

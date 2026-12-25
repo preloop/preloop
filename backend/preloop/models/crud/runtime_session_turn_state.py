@@ -11,6 +11,7 @@ from recency. The state moves on the rows that already describe a turn:
   stays until the last pending approval is resolved, even across a turn
   end, and then the state returns to ``working`` or ``your_turn`` by the
   turn's own bounds;
+* a pending call whose agent has gone holds nothing up, so it does not count;
 * ``turn_end`` and ``waiting_for_input`` mean ``your_turn``;
 * ``session_end`` means ``ended`` while ``ended_at`` is set. Reopening a
   session clears the turn (:func:`reset_turn`).
@@ -21,7 +22,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import event, func
+from sqlalchemy import ColumnElement, and_, event, func, or_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -137,10 +138,25 @@ def state_after_approvals(session: RuntimeSession) -> str:
     return TURN_STATE_WORKING
 
 
+def holds_agent_up() -> ColumnElement[bool]:
+    """Match the requests that an agent is still waiting for.
+
+    A call whose agent has gone cannot run any more. A human item always
+    counts: the agent collects its answer later.
+    """
+    return and_(
+        ApprovalRequest.status == "pending",
+        or_(
+            ApprovalRequest.item_kind.is_not(None),
+            ApprovalRequest.rule_context["caller_stopped_at"].astext.is_(None),
+        ),
+    )
+
+
 def _has_other_pending(db: Session, runtime_session_id: Any, exclude: Any) -> bool:
     query = db.query(func.count(ApprovalRequest.id)).filter(
         ApprovalRequest.runtime_session_id == runtime_session_id,
-        ApprovalRequest.status == "pending",
+        holds_agent_up(),
     )
     if exclude is not None:
         query = query.filter(ApprovalRequest.id != exclude)

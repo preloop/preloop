@@ -365,6 +365,9 @@ class ModelGatewayAPIError(Exception):
     # The first failure of a run that the gateway stopped, rendered as a
     # nested ``cause`` object (see ``origin_fields``).
     cause: Optional[dict[str, Any]] = None
+    # A model rule's reason and the models the caller can use instead.
+    reason: Optional[str] = None
+    allowed_models: Optional[tuple[str, ...]] = None
 
     def __post_init__(self) -> None:
         super().__init__(self.message)
@@ -434,6 +437,10 @@ class ModelGatewayAPIError(Exception):
         }
         if self.provider_detail:
             error_payload["provider_detail"] = self.provider_detail
+        if self.reason:
+            error_payload["reason"] = self.reason
+        if self.allowed_models is not None:
+            error_payload["allowed_models"] = list(self.allowed_models)
         error_payload.update(self.origin_fields())
         return {"error": error_payload}
 

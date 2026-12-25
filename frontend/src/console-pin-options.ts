@@ -281,7 +281,7 @@ export default {
     "outcome": "* allow deny require_approval approved declined executed failed upstream_error budget_denied expired",
     "decision": "approved declined expired pending",
     "order": "oldest",
-    "event_type": "* tool_call query user.login audit_chain_verified approval_decision model_gateway_request runtime_session_created runtime_session_updated runtime_session_ended config:tool_configuration config:tool_rule config:approval_workflow config:mcp_server config:tracker config:flow",
+    "event_type": "* tool_call query user.login audit_chain_verified approval_decision model_gateway_request runtime_session_created runtime_session_updated runtime_session_ended pull_request_opened config:tool_configuration config:tool_rule config:approval_workflow config:mcp_server config:tracker config:flow",
     "outcome_match": "any",
     "via_agent": "1"
   },
