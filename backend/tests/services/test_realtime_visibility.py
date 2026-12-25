@@ -390,6 +390,10 @@ async def test_gateway_copies_and_storage(database: MagicMock, ordinary: bool) -
             ModelGatewayEventEmitter(database).emit_for_usage(
                 usage=usage, request_payload=None, response_payload=None
             )
+            # Wait for the worker to handle every copy before bounded shutdown.
+            async with asyncio.timeout(10):
+                while publisher.pending[0]:
+                    await asyncio.sleep(0.01)
         finally:
             await publisher.stop()
     store.assert_called_once()

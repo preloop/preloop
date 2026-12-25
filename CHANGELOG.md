@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Push notifications have one switch per kind: worker questions, worker failures,
+  flow failures, budgets and delivery reports, next to the existing ones for
+  approvals and replies. One more switch hides worker names and questions from
+  the push text. The API stores all of them; existing choices are kept. Budget
+  and flow failure pushes respect theirs from now on.
+- The flow failure push opens the newest failed run. Budget pushes carry the
+  budget's name, spend, limit and reset time, and every push names its account.
 - New console: supervised workers that need you are in the Inbox and on Home. A
   worker's question can be answered in the row. The answer goes to the worker
   while it runs, and to the session that started it after that; the row says
@@ -100,6 +107,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription seats and Cursor. It only alerts and never refuses a request.
   The console, the email and the API name the amount as an estimate. Metered
   budgets are unchanged. Counting starts with the upgrade.
+- Spend by pull request includes interactive sessions that pushed the pull
+  request's branch, also when the pull request was opened in the web page of
+  GitHub, GitLab or Bitbucket Cloud. Calls to Bitbucket and Atlassian MCP tools
+  count too. Needs an updated CLI on the agent's machine and a small database
+  migration.
+- The account milestone table gets a `first_call_failed` row when the very first
+  model call of an account through the gateway fails. It holds the status code
+  and the error class, no content, so an operator can count accounts that never
+  got a first answer.
 
 ### Changed
 
@@ -280,6 +296,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It asks again until you type numbers, `all` or `none`.
 - A failed runner service command shows what `systemctl` or `launchctl` said, and
   the CLI installer prints the exact command that fixes `PATH` for your shell.
+- `preloop agents onboard` proves the route before it reports success. When the
+  test request through the gateway fails for any reason, including a rate limit,
+  a billing refusal, a provider outage or a timeout, it says why, names the one
+  next step and restores the agent's previous configuration. At a terminal it
+  asks whether to keep the Preloop configuration anyway; `--keep-on-failure`
+  answers yes for scripts. Before, a rate limit, a billing refusal, an outage or
+  a timeout left the agent on a route that had never answered. Codex CLI now
+  retries like the other agents, and Claude Desktop is tested before its managed
+  configuration is installed.
+- Gateway errors an agent shows its user say what happened and what to do. An
+  unknown model names the closest configured ones the agent may use, a rejected
+  provider key says where to replace it, a billing refusal says whose billing to
+  check, and the gateway library's own text (class names, the request's
+  messages, retry counters, tracebacks) no longer leaks into the message.
+- An expired Claude or Codex subscription login is announced like a rejected API
+  key: the model reads as failing, and the owner gets the same single email,
+  audit entry and `ai_model.credential_rejected` webhook event, with the sign-in
+  command to run. A login that Claude Code renews on the enrolled machine is
+  announced only when it is still refused after ten minutes.
+- An approval hook whose key was revoked or whose agent was removed says so once
+  per session, with the command that removes it (`preloop agents offboard`).
+  Every call was refused with "could not reach Preloop" and advice to repair the
+  hook. The calls are still refused. A paused or removed agent whose gate is
+  released shows its notice once per session instead of on every call, and the
+  console's Remove dialog shows the command that restores the machine.
+- An approval for an agent's own tool that nobody answers in time goes back to
+  the agent's own permission prompt, so the person at the keyboard can decide.
+  It used to deny the call. This covers Claude Code, Codex, and Cursor's shell
+  and MCP calls, while nobody on the account has chosen a timeout decision. Any
+  saved choice keeps its effect for the whole account, and flows, headless runs,
+  runner sessions and protected tools still deny. To keep the denial, save an
+  approval route with **If nobody answers in time** set to **Decline**. The audit
+  log says which of the two happened. Needs an updated CLI.
 
 - Model gateway calls take less database space. Text a call only resends is no
   longer indexed again: session search finds text at the call that introduced it,
@@ -323,6 +372,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flow or retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
   with **Details** to open it. A running run has one **Stop**.
+- Self-hosted servers that push through the hosted push proxy: iPhone and iPad
+  notifications now carry their action buttons and are grouped by subject, and
+  an Android phone that Google reports as gone is removed. The last part needs a
+  proxy that returns the verdict; without it the phone stays registered.
+- A second iPhone, iPad or Android phone no longer takes the push notifications
+  away from the first. Each device keeps its own registration, a changed push
+  token replaces only that device's old one, and logging out also revokes the key
+  of a device whose token had changed. Every kind of push now removes tokens that
+  Apple or Google report as dead; before, only approval pushes did.
 - Notification preferences: **notify when needed** and **notify when a Talk turn
   finishes** are now saved. The update API accepted both and dropped them, so
   the switches in the mobile apps had no effect.
@@ -688,6 +746,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A run that published a pull request says so and links it. The audit log
   records it once, and finds it by the ticket's key.
+- Models an agent names in its own way reach their provider instead of failing
+  with "LLM Provider NOT provided": Kimi for Coding uses its public address when
+  none is stored, `litellm/openrouter/vendor/model` routes to OpenRouter, and a
+  LiteLLM proxy gets the whole name. Hermes models on OpenRouter keep their
+  vendor prefix.
+- A model address on localhost or a private network is refused with the commands
+  that work, `preloop runner setup` and `preloop runner models --register`, and
+  `preloop agents onboard` shows that sentence instead of a raw API error.
+- A subscription refresh that got no answer, was throttled or waits for Claude
+  Code to renew its own login answers 503 with `Retry-After`. It answered 401 on
+  some routes, so an agent asked its user to sign in again.
+- Codex on a model that uses a Claude subscription is told that only Claude Code
+  can use it and what to choose instead.
+- Home activity, the Inventory tools tab and the gateway section no longer
+  answer 500 at random. A query part without a name could take the name of
+  another part of the same query, which then failed to compile.
 
 ### Added
 
@@ -756,6 +830,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
   and `/wp-admin` instead of the console single-page app.
+
+### Changed
+
+- The content of a model call is stored once, in the new `gateway_call_body`
+  table, instead of on its session activity or flow log row. Tool definitions
+  and system prompts are stored once per account in `gateway_request_context`.
+  Calls stored before the upgrade stay where they are and read the same.
+  Lists shorten a message to 2,000 characters; the console loads the full
+  text when you open it.
+- `GET /api/v1/flows/executions/{id}/logs` leaves model calls out by default.
+  Pass `exclude_model_calls=false` to include them.
+- `GATEWAY_ACTIVITY_BODY_RETENTION_ENABLED` now also removes the content of
+  model calls made by flow executions, after the evidence retention period.
+  Content is removed a month at a time.
 
 ## [1.1.0-rc.13] - 2026-12-09
 

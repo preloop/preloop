@@ -192,9 +192,11 @@ When a provider answers `401` for a model that uses your own API key, the gatewa
 
 The first rejection in an episode creates an audit event (`ai_model.credential_rejected`), queues an owner email (subject to each owner's email preference) and emits the account webhook event of the same name to subscribed endpoints. Repeated rejections send no further notice until acceptance or key replacement clears the mark. The notice names the model, provider, sanitized provider sentence and first rejection time, and explains that the provider rejected the model's key, not the owner's Preloop login. For authentication, replace or rotate the API key for this model; for billing, add credits or replace the key. Email delivery is best effort and deferred off the gateway request; delivery failure does not re-arm the episode.
 
+A stored Claude or Codex subscription login follows the same rules once the provider no longer accepts it: one audit event, one owner email and one webhook event per episode, until a new sign-in replaces the login. The notice carries `credential_kind: subscription` and names the sign-in and `preloop agents reconnect` commands to run on the enrolled machine. A login copied from Claude Code renews itself there, so it is reported only when it is still refused after ten minutes.
+
 A flow selecting a model marked with an authentication rejection tests that stored key before creating an execution, clone lease or container. OpenRouter uses its free authenticated key endpoint; other providers receive a one-token completion, with no retries and a five-second timeout. Probe calls are metered and audited through the gateway. A successful probe clears the mark and starts the run. A fresh authentication rejection refuses the trigger with HTTP `409`, code `model_credentials_rejected`, and the model name and sanitized provider sentence. Network errors, timeouts, `429` and `5xx` do not refuse the run. Healthy models receive no extra probe, query or write on their gateway success path. Billing marks never refuse runs because credits can be added at the provider.
 
-A mark remains visible until an accepted request or key replacement/rotation clears it. Subscription OAuth logins keep their existing refresh-failure tracking; `403` answers, system models and deployment-provided hosted keys are not tracked. No key material is included in notices, audit entries or webhook payloads.
+A mark remains visible until an accepted request or key replacement/rotation clears it. `403` answers, system models and deployment-provided hosted keys are not tracked. No key material is included in notices, audit entries or webhook payloads.
 
 Every flow response (`GET /api/v1/flows`, `GET /api/v1/flows/summary`, `GET /api/v1/flows/{id}`) carries `model_health`: `{"status": "error", "code": "upstream_auth_rejected", "model_id": ...}` while the flow's own model credential is marked, `{"status": "missing", "code": "model_deleted", ...}` after a delete removed its default model or a still-configured routing, label or enabled retry target, `ok` otherwise, and `null` for a flow with no default model or known deleted target. The missing target takes precedence over a healthy default. Replacing or removing that reference, or disabling the affected retry, clears its warning. One list call answers "which of my flows will fail". The **Flows** list shows a quiet *Model key failing* or *Model deleted* chip on those rows.
 
@@ -310,8 +312,10 @@ The OpenAI and Anthropic routers put these keys inside `error`, next to `message
 A provider-reported 401, 402, 403 or 404 names the provider in the message and quotes its own sentence unchanged, for example:
 
 ```text
-Upstream provider openrouter rejected the provider credential configured for this model (HTTP 401). Provider message: User not found. This is not a rejection of your Preloop credentials.
+Upstream provider openrouter rejected the provider credential configured for this model (HTTP 401). Provider message: User not found. This is not a rejection of your Preloop credentials. Replace the model's API key in the Preloop console.
 ```
+
+A model name that is not set up is a `404` with code `model_not_found`. The message names up to three configured models that come closest, chosen only from the models this credential may use.
 
 The provider's wording is passed through as the provider's message; it does not by itself say which account or key the provider evaluated.
 

@@ -436,6 +436,24 @@ def policy_query(
     )
 
 
+def policy_name(db: Session, policy: models.BudgetPolicy) -> str | None:
+    """Name one budget the way the console's budget list does.
+
+    Args:
+        db: Database session.
+        policy: The budget.
+
+    Returns:
+        Its name, or None when the budget is gone.
+    """
+    row = (
+        policy_query(db, uuid.UUID(str(policy.account_id)), datetime.now(UTC))
+        .filter(models.BudgetPolicy.id == policy.id)
+        .first()
+    )
+    return row.name if row else None
+
+
 def scope_name(db: Session, policy: models.BudgetPolicy) -> str:
     """Name one estimate budget's user or team for a message."""
     model, column = (

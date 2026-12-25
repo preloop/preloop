@@ -19,6 +19,57 @@ from typing import Any, Optional
 
 #: Provider ``usage`` keys that are never stored.
 UNREAD_USAGE_KEYS = frozenset({"attribution"})
+#: Provider ``usage`` keys kept on the usage row: what the cost report, the
+#: cache figures and a later repricing read. Counters outside this list stay
+#: with the response, in the stored call.
+READ_USAGE_KEYS = frozenset(
+    {
+        # Token counts, in the names of the supported wire shapes.
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "prompt_tokens_details",
+        "completion_tokens_details",
+        "input_tokens_details",
+        "output_tokens_details",
+        # Cache counts.
+        "cache_creation",
+        "cache_creation_input_tokens",
+        "cache_creation_tokens",
+        "cache_miss_input_tokens",
+        "cache_read_input_tokens",
+        "cache_read_tokens",
+        "prompt_cache_hit_tokens",
+        "prompt_cache_miss_tokens",
+        # The provider's own price, and what changes the price.
+        "cost",
+        "cost_details",
+        "is_byok",
+        # Set by the gateway: which cache tariff applies.
+        "_preloop_cache_mode",
+        "inference_geo",
+        "server_tool_use",
+        "service_tier",
+        "speed",
+        # Units of models that are not priced by token.
+        "audio_seconds",
+        "character_count",
+        "characters",
+        "duration_seconds",
+        "image_count",
+        "input_images",
+        "n_images",
+        "num_images",
+        "output_images",
+        "seconds",
+        "tts_characters",
+        "voice_count",
+        "voices",
+    }
+)
 #: Block fields only the provider can read.
 _OPAQUE_KEYS = ("encrypted_content", "signature", "thoughtSignature")
 #: Reasoning blocks whose ``data`` is ciphertext.
@@ -30,6 +81,11 @@ def stored_usage(usage: dict[str, Any]) -> dict[str, Any]:
     if UNREAD_USAGE_KEYS.isdisjoint(usage):
         return usage
     return {key: value for key, value in usage.items() if key not in UNREAD_USAGE_KEYS}
+
+
+def usage_facts(usage: dict[str, Any]) -> dict[str, Any]:
+    """Return the part of a provider usage object kept on the usage row."""
+    return {key: value for key, value in usage.items() if key in READ_USAGE_KEYS}
 
 
 def _without_ciphertext(item: Any) -> Any:

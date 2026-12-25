@@ -234,7 +234,7 @@ GET /api/v1/audit-logs/grouped?reason_code=tool_blocked
 Use a human credential with `view_audit_logs`. Useful reasons include
 `key_inactive`, `key_expired`, `api_key_scope_denied`, `runtime_binding_invalid`,
 `session_ended`, `execution_ended`, `agent_inactive`, `client_policy_denied`,
-`tool_blocked`, `approval_unavailable`, `approval_denied`, `approval_expired`,
+`tool_blocked`, `approval_unavailable`, `approval_denied`, `approval_expired`, `approval_handed_back`,
 and `approval_pending`. `permission_denied` identifies a refusal from an access
 rule and retains its bounded, redacted explanation. Different explanations have
 separate counters. Approver comments are excluded; approval lifecycle records
