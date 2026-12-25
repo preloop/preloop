@@ -1,6 +1,6 @@
 """Transactional access to supervised process runs."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import String, and_, case, func, or_, select
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
@@ -269,6 +270,98 @@ def _visible_spawns(db: Session, account_id: str) -> list[Any]:
     ]
 
 
+def _private_among(
+    db: Session, account_id: str, session_ids: Collection[UUID]
+) -> set[UUID]:
+    """Which of these sessions the private filter of Worker results hides.
+
+    Gives the answer of :func:`private_aliases` for a few sessions. That filter
+    first resolves every private session of the account with all descendants;
+    here only the given sessions and their ancestors are read.
+
+    Args:
+        db: Database session.
+        account_id: Account the sessions belong to.
+        session_ids: Sessions to check.
+
+    Returns:
+        The ids to hide.
+    """
+    from .agent_settings import history_owner, private_aliases
+    from .flow_visibility import ordinary_flow, ordinary_session_id
+
+    session = models.RuntimeSession
+    if not session_ids:
+        return set()
+    if history_owner(db, account_id):
+        # The owner of private history sees some of it: keep that rule whole.
+        return {
+            found
+            for hidden in private_aliases(db, account_id)
+            for found in db.scalars(
+                select(session.id).where(
+                    session.id.in_(session_ids), session.id.in_(hidden)
+                )
+            )
+        }
+    flow = models.Flow
+    if not db.scalar(
+        select(
+            select(flow.id)
+            .where(flow.account_id == account_id, ~ordinary_flow())
+            .exists()
+        )
+    ):
+        return set()
+    # UNION removes common paths and ends cycles of malformed parents.
+    tree = (
+        select(session.id.label("origin"), session.id.label("id"))
+        .where(session.account_id == account_id, session.id.in_(session_ids))
+        .cte(recursive=True)
+    )
+    tree = tree.union(
+        select(
+            tree.c.origin,
+            func.unnest(array([session.parent_session_id, session.root_session_id])),
+        )
+        .join(session, session.id == tree.c.id)
+        .where(session.account_id == account_id)
+    )
+    nodes = select(tree.c.id).where(tree.c.id.is_not(None)).distinct().cte()
+    private = select(session.id).where(
+        session.account_id == account_id,
+        session.id.in_(select(nodes.c.id)),
+        ~ordinary_session_id(session.id, account_id, ancestor_ids=select(nodes.c.id)),
+    )
+    return set(
+        db.scalars(select(tree.c.origin).where(tree.c.id.in_(private)).distinct())
+    )
+
+
+def _without_private(
+    db: Session,
+    account_id: str,
+    rows: list[tuple[models.SessionSpawn, Any]],
+) -> list[tuple[models.SessionSpawn, Any]]:
+    """Drop invocations with a private parent or worker, as Worker results does."""
+    hidden = _private_among(
+        db,
+        account_id,
+        {
+            found
+            for spawn, _ in rows
+            for found in (spawn.parent_session_id, spawn.runtime_session_id)
+            if found is not None
+        },
+    )
+    return [
+        row
+        for row in rows
+        if row[0].parent_session_id not in hidden
+        and row[0].runtime_session_id not in hidden
+    ]
+
+
 def _worker_query(
     db: Session,
     account_id: str,
@@ -276,6 +369,7 @@ def _worker_query(
     owner_id: UUID | None,
     parent_id: UUID | None = None,
     search: str | None = None,
+    hide_private: bool = True,
 ) -> tuple[Any, Any]:
     """Visible invocations with a result, and the derived result column.
 
@@ -284,6 +378,8 @@ def _worker_query(
         owner_id: Restrict to sessions this person owns (own-work rule).
         parent_id: Only children of this parent session.
         search: Case-insensitive match on task or alias.
+        hide_private: Leave out private sessions. When False the caller must
+            pass the rows through :func:`_without_private`.
 
     Returns:
         The select over (spawn, latest outcome) and its result expression.
@@ -311,7 +407,7 @@ def _worker_query(
         .where(
             spawn.account_id == account_id,
             or_(finalized, outcome.id.is_not(None)),
-            *_visible_spawns(db, account_id),
+            *(_visible_spawns(db, account_id) if hide_private else ()),
         )
     )
     if owner_id is not None:
@@ -583,7 +679,7 @@ def attention_results(
     """
     spawn, outcome = models.SessionSpawn, models.SessionOutcome
     note = models.AgentControlCommand
-    query, status = _worker_query(db, account_id, owner_id=None)
+    query, status = _worker_query(db, account_id, owner_id=None, hide_private=False)
     handled_by_parent = (
         select(note.id)
         .where(
@@ -643,7 +739,7 @@ def attention_results(
         .order_by(spawn.created_at.desc(), spawn.id.desc())
         .limit(limit)
     )
-    return [(run, declaration) for run, declaration in rows]
+    return _without_private(db, account_id, [(run, result) for run, result in rows])
 
 
 def owned_sessions(
@@ -674,10 +770,9 @@ def declared_results(
         .where(
             spawn.account_id == account_id,
             outcome.id.in_(outcome_ids),
-            *_visible_spawns(db, account_id),
         )
     )
-    return [(run, declaration) for run, declaration in rows]
+    return _without_private(db, account_id, [(run, result) for run, result in rows])
 
 
 class SessionLabel(NamedTuple):

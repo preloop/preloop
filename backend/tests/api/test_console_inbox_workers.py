@@ -409,6 +409,86 @@ def test_visibility_is_that_of_worker_results(
     assert client.put(DISMISS + "worker:nonsense", json=body).status_code == 404
 
 
+@pytest.mark.parametrize(
+    "evidence", ["source", "principal", "activity", "usage", "ancestor", "root"]
+)
+def test_sessions_of_the_built_in_agent_hide_their_workers(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    evidence: str,
+) -> None:
+    """Every kind of private evidence hides what Worker results hides."""
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        name="Preloop agent",
+        builtin_agent=True,
+        agent_type="opencode",
+        agent_config={},
+        prompt_template="Help",
+    )
+    db_session.add(flow)
+    db_session.flush()
+    run = models.FlowExecution(flow_id=flow.id, status="SUCCEEDED")
+    db_session.add(run)
+    db_session.flush()
+    typed = {
+        "session_source_type": "flow_execution",
+        "session_source_id": f"{run.id}:client",
+    }
+    owner = {
+        "runtime_principal_type": "flow_execution",
+        "runtime_principal_id": str(run.id),
+    }
+    direct = {"source": typed, "principal": owner, "ancestor": typed, "root": typed}
+    host = session(db_session, test_user, **direct.get(evidence, {}))
+    if evidence == "ancestor":
+        middle = session(db_session, test_user, parent_session_id=host.id)
+        host = session(db_session, test_user, parent_session_id=middle.id)
+        middle.root_session_id = host.id  # A malformed cycle still ends.
+    elif evidence == "root":
+        host = session(db_session, test_user, root_session_id=host.id)
+    elif evidence == "activity":
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=test_user.account_id,
+                runtime_session_id=host.id,
+                flow_execution_id=run.id,
+                activity_type="message",
+            )
+        )
+    elif evidence == "usage":
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=host.id,
+                flow_id=flow.id,
+                endpoint="/v1/messages",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+            )
+        )
+    db_session.flush()
+    hidden = [
+        add("needs_owner", under=host),
+        add("failed", under=host, registered=False),
+        add(None, under=host, exit_code=1),
+    ]
+    shown = [add("needs_owner"), add("failed", registered=False)]
+
+    assert items(client).keys() == {key(spawn) for spawn, _ in shown}
+    listed = {
+        row["spawn_id"] for row in client.get(RESULTS + "/results").json()["items"]
+    }
+    assert listed == {str(spawn.id) for spawn, _ in shown}
+    assert answer(client, hidden[0]).status_code == 404
+    account = str(test_user.account_id)
+    ids = [spawn.parent_session_id for spawn, _ in hidden + shown]
+    assert session_supervision._private_among(db_session, account, ids) == {host.id}
+
+
 def test_private_aliases_and_permission_hide_workers(
     client: TestClient,
     add: Callable[..., Worker],
@@ -421,6 +501,11 @@ def test_private_aliases_and_permission_hide_workers(
     worker = add("needs_owner")
     assert items(client)
     with monkeypatch.context() as patch:
+        # The reader of private history keeps the complete filter.
+        patch.setattr(
+            "preloop.models.crud.agent_settings.history_owner",
+            lambda *_: (uuid4(), uuid4()),
+        )
         patch.setattr(
             "preloop.models.crud.agent_settings.private_aliases",
             lambda *_: [
