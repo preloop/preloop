@@ -212,7 +212,7 @@ export function payerCopy(
   hint: AllowanceHint
 ): string | null {
   if (access.model_source === 'own')
-    return 'Uses the account’s own model, billed by its provider.';
+    return 'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.';
   if (access.model_source !== 'built_in') return null;
   const note =
     hint === 'spent'
@@ -226,7 +226,6 @@ export function payerCopy(
 const FALLBACK_REASONS = new Map([
   ['hidden', 'you do not have access to it'],
   ['ambiguous', 'more than one model is set as the default'],
-  ['unpriced', 'its price or token limits are not set'],
   ['no_alias', 'it is not available through the gateway'],
   ['runner_hosted', 'it runs on a private runner'],
   ['no_key', 'it has no API key'],

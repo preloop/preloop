@@ -105,22 +105,25 @@ def default_cap() -> Decimal | None:
     return None
 
 
-def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str | None:
-    """Name the first reason the gateway cannot run and bound this model.
+def _model_problem(user: models.User, model: models.AIModel) -> str | None:
+    """Name the first reason the agent cannot run this model.
+
+    Only a built-in model needs a price and known token limits: they bound what
+    the deployment pays. The account pays for its own model with its own key.
 
     Args:
-        db: Database session.
         user: The person who would own the conversation.
         model: A default already selected for that person.
 
     Returns:
         A short reason code, or None when the agent can use the model.
     """
-    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
-    from preloop.services.pricing_overrides import resolve_pricing_override
+    from preloop.services.model_gateway_budget_enforcer import (
+        maximum_agent_cost,
+        pays_for_own_model,
+    )
 
-    alias = effective_gateway_alias(model)
-    if not alias:
+    if not effective_gateway_alias(model):
         return "no_alias"
     if model.runner_id:
         return "runner_hosted"
@@ -130,13 +133,10 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
         return "no_key"
     if model.credentials_rejected:
         return "credentials_rejected"
-    override = None
-    if model.account_id is not None:
-        override = resolve_pricing_override(
-            db, account_id=user.account_id, ai_model=model, requested_alias=alias
-        )
+    if pays_for_own_model(model, user.account_id):
+        return None
     try:
-        maximum_agent_cost(model, {}, dict(override) if override else None)
+        maximum_agent_cost(model, {})
     except ValueError:
         return "unpriced"
     return None
@@ -174,7 +174,7 @@ def _built_in_default(
         )
     ):
         return None, "incompatible"
-    status = _status(_model_problem(db, user, model))
+    status = _status(_model_problem(user, model))
     return (model if status == "ready" else None), status
 
 
@@ -225,7 +225,7 @@ def choose_model(
     elif not visible:
         problem, status = "hidden", "missing"
     else:
-        problem = _model_problem(db, user, visible[0])
+        problem = _model_problem(user, visible[0])
         status = _status(problem)
         if problem is None:
             return visible[0], status, None
@@ -345,9 +345,12 @@ def eligibility(
         else None
     )
     cap = policy.daily_usd if policy else default_cap()
+    # The cap limits what the deployment pays. It has no meaning while the
+    # account's own model, and so its own key, serves the conversation.
+    own = model is not None and model.account_id is not None
     remaining = (
         max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
-        if cap
+        if cap and not own
         else None
     )
     tools = policy.tools if policy else list(TOOLS)
@@ -432,9 +435,9 @@ def eligibility(
         )
     ):
         reason = "no_access"
-    elif needs_host and not cap:
+    elif not own and not cap:
         reason = "cap_missing"
-    elif not remaining:
+    elif not own and not remaining:
         reason = "daily_cap"
     history = _readable_history(db, user, flow) if flag and member else None
     return dict(
@@ -468,9 +471,7 @@ def eligibility(
         # Who pays for a turn: the deployment's built-in model draws on the
         # account allowance, the account's own model on its own provider. The
         # gateway's metered reservation stays the authority on the allowance.
-        model_source=(
-            None if model is None else "built_in" if model.account_id is None else "own"
-        ),
+        model_source=None if model is None else "own" if own else "built_in",
         # Why the built-in model replaces the account's own default, if it does.
         model_fallback_reason=fallback_reason,
         effective_tools=[name for name in effective if name in tools],
