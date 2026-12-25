@@ -126,3 +126,22 @@ test('pages share one aggregate and the line carries no request details', () => 
     console.log = log;
   }
 });
+
+test('a page that lost a module to a network change is known by its session', () => {
+  const diagnostics = createModuleRequestDiagnostics();
+  const open = id => {
+    const handlers = {};
+    diagnostics.observe({
+      on: (event, fn) => { handlers[event] = fn; },
+      url: () => `http://localhost:1/?wtr-session-id=${id}`,
+    });
+    return handlers;
+  };
+  open('changed').requestfailed(failing('http://localhost:1/src/a.ts', 'net::ERR_NETWORK_CHANGED'));
+  open('aborted').requestfailed(failing('http://localhost:1/src/a.ts', 'net::ERR_ABORTED'));
+  open('stub').requestfailed(failing('http://localhost:1/api/v1/x', 'net::ERR_NETWORK_CHANGED'));
+  assert.equal(diagnostics.lostModule('changed'), true);
+  assert.equal(diagnostics.lostModule('aborted'), false);
+  assert.equal(diagnostics.lostModule('stub'), false);
+  assert.equal(diagnostics.lostModule(undefined), false);
+});
