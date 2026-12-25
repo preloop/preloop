@@ -99,6 +99,7 @@ import {
 } from './model-data';
 import {
   afterRemoval,
+  defaultFollowers,
   readBuiltIn,
   readDefaultFollowers,
   removeDefault,
@@ -1050,9 +1051,7 @@ export class ModelDirectory extends LitElement {
           ${
             impact
               ? html`<p>
-                  ${changesDefault(action) ? 'Visible flows without a pinned model' : 'Visible flows and agents'}
-                  ·
-                  ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}
+                  ${changesDefault(action) ? defaultFollowers(row.kind, impact[i]) : html`Visible flows and agents · ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}`}
                 </p>`
               : nothing
           }`
@@ -1114,7 +1113,7 @@ export class ModelDirectory extends LitElement {
           : nothing
       }
       ${action === 'Set default' ? html`<p>Flows that follow the account default will use ${rows[0].name} on their next run. Pinned flows keep their model.</p>` : nothing}
-      ${action === 'Remove default' && review.builtIn ? html`<p>${afterRemoval(rows[0].kind, review.builtIn)} Pinned flows keep their model.</p>` : nothing}
+      ${action === 'Remove default' && review.builtIn ? html`<p>${afterRemoval(rows[0].kind, review.builtIn)}</p>` : nothing}
       ${review.error ? html`<p role="alert">${review.error}</p>` : nothing}
       <sl-button
         slot="footer"

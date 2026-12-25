@@ -9,6 +9,7 @@ import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { ModelActivity } from './model-activity';
 import { returnToCase, type ModelRow } from './model-data';
+import { afterRemoval, defaultFollowers } from './default-model';
 import { providerName, signInFact } from './model-providers';
 import {
   setNewConsoleForTest,
@@ -1786,7 +1787,7 @@ describe('Scoped model directory and budgets', () => {
       catalogue = [builtIn];
       const directory = await review();
       expect(content(directory)).to.contain(
-        'Flows that follow the default will use the built-in model Hosted model on their next run.'
+        'If the deployment’s default is its built-in model Hosted model, they use that next. Otherwise nothing is the default until you choose one.'
       );
       expect(writes).to.be.empty;
       catalogue = [{ ...builtIn, is_default: true }];
@@ -1834,6 +1835,15 @@ describe('Scoped model directory and budgets', () => {
         )
       );
       expect(writes).to.have.lengthOf(1);
+    });
+
+    it('does not speak of flows for an audio model', () => {
+      expect(
+        defaultFollowers('stt', { agents: [], flows: [], truncated: false })
+      ).to.equal('Audio requests that do not name a model');
+      expect(afterRemoval('stt', [])).to.equal(
+        'Nothing is the default until you choose one. Without a default, audio requests work only while the account has exactly one model of this kind.'
+      );
     });
 
     it('does not claim a removal the server did not keep', async () => {

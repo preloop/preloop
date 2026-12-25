@@ -38,29 +38,40 @@ export async function readBuiltIn(kind: string): Promise<string[]> {
     .map((model) => model.name);
 }
 
+/** Who follows the default. The server lists flows, never audio callers. */
+export function defaultFollowers(
+  kind: string,
+  impact: AIModelUsedByResponse
+): string {
+  if (kind !== 'llm') return 'Audio requests that do not name a model';
+  const names = impact.flows.map((flow) => flow.name).join(', ');
+  return `Visible flows without a pinned model · ${names || 'None listed'}${
+    impact.truncated ? ' · More may be affected' : ''
+  }`;
+}
+
 /**
  * What the followers use once the account has no default of its own.
  *
- * The server does not say which built-in model it would pick while the account
- * has a default, so only a single one is named.
+ * A built-in model takes over only when the deployment marks it as default,
+ * and the server hides that mark while the account has its own default. So
+ * this states the condition. The message after the change states the result.
  */
 export function afterRemoval(kind: string, builtIn: string[]): string {
   const llm = kind === 'llm';
-  const followers = llm
-    ? 'Flows that follow the default'
-    : 'Audio requests that follow the default';
-  if (builtIn.length)
-    return `${followers} will use ${
-      builtIn.length === 1
-        ? 'the built-in model ' + builtIn[0]
-        : 'the built-in default model'
-    } on their next run.`;
-  return (
-    `Nothing is the default until you choose one. ${followers} have none until then.` +
-    (llm
-      ? ' Preloop’s own summaries and checks may use another model with a stored key.'
-      : '')
-  );
+  const nothing = 'nothing is the default until you choose one.';
+  const next = builtIn.length
+    ? `If the deployment’s default is ${
+        builtIn.length === 1
+          ? 'its built-in model ' + builtIn[0]
+          : 'one of its built-in models'
+      }, they use that next. Otherwise ${nothing}`
+    : 'N' + nothing.slice(1);
+  return `${next} ${
+    llm
+      ? 'Preloop’s own summaries and checks may then use another model with a stored key. Pinned flows keep their model.'
+      : 'Without a default, audio requests work only while the account has exactly one model of this kind.'
+  }`;
 }
 
 async function currentDefault(kind: string): Promise<AIModel | undefined> {
@@ -131,13 +142,8 @@ export async function reviewDefaultRemoval(
   const content = document.createElement('div');
   content.style.overflowWrap = 'anywhere';
   render(
-    html`<p>
-        Visible flows without a pinned model ·
-        ${impact.flows.map((flow) => flow.name).join(', ') || 'None listed'}${impact.truncated ? ' · More may be affected' : ''}
-      </p>
-      <p>
-        ${afterRemoval(target.kind, builtIn)} Pinned flows keep their model.
-      </p>`,
+    html`<p>${defaultFollowers(target.kind, impact)}</p>
+      <p>${afterRemoval(target.kind, builtIn)}</p>`,
     content
   );
   const confirmed = await confirmDialog({
