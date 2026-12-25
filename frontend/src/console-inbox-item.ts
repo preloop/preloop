@@ -176,7 +176,7 @@ export const INBOX_STATUSES = [
   ['pending', 'Pending'],
   ['approved', 'Approved'],
   ['declined', 'Denied'],
-  ['expired', 'Timed out'],
+  ['expired', 'Not answered'],
   ['cancelled', 'Cancelled'],
 ] as const;
 
