@@ -112,6 +112,8 @@ export interface InboxDecidedDetail {
   text: string;
   /** The case, where the whole record stays. */
   href: string;
+  /** What the link opens, when it is not a case. */
+  linkLabel?: string;
 }
 
 /** A person's own decision, kept on the page as one line. */
@@ -119,6 +121,7 @@ export interface DecidedLine {
   id: string;
   text: string;
   href: string;
+  linkLabel?: string;
 }
 
 /** Longest question or answer a confirmation repeats; the case has it all. */
