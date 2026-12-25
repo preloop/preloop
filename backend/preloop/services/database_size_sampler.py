@@ -1,31 +1,20 @@
-"""Sample table sizes and growth, so a storage regression is visible in a day.
-
-Runs in the scheduler, which is a single process, and reads the PostgreSQL
-catalog only. Samples stay in memory: the gauges go to the OTLP metrics
-backend, which keeps the history, and one log line per sample serves
-deployments without one. Growth restarts from the first sample after a
-restart. Nothing here alerts.
-"""
+"""Export the worker's persisted daily storage observations through OTLP."""
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from preloop.models.crud.database_size import DatabaseSize, read_database_size
+from preloop.models.crud.database_size import DatabaseSize, read_history
 from preloop.models.db.session import get_db_session
 
 logger = logging.getLogger(__name__)
 
-SAMPLE_INTERVAL = timedelta(hours=1)
-#: Growth is measured against the oldest sample inside this window.
-GROWTH_WINDOW = timedelta(hours=24)
-MAX_RELATIONS = 30
+REFRESH_INTERVAL = timedelta(minutes=5)
 _LOGGED_RELATIONS = 5
 
 
@@ -39,16 +28,18 @@ class DatabaseSizeSampler:
     """Hold the recent samples of one database and derive growth from them."""
 
     def __init__(self) -> None:
-        self._samples: deque[_Sample] = deque()
+        self._samples: list[_Sample] = []
         self._lock = threading.Lock()
 
-    def add(self, size: DatabaseSize, *, now: Optional[datetime] = None) -> None:
-        """Record one sample and forget those older than the growth window."""
-        taken_at = now or datetime.now(timezone.utc)
+    def restore(self, history: list[tuple[datetime, DatabaseSize]]) -> None:
+        """Atomically refresh both days, allowing small scheduling delays."""
         with self._lock:
-            self._samples.append(_Sample(taken_at, size))
-            while taken_at - self._samples[0].taken_at > GROWTH_WINDOW:
-                self._samples.popleft()
+            self._samples = [_Sample(*item) for item in history]
+
+    def timestamp(self) -> float | None:
+        """Return the latest observation time for freshness checks."""
+        with self._lock:
+            return self._samples[-1].taken_at.timestamp() if self._samples else None
 
     def latest(self) -> Optional[DatabaseSize]:
         """Return the newest sample, or ``None`` before the first one."""
@@ -116,8 +107,32 @@ def register_gauges(sampler: DatabaseSizeSampler) -> None:
         _total, tables = sampler.growth_per_day()
         return [Observation(value, {"table": name}) for name, value in tables.items()]
 
+    def per_call(_options: CallbackOptions) -> Iterable[Observation]:
+        latest = sampler.latest()
+        if latest is None or latest.bytes_per_call is None:
+            return []
+        return [Observation(latest.bytes_per_call)]
+
+    def calls(_options: CallbackOptions) -> Iterable[Observation]:
+        latest = sampler.latest()
+        if latest is None or latest.gateway_calls is None:
+            return []
+        return [Observation(latest.gateway_calls)]
+
+    def timestamp(_options: CallbackOptions) -> Iterable[Observation]:
+        value = sampler.timestamp()
+        return [] if value is None else [Observation(value)]
+
     meter = metrics.get_meter("preloop.database")
     gauges: tuple[tuple[str, Callable[..., Any], str, str], ...] = (
+        (
+            "gateway.bytes_per_call",
+            per_call,
+            "By/{call}",
+            "Net storage change per gateway call",
+        ),
+        ("gateway.calls", calls, "{call}", "Gateway calls on the preceding UTC day"),
+        ("sample_time", timestamp, "s", "UTC sample time since Unix epoch"),
         ("size", size, "By", "Size of the database"),
         ("table.size", table_size, "By", "Bytes per table and part"),
         ("table.rows", table_rows, "{row}", "Planner row estimate per table"),
@@ -133,22 +148,28 @@ def register_gauges(sampler: DatabaseSizeSampler) -> None:
         )
 
 
-def sample_database_size() -> None:
-    """Take one sample. Never raises: this is monitoring."""
+def refresh_database_gauges() -> None:
+    """Read the latest observations. Never raises: this is monitoring."""
     global _gauges_registered
     try:
         db = next(get_db_session())
         try:
-            size = read_database_size(db, limit=MAX_RELATIONS)
+            history = read_history(db)
         finally:
             db.close()
-        _sampler.add(size)
+        previous = _sampler.timestamp()
+        _sampler.restore(history)
+        if not history:
+            return
+        taken_at, size = history[-1]
         if not _gauges_registered:
             from preloop.services.otel_export import start_export
 
             start_export()
             register_gauges(_sampler)
             _gauges_registered = True
+        if previous == taken_at.timestamp():
+            return
         total_growth, table_growth = _sampler.growth_per_day()
         logger.info(
             "Database size: total_bytes=%d growth_bytes_per_day=%s largest=%s",

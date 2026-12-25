@@ -733,6 +733,29 @@ def uses_agent_hosted_tariff(model: Any) -> bool:
     )
 
 
+def pays_for_own_model(model: Any, account_id: Any) -> bool:
+    """Whether this account's own key pays for the model.
+
+    The agent's price bound, reservation and daily cap limit what the
+    deployment pays, so they do not apply to such a model. The stored row
+    decides. A model without an owner, with another one, or that runs on the
+    server's own cloud identity stays bounded, as does one without a key.
+
+    Args:
+        model: The stored model row, or its gateway snapshot.
+        account_id: The account the conversation belongs to.
+
+    Returns:
+        True only when the account owns the model and its stored key.
+    """
+    return (
+        model.account_id is not None
+        and str(model.account_id) == str(account_id)
+        and model.credentials_secret_id is not None
+        and not model.uses_ambient_credentials
+    )
+
+
 def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
     """Price the full verified text bounds with the ledger's USD precision."""
     from urllib.parse import urlsplit
@@ -871,7 +894,25 @@ def maximum_agent_cost(
 def reserve_agent_request(
     db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
 ) -> uuid.UUID | None:
-    """Pin admission to this owner's live, metered attempt across budget plugins."""
+    """Pin admission to this owner's live attempt and reserve what Preloop pays.
+
+    The conversation's bound model decides who pays, never the request: any
+    other model is refused first. A model on the account's own key then needs
+    no reservation. Every other model is bounded, reserved and capped.
+
+    Args:
+        db: Database session.
+        auth: Authenticated gateway principal.
+        model: The model the request resolved to.
+        payload: The gateway request body.
+
+    Returns:
+        The reservation, or None for other traffic and for a model on the
+        account's own key.
+
+    Raises:
+        BudgetDenialError: The request is not authorized or cannot be reserved.
+    """
     from fastapi import HTTPException
 
     from preloop.models.crud import agent_reservation, agent_settings
@@ -902,19 +943,23 @@ def reserve_agent_request(
             if "attempt" not in str(exc.detail):
                 cancel_owner(db, row.account_id, row.owner_user_id)
             raise ValueError("This agent request is no longer authorized.") from exc
-        pricing = (
-            None
-            if model.account_id is None
-            else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
-                model, payload
+        own_key = pays_for_own_model(model, row.account_id)
+        maximum = None
+        if not own_key:
+            pricing = (
+                None
+                if model.account_id is None
+                else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+                    model, payload
+                )
             )
-        )
-        maximum = maximum_agent_cost(model, payload, pricing)
+            maximum = maximum_agent_cost(model, payload, pricing)
         from preloop.models.crud import flow_conversation
         from preloop.services.agent_plans import LIMITS
 
         # One message from the person funds a bounded number of requests,
-        # counting the one that read it. The turn stops at that number.
+        # counting the one that read it. The turn stops at that number,
+        # whoever pays: this bound is not about money.
         if not flow_conversation.count_turn(
             db, row.id, row.turns, "model_requests", limit=LIMITS.model_requests
         ):
@@ -922,6 +967,9 @@ def reserve_agent_request(
                 "This turn reached its limit of model requests. "
                 "Send a new message to continue."
             )
+        if maximum is None:
+            # The account's own key pays: nothing is reserved or capped.
+            return None
         return agent_reservation.reserve(db, row, maximum)
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         message = (

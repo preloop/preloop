@@ -136,16 +136,24 @@ def billed_prices(
     sub: Subscription, seats: Sequence[Seat]
 ) -> list[tuple[Seat | None, Price, int]]:
     """Return the charged rows, grouping unseen purchases to bound memory use."""
+    return _billed_groups(sub, [(seat, 1) for seat in seats])
+
+
+def _billed_groups(
+    sub: Subscription, groups: Sequence[tuple[Seat, int]]
+) -> list[tuple[Seat | None, Price, int]]:
+    """Apply identical vacancy, tier and flat-plan rules to counted seats."""
     default = resolve_price(sub)
+    seen = sum(count for _, count in groups)
     if sub.price_basis == "flat":
-        return [(seats[0] if len(seats) == 1 else None, default, 1)]
+        return [(groups[0][0] if seen == 1 else None, default, 1)]
     rows: list[tuple[Seat | None, Price, int]] = [
-        (seat, resolve_price(sub, seat), 1) for seat in seats
+        (seat, resolve_price(sub, seat), count) for seat, count in groups
     ]
-    missing = (sub.seats_purchased or len(seats)) - len(seats)
+    missing = (sub.seats_purchased or seen) - seen
     if missing > 0:
         # A standard seat fills a vacant tiered purchase, never an unknown real seat.
-        if default.amount is None and any(s.seat_tier == "standard" for s in seats):
+        if default.amount is None and any(s.seat_tier == "standard" for s, _ in groups):
             default = resolve_price(sub, Seat(seat_tier="standard"))
         rows.append((None, default, missing))
     if not rows:
@@ -160,8 +168,15 @@ def billed_prices(
 
 def monthly_cost(sub: Subscription, seats: Sequence[Seat]) -> Decimal | None:
     """Monthly equivalent, leaving partial estimates out of the Settings total."""
+    return grouped_monthly_cost(sub, [(seat, 1) for seat in seats])
+
+
+def grouped_monthly_cost(
+    sub: Subscription, groups: Sequence[tuple[Seat, int]]
+) -> Decimal | None:
+    """Price a directory row without expanding a group into individual seats."""
     total = Decimal(0)
-    for _, price, count in billed_prices(sub, seats):
+    for _, price, count in _billed_groups(sub, groups):
         if price.amount is None:
             return None
         total += price.amount * count

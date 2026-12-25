@@ -112,6 +112,7 @@ def _to_response(note: Any) -> OperatorNoteResponse:
         delivery_channel=note.delivery_channel,
         delivery_event=note.delivery_event,
         delivered_turn_index=note.delivered_turn_index,
+        delivery_request_kind=operator_notes.delivery_request_kind(note),
         acknowledged_turn_id=note.acknowledged_turn_id,
         cancelled_at=note.cancelled_at,
     )

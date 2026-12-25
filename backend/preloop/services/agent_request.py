@@ -155,11 +155,15 @@ def _complete(
     Returns:
         Whether a request was sent to the model, and its text if usable.
 
-    The request is reserved against the person's day at its worst case before
-    it runs and settled to its real cost afterwards, like any other request
-    of the agent. On a built-in model it goes through the same hosted meter
-    as every other hosted call, so the account's allowance pays. Without that
-    meter it is not made.
+    Where the deployment pays, the request is reserved against the person's
+    day at its worst case before it runs and settled to its real cost
+    afterwards, like any other request of the agent. On a built-in model it
+    goes through the same hosted meter as every other hosted call, so the
+    account's allowance pays. Without that meter it is not made.
+
+    Where the account's own key pays, the request needs no price and nothing
+    is reserved or capped, as for every other request of that model. It
+    still counts against the turn's bound of model requests.
     """
     from preloop.plugins import get_plugin_manager
     from preloop.plugins.account_hooks import billing_account_id
@@ -170,6 +174,7 @@ def _complete(
     )
     from preloop.services.model_gateway_budget_enforcer import (
         maximum_agent_cost,
+        pays_for_own_model,
         uses_agent_hosted_tariff,
     )
     from preloop.services.model_pricing import (
@@ -190,11 +195,12 @@ def _complete(
         )
         override = dict(found) if found else None
     hosted = uses_agent_hosted_tariff(model)
+    own_key = not hosted and pays_for_own_model(model, user.account_id)
     meter = get_plugin_manager().get_service("hosted_spend")
     if hosted and (meter is None or not meter.applies(model)):
         return False, None
     try:
-        maximum = maximum_agent_cost(model, call, override)
+        maximum = None if own_key else maximum_agent_cost(model, call, override)
         creds = resolve_model_call_credentials(model, db=db)
         kwargs = build_aux_kwargs(
             model,
@@ -211,6 +217,13 @@ def _complete(
         return False, None
     kwargs["timeout"] = TIMEOUT_SECONDS
     kwargs["num_retries"] = 0
+    if maximum is None:
+        try:
+            content = _provider(model, kwargs).choices[0].message.content
+        except Exception:  # noqa: BLE001 - a failed reading grants nothing
+            logger.info("Request reading failed; the turn runs without a grant")
+            return True, None
+        return True, content if isinstance(content, str) else None
     try:
         key = agent_reservation.reserve_reading(
             db,

@@ -322,6 +322,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_model_requests_and_money_stop_across_sessions"),
         (ACTING, "test_open_cards_survive_only_the_money_limit"),
         (ACTING, "test_spend_labels_and_starting_amounts"),
+        (ACTING, "test_the_accounts_own_key_has_no_amount_whatever_the_operator_set"),
     ),
     "person-only: listed with its form, refused on every path": (
         (ACTING, "test_person_only_is_listed_as_a_form_and_refused"),

@@ -66,6 +66,20 @@ describe('Home Usage and Gateway bodies', () => {
     expect(event.detail).to.equal('tokens');
   });
 
+  it('draws the unit select with the console border and arrow', async () => {
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage .data=${usage({ current: facts })}></briefing-usage>`
+    );
+    const style = getComputedStyle(
+      el.shadowRoot!.querySelector('select[aria-label="Unit"]')!
+    );
+    // Not the browser's own box, which stood beside styled selects on Home.
+    expect(style.appearance).to.equal('none');
+    expect(style.backgroundImage).to.contain('data:image/svg+xml');
+    expect(style.paddingRight).to.equal('28px');
+    expect(style.fontSize).to.equal('13px');
+  });
+
   it('shows range, requests, token split, tool calls and the change from the prior period', async () => {
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage

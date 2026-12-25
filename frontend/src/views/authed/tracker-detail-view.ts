@@ -2168,7 +2168,7 @@ export class TrackerDetailView extends LitElement {
             <div class="org-header">
               <sl-icon name="collection"></sl-icon>
               ${group.organization.name}
-              <sl-badge variant="neutral" pill
+              <sl-badge class="solid" variant="neutral" pill
                 >${group.projects.length}</sl-badge
               >
             </div>
@@ -2453,7 +2453,7 @@ export class TrackerDetailView extends LitElement {
                   Synced projects
                   ${
                     hasProjects
-                      ? html`<sl-badge variant="neutral" pill
+                      ? html`<sl-badge class="solid" variant="neutral" pill
                           >${this._projects.length}</sl-badge
                         >`
                       : ''

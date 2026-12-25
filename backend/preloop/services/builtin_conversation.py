@@ -90,28 +90,33 @@ def human(user: models.User, authorization: str) -> str:
     return token
 
 
-# Starting amount per person per day until an account admin sets one. Only a
-# built-in model has one: the account's allowance pays for it. The account's
-# own model is billed by its own provider and starts with no amount.
-STARTING_CAP = {"built_in": Decimal("1.00")}
+# Who pays for a turn's model calls: the deployment, for a built-in model or
+# one on the server's own cloud identity, or the account's own key.
+DEPLOYMENT = "deployment"
+ACCOUNT = "account"
+# Starting amount per person per day until an account admin sets one, for
+# what the deployment pays. A model on the account's own key has no amount.
+STARTING_CAP = Decimal("1.00")
 
 
-def default_cap(source: str | None = None) -> Decimal | None:
+def default_cap(payer: str | None = None) -> Decimal | None:
     """Return the amount a person starts with before an admin sets one.
 
     Args:
-        source: ``built_in`` or ``own``, who pays for the default model.
+        payer: ``DEPLOYMENT`` or ``ACCOUNT``, who pays for the default
+            model, or None when there is no model.
 
     Returns:
-        The operator's ``PRELOOP_AGENT_DAILY_USD`` when it is set, and then
-        only if it is a usable positive amount, exactly as before. Otherwise
-        the starting amount of a built-in model, and None for the account's
-        own model or when there is no model: this adds no amount for a model
-        that the account's own provider bills.
+        The account's amount for what the deployment pays: the operator's
+        ``PRELOOP_AGENT_DAILY_USD`` when it is set, and then only if it is a
+        usable positive amount, or else the starting amount when the
+        deployment pays for the default model. A model on the account's own
+        key adds no amount of its own, and none is ever applied to it:
+        ``eligibility`` and the gateway cap only what the deployment pays.
     """
     configured = os.getenv("PRELOOP_AGENT_DAILY_USD")
     if configured is None:
-        return STARTING_CAP.get(source or "")
+        return STARTING_CAP if payer == DEPLOYMENT else None
     try:
         cap = Decimal(configured)
         if (
@@ -126,7 +131,11 @@ def default_cap(source: str | None = None) -> Decimal | None:
 
 
 def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str | None:
-    """Name the first reason the gateway cannot run and bound this model.
+    """Name the first reason the agent cannot run this model.
+
+    A model needs a price and known token limits only when the deployment pays:
+    a built-in one, or one on the server's own cloud identity. They have no use
+    for a model on the account's own key.
 
     Args:
         db: Database session.
@@ -136,7 +145,10 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
     Returns:
         A short reason code, or None when the agent can use the model.
     """
-    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+    from preloop.services.model_gateway_budget_enforcer import (
+        maximum_agent_cost,
+        pays_for_own_model,
+    )
     from preloop.services.pricing_overrides import resolve_pricing_override
 
     alias = effective_gateway_alias(model)
@@ -150,6 +162,8 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
         return "no_key"
     if model.credentials_rejected:
         return "credentials_rejected"
+    if pays_for_own_model(model, user.account_id):
+        return None
     override = None
     if model.account_id is not None:
         override = resolve_pricing_override(
@@ -367,14 +381,20 @@ def eligibility(
     source = (
         None if model is None else "built_in" if model.account_id is None else "own"
     )
-    cap = policy.daily_usd if policy else default_cap(source)
+    # The cap limits what the deployment pays. It has no meaning while the
+    # account's own key serves the conversation.
+    from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
+
+    capped = model is None or not pays_for_own_model(model, user.account_id)
+    payer = None if model is None else DEPLOYMENT if capped else ACCOUNT
+    cap = policy.daily_usd if policy else default_cap(payer)
     # Confirmed spend and the worst case still held by running requests.
     spent, reserved = (
         agent_reservation.day_totals(db, user.account_id, user.id)
-        if cap
+        if cap and capped
         else (Decimal(0), Decimal(0))
     )
-    remaining = max(Decimal(0), cap - spent - reserved) if cap else None
+    remaining = max(Decimal(0), cap - spent - reserved) if cap and capped else None
     from preloop.services.agent_plans import direct_writes_enabled
 
     direct = direct_writes_enabled()
@@ -460,9 +480,9 @@ def eligibility(
         )
     ):
         reason = "no_access"
-    elif needs_host and not cap:
+    elif capped and not cap:
         reason = "cap_missing"
-    elif not remaining:
+    elif capped and not remaining:
         reason = "daily_cap"
     history = _readable_history(db, user, flow) if flag and member else None
     return dict(
@@ -497,6 +517,8 @@ def eligibility(
         # account allowance, the account's own model on its own provider. The
         # gateway's metered reservation stays the authority on the allowance.
         model_source=source,
+        # An own model on the server's cloud identity is capped as well.
+        model_capped=capped,
         # Why the built-in model replaces the account's own default, if it does.
         model_fallback_reason=fallback_reason,
         effective_tools=[name for name in effective if name in tools],
@@ -504,8 +526,9 @@ def eligibility(
         remaining_usd=remaining if member else None,
         # Shown apart: money that was spent, and money a running request
         # holds at its worst case until its real cost is known.
-        spent_usd=spent if member and cap else None,
-        reserved_usd=reserved if member and cap else None,
+        # Never an amount where nothing is counted: the account's own key.
+        spent_usd=spent if member and cap and capped else None,
+        reserved_usd=reserved if member and cap and capped else None,
         # A full day that is only reserved frees up when requests finish.
         limit_cause=(
             None
@@ -516,7 +539,7 @@ def eligibility(
         ),
         # Preloop charges nothing for the account's own model, so its amounts
         # are estimates at the configured price.
-        estimate=source == "own",
+        estimate=source == "own" and not capped,
         # Off: every change the agent makes waits for a review card.
         direct_writes=direct and member and flag,
         revision=digest(

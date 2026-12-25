@@ -408,24 +408,23 @@ async def run_scheduler_async(
         next_run_time=datetime.now(pytz.utc) + timedelta(minutes=1),
     )
 
-    # Table sizes and growth, from the catalog. Runs here rather than as a
-    # worker task because growth needs the previous sample, and only the
-    # scheduler is a single process.
+    # Workers persist the daily sample. The scheduler exports its history.
     from preloop.services.database_size_sampler import (
-        SAMPLE_INTERVAL,
-        sample_database_size,
+        REFRESH_INTERVAL,
+        refresh_database_gauges,
     )
     from preloop.services.db_pool_monitor import db_monitoring_enabled
 
-    async def _sample_database_size() -> None:
-        await asyncio.to_thread(sample_database_size)
+    async def _refresh_database_gauges() -> None:
+        await asyncio.to_thread(refresh_database_gauges)
+        await event_bus_service.publish_task("sample_database_size")
 
     if db_monitoring_enabled():
         scheduler.add_job(
-            _sample_database_size,
-            trigger=IntervalTrigger(seconds=int(SAMPLE_INTERVAL.total_seconds())),
-            id="database_size_sample",
-            name="Sample Database Size",
+            _refresh_database_gauges,
+            trigger=IntervalTrigger(seconds=int(REFRESH_INTERVAL.total_seconds())),
+            id="database_size_gauges",
+            name="Refresh Database Gauges",
             replace_existing=True,
             max_instances=1,
             misfire_grace_time=600,
