@@ -107,6 +107,9 @@ export function heldTitle(
   return card.title?.trim() || 'Agent change';
 }
 
+/** How many of the agent's reads a card names before folding the rest. */
+const READS_SHOWN = 8;
+
 /** One thing the agent had read, by the operation's name and its ids. */
 export function readLabel(read: HeldRead): string {
   const ids = Object.values(read.path ?? {}).join(', ');
@@ -506,7 +509,8 @@ export class AgentApproval extends LitElement {
       </p>`;
     if (card.operation_id !== INVITE)
       return html`<p data-testid="approval-effect">
-        Approving sends exactly the fields shown above. Nothing else changes.
+        Approving sends exactly the fields shown above. What follows from them
+        is not listed here.
       </p>`;
     const draft = card.preview;
     return html`<h3>What this allows</h3>
@@ -591,9 +595,20 @@ export class AgentApproval extends LitElement {
         ${
           card.read.length
             ? html`<span data-testid="approval-read"
-                >The agent had read:
-                ${card.read.map(readLabel).join('; ')}.</span
-              >`
+                  >The agent had read:
+                  ${card.read.slice(0, READS_SHOWN).map(readLabel).join('; ')}${
+                    card.read.length > READS_SHOWN ? ';' : '.'
+                  }</span
+                >${
+                  card.read.length > READS_SHOWN
+                    ? html`<details data-testid="approval-read-more">
+                        <summary>
+                          and ${card.read.length - READS_SHOWN} more
+                        </summary>
+                        ${card.read.slice(READS_SHOWN).map(readLabel).join('; ')}.
+                      </details>`
+                    : nothing
+                }`
             : nothing
         }
       </p>

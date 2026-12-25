@@ -572,7 +572,7 @@
 - R GET /api/v1/approval-requests/{request_id}/history
   get_approval_request_history_api_v1_approval_requests__request_id__history_get content
 - R GET /api/v1/approval-requests/{request_id}/original-args
-  get_approval_original_args_api_v1_approval_requests__request_id__original_args_get content
+  get_approval_original_args_api_v1_approval_requests__request_id__original_args_get closed
 - R GET /api/v1/approval-requests/{request_id}/readiness
   get_pending_approval_route_api_v1_approval_requests__request_id__readiness_get plain
 - H POST /api/v1/approval-requests/decide-batch
@@ -1452,7 +1452,7 @@
 - R GET /api/v1/policies/classifiers/status
   get_classifier_status_api_v1_policies_classifiers_status_get plain
 - R GET /api/v1/policies/current
-  current_file_api_v1_policies_current_get content
+  current_file_api_v1_policies_current_get closed
 - R POST /api/v1/policies/diff
   diff_policy_api_v1_policies_diff_post closed
 - R POST /api/v1/policies/evaluate

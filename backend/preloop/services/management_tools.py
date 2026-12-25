@@ -607,7 +607,7 @@ class ManagementBridge:
         if kind == ReadKind.CLOSED:
             return agent_reads.closed(op, arguments)
         data = await self.http.dispatch(grant, op, arguments)
-        result = agent_reads.present(op, kind, arguments, data)
+        result = agent_reads.present(op, kind, arguments, data, grant.user_id)
         size = len(json.dumps(result).encode())
         if size > agent_reads.MAX_RESULT_BYTES:
             raise ToolError("Narrow the request or use the console.")
@@ -618,16 +618,16 @@ class ManagementBridge:
             "This turn reached its limit for read results.",
             size,
         )
-        if (
-            kind == ReadKind.CONTENT
-            and grant.turn is not None
-            and grant.limits is not None
-        ):
+        if grant.turn is not None and grant.limits is not None:
+            # Every read that reached the model is recorded, plain data too:
+            # a name or a description is as much outside text as an issue.
+            # A turn holds no more reads than tool calls, so none is dropped.
             turn, entry = grant.turn, agent_reads.label(op, arguments)
+            keep = int(grant.limits.tools)
 
             def record(db: Session) -> None:
                 flow_conversation.record_turn_entry(
-                    db, grant.conversation_id, turn, "reads", entry, keep=20
+                    db, grant.conversation_id, turn, "reads", entry, keep=keep
                 )
 
             await run_db_async(record)
@@ -941,14 +941,14 @@ class ManagementBridge:
         }
 
     async def _reads(self, grant: Admission) -> list[dict[str, Any]]:
-        """Outside content the agent had read before the change was frozen.
+        """Everything the agent had read before the change was frozen.
 
-        Content read in an earlier turn is still in front of the model, so
-        the record spans the conversation, the latest turn first.
+        What was read in an earlier turn is still in front of the model, so
+        the record spans the whole conversation, the latest turn first.
         """
         return await run_db_async(
             lambda db: flow_conversation.recorded(
-                db, grant.conversation_id, "reads", keep=20
+                db, grant.conversation_id, "reads", keep=agent_reads.MAX_RECORDED_READS
             )
         )
 
