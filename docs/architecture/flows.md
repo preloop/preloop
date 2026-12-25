@@ -347,6 +347,14 @@ The controller writes the chosen rule or default onto the execution under reserv
 
 **Eval / observe runs (structured result artifact).** The `Observe / Eval` preset (`backend/presets/003-observe-eval.yaml`) establishes a run → capture → serve contract: the agent writes its final report to `/workspace/result.json` (`preloop.eval.result/v1`: `status`, `summary`, `metrics`, `checks`, optional `artifacts`), the orchestrator captures it first-class on every terminal path (success, failure, stop, timeout) via the Docker archive API (no log scraping or sentinels) and persists it to `flow_execution.result` (JSONB, size-capped; malformed or unfetchable artifacts are recorded as wrapped `{"error": ...}` objects so failures stay visible). It is served on `GET /api/v1/flows/executions/{id}` and `GET /api/v1/flows/executions/{id}/result` (404 when the run reported nothing); list payloads exclude it. The artifact is also an active success-confirmation channel alongside `FLOW_EXECUTION_SUCCESS`: `success` confirms the flow; `error`, `failed`, and `failure` fail it; and eval `fail` remains a subject verdict rather than a flow failure. Preloop transports and meters the artifact; scoring is owned by the customer's own verifier. On the Kubernetes backend a completed pod's filesystem is unreachable through the API, so the agent script is wrapped to emit `result.json` (and the evidence pack, see below) into the pod's log stream as base64 between structured `PRELOOP_ARTIFACT_*` marker lines; the runner parses the emission back out of the pod log with the same validation and error surfaces as the Docker archive path, and the marker lines are filtered out of operator-facing logs and summaries.
 
+**Results of a run that was stopped.** A run ended by a turn, token or cost
+ceiling, the tool loop detector, its time limit or a person keeps the last
+`result.json` the agent wrote, on container and private-runner backends. The
+status and failure category still say why it stopped. `GET .../result` and the
+stored row serve the document, and `partial: true` marks it as unfinished work.
+The prompt of a run with a turn or token ceiling states that ceiling and asks
+for a first result early, so there is a document to keep.
+
 **Hosted review completion evidence.** The read-only startup chain computes an
 offline merge-base-to-head diff identity before setup and model startup. The
 controller accepts the bounded receipt only before observing agent start;

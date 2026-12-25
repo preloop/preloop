@@ -70,6 +70,15 @@ for (const entry of entries) {
       await editor.getByLabel('Value 1').fill('Invoices');
       await next.click();
     }
+    if (entry === 'approval') {
+      // An approval pins its call but preselects no argument, so the person
+      // chooses what the rule matches before deciding.
+      await expect(when).toBeFocused();
+      const collection = editor.getByLabel('Match collection');
+      await expect(collection).not.toBeChecked();
+      await collection.check();
+      await next.click();
+    }
     await expect(decision).toBeVisible();
     await editor.locator('button.deny').click();
     await next.click();
@@ -100,7 +109,8 @@ for (const entry of entries) {
       activity: '/console',
       policies: '/console/policies',
     };
-    expect(new URL(page.url()).pathname).toBe(origin[entry]);
+    // The editor unmounts before the closing transition settles the address.
+    await expect.poll(() => new URL(page.url()).pathname).toBe(origin[entry]);
     expect(saved).toHaveLength(1);
     expect(saved[0].action).toBe('deny');
     expect(saved[0].condition_expression).toContain('Invoices');

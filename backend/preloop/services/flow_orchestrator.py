@@ -2916,14 +2916,26 @@ class FlowExecutionOrchestrator:
                 return resolved_prompt.replace("{{conversation.message}}", message)
             return resolved_prompt + ("\n\n" + message if message else "")
 
+        # A run with a turn or token ceiling is told so, before the
+        # confirmation instruction that has to stay last.
+        from preloop.services.flow_execution_limits import (
+            execution_budget_note,
+            resolve_execution_limits,
+        )
+
+        native_result = getattr(self, "_native_result_effective", False) is True
+        resolved_prompt = resolved_prompt + execution_budget_note(
+            resolve_execution_limits(getattr(self.flow, "agent_config", None)),
+            result_file=not native_result,
+        )
+
         # Append the success-confirmation instruction so the agent can signal
         # completion. MUST stay at the very END of the prompt (recency): after
         # multi-million-token runs the model is far more likely to honor the
         # last instruction it saw (see execution ff1294e1 — work done, marker
         # forgotten). Nothing may be appended after this.
         resolved_prompt = resolved_prompt + _success_instruction_for_prompt(
-            resolved_prompt,
-            native_result=getattr(self, "_native_result_effective", False) is True,
+            resolved_prompt, native_result=native_result
         )
 
         logger.info("Prompt resolution complete")
@@ -6106,6 +6118,34 @@ class FlowExecutionOrchestrator:
             inspection=inspection,
         )
         return outcome["integrity"]["status"] == review_integrity.STATUS_VERIFIED
+
+    def _record_stop_before_exit(
+        self, agent_executor: Any, error_message: str, category: str
+    ) -> None:
+        """Write why the controller stops a run before its runner reports exit.
+
+        A runner answers a halt with ``STOPPED`` plus the agent's document. If
+        that arrived on a live row it would become the outcome, and the reason
+        for the stop would be lost. A native-result review may still be
+        accepted after a loop, so its row stays open.
+
+        Args:
+            agent_executor: The executor of this run.
+            error_message: Why the run is being stopped.
+            category: The failure category for that reason.
+        """
+        if (
+            getattr(agent_executor, "reports_result_on_exit", False) is not True
+            or getattr(self, "_native_result_effective", False) is True
+            or getattr(self, "execution_log", None) is None
+        ):
+            return
+        crud_flow_execution.record_controller_failure(
+            self.db,
+            execution_id=self.execution_log.id,
+            error_message=error_message,
+            failure_category=category,
+        )
 
     def _usable_native_review(self, document: Any) -> bool:
         """Allow a completed native review to survive a subsequent tool loop."""
@@ -10289,6 +10329,9 @@ class FlowExecutionOrchestrator:
                             "elapsed": elapsed,
                             **loop_detection,
                         },
+                    )
+                    self._record_stop_before_exit(
+                        agent_executor, error_message, FAILURE_CATEGORY_AGENT_TOOL_LOOP
                     )
                     await agent_executor.stop(session_reference)
                     artifact = await self._capture_result_artifact(

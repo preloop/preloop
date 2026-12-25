@@ -553,7 +553,7 @@ func writeJobOutcome(conn *websocket.Conn, outcome leasedJobOutcome) error {
 	if outcome.hostExec {
 		message["completion_protocol"] = hostExecCompletionProtocol
 		message["host_exec_profile"] = outcome.profile
-		if outcome.status == "SUCCEEDED" && outcome.agentResult != nil {
+		if outcome.agentResult != nil {
 			message["agent_result"] = outcome.agentResult
 		}
 	} else {

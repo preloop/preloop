@@ -102,6 +102,7 @@ from preloop.services.private_publication import (
 from preloop.services.trusted_publisher import PublicationError
 from preloop.services.host_exec import (
     apply_runner_completion_to_execution,
+    attach_interrupted_runner_result,
     finalize_runner_completion,
     normalize_host_exec_advertisements,
 )
@@ -1884,6 +1885,7 @@ async def runner_ws(
                 )
                 prompt = None
                 trigger_payload = None
+                flow = None
                 if execution is not None:
                     trigger_payload = execution.trigger_event_details
                     flow = crud_flow.get(
@@ -1983,6 +1985,14 @@ async def runner_ws(
                     crud_flow_execution.confirm_stop(
                         db, execution_id=execution_id, commit=False
                     )
+                    if isinstance(result, dict):
+                        attach_interrupted_runner_result(
+                            db,
+                            execution,
+                            flow=flow,
+                            result=result,
+                            validated_elsewhere=not decision.validation.skipped,
+                        )
                 else:
                     crud_flow_execution.refresh_runner_metadata(db, execution)
                     apply_runner_completion_to_execution(

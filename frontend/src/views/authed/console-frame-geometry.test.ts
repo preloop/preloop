@@ -4654,6 +4654,17 @@ describe('console frame in the shell', () => {
       const root = el.shadowRoot!;
       const find = () => root.querySelector('console-find-dialog');
       await waitUntil(find);
+      // Add shows while its actions load and takes room from Find. It has none
+      // here, so it goes away again, whether or not the name has arrived.
+      await waitUntil(
+        () =>
+          fetchStub
+            .getCalls()
+            .some((call) => String(call.args[0]).endsWith('/api/v1/actions')) &&
+          !root.querySelector('console-add-menu')!.pending,
+        'Add settled'
+      );
+      await root.querySelector('console-add-menu')!.updateComplete;
       const before = find()!.getBoundingClientRect();
       const name = 'Example organization with a long account name';
       details.resolve(json({ id: 'account-1', organization_name: name }));

@@ -177,6 +177,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A flow run on a private runner that is stopped by a turn, token or cost
+  ceiling, the tool loop detector or its time limit keeps the last result the
+  agent wrote. Before, the run ended with no result at all.
+  `GET /flows/executions/{id}/result` marks it with `partial: true`. Agents are
+  told their turn and token ceiling at the start. Private runners need an
+  updated CLI.
+- A flow's page catches up on live updates that were missed while the page was
+  still loading.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.

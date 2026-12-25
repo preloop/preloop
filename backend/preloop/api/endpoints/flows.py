@@ -3882,6 +3882,10 @@ def get_flow_execution_result(
     ``flow.execution.finished`` event is delivered, so a caller notified of completion
     never receives 409 for that execution.
 
+    ``partial`` is true when the run was stopped by a turn, token or cost
+    ceiling, the tool loop detector, its time limit or a person. ``result`` is
+    then the last document the agent wrote before the stop, not a final one.
+
     ``evidence`` is the persisted receipt when one is bound, else derived
     from the same evidence record the download serves: bounded,
     account-scoped, no decrypt. Availability is not integrity proof; download
@@ -3900,6 +3904,7 @@ def get_flow_execution_result(
     """
     from preloop.services.review_completion_evidence import (
         result_availability,
+        result_is_partial,
         result_sha256,
     )
 
@@ -3960,6 +3965,9 @@ def get_flow_execution_result(
         # Capture-time check against the flow result schema (#868); null
         # when the flow sets none.
         "schema_validation": _public_schema_validation(execution),
+        # The run was stopped by a ceiling, a loop, its time limit or a person,
+        # and this is the last result the agent had written by then.
+        "partial": result_is_partial(execution),
         # What Preloop posted on the pull request; null without the opt-in.
         "platform_review": _platform_review_of(
             db, execution, evidence=counts, with_evidence=True

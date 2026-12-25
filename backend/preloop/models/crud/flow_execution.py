@@ -1473,10 +1473,15 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     receipt.get("_completion") if isinstance(receipt, dict) else None
                 )
                 if (
-                    isinstance(validation, dict)
-                    and validation.get("valid") is True
-                    and isinstance(capture, dict)
+                    isinstance(capture, dict)
                     and capture.get("result_captured_at")
+                    and (
+                        capture.get("reported_after_stop") is True
+                        or (
+                            isinstance(validation, dict)
+                            and validation.get("valid") is True
+                        )
+                    )
                 ):
                     incoming = existing
                     if update_data.get("result_schema_validation") is None:
@@ -1780,6 +1785,102 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             commit=False,
         )
         return updated
+
+    def record_controller_failure(
+        self,
+        db: Session,
+        *,
+        execution_id: uuid.UUID,
+        error_message: str,
+        failure_category: str,
+    ) -> bool:
+        """Mark a live run FAILED before its runtime has been told to stop.
+
+        Args:
+            db: Database session; committed when the row changes.
+            execution_id: The run being stopped.
+            error_message: Why the controller stops it.
+            failure_category: The category for that reason.
+
+        Returns:
+            False when the row was already terminal and is left alone.
+        """
+        execution = (
+            db.query(models.FlowExecution)
+            .filter(models.FlowExecution.id == execution_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+        if execution is None or execution.status in self.TERMINAL_EXECUTION_STATUSES:
+            db.commit()
+            return False
+        self.update(
+            db,
+            db_obj=execution,
+            obj_in={
+                "status": "FAILED",
+                "error_message": error_message,
+                "failure_category": failure_category,
+                "end_time": datetime.now(timezone.utc),
+            },
+        )
+        db.commit()
+        return True
+
+    def attach_interrupted_result(
+        self,
+        db: Session,
+        *,
+        db_obj: FlowExecution,
+        result: dict[str, Any],
+        validation: dict[str, Any] | None = None,
+    ) -> bool:
+        """Keep the result a runner reports for a run that was already stopped.
+
+        A ceiling marks the row FAILED while the agent process is still alive,
+        so its runner always reports second. The recorded status, category and
+        message stay; only a missing result is filled in. The caller holds the
+        row lock and commits.
+
+        Args:
+            db: Database session.
+            db_obj: The locked, terminal execution.
+            result: The sanitized document from the runner.
+            validation: Result schema outcome for the document, if any.
+
+        Returns:
+            Whether the document was stored.
+        """
+        from preloop.services.flow_result_schema import has_agent_document
+
+        if (
+            db_obj.status == "SUCCEEDED"
+            or has_agent_document(db_obj.result)
+            or not has_agent_document(result)
+        ):
+            return False
+        receipt = dict(db_obj.startup_receipt or {})
+        completion = dict(receipt.get("_completion") or {})
+        completion.update(
+            result_captured_at=datetime.now(timezone.utc).isoformat(),
+            result_source="file",
+            reported_after_stop=True,
+        )
+        # A pending capture belongs to the controller, which settles it.
+        if completion.get("capture_state") != "pending":
+            completion["capture_state"] = "captured"
+        receipt["_completion"] = completion
+        self.update(
+            db,
+            db_obj=db_obj,
+            obj_in={
+                "startup_receipt": receipt,
+                "result": {**(db_obj.result or {}), **result},
+                "result_schema_validation": validation,
+            },
+        )
+        return True
 
     def set_workspace_snapshot(
         self, db: Session, *, db_obj: FlowExecution, archive: Optional[bytes]
