@@ -14,6 +14,10 @@ Two account-level rules sit on top of the role permissions:
 
 Core without the RBAC plugin applies no access control between members, so
 both rules pass for everyone there (see ``members_have_full_access``).
+
+The account authorizer can refuse either right, and its refusal wins over
+every other control: it is asked before the short cut for superusers, the
+primary user and members with full access.
 """
 
 from __future__ import annotations
@@ -68,7 +72,7 @@ def _unrestricted(db: Session, current_user: Any) -> bool:
 
 
 def _refused(db: Session, current_user: Any, permission: str) -> bool:
-    """Whether the account authorizer refuses what a role or setting grants."""
+    """Whether the account authorizer refuses a right, whoever asks for it."""
     context = AuthorizationContext(
         account_id=current_user.account_id, db=db, user=current_user
     )
@@ -83,13 +87,13 @@ def can_manage_any_agent(db: Session, current_user: Any) -> bool:
         current_user: Authenticated user.
 
     Returns:
-        True for unrestricted callers, and for holders of ``manage_agents``
-        unless the account authorizer refuses it.
+        False when the account authorizer refuses it. Otherwise True for
+        unrestricted callers and holders of ``manage_agents``.
     """
-    if _unrestricted(db, current_user):
-        return True
     if _refused(db, current_user, MANAGE_ANY_AGENT):
         return False
+    if _unrestricted(db, current_user):
+        return True
     return user_holds_permission(db, current_user, MANAGE_ANY_AGENT)
 
 
@@ -169,6 +173,8 @@ def ensure_can_manage_agents(
     Raises:
         HTTPException: 403 when any of them belongs to another member.
     """
+    if can_manage_any_agent(db, current_user):
+        return
     for agent_id in agent_ids:
         ensure_can_manage_agent(db, current_user, agent_id)
 
@@ -248,14 +254,14 @@ def can_view_others_work(db: Session, current_user: Any) -> bool:
         current_user: Authenticated user.
 
     Returns:
-        True when the caller is unrestricted. Otherwise when the account
-        setting is on or the caller holds ``view_others_work``, unless the
-        account authorizer refuses it.
+        False when the account authorizer refuses it. Otherwise True when the
+        caller is unrestricted, the account setting is on or the caller holds
+        ``view_others_work``.
     """
-    if _unrestricted(db, current_user):
-        return True
     if _refused(db, current_user, VIEW_OTHERS_WORK):
         return False
+    if _unrestricted(db, current_user):
+        return True
     account = crud_account.get(db, id=current_user.account_id)
     if account is not None and getattr(account, "members_view_others_work", True):
         return True
@@ -307,7 +313,9 @@ def ensure_session_visible(db: Session, current_user: Any, session_id: Any) -> N
         HTTPException: 404 when the session is another member's and the
             caller may only see their own work.
     """
-    if _unrestricted(db, current_user):
+    if _unrestricted(db, current_user) and not _refused(
+        db, current_user, VIEW_OTHERS_WORK
+    ):
         return
     exists, owner = crud_runtime_session.owner_user_id_for(
         db, account_id=current_user.account_id, session_id=session_id
@@ -327,7 +335,9 @@ def ensure_execution_visible(db: Session, current_user: Any, execution_id: Any) 
         HTTPException: 404 when the run is of another member's flow and the
             caller may only see their own work.
     """
-    if _unrestricted(db, current_user):
+    if _unrestricted(db, current_user) and not _refused(
+        db, current_user, VIEW_OTHERS_WORK
+    ):
         return
     exists, owner = crud_flow_execution.owner_user_id_for(
         db, account_id=current_user.account_id, execution_id=execution_id
