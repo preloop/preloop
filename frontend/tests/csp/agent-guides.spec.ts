@@ -62,6 +62,9 @@ const REVIEWER = {
 /** Small lists in the shapes the pages under these forms read. */
 const EMPTY: Record<string, unknown> = {
   '/work/trackers': { items: [], matched: 0, nextCursor: null },
+  '/work/installations/4242/projects': [
+    { id: 'web', identifier: 'example-org/web', name: 'web', readable: true },
+  ],
   '/trackers': [TRACKER],
   '/organizations': {
     items: [{ id: 'org', tracker_id: 'tracker', name: 'example-org' }],
@@ -515,8 +518,14 @@ for (const [size, name] of [
     await connect.click();
     await expect.poll(() => world.installed).toBe(true);
     await page.waitForURL(/\/console\/flows\/trackers(?:\?|$)/);
-    // A new document: the tracker form is open again, for example-org.
+    // A new document: the tracker form is open again, for example-org, and
+    // has gone on to the repositories by itself.
     await expect(form(page, 'tracker.connect')).toContainText('example-org');
+    await expect(form(page, 'tracker.connect')).toContainText(
+      'Choose only the repositories you need.'
+    );
+    // The name stays in view, also when the form shows other controls.
+    await page.waitForTimeout(600);
     if (name === 'wide')
       await expect(page.getByTestId('agent-step-done')).toContainText(
         'GitHub connected: example-org'
@@ -524,9 +533,15 @@ for (const [size, name] of [
     await expect(
       form(page, 'tracker.connect').locator('[data-agent-filled="name"]')
     ).toHaveText(MARK);
-    expect(await value(page, 'tracker.connect', 'name')).toBe('Support');
-    // Nothing was added for the person.
-    expect(world.writes).toEqual([]);
+    await expect(
+      form(page, 'tracker.connect').getByLabel('Name', { exact: true })
+    ).toHaveValue('Support');
+    await expect(form(page, 'tracker.connect')).toContainText('example-org / web');
+    // The form claims the installation the person just made on GitHub, as it
+    // does without the agent. No tracker was added for them.
+    expect(world.writes).toEqual([
+      'POST /api/v1/auth/github/complete-installation',
+    ]);
     if (process.env.AGENT_SHOTS)
       await page.screenshot({
         path: `${process.env.AGENT_SHOTS}/github-${name}.png`,

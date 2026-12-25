@@ -548,6 +548,14 @@ def conversation_events(
         )
     changes = _changes(db, current_user, thread)
     proposal = contribution.latest(db, thread) if state["available"] else None
+    if (
+        proposal
+        and turns
+        and proposal.confirmed_at >= turns[-1].created_at.replace(tzinfo=UTC)
+    ):
+        # The person already acted on this answer. Do not offer it again.
+        for verdict in verdicts:
+            verdict.card.can_propose = False
     snapshot = PanelEvents(
         can_propose=state["available"],
         contribution_draft=contribution.saved(db, thread)

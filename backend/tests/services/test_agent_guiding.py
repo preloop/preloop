@@ -874,6 +874,23 @@ async def test_agent_can_only_store_a_private_proposal(
     confirm = f"/api/v1/contribution/drafts/{draft_id}/confirm"
     refused = public.rig.client.post(confirm, json={"revision": draft["revision"]})
     assert refused.status_code == 422
+    (shown,) = public.events().json()["verdicts"]
+    assert shown["card"]["can_propose"] is True
+    # Once the person has handed over their text, this answer offers no other.
+    clean = public.rig.client.put(
+        f"/api/v1/contribution/drafts/{draft_id}",
+        json={
+            "title": "Record calls",
+            "description": "Keep the audio of a telephone call.",
+            "kind": "issue",
+            "revision": draft["revision"],
+        },
+    ).json()
+    assert clean["funding"]["path"] == "browser"
+    sent = public.rig.client.post(confirm, json={"revision": clean["revision"]})
+    assert sent.json()["status"] == "handed_over"
+    (shown,) = public.events().json()["verdicts"]
+    assert shown["card"]["can_propose"] is False
     assert calls == [] and row.turns == 1
 
 

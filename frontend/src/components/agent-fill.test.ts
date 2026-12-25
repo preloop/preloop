@@ -91,6 +91,22 @@ describe('Filling an open form for the person', () => {
     expect(mark(root, 'name')!.textContent).to.equal(FILLED_MARK);
   });
 
+  it('gives a value again only to a control that asks for it', async () => {
+    const root = await trackerForm();
+    startFill('draft.tracker.connect', { name: 'Support' });
+    for (const again of [false, true]) {
+      const given: string[] = [];
+      const later = Object.assign(document.createElement('div'), {
+        fillFromAgent: (value: string) => given.push(value) > 0,
+      });
+      later.dataset.agentField = 'name';
+      later.toggleAttribute('data-agent-again', again);
+      control(root, 'name').replaceWith(later);
+      await settle();
+      expect(given).to.deep.equal(again ? ['Support'] : []);
+    }
+  });
+
   it('drops the values with the form and never carries them to another', async () => {
     const root = await trackerForm();
     startFill('draft.tracker.connect', { name: 'Support' });

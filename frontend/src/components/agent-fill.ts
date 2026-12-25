@@ -260,6 +260,14 @@ function look(): void {
     if (!control || touched.has(control)) continue;
     const before = fill.filled.get(field);
     if (before !== undefined) {
+      // A later step can show the same value again, as a control of its own.
+      // A picker does not ask for this: Back must not choose for the person.
+      if (
+        control.hasAttribute('data-agent-again') &&
+        !marks.get(control)?.isConnected &&
+        !control.fillFromAgent?.(before)
+      )
+        continue;
       if (control.fillFromAgent || text(control) === before)
         mark(control, field, root);
       else unmark(control);
