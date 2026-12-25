@@ -216,6 +216,11 @@ class Turn(BaseModel):
     estimated_cost: float | None = None
     currency: str | None = None
     unpriced_requests: int | None = None
+    #: Requests of the turn a subscription paid for; None when some request
+    #: has no usage record, so nobody can say.
+    covered_requests: int | None = None
+    #: Requests of the turn, covered or not.
+    request_count: int | None = None
     tools: list[ToolMarker] = Field(default_factory=list)
     tool_count: int = 0
     status: str | None = None

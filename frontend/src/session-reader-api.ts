@@ -117,6 +117,9 @@ export interface ReaderTurn {
   next_timestamp?: string | null;
   currency?: string | null;
   unpriced_requests?: number | null;
+  /** Requests a subscription paid for; null when not all could be matched. */
+  covered_requests?: number | null;
+  request_count?: number | null;
   id: string;
   timestamp: string;
   prompt: string | null;

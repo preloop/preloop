@@ -167,12 +167,13 @@ def test_hosted_alias_and_delta(
             flow_id=str(thread.flow_id),
             flow_execution_id=str(thread.execution_id),
             model_alias="example",
-            total_tokens=0,
+            # Used tokens without a price; a call that used none misses none.
+            total_tokens=5 if amount is None else 0,
             estimated_cost=amount,
             currency=unit,
         )
         turn = client.get(url).json()["items"][0]
-        assert turn["unpriced_requests"] == 1 and turn["total_tokens"] == 10
+        assert turn["unpriced_requests"] == 1 and turn["total_tokens"] == 15
         if unit == "EUR":
             assert turn["estimated_cost"] is None and turn["currency"] == "MIXED"
         else:
@@ -553,6 +554,66 @@ def test_model_metering_focus_and_deleted_anchor(
     db_session.delete(prompt)
     db_session.commit()
     assert client.get(url, params={"after": page["next_after"]}).status_code == 404
+
+
+def test_a_reply_is_covered_only_by_its_own_requests(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Coverage comes from the usage record a request names, never a guess."""
+    runtime = _session(db_session, test_user)
+    start = datetime.now(UTC).replace(tzinfo=None)
+
+    def add(kind: str, second: float, **metadata: Any) -> None:
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                activity_type=kind,
+                timestamp=start + timedelta(seconds=second),
+                metadata_=metadata,
+            )
+        )
+
+    def call(second: float, source: str | None, tokens: int = 10) -> None:
+        usage = models.ApiUsage(
+            account_id=test_user.account_id,
+            runtime_session_id=runtime.id,
+            endpoint="/example",
+            method="POST",
+            status_code=200 if tokens else 403,
+            duration=0.1,
+            action_type="model_gateway",
+            total_tokens=tokens,
+            estimated_cost=0 if source else None,
+            cost_source=source,
+        )
+        db_session.add(usage)
+        db_session.flush()
+        add(
+            "model_gateway_call",
+            second,
+            api_usage_id=str(usage.id),
+            total_tokens=tokens,
+            **({"estimated_cost": 0} if source else {}),
+        )
+
+    # Covered; covered plus a record nobody can find; a real zero; a refusal.
+    add("user_prompt", 0)
+    call(1, "subscription")
+    call(2, "subscription")
+    add("user_prompt", 10)
+    call(11, "subscription")
+    add("model_gateway_call", 12, api_usage_id=str(uuid4()), total_tokens=1)
+    add("user_prompt", 20)
+    call(21, "catalog")
+    add("user_prompt", 30)
+    call(31, None, tokens=0)
+    db_session.commit()
+    turns = client.get(f"/api/v1/runtime-sessions/{runtime.id}/turns").json()["items"]
+    assert [
+        (t["request_count"], t["covered_requests"], t["unpriced_requests"])
+        for t in turns[-4:]
+    ] == [(2, 2, 0), (2, None, 0), (1, 0, 0), (1, 0, 0)]
 
 
 def test_control_receipts_and_revoked_owner_scope(

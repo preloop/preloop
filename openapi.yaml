@@ -119932,6 +119932,16 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        covered_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Covered Requests
+        request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Request Count
         tools:
           items:
             $ref: '#/components/schemas/ToolMarker'

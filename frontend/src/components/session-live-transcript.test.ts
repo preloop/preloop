@@ -774,6 +774,30 @@ describe('session-live-transcript', () => {
     expect(text(el)).to.contain('70 tokens');
   });
 
+  it('says a reply is covered only when its own requests say so', () => {
+    const say = (facts: Partial<ReaderTurn>) =>
+      turnFacts(turn(1, { estimated_cost: 0, request_count: 2, ...facts }))
+        .split(' · ')
+        .slice(2)
+        .join(' · ');
+    expect(say({ covered_requests: 2 })).to.equal(
+      '46 tokens · Covered by subscription'
+    );
+    expect(say({ covered_requests: 1 })).to.equal(
+      '46 tokens · 1 of 2 requests covered by subscription'
+    );
+    // Not every request could be matched: neither covered nor free.
+    expect(say({ covered_requests: null })).to.equal(
+      '46 tokens · Cost not known'
+    );
+    // A real rate of zero, and an older server, stay as they were.
+    expect(say({ covered_requests: 0 })).to.equal('est. $0.0000');
+    expect(say({})).to.equal('est. $0.0000');
+    expect(say({ covered_requests: 1, estimated_cost: 0.5 })).to.equal(
+      'est. $0.5000, plus subscription'
+    );
+  });
+
   it('applies changed turns and refetches on reset', async () => {
     const el = await mount();
     respond = (url) =>
