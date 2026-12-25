@@ -494,6 +494,54 @@ describe('Needs you and the Inbox badge', () => {
     expect(ages[0][0]).to.equal(newest);
   });
 
+  it('says how many scheduled reports in a row failed and opens the last', async () => {
+    const newest = new Date(Date.now() - 26 * 3600000).toISOString();
+    const reason =
+      'This Delivery Report could not finish because the runner could not ' +
+      'store the setup file for 4 repositories (HTTP 403).';
+    const failing = {
+      ...row(1),
+      id: 'failure:f1:scheduled_report',
+      kind: 'failures' as const,
+      title: 'Weekly Delivery Report failed 8 scheduled runs in a row',
+      detail: reason,
+      requested_at: new Date(Date.now() - 50 * 86400000).toISOString(),
+      latest_at: newest,
+      evidence: {
+        flow_id: 'f1',
+        flow: 'Weekly Delivery Report',
+        cause: 'runner_error',
+        count: 8,
+        scheduled_streak: 8,
+        newest_at: newest,
+        execution_id: 'run-8',
+        builtin: false,
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 1, decided: 0, mine: 0, by_kind: { failures: 1 } }
+          : { items: [failing], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const notice = el.shadowRoot!.querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const text = notice.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain(
+      'Weekly Delivery Report failed on its last 8 scheduled runs in a row'
+    );
+    expect(text).to.contain(reason);
+    expect(text).not.to.contain('last 7 days');
+    // The failed runs list only reaches back seven days.
+    expect(notice.shadowRoot!.querySelector('a[href*="/console/runs/run-8"]'))
+      .to.exist;
+  });
+
   it('dates the last failure from the failed request, independently of later activity', async () => {
     const old = new Date(Date.now() - 200 * 24 * 3600 * 1000).toISOString();
     const agent = {

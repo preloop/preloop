@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Delivery Report on Jira and Bitbucket: closed Jira tickets show the verdict of
+  the completion audit, and a line with a setup link names the Jira projects
+  where the audit is not enabled. Jira keys in pull request titles link the
+  change to its ticket. File-based risk flags now work on Bitbucket Cloud.
+- New console: a scheduled Delivery Report that fails raises one Inbox item,
+  from the first failure until a scheduled run succeeds. It counts the failures
+  in a row and says why the latest one failed.
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)
@@ -177,6 +184,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Delivery Report runs over several repositories start on execution clusters
+  whose identity may not create Secrets. Every such run failed with "Could not
+  deliver repository setup". Setup now falls back to the transport private
+  runners use; grant `secrets` create to keep it out of the Job. If delivery
+  still fails, the error names the repositories, the file and the cluster's
+  answer.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.

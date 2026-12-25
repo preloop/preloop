@@ -13,6 +13,7 @@ import io
 import json
 import tarfile
 from typing import Any
+from urllib.parse import urlsplit
 
 from preloop.utils.execve_limits import LaunchPayloadTooLargeError, chunked_env
 from preloop.utils.git_credentials import GIT_CREDENTIALS_FILE
@@ -128,3 +129,28 @@ PRELOOP_REPOSITORY_SETUP
 def repository_count(context: dict[str, Any]) -> int:
     """Count the resolved repositories without exposing names or credentials."""
     return len((context.get("git_clone_config") or {}).get("repositories") or [])
+
+
+def repository_names(context: dict[str, Any], *, limit: int = 5) -> str:
+    """Name the resolved repositories for an error message.
+
+    Args:
+        context: The execution context.
+        limit: Names listed before the rest is counted.
+
+    Returns:
+        Repository paths without host or credentials, comma separated.
+    """
+    entries = (context.get("git_clone_config") or {}).get("repositories") or []
+    names = []
+    for entry in entries[:limit]:
+        path = ""
+        try:
+            path = urlsplit(str(entry.get("repository_url") or "")).path
+        except ValueError:
+            pass
+        name = path.strip("/").removesuffix(".git")
+        names.append(name or str(entry.get("project_id") or "unknown"))
+    if len(entries) > limit:
+        names.append(f"and {len(entries) - limit} more")
+    return ", ".join(names)
