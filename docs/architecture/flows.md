@@ -1110,16 +1110,34 @@ page. Every reviewed read also has one kind in
 
 | Kind | Returned as |
 |---|---|
-| `plain` | Data, masked by field name and by value. |
-| `content` | The same, wrapped and labelled with its source as outside content. Its size counts against the turn, and it is recorded so a later review card can name it. |
+| `plain` | Data, masked by field name and by value, with a note that the names and titles in it were written by people. |
+| `content` | The same, wrapped and labelled with its source as outside content. Its size counts against the turn. |
 | `closed` | Not sent. The agent gets the operation's name and a console page from a fixed list. A read without a reviewed kind is closed. |
+
+Every read that reached a handler is recorded for the turn, plain or content,
+so a later review card can name it.
 
 Other people's session transcripts are closed for everyone, an admin
 included. Session lists travel as rows without any text taken from a
-transcript. A private agent conversation is content only for its owner.
-Results are masked by field name and then scanned by value: known token
-shapes, private key blocks and long random strings are replaced wherever they
-appear (`services/agent_reads.py`).
+transcript and without titles, and another person's operator note travels as
+its id, state, target and times. A private agent conversation is content only
+for its owner. The same holds for what a person typed to start, continue or
+steer a run: every read of a run that came from a conversation is closed
+unless the caller owns that conversation, and a run that a person started or
+answered by hand records no owner, so its reads are closed for everyone. A
+child run follows its parent and its root. In a list such a run keeps its row
+and loses its prompt, output and result.
+
+Results are masked by field name and then scanned by value. Environment,
+header, command and file blocks are masked whole. Fields named like a
+credential are masked in snake or camel case. Known token shapes, private key
+blocks, long random strings, the sign-in part and query values of a web
+address, and a value assigned to a credential name in free text are replaced
+wherever they appear (`services/agent_reads.py`). A delivery address inside a
+notification channel's configuration is masked. The scan is by shape and
+name: a secret written as ordinary words in free text is not recognised. The
+account's current policy document and the original arguments of an approval
+request are closed.
 
 A write takes one of three ways (`services/agent_plans.py`):
 
@@ -1129,11 +1147,15 @@ A write takes one of three ways (`services/agent_plans.py`):
   own message. With the switch off these wait for a card as well.
 - **A review card** for every other write the server can preview: a curated
   action, or a plain before and after drawn from the server's own read of the
-  object. Updates and deletes of a readable object are drawn this way, and so
-  is a short reviewed list of named actions whose name states their whole
-  effect, such as a tracker comment or a sync. The card says who thought of
-  the change ("You asked for this" or "Proposed by the agent") and names the
-  outside content the agent had read. The person's confirmation applies
+  object. Updates of a readable object are drawn this way, and so is a short
+  reviewed list of named actions whose name states their whole effect, such
+  as a tracker comment or a sync. The read is made with the same selectors as
+  the write, and the card is drawn only when the object it returns is the one
+  the write names. A flow card carries the name, description, schedule and
+  on/off state only. The card says who thought of the change ("You asked for
+  this" or "Proposed by the agent") and names what the agent had read. It
+  states the fields it sends and does not claim to list what follows from
+  them. The person's confirmation applies
   exactly the frozen request, once. A write whose handler may deliver outside
   Preloop is consumed before it runs and is never sent twice. A preview the
   agent asks for of its own idea names the fields that would change and
@@ -1141,8 +1163,10 @@ A write takes one of three ways (`services/agent_plans.py`):
 - **A console form** when the operation is reserved for a person, changes
   what the agent itself may do, decides or governs what a call may do (rules,
   approval routes, decisions), starts or steers a run, needs a credential or
-  an outside sign-in, has no object the server can read first, or carries a
-  value the person did not type. Email addresses, people, teams and roles,
+  an outside sign-in, has no object the server can read first, deletes
+  anything, deactivates a person, edits any other field of a flow, carries a
+  selector the read of the object does not take, or carries a value the
+  person did not type. Email addresses, people, teams and roles,
   web addresses, amounts and limits, and credential references must appear
   literally in the person's own messages in the conversation. Text inside a
   quoted or code block does not count, and an address written outside plain
@@ -1155,12 +1179,18 @@ one metered call to the default model (`services/agent_request.py`,
 instructions, the list of action ids and titles, and the message. It sees no
 earlier reply, tool result or object name. The server checks that every
 quoted target is literally in the message, that the person's own verb for
-the action stands directly before that name in the same clause, that the
-sentence neither refuses nor sets a condition, and that the name resolves to
-exactly one object the person can see.
+the action stands directly before that name in the same clause, that every
+other clause of the message is another request in the same form or a
+greeting, that no sentence refuses or sets a condition, and that the name
+resolves to exactly one object the person can see.
 What passes is the turn's grant, fixed before any reading starts. A long
 message, one with a quoted or code block, and a bare "yes" grant nothing.
 On a built-in model the call goes through the hosted meter or is not made.
+The call is made only for a message that will be sent: a turn that is refused
+for its model or its allowance is not read. When the account has rules for
+what may be sent to a model, the same check runs on the call's input first,
+and the reading is skipped unless it passes unchanged. The call itself goes
+to the provider directly, not through the gateway.
 
 One turn is bounded at 30 tool calls, 12 model requests, 200 KB of read
 results, 3 direct writes and 3 review cards. One person is bounded at 200
