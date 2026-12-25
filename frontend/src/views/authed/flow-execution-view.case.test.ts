@@ -610,6 +610,8 @@ describe('FlowExecutionView in the new console', () => {
       'Turn limit reached. The run stopped at its own turn limit of 40 turns (model calls) per run.'
     );
     expect(text(frame.shadowRoot)).not.to.contain('budget exceeded');
+    // The timeline names the same cause; the refusal's own words are in Output.
+    expect(text(view.shadowRoot)).not.to.contain('budget exceeded');
     (view as unknown as { selectCaseTab(tab: string): void }).selectCaseTab(
       'output'
     );

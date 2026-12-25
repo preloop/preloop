@@ -4488,7 +4488,9 @@ export class FlowExecutionView extends LitElement {
           statusLabel: executionStatusLabel(execution.status),
           statusVariant: executionStatusVariant(execution.status),
           statusDetail: firstErrorLine(
-            automaticStopReason(execution) || execution.error_message
+            automaticStopReason(execution) ||
+              limitCauseLine(execution.stop_limit) ||
+              execution.error_message
           ),
         });
       }

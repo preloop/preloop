@@ -275,7 +275,7 @@ export function caseSentence(row: AgentRecentCase, agentName: string): string {
     return /[.!?]$/.test(summary) ? summary : summary + '.';
   if (!summary) {
     const where = row.server_name ? ' on ' + row.server_name : '';
-    return agentName + ' called ' + row.tool_name + where + '.';
+    return agentName + ' asked to run ' + row.tool_name + where + '.';
   }
   const amounts = summaryAmounts(summary, row.tool_name);
   return `${agentName} asked to run ${caseTool(row)}${amounts ? ` with ${amounts}` : ''}`;

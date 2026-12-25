@@ -188,7 +188,7 @@ describe('agent page addresses and words', () => {
       caseDecision(row({ status: 'expired', local_prompt: 'ran' })).label
     ).to.equal('Allowed in the terminal');
     expect(caseSentence(row(), 'Example Agent')).to.equal(
-      'Example Agent called read_customer on billing.'
+      'Example Agent asked to run read_customer on billing.'
     );
     expect(
       caseSentence(row({ summary: 'Read a customer record' }), 'X')
