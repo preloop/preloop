@@ -192,7 +192,6 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
         font-variant-numeric: tabular-nums;
       }
       .name .sub,
-      .trigger,
       .last-run,
       .last-run-line {
         overflow: hidden;
@@ -203,6 +202,10 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
         display: block;
         line-height: 1.4;
         padding-block: 0;
+      }
+      /* Wraps like the name: two triggers may differ only at their end. */
+      .trigger {
+        line-height: 1.4;
       }
       .last-run {
         display: flex;
@@ -341,7 +344,6 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
         }
         .trigger {
           grid-area: 2/2;
-          white-space: normal;
         }
         .last {
           grid-area: 2/3/3/5;
