@@ -307,6 +307,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/codex-cli/',
     headings: [
       'Onboard, verify, roll back',
+      'Newer models',
       'Choose a ChatGPT subscription seat',
       'Agent Control sidecar',
     ],
@@ -322,6 +323,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Installation',
       'Configuration',
       'Connect to Preloop',
+      'Newer models',
       'Usage',
       'Basic Usage',
       'Differences from Other Clients',
@@ -634,6 +636,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Scope Resolution Order',
       'What Can Be Scoped',
+      'New model releases and blocked models',
       'Overriding policies per flow',
       'Allowed MCP Tools versus governance',
       'Restricting a tool by its arguments',
@@ -1553,6 +1556,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Preloop compared with Preloop Cloud and Preloop Enterprise',
       'Console Surfaces',
       'Budget Enforcement',
+      'Alert on estimated usage',
       'Related',
     ],
     excerpt:
@@ -1584,7 +1588,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Export the CSV from Cursor',
       'Import with the CLI',
       'Re-importing is safe',
-      'Imported spend never touches your budgets',
+      'Imported spend never touches your metered budgets',
       'Doing it from the API',
       'Normalized events',
       'CSV upload',
@@ -3469,6 +3473,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Check the health endpoints',
       'Ping',
       'Health',
+      'Database size and growth',
       'Plugin health',
       'Kubernetes probes in the Helm chart',
       'Set the log level and format',

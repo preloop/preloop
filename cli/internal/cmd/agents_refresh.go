@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,6 +125,8 @@ type managedModelRefreshOutcome struct {
 	// SkipReason is non-empty when the config carries no managed model
 	// section to refresh (e.g. MCP-only onboarding).
 	SkipReason string
+	// Moved reports that a selection moved to a newer release.
+	Moved bool
 	// Noop marks agent kinds that need no local model snapshot at all.
 	Noop bool
 }
@@ -138,7 +142,7 @@ func (o managedModelRefreshOutcome) removed() []string {
 }
 
 func (o managedModelRefreshOutcome) changed() bool {
-	return o.Doc != nil && (len(o.added()) > 0 || len(o.removed()) > 0)
+	return o.Doc != nil && (o.Moved || len(o.added()) > 0 || len(o.removed()) > 0)
 }
 
 func runAgentsRefresh(cmd *cobra.Command, args []string) error {
@@ -332,6 +336,17 @@ func refreshAgentManagedModels(
 		)
 		options = claudeRefreshGovernance(client, agent, accountModels, bindings, options, output)
 	}
+	if !isClaudeCodeAgent(agent) && client != nil {
+		options.Policy = fetchAgentModelPolicy(client, agent, output)
+		permitted := options.Policy.permittedModels(accountModels)
+		if len(permitted) == 0 && len(accountModels) > 0 {
+			return managedModelRefreshOutcome{SkipReason: noPermittedModelsReason}, nil
+		}
+		accountModels = permitted
+		if state, stateErr := loadLocalEnrollmentState(agent); stateErr == nil {
+			options.Saved = state.ManagedConfig
+		}
+	}
 
 	// Verify candidate family pins against the provider's live model list
 	// before writing them: a catalog row that Anthropic 404s must not become
@@ -376,15 +391,23 @@ func refreshManagedModelDocument(
 	)
 }
 
-// claudeRefreshOptions carries the Claude Code specific inputs of one
-// refresh: the live Anthropic list, the persisted pinning choice, the agent's
-// governance allowlist, and whether Fable follows Claude Code's own default.
+// noPermittedModelsReason explains a refresh that keeps the config, because
+// every model it could write is refused.
+const noPermittedModelsReason = "this agent's model rules allow none of the account's models; kept the current config"
+
+// claudeRefreshOptions carries the inputs of one refresh besides the config
+// and the catalog: the live Anthropic list, the persisted pinning choice, the
+// agent's model rules, the config Preloop last wrote, and whether Fable
+// follows Claude Code's own default.
 type claudeRefreshOptions struct {
 	Live             claudeLiveModelList
 	PinModelFamilies bool
-	// Allowed is the agent's governance allowed_models (empty means
-	// unrestricted or unknown). Family pins never point at a model it denies.
-	Allowed []string
+	// Policy holds the agent's model rules. Pins never point at a model
+	// they refuse.
+	Policy agentModelPolicy
+	// Saved is the config Preloop last wrote. A selection that still equals
+	// it was not edited by the user.
+	Saved map[string]interface{}
 	// FableBuiltinDefault drops the Fable pair like the stock families.
 	FableBuiltinDefault bool
 }
@@ -407,17 +430,58 @@ func claudeRefreshGovernance(
 		)
 	}
 
+	options.Policy = fetchAgentModelPolicy(client, agent, output)
+	return options
+}
+
+// fetchAgentModelPolicy reads an agent's model rules without modifying them.
+func fetchAgentModelPolicy(client *api.Client, agent AgentConfig, output io.Writer) agentModelPolicy {
 	managedAgent, err := getManagedAgentForDiscovered(client, agent)
 	if err != nil || managedAgent == nil {
-		return options
+		return agentModelPolicy{}
 	}
 	governance, err := fetchManagedAgentGovernance(client, managedAgent.ID)
 	if err != nil {
 		fmt.Fprintf(output, "  Note: could not read this agent's allowed models: %s\n", firstErrorLine(err)) //nolint:errcheck
-	} else {
-		options.Allowed = governanceAllowedModels(governance.Config)
+		return agentModelPolicy{}
 	}
-	return options
+	return modelPolicyFromGovernance(governance)
+}
+
+// newerSelection returns the newest authorized release of the family that an
+// unedited selection names, with the line to print. A selection the user
+// changed stays, and so does every selection of an agent that does not
+// follow new releases.
+func (o claudeRefreshOptions) newerSelection(
+	current, saved string,
+	accountModels []aiModelResponse,
+	authorized []string,
+) (alias, note string) {
+	current = normalizeGatewayModelAlias(current)
+	if current == "" || !o.Policy.movesSelections() || current != normalizeGatewayModelAlias(saved) {
+		return current, ""
+	}
+	permitted := aliasSet(authorized)
+	releases := map[string]*modelRelease{}
+	for i := range accountModels {
+		name := normalizeGatewayModelAlias(gatewayAliasForAIModel(accountModels[i]))
+		if permitted[strings.ToLower(name)] {
+			releases[name] = parseModelRelease(accountModels[i].ProviderName, accountModels[i].ModelIdentifier)
+		}
+	}
+	newest, best := releases[current], current
+	for _, name := range authorized {
+		candidate := releases[name]
+		if candidate.supersedes(newest) ||
+			(best != current && candidate.sameFamily(newest) && candidate.Plain && !newest.Plain &&
+				slices.Equal(candidate.Version, newest.Version)) {
+			newest, best = candidate, name
+		}
+	}
+	if best == current {
+		return current, ""
+	}
+	return best, fmt.Sprintf("%s: newer version %s (was %s)", newest.Family, best, current)
 }
 
 // refreshManagedModelDocumentWithOptions is refreshManagedModelDocument with
@@ -429,12 +493,126 @@ func refreshManagedModelDocumentWithOptions(
 	bindings []managedAgentModelBindingSummary,
 	options claudeRefreshOptions,
 ) (managedModelRefreshOutcome, error) {
+	if isClaudeCodeAgent(agent) {
+		return refreshClaudeManagedModelDocumentWithOptions(agent, doc, accountModels, bindings, options)
+	}
+	before, notes := advanceUneditedSelections(agent, doc, accountModels, bindings, options)
+	outcome, err := refreshModelListDocument(agent, doc, accountModels, bindings)
+	if err != nil || len(notes) == 0 {
+		return outcome, err
+	}
+	outcome.Moved = true
+	outcome.Notes = append(notes, outcome.Notes...)
+	if before != nil {
+		outcome.Before = before
+	}
+	return outcome, nil
+}
+
+// advanceUneditedSelections moves each selection that still equals the
+// config Preloop last wrote to the newest release its agent may use. It
+// returns one line per move, and the model list from before the move for
+// agents whose list the move itself changes.
+func advanceUneditedSelections(
+	agent AgentConfig,
+	doc map[string]interface{},
+	accountModels []aiModelResponse,
+	bindings []managedAgentModelBindingSummary,
+	options claudeRefreshOptions,
+) (before, notes []string) {
+	authorized := authorizedGatewayModelAliases(accountModels, bindings)
+	move := func(current, saved string, apply func(alias string)) {
+		if next, note := options.newerSelection(current, saved, accountModels, authorized); note != "" {
+			apply(next)
+			notes = append(notes, note)
+		}
+	}
+	switch {
+	case isOpenCodeAgent(agent):
+		move(lookupString(doc, "model"), lookupString(options.Saved, "model"), func(alias string) {
+			doc["model"] = "preloop/" + alias
+		})
+	case isHermesAgent(agent):
+		move(lookupString(doc, "model", "default"), lookupString(options.Saved, "model", "default"), func(alias string) {
+			before = []string{normalizeGatewayModelAlias(lookupString(doc, "model", "default"))}
+			ensureObjectPath(doc, "model")["default"] = alias
+		})
+	case isGeminiCLIAgent(agent):
+		move(
+			normalizeGeminiGatewayModelAlias(lookupString(doc, "model", "name")),
+			normalizeGeminiGatewayModelAlias(lookupString(options.Saved, "model", "name")),
+			func(alias string) {
+				before = []string{normalizeGeminiGatewayModelAlias(lookupString(doc, "model", "name"))}
+				ensureObjectPath(doc, "model")["name"] = geminiClientModelName(alias)
+			},
+		)
+	case isOpenClawAgent(agent):
+		saved := map[string]string{}
+		for _, model := range extractOpenClawConfiguredModels(options.Saved) {
+			saved[model.ConfigKey] = strings.TrimSpace(model.ModelRef)
+		}
+		// One rewrite covers every selector with the same value, so a value
+		// moves only when the user edited none of them.
+		unedited := map[string]bool{}
+		for _, model := range extractOpenClawConfiguredModels(doc) {
+			ref := strings.TrimSpace(model.ModelRef)
+			if !strings.HasPrefix(strings.ToLower(ref), openClawManagedProviderID+"/") {
+				continue
+			}
+			same, seen := unedited[ref]
+			unedited[ref] = saved[model.ConfigKey] == ref && (same || !seen)
+		}
+		targets := map[string]string{}
+		for _, ref := range slices.Sorted(maps.Keys(unedited)) {
+			if unedited[ref] {
+				move(ref, ref, func(alias string) { targets[ref] = openClawManagedProviderID + "/" + alias })
+			}
+		}
+		if len(targets) > 0 {
+			rewriteOpenClawModelTargets(doc, targets)
+		}
+	case isExtensionHarness(agent):
+		// Both plugins start with the first model in the list.
+		model, _ := asObjectMap(lookupValue(doc, "preloop", "model"))
+		entries := asArrayValue(model["models"])
+		move(firstHarnessModel(doc), firstHarnessModel(options.Saved), func(alias string) {
+			first := interface{}(map[string]interface{}{"id": alias})
+			rest := []interface{}{}
+			for _, raw := range entries {
+				entry, _ := asObjectMap(raw)
+				before = append(before, lookupString(entry, "id"))
+				if lookupString(entry, "id") == alias {
+					first = raw
+				} else {
+					rest = append(rest, raw)
+				}
+			}
+			model["models"] = append([]interface{}{first}, rest...)
+		})
+	}
+	return before, notes
+}
+
+// firstHarnessModel returns the id a Pi or DeepSeek Harness config starts with.
+func firstHarnessModel(doc map[string]interface{}) string {
+	for _, raw := range asArrayValue(lookupValue(doc, "preloop", "model", "models")) {
+		entry, _ := asObjectMap(raw)
+		return lookupString(entry, "id")
+	}
+	return ""
+}
+
+// refreshModelListDocument dispatches the agents other than Claude Code.
+func refreshModelListDocument(
+	agent AgentConfig,
+	doc map[string]interface{},
+	accountModels []aiModelResponse,
+	bindings []managedAgentModelBindingSummary,
+) (managedModelRefreshOutcome, error) {
 	if isExtensionHarness(agent) {
 		return refreshHarnessModelDocument(agent, doc, accountModels, bindings)
 	}
 	switch {
-	case isClaudeCodeAgent(agent):
-		return refreshClaudeManagedModelDocumentWithOptions(agent, doc, accountModels, bindings, options)
 	case isOpenCodeAgent(agent):
 		return refreshOpenCodeManagedModelDocument(agent, doc, accountModels, bindings)
 	case isOpenClawAgent(agent):
@@ -580,7 +758,7 @@ func newestAuthorizedFamilyAlias(family claudeModelFamily, authorized []string) 
 	bestDated := false
 	for _, alias := range authorized {
 		candidateFamily, ok := claudeFamilyForAlias(alias)
-		if !ok || candidateFamily.selector != family.selector {
+		if !ok || candidateFamily.selector != family.selector || isPrereleaseModel(alias) {
 			continue
 		}
 		version, dated := claudeModelVersionKey(alias)
@@ -601,11 +779,22 @@ func newestAuthorizedFamilyAlias(family claudeModelFamily, authorized []string) 
 	return best
 }
 
+// isPrereleaseModel reports whether an alias names a preview. A pin never
+// moves to one.
+func isPrereleaseModel(alias string) bool {
+	release := parseModelReleaseEntry(normalizeGatewayModelAlias(alias))
+	return release != nil && release.Prerelease
+}
+
 // claudeModelVersionKey returns the numeric components that rank two aliases
-// in the same Claude family. A trailing snapshot date (YYYYMMDD) is stripped
-// because it is a build marker, not a version; dated reports whether such a
-// suffix was removed so callers can prefer the undated form.
+// in the same Claude family. A trailing snapshot date (YYYYMMDD) and the
+// [1m] context size are build markers, not version components; dated reports
+// whether the alias carries one so callers can prefer the plain form.
 func claudeModelVersionKey(alias string) (version []int, dated bool) {
+	if release := parseModelReleaseEntry(normalizeGatewayModelAlias(alias)); release != nil {
+		return release.Version, !release.Plain
+	}
+	alias = strings.TrimSuffix(alias, "[1m]")
 	key := modelVersionSortKey(alias)
 	if len(key) > 0 && isAnthropicSnapshotDate(key[len(key)-1]) {
 		return key[:len(key)-1], true
@@ -861,14 +1050,17 @@ func refreshClaudeManagedModelDocumentWithOptions(
 	warnings := []string{}
 	notes := []string{}
 	catalogAuthorized := authorized
-	if admitted := filterAliasesByAllowlist(authorized, options.Allowed, accountModels); len(admitted) > 0 {
+	if admitted := filterAliasesByAllowlist(authorized, options.Policy, accountModels); len(admitted) > 0 {
 		authorized = admitted
+	} else if len(options.Policy.Denied) > 0 {
+		// The catalog holds models an administrator blocked by name.
+		return managedModelRefreshOutcome{SkipReason: noPermittedModelsReason}, nil
 	} else {
 		// Never write an empty model config: when the allowlist admits none
 		// of the authorized aliases, refresh from the catalog set and say so.
 		warnings = append(warnings, fmt.Sprintf(
 			"this agent's allowed models (%s) admit none of its authorized models; refreshing from the catalog, but gateway requests will be denied until the allowed models are updated in the Preloop console",
-			formatAllowedModelsList(options.Allowed),
+			formatAllowedModelsList(options.Policy.Allowed),
 		))
 	}
 
@@ -887,7 +1079,7 @@ func refreshClaudeManagedModelDocumentWithOptions(
 		}
 		if pinModelFamilies || !claudeFamilyIsStockWith(family, fableBuiltin) {
 			if warning := claudeNewerFamilyNotAdmittedWarning(
-				family, alias, catalogAuthorized, options.Allowed, live,
+				family, alias, catalogAuthorized, options.Policy, live,
 			); warning != "" {
 				warnings = append(warnings, warning)
 			}

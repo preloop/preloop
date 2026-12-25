@@ -413,6 +413,34 @@ class TestAssetRegister:
         assert len(export.manifest["account_policies"]) == 1
         assert "5000" in export.manifest["account_policies"][0]
 
+    def test_an_estimate_alert_is_not_registered_as_a_spend_budget(
+        self, db_session, test_user, estate
+    ):
+        model = (
+            db_session.query(models.AIModel)
+            .filter_by(account_id=test_user.account_id)
+            .one()
+        )
+        db_session.add(
+            BudgetPolicy(
+                account_id=test_user.account_id,
+                subject_type="user_estimate",
+                subject_id=test_user.id,
+                model_alias=model.model_identifier,
+                period=BudgetPeriod.monthly,
+                soft_limit_usd=120,
+            )
+        )
+        db_session.commit()
+        export = build_asset_register(
+            db_session, account=test_user.account, generated_at=NOW
+        )
+        labels = _rows_by_type(export)["model"][0]["attached_policies"]
+        assert (
+            f"estimated-usage-alert:monthly/{model.model_identifier} soft $120"
+            in labels
+        )
+
     def test_other_accounts_are_not_in_the_register(
         self, db_session, test_user, estate
     ):
