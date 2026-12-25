@@ -3284,6 +3284,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Unattended installs',
       '2. Connect the CLI to your instance',
       'Email (SMTP)',
+      'Run flows',
       'Manage the stack',
       'Next steps',
     ],

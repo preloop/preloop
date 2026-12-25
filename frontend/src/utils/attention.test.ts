@@ -200,6 +200,36 @@ describe('deriveAttentionItems', () => {
       expect(items[0].href).to.equal('/console/approval/approval-1');
     });
 
+    it('does not present a request as live once its agent has gone', () => {
+      const pending = {
+        tool_name: 'deploy_site',
+        status: 'pending',
+        managed_agent_name: 'Hermes',
+        expires_at: minutesAgo(-30),
+      };
+      const items = derive({
+        approvals: [
+          {
+            ...pending,
+            id: 'gone',
+            requested_at: minutesAgo(5),
+            rule_context: { caller_stopped_at: minutesAgo(4) },
+          },
+          { ...pending, id: 'live', requested_at: minutesAgo(1) },
+        ],
+      });
+
+      expect(items.map((item) => item.id)).to.deep.equal([
+        'approval:live',
+        'approval:gone',
+      ]);
+      expect(items[1].severity).to.equal('warning');
+      expect(items[1].detail).to.equal(
+        'Hermes · Agent no longer waiting · pending 5m'
+      );
+      expect(items[1].approval!.expiresAt).to.equal(null);
+    });
+
     it('falls back to the tool name and prefixes questions', () => {
       const items = derive({
         approvals: [

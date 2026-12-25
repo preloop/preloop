@@ -110494,6 +110494,10 @@ components:
         status:
           type: string
           title: Status
+        agent_gone:
+          type: boolean
+          title: Agent Gone
+          default: false
         requested_at:
           anyOf:
           - type: string
@@ -110520,6 +110524,10 @@ components:
         pending:
           type: integer
           title: Pending
+          default: 0
+        agent_gone:
+          type: integer
+          title: Agent Gone
           default: 0
         approved:
           type: integer
@@ -110549,7 +110557,12 @@ components:
           title: Href
       type: object
       title: SessionRules
-      description: 'Rules evaluated in the session: the held calls and how they ended.'
+      description: 'Rules evaluated in the session: the held calls and how they ended.
+
+
+        ``pending`` counts the calls an agent waits for, ``agent_gone`` the
+
+        undecided calls whose agent has gone.'
     SessionSavedSearchCreate:
       properties:
         name:
