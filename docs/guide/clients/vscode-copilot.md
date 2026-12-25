@@ -186,7 +186,7 @@ Choose only protocols supported by your configured gateway model. A stateless Re
 
 | Symptom | What to check |
 | --- | --- |
-| 502 / “Requested model not found” | Confirm gateway routing is enabled on the Preloop model, the full endpoint path is correct, and the exact alias appears in `/openai/v1/models` for the same scoped credential. The first test preparation omitted gateway enablement; adding a catalog/pricing entry alone was insufficient. |
+| 502 / “Model … is not set up in Preloop” | Confirm gateway routing is enabled on the Preloop model, the full endpoint path is correct, and the exact alias appears in `/openai/v1/models` for the same scoped credential. The first test preparation omitted gateway enablement; adding a catalog/pricing entry alone was insufficient. |
 | 401 / expired or revoked credential | Replace the **Preloop agent credential** in the model provider's secret and the MCP secret/header. An upstream provider-key replacement belongs in the Preloop model instead. |
 | Model authorization or budget denial | Check the agent's Allowed models, credential/account and budget period/limit. Keep the restriction; correct the intended configuration rather than bypassing it with an administrator key. |
 | Model missing in Agent picker | Confirm actual tool support and `toolCalling: true`, save the generated file, search by custom name and reload the current window if needed. |
