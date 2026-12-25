@@ -1,25 +1,24 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import { LitElement, css, html as litHtml } from 'lit';
 import { customElement } from 'lit/decorators.js';
-import {
-  pageFrameStyles,
-  pageSelectStyles,
-  selectArrowStyles,
-} from './page-frame';
+import { pageFrameStyles, selectArrowStyles } from './page-frame';
 import { settingsStyles } from '../views/authed/settings/settings-sections';
 
 /**
  * A native select in a card used to keep the browser's own box and arrow
- * beside the styled selects of the page bar. These are the two pieces a
- * component outside the frame takes to look the same.
+ * beside the styled selects of the page bar. A page with the frame gives a
+ * card's select the class `page-select`; a component with a box of its own
+ * takes the arrow alone.
  */
 @customElement('test-page-select')
 class TestPageSelect extends LitElement {
-  static styles = [pageSelectStyles];
+  static styles = [pageFrameStyles];
   render() {
-    return litHtml`<select class="page-select" aria-label="Period">
-      <option>December</option>
-    </select>`;
+    return litHtml`<section class="card">
+      <select class="page-select" aria-label="Period">
+        <option>December</option>
+      </select>
+    </section>`;
   }
 }
 
@@ -68,7 +67,7 @@ function select(element: LitElement): CSSStyleDeclaration {
 }
 
 describe('the console look of a native select', () => {
-  it('draws a select outside the frame as the page bar draws its own', async () => {
+  it('draws a select in a card as the page bar draws its own', async () => {
     const outside = await fixture<TestPageSelect>(
       html`<test-page-select></test-page-select>`
     );

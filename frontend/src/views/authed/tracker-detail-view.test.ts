@@ -199,6 +199,23 @@ describe('TrackerDetailView', () => {
     expect(diagnostic?.textContent).to.contain('No organization is included');
   });
 
+  it('keeps the project counts on their headings solid', async () => {
+    fetchStub = stubFetch({});
+    const el = await mountView();
+    const counts = Array.from(
+      el.shadowRoot!.querySelectorAll(
+        '.section-title sl-badge, .org-header sl-badge'
+      )
+    );
+    // Synced projects, and one per organization.
+    expect(counts.length).to.be.greaterThan(1);
+    expect(counts[0].textContent!.trim()).to.equal('2');
+    for (const count of counts) {
+      // A pill without .solid is a tint, which is for a state on a row.
+      expect(count.classList.contains('solid'), count.textContent!).to.be.true;
+    }
+  });
+
   it('defaults to the project with the most open issues', async () => {
     window.history.replaceState(
       {},

@@ -33,29 +33,6 @@ const selectBox = css`
 `;
 
 /**
- * One look for a native select that stands outside the page frame, in a card
- * for example: give the select `class="page-select"` and add this to the
- * component's styles. Inside a frame it has the frame's height; elsewhere
- * 32 px, and 44 px where a finger presses it. A page that includes
- * `pageFrameStyles` has this rule already.
- */
-export const pageSelectStyles = css`
-  select.page-select {
-    ${selectBox}
-  }
-  select.page-select:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-  @media (max-width: 767px), (pointer: coarse) {
-    select.page-select {
-      height: var(--page-control, 44px);
-      min-height: var(--page-control, 44px);
-    }
-  }
-`;
-
-/**
  * The page frame of the New console.
  *
  * Every page opens with the same block, so the title, the tabs, the buttons
@@ -284,6 +261,8 @@ export const pageFrameStyles = css`
     font-weight: 500;
     white-space: nowrap;
   }
+  /* A select in a card of the page takes the same box with
+     class="page-select"; --page-control gives it the frame's height. */
   .page-top select,
   .page-bar select,
   select.page-select {
