@@ -4,22 +4,40 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.approval_credentials import key_has_decision_scope
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.console_navigation import operator_id
+from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
-from preloop.models.crud import console_inbox, console_preference
+from preloop.models.crud import (
+    console_inbox,
+    console_preference,
+    crud_attention_dismissal,
+    session_supervision,
+)
 from preloop.models.db.session import get_db_session
 from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
-from preloop.utils.permissions import members_have_full_access
+from preloop.schemas.operator_notes import OperatorNoteCreate
+from preloop.services import operator_notes, worker_inbox
+from preloop.services.account_realtime import (
+    ACCOUNT_TOPIC_RUNTIME_SESSIONS,
+    build_account_event,
+    emit_account_event,
+)
+from preloop.services.member_scope import ensure_session_visible, own_work_user_id
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    members_have_full_access,
+    require_permission,
+)
 
 router = APIRouter()
 
@@ -118,6 +136,7 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_policies=can("view_policies"),
         # Only a signed-in person can connect a server a member asked for.
         connect_servers=human and key is None and can("create_mcp_servers"),
+        answer_workers=human and can("control_managed_agent"),
         view_mcp_findings=(
             get_plugin_manager().get_enabled_features()["features"].get("mcp_findings")
             is True
@@ -244,4 +263,121 @@ def read_inbox_dismissed(
     return InboxDismissed(
         scope=console_preference.scope_key(user, _operator),
         items=console_inbox.read_dismissed(db, user, inbox_access(db, user)),
+    )
+
+
+class WorkerAnswerRequest(BaseModel):
+    """An answer to the question a worker asked when it declared its result."""
+
+    answer: str = Field(min_length=1, max_length=worker_inbox.ANSWER_LIMIT)
+    outcome_id: UUID = Field(
+        description="The declaration being answered (`evidence.outcome_id`)."
+    )
+
+
+class WorkerAnswerTarget(BaseModel):
+    """The session an answer was sent to."""
+
+    kind: Literal["worker", "parent"]
+    session_id: UUID
+    name: str | None = None
+
+
+class WorkerAnswerReceipt(BaseModel):
+    """Where an answer went and how it will be read."""
+
+    item_id: str
+    delivered_to: WorkerAnswerTarget
+    delivery: Literal["prompt", "note"] = Field(
+        description=(
+            "prompt: starts or queues a turn in that session. "
+            "note: read at the session's next step."
+        )
+    )
+    state: str = Field(description="Delivery state of the note or prompt.")
+
+
+@router.post("/inbox/workers/{spawn_id}/answer")
+@require_permission(CONTROL_PERMISSION)
+def answer_worker(
+    spawn_id: UUID,
+    payload: WorkerAnswerRequest,
+    request: Request,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> WorkerAnswerReceipt:
+    """Send the owner's answer to the agent that can continue the work.
+
+    A running worker reads it itself. A worker that has exited is not resumed:
+    the answer goes to the session that started it. The delivery uses the
+    operator note path, with its permission, audit entry and rate limit.
+    """
+    ensure_permission_in_oss(db, current_user, CONTROL_PERMISSION)
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    if is_managed_execution_credential(current_user):
+        raise HTTPException(403, "Only a person can answer a worker")
+    answer = payload.answer.strip()
+    if not answer:
+        raise HTTPException(422, "Write an answer first")
+    account_id = str(current_user.account_id)
+    row = session_supervision.worker_by_spawn(
+        db, account_id, spawn_id, owner_id=own_work_user_id(db, current_user)
+    )
+    # The lock keeps two people from answering the same question at once.
+    spawn = session_supervision.lock_spawn(db, account_id, spawn_id) if row else None
+    if spawn is None:
+        raise HTTPException(404, "Worker not found")
+    item = worker_inbox.item_id(spawn.id)
+    outcome = session_supervision.latest_outcome(db, spawn.id)
+    if (
+        outcome is None
+        or outcome.id != payload.outcome_id
+        or item
+        not in console_inbox.waiting_workers(
+            db, current_user, inbox_access(db, current_user), [spawn.id]
+        )
+    ):
+        raise HTTPException(409, "This question is no longer waiting for an answer")
+    target = worker_inbox.visible_target(db, current_user, spawn)
+    if target is None:
+        raise HTTPException(409, "No session is left that could read the answer")
+    ensure_session_visible(db, current_user, target.session.id)
+    [reader] = session_supervision.sessions_by_id(db, account_id, [target.session.id])
+    blocked = worker_inbox.blocked_reason(db, account_id, reader)
+    if blocked is not None:
+        raise HTTPException(409, blocked)
+    note = _create_note(
+        db,
+        request=request,
+        current_user=current_user,
+        payload=OperatorNoteCreate(
+            text=worker_inbox.answer_text(spawn, outcome, target.kind, answer),
+            runtime_session_id=target.session.id,
+        ),
+        commit=False,
+    )
+    crud_attention_dismissal.upsert(
+        db,
+        account_id=current_user.account_id,
+        item_id=item,
+        fingerprint=(
+            f"{session_supervision.ANSWER_PREFIX}{outcome.id}:{note.command_id}"
+        ),
+        reason="fixed",
+        dismissed_by_user_id=current_user.id,
+    )
+    emit_account_event(
+        build_account_event(
+            account_id=account_id,
+            topic=ACCOUNT_TOPIC_RUNTIME_SESSIONS,
+            event_type="runtime_session_question_answered",
+            payload={"spawn_id": str(spawn.id)},
+            runtime_session_id=spawn.runtime_session_id,
+        )
+    )
+    return WorkerAnswerReceipt(
+        item_id=item,
+        delivered_to=WorkerAnswerTarget(**target.to_dict()),
+        delivery="prompt" if note.kind == "command" else "note",
+        state=operator_notes.note_state(note),
     )

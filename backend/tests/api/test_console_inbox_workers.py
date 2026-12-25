@@ -1,0 +1,587 @@
+"""Supervised workers in the Inbox: who sees them, when they leave, answers."""
+
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import console_inbox as api
+from preloop.models import models
+from preloop.models.crud import (
+    crud_agent_control_command,
+    crud_attention_dismissal,
+    session_supervision,
+)
+from preloop.services import worker_inbox
+
+INBOX = "/api/v1/console/inbox"
+COUNT = INBOX + "/count"
+DISMISS = "/api/v1/attention/dismissals/"
+RESULTS = "/api/v1/runtime-sessions/workers"
+
+Worker = tuple[models.SessionSpawn, models.SessionOutcome | None]
+
+
+def utcnow() -> datetime:
+    """Naive UTC, as supervision timestamps are stored."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def session(db: Session, user: models.User, **values: Any) -> models.RuntimeSession:
+    """Add one session of a harness that no managed agent claims."""
+    fields: dict[str, Any] = {
+        "session_source_type": "opencode",
+        "session_source_id": f"example:{uuid4().hex}",
+        "started_at": utcnow(),
+        "last_activity_at": utcnow(),
+        **values,
+    }
+    row = models.RuntimeSession(account_id=user.account_id, **fields)
+    db.add(row)
+    db.flush()
+    return row
+
+
+@pytest.fixture
+def parent(db_session: Session, test_user: models.User) -> models.RuntimeSession:
+    """The live session that starts the workers."""
+    return session(db_session, test_user, title="Release conductor")
+
+
+@pytest.fixture
+def add(
+    db_session: Session, test_user: models.User, parent: models.RuntimeSession
+) -> Callable[..., Worker]:
+    """Add a registered worker in the given state."""
+
+    def build(
+        state: str | None = "failed",
+        *,
+        running: bool = False,
+        registered: bool = True,
+        under: models.RuntimeSession | None = parent,
+        outcome: dict[str, Any] | None = None,
+        **values: Any,
+    ) -> Worker:
+        now = utcnow()
+        ended = None if running else values.get("finalized_at", now)
+        child = (
+            session(
+                db_session,
+                test_user,
+                parent_session_id=under.id if under else None,
+                ended_at=ended,
+            )
+            if registered
+            else None
+        )
+        fields: dict[str, Any] = {
+            "alias": f"docs-{uuid4().hex[:6]}",
+            "task": f"Refresh docs {uuid4().hex[:6]}",
+            "claimed_at": now,
+            "exited_at": ended,
+            "finalized_at": ended,
+            "exit_code": None if running else 0,
+            **values,
+        }
+        spawn = models.SessionSpawn(
+            account_id=test_user.account_id,
+            parent_session_id=under.id if under else None,
+            runtime_session_id=child.id if child else None,
+            ticket_hash=uuid4().hex,
+            ticket_expires_at=now + timedelta(minutes=15),
+            **fields,
+        )
+        db_session.add(spawn)
+        db_session.flush()
+        if state is None:
+            return spawn, None
+        facts = {"question": "Which branch?"} if state == "needs_owner" else {}
+        declared = session_supervision.append_outcome(
+            db_session,
+            spawn.id,
+            declared_by="session",
+            state=state,
+            **{"pull_requests": [], **facts, **(outcome or {})},
+        )
+        db_session.refresh(declared)
+        return spawn, declared
+
+    return build
+
+
+def items(client: TestClient, **params: Any) -> dict[str, dict[str, Any]]:
+    """The worker rows of one Inbox read, by item id."""
+    response = client.get(INBOX, params=params)
+    assert response.status_code == 200, response.text
+    return {
+        row["id"]: row
+        for row in response.json()["items"]
+        if row["evidence"].get("source") == "worker"
+    }
+
+
+def key(spawn: models.SessionSpawn) -> str:
+    """The Inbox id of a worker."""
+    return worker_inbox.item_id(spawn.id)
+
+
+def answer(client: TestClient, worker: Worker, text: str = "Use main") -> Any:
+    """Answer the question a worker declared."""
+    spawn, outcome = worker
+    assert outcome is not None
+    return client.post(
+        f"{INBOX}/workers/{spawn.id}/answer",
+        json={"answer": text, "outcome_id": str(outcome.id)},
+    )
+
+
+def test_questions_and_failures_are_listed_and_counted(
+    client: TestClient, add: Callable[..., Worker], parent: models.RuntimeSession
+) -> None:
+    """A question and two kinds of failure wait. A clean exit does not."""
+    before = client.get(COUNT).json()
+    asked, _ = add("needs_owner", alias="docs", task="Refresh docs")
+    failed, _ = add(
+        "failed",
+        exit_code=1,
+        outcome={
+            "summary": "Build broke\nsee log",
+            "pull_requests": ["https://example.com/pull/1"],
+        },
+    )
+    crashed, _ = add(None, exit_code=137, exit_signal=9)
+    silent, _ = add(None)
+    clean, _ = add("clean", outcome={"summary": "Done"})
+    running, _ = add("failed", running=True)
+
+    rows = items(client)
+    assert set(rows) == {key(asked), key(failed), key(crashed), key(silent)}
+    question = rows[key(asked)]
+    assert question["kind"] == "questions" and question["eligible"]
+    assert question["title"] == "Worker docs has a question"
+    assert question["detail"] == (
+        "Which branch? · Refresh docs · under Release conductor"
+    )
+    evidence = question["evidence"]
+    assert evidence["question"] == "Which branch?"
+    assert evidence["can_answer"] is True
+    assert evidence["answer_to"] == {
+        "kind": "parent",
+        "session_id": str(parent.id),
+        "name": "Release conductor",
+    }
+    failure = rows[key(failed)]
+    assert failure["kind"] == "failures"
+    assert failure["title"] == f"Worker {failed.alias} failed"
+    assert failure["detail"].startswith("Build broke see log")
+    assert failure["evidence"]["links"] == ["https://example.com/pull/1"]
+    assert failure["evidence"]["exit_code"] == 1
+    assert "signal 9" in rows[key(crashed)]["detail"]
+    assert rows[key(silent)]["title"].endswith("ended without a report")
+
+    counts = client.get(COUNT).json()
+    assert counts["by_kind"]["questions"] - before["by_kind"]["questions"] == 1
+    assert counts["by_kind"]["failures"] - before["by_kind"]["failures"] == 3
+    assert counts["waiting"] - before["waiting"] == 4
+    assert counts["decisions"] - before["decisions"] == 1
+
+    assert set(items(client, kind="questions")) == {key(asked)}
+    assert set(items(client, kind="failures")) == {
+        key(failed),
+        key(crashed),
+        key(silent),
+    }
+    assert not items(client, kind="limits")
+    assert set(items(client, q=key(failed))) == {key(failed)}
+
+
+def test_paging_keeps_worker_rows_in_one_order(
+    client: TestClient, add: Callable[..., Worker]
+) -> None:
+    """Questions lead, and a cursor neither repeats nor skips a worker."""
+    expected = {key(add("needs_owner")[0]) for _ in range(3)}
+    expected |= {key(add("failed")[0]) for _ in range(3)}
+    seen: list[str] = []
+    cursor = None
+    while True:
+        params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
+        body = client.get(INBOX, params=params).json()
+        seen += [row["id"] for row in body["items"]]
+        cursor = body["next_cursor"]
+        if not cursor:
+            break
+    workers = [found for found in seen if found.startswith("worker:")]
+    assert len(workers) == 6 and set(workers) == expected
+
+
+def test_items_leave_when_they_stop_being_true(
+    db_session: Session,
+    client: TestClient,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """A stop, a restart, a newer result and an old event end the need."""
+    now = utcnow()
+    add("needs_owner", stop_requested_at=now)
+    add("failed", stop_requested_at=now, stop_reason="No longer needed")
+    for state in ("needs_owner", "failed"):
+        add(state, task=f"Again {state}", created_at=now - timedelta(hours=1))
+        add("clean", task=f"Again {state}", outcome={"summary": "Done"})
+        orphan = {"under": None, "task": f"Alone {state}"}
+        add(state, created_at=now - timedelta(hours=1), **orphan)
+        add("clean", outcome={"summary": "Done"}, **orphan)
+    fixed, _ = add("failed")
+    session_supervision.append_outcome(
+        db_session,
+        fixed.id,
+        declared_by="operator",
+        state="clean",
+        summary="It was fine",
+        pull_requests=[],
+    )
+    add("failed", finalized_at=now - worker_inbox.FAILURE_WINDOW - timedelta(hours=1))
+    assert items(client) == {}
+
+    # The same words under another parent are other work.
+    other = session(db_session, parent, title="Another conductor")
+    kept, _ = add("failed", task="Shared", created_at=now - timedelta(hours=1))
+    add("clean", task="Shared", under=other, outcome={"summary": "Done"})
+    # Without a task there is nothing to match.
+    bare, _ = add("failed", task=None, created_at=now - timedelta(hours=1))
+    add("clean", task=None, outcome={"summary": "Done"})
+    assert set(items(client)) == {key(kept), key(bare)}
+
+
+def test_a_failure_the_parent_took_up_leaves_unless_the_owner_was_alerted(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """The parent's turn settles a failure, as for the alert, but no silence."""
+
+    def told(state: str | None, **values: Any) -> str:
+        note_id = uuid4().hex[:16]
+        note = crud_agent_control_command.create_note(
+            db_session,
+            account_id=test_user.account_id,
+            managed_agent_id=None,
+            runtime_session_id=parent.id,
+            note_id=note_id,
+            body="Subsession exited",
+            envelope={},
+            author_display=None,
+            author_auth_method="agent",
+            created_by_user_id=None,
+            expires_at=None,
+            commit=False,
+        )
+        note.acknowledged_turn_id = "turn-1"
+        return key(add(state, parent_note_id=note_id, **values)[0])
+
+    told("failed")
+    alerted = told("failed", owner_alert_state="failed")
+    silent = told(None)
+    question = told("needs_owner")
+    assert set(items(client)) == {alerted, silent, question}
+
+
+def test_visibility_is_that_of_worker_results(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member kept to their own work sees the same workers in both places."""
+    owner = models.ManagedAgent(
+        account_id=test_user.account_id,
+        owner_user_id=test_user.id,
+        display_name="Mine",
+        agent_kind="opencode",
+        session_source_type="opencode",
+        session_source_id=f"mine-{uuid4().hex}",
+        lifecycle_updated_at=utcnow(),
+        last_seen_at=utcnow(),
+        lifecycle_state="active",
+    )
+    db_session.add(owner)
+    db_session.flush()
+    mine = session(
+        db_session,
+        test_user,
+        session_source_id=f"{owner.session_source_id}:run",
+        title="My conductor",
+    )
+    unclaimed, _ = add("needs_owner", registered=False, under=mine)
+    theirs, _ = add("failed", under=mine)
+    own_child, own_outcome = add("needs_owner")
+    child = db_session.get(models.RuntimeSession, own_child.runtime_session_id)
+    assert child is not None
+    child.session_source_id = f"{owner.session_source_id}:child"
+    hidden, hidden_outcome = add("needs_owner")
+    db_session.flush()
+    everyone = {key(row) for row in (unclaimed, theirs, own_child, hidden)}
+    assert set(items(client)) == everyone
+
+    from preloop.api.endpoints import session_supervision as supervision
+    from preloop.services import member_scope
+
+    for module in (api, supervision, member_scope):
+        monkeypatch.setattr(module, "own_work_user_id", lambda *_: test_user.id)
+    rows = items(client)
+    assert set(rows) == {key(unclaimed), key(own_child)}
+    listed = client.get(RESULTS + "/results", params={"result": "exceptions"}).json()
+    assert {f"worker:{row['spawn_id']}" for row in listed["items"]} == set(rows)
+    assert {row["inbox_item_id"] for row in listed["items"]} == set(rows)
+    # Somebody else's parent session is neither named nor written to.
+    evidence = rows[key(own_child)]["evidence"]
+    assert evidence["parent"] is None and evidence["parent_session_id"] is None
+    assert "Release conductor" not in str(rows)
+    # Without that parent only the worker itself is left, and it has ended.
+    assert evidence["answer_to"]["session_id"] == str(child.id)
+    assert evidence["can_answer"] is False
+    assert evidence["answer_blocked"]["message"]
+    refused = answer(client, (own_child, own_outcome))
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["message"] == evidence["answer_blocked"]["message"]
+    assert client.get(COUNT).json()["by_kind"]["questions"] == 2
+
+    assert answer(client, (hidden, hidden_outcome)).status_code == 404
+    body = {"fingerprint": "x", "reason": "fixed"}
+    assert client.put(DISMISS + key(hidden), json=body).status_code == 404
+    assert client.delete(DISMISS + key(hidden)).status_code == 404
+    assert client.put(DISMISS + "worker:nonsense", json=body).status_code == 404
+
+
+def test_private_aliases_and_permission_hide_workers(
+    client: TestClient,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A private parent hides its workers, and so does a missing permission."""
+    from sqlalchemy import select
+
+    worker = add("needs_owner")
+    assert items(client)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "preloop.models.crud.agent_settings.private_aliases",
+            lambda *_: [
+                select(models.RuntimeSession.id).where(
+                    models.RuntimeSession.id == parent.id
+                )
+            ],
+        )
+        assert items(client) == {}
+        assert answer(client, worker).status_code == 404
+    rights = ["view_approvals", "view_flows"]
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: rights)
+    assert items(client) == {}
+    assert client.get(COUNT).json()["by_kind"]["questions"] == 0
+    # Reading is not steering: without control the question shows, unanswerable.
+    rights.append("view_runtime_sessions")
+    row = items(client)[key(worker[0])]
+    assert row["evidence"]["can_answer"] is False
+    assert row["evidence"]["answer_to"] is not None
+
+
+def test_another_account_sees_nothing(
+    db_session: Session, add: Callable[..., Worker], test_viewer_user: models.User
+) -> None:
+    """Workers never cross the account boundary."""
+    from preloop.models.crud import console_inbox as crud
+
+    spawn, _ = add("needs_owner")
+    if test_viewer_user.account_id == spawn.account_id:
+        pytest.skip("The viewer fixture shares the account")
+    access = crud.InboxAccess(view_sessions=True, answer_workers=True)
+    rows, _ = crud.read_page(db_session, test_viewer_user, access)
+    assert rows == []
+
+
+def test_an_answer_goes_to_the_parent_of_an_exited_worker(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """The parent reads the answer with its question; the item moves on."""
+    worker = add("needs_owner", alias="docs", task="Refresh docs")
+    before = client.get(COUNT).json()
+    response = answer(client, worker, "  Use main  ")
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert receipt["delivered_to"] == {
+        "kind": "parent",
+        "session_id": str(parent.id),
+        "name": "Release conductor",
+    }
+    assert receipt["delivery"] == "note" and receipt["state"] == "pending"
+    [note] = crud_agent_control_command.list_notes(
+        db_session, account_id=test_user.account_id, runtime_session_id=parent.id
+    )
+    assert note.body.startswith("Answer for worker docs (task: Refresh docs): Use main")
+    assert "The worker asked: Which branch?" in note.body
+    assert note.created_by_user_id == test_user.id
+
+    assert items(client) == {}
+    after = client.get(COUNT).json()
+    assert before["waiting"] - after["waiting"] == 1
+    assert after["decided"] - before["decided"] == 1
+    [decided] = items(client, state="decided").values()
+    assert decided["state"] == "decided" and decided["decided_at"]
+    assert decided["evidence"]["comment"] == "Use main"
+    assert decided["evidence"]["answer_to"]["name"] == "Release conductor"
+    assert decided["evidence"]["answered_by"]
+    assert items(client, state="decided", kind="failures") == {}
+    # It is an answer, not a dismissal to restore.
+    assert client.get(INBOX + "/dismissed").json()["items"] == []
+    assert answer(client, worker).status_code == 409
+
+
+def test_an_answer_goes_to_a_worker_that_still_runs(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+) -> None:
+    """A live worker reads its own answer."""
+    worker = add("needs_owner", running=True)
+    row = items(client)[key(worker[0])]
+    assert row["evidence"]["answer_to"]["kind"] == "worker"
+    receipt = answer(client, worker).json()
+    assert receipt["delivered_to"]["kind"] == "worker"
+    [note] = crud_agent_control_command.list_notes(
+        db_session,
+        account_id=test_user.account_id,
+        runtime_session_id=worker[0].runtime_session_id,
+    )
+    assert note.body.startswith("Answer to your question: Use main")
+
+
+@pytest.mark.parametrize("lost", ["expired", "undeliverable", "late"])
+def test_an_answer_that_never_arrived_brings_the_question_back(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+    lost: str,
+) -> None:
+    """The queue follows the delivery, not the click."""
+    worker = add("needs_owner")
+    assert answer(client, worker, "Use main").status_code == 200
+    [note] = crud_agent_control_command.list_notes(
+        db_session, account_id=test_user.account_id, runtime_session_id=parent.id
+    )
+    if lost == "late":
+        note.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    else:
+        note.status = lost
+    db_session.flush()
+    row = items(client)[key(worker[0])]
+    undelivered = row["evidence"]["undelivered_answer"]
+    assert undelivered["text"] == "Use main"
+    assert undelivered["state"] == ("expired" if lost == "late" else lost)
+    assert items(client, state="decided") == {}
+    assert answer(client, worker, "Use main again").status_code == 200
+    assert items(client) == {}
+
+
+def test_a_question_nobody_can_read_an_answer_to_says_so(
+    db_session: Session,
+    client: TestClient,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """No answer box for a session that has ended and cannot be resumed."""
+    worker = add("needs_owner")
+    parent.ended_at = utcnow()
+    db_session.flush()
+    evidence = items(client)[key(worker[0])]["evidence"]
+    assert evidence["can_answer"] is False
+    assert evidence["answer_blocked"]["message"]
+    refused = answer(client, worker)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["message"]
+    assert key(worker[0]) in items(client)
+
+
+def test_a_stale_question_is_not_answered(
+    db_session: Session, client: TestClient, add: Callable[..., Worker]
+) -> None:
+    """An answer names the declaration it was written for."""
+    spawn, first = add("needs_owner")
+    session_supervision.append_outcome(
+        db_session,
+        spawn.id,
+        declared_by="parent",
+        state="needs_owner",
+        question="Which tag?",
+        pull_requests=[],
+    )
+    assert answer(client, (spawn, first)).status_code == 409
+    assert client.post(
+        f"{INBOX}/workers/{spawn.id}/answer",
+        json={"answer": "   ", "outcome_id": str(uuid4())},
+    ).status_code in (409, 422)
+    assert items(client)[key(spawn)]["evidence"]["question"] == "Which tag?"
+
+
+def test_an_agent_cannot_answer_for_a_person(
+    client: TestClient, add: Callable[..., Worker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's own credential reads the question and may not answer it."""
+    worker = add("needs_owner")
+    monkeypatch.setattr(api, "is_managed_execution_credential", lambda _: True)
+    assert items(client)[key(worker[0])]["evidence"]["can_answer"] is False
+    assert answer(client, worker).status_code == 403
+
+
+def test_a_handled_failure_leaves_until_it_is_restored_or_changes(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+) -> None:
+    """Handled works like a dismissed flow failure, for this worker only."""
+    spawn, _ = add("failed")
+    other, _ = add("failed")
+    row = items(client)[key(spawn)]
+    url = DISMISS + key(spawn)
+    body = {"fingerprint": row["fingerprint"], "reason": "fixed"}
+    assert client.put(url, json=body).status_code == 200
+    assert set(items(client)) == {key(other)}
+    [hidden] = client.get(INBOX + "/dismissed").json()["items"]
+    assert hidden["id"] == key(spawn)
+    node = client.get(f"{RESULTS}/spawns/{spawn.id}").json()
+    assert node["inbox_item_id"] is None
+    assert client.delete(url).status_code == 204
+    assert set(items(client)) == {key(spawn), key(other)}
+    assert client.put(url, json=body).status_code == 200
+    session_supervision.append_outcome(
+        db_session,
+        spawn.id,
+        declared_by="parent",
+        state="failed",
+        summary="Another reason",
+        pull_requests=[],
+    )
+    assert key(spawn) in items(client)
+    crud_attention_dismissal.delete_by_item(
+        db_session, account_id=test_user.account_id, item_id=key(spawn)
+    )
+    node = client.get(f"{RESULTS}/spawns/{spawn.id}").json()
+    assert UUID(node["spawn_id"]) == spawn.id
+    assert node["inbox_item_id"] == key(spawn)

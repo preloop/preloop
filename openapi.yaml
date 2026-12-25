@@ -26757,6 +26757,56 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/inbox/workers/{spawn_id}/answer:
+    post:
+      tags:
+      - Console
+      summary: Answer Worker
+      description: 'Send the owner''s answer to the agent that can continue the work.
+
+
+        A running worker reads it itself. A worker that has exited is not resumed:
+
+        the answer goes to the session that started it. The delivery uses the
+
+        operator note path, with its permission, audit entry and rate limit.'
+      operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkerAnswerRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerAnswerReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
       tags:
@@ -61725,7 +61775,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -66694,6 +66743,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -66711,6 +66761,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -66746,6 +66797,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -66757,6 +66809,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -66839,6 +66892,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -66870,6 +66924,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -66886,6 +66941,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -66896,6 +66952,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -66906,6 +66963,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -66940,6 +66998,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -73642,11 +73701,9 @@ components:
       properties:
         measured:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -78163,20 +78220,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -78215,25 +78276,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -78247,6 +78313,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -95527,7 +95594,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -95544,7 +95610,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -116943,6 +117008,12 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Outcome'
           - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
       type: object
       required:
       - id
@@ -117514,7 +117585,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
@@ -119196,6 +119266,74 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkerAnswerReceipt:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        delivered_to:
+          $ref: '#/components/schemas/WorkerAnswerTarget'
+        delivery:
+          type: string
+          enum:
+          - prompt
+          - note
+          title: Delivery
+          description: 'prompt: starts or queues a turn in that session. note: read
+            at the session''s next step.'
+        state:
+          type: string
+          title: State
+          description: Delivery state of the note or prompt.
+      type: object
+      required:
+      - item_id
+      - delivered_to
+      - delivery
+      - state
+      title: WorkerAnswerReceipt
+      description: Where an answer went and how it will be read.
+    WorkerAnswerRequest:
+      properties:
+        answer:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Answer
+        outcome_id:
+          type: string
+          format: uuid
+          title: Outcome Id
+          description: The declaration being answered (`evidence.outcome_id`).
+      type: object
+      required:
+      - answer
+      - outcome_id
+      title: WorkerAnswerRequest
+      description: An answer to the question a worker asked when it declared its result.
+    WorkerAnswerTarget:
+      properties:
+        kind:
+          type: string
+          enum:
+          - worker
+          - parent
+          title: Kind
+        session_id:
+          type: string
+          format: uuid
+          title: Session Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+      type: object
+      required:
+      - kind
+      - session_id
+      title: WorkerAnswerTarget
+      description: The session an answer was sent to.
     WorkerResultCounts:
       properties:
         counts:
