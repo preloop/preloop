@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
+  buttons that decide in place, with the request laid out in fields. The
+  Mattermost server needs outbound HTTPS to your Preloop address.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run
@@ -166,6 +169,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Approval pushes are sent for immediate delivery. Ordinary requests used the
+  power-saving priority, so a sleeping phone could hold them back. On Android the
+  app now builds the notification, which lets it offer Approve and Decline.
+  Pushes stop at the request's deadline.
+- Emails, pushes, chat posts and escalations read the request again right before
+  sending, and are skipped once it is decided or expired.
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.
