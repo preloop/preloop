@@ -54,7 +54,7 @@ from preloop.api.endpoints.issue_compliance import (
 from preloop.schemas.issue_triage import IssueTriageContext, IssueTriageResult
 from preloop.utils.azure_devops_work_items import parse_work_item_url
 from preloop.utils.issue_urls import parse_issue_url
-from preloop.utils.permissions import require_permission
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.schemas.issue import IssueCreate
 from preloop.schemas.tracker_models import IssueUpdate
 from preloop.schemas.mcp import (
@@ -71,6 +71,7 @@ from preloop.tools.builtin_defs import GET_ISSUE_SCHEMA, PR_REFERENCE_FORMS
 
 from preloop.services.duplicate_detection import DuplicateDetector
 from preloop.config import get_settings
+from preloop.models import models
 from preloop.models.crud import (
     CRUDIssue,
     CRUDProject,
@@ -1183,6 +1184,29 @@ async def _tool_user(db: Session) -> Any:
     return user
 
 
+@require_permission("view_issues")
+async def _require_issue_view(*, db: Session, current_user: models.User) -> None:
+    """Apply the REST issue read permission to a tracker tool call."""
+
+
+@require_permission("edit_issues")
+async def _require_issue_edit(*, db: Session, current_user: models.User) -> None:
+    """Apply the REST issue write permission to a tracker tool call."""
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "edit_issues"), session=db
+    )
+
+
+@require_permission("create_issues")
+async def _require_pull_request_create(
+    *, db: Session, current_user: models.User
+) -> None:
+    """Use the issue creation grant to open pull requests."""
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "create_issues"), session=db
+    )
+
+
 async def _triage_provider(
     db: Session, current_user: Any, issue: str
 ) -> tuple[Any, Any]:
@@ -1594,6 +1618,7 @@ async def get_issue(
     """
     db = _get_tool_db()
     current_user = await _tool_user(db)
+    await _require_issue_view(db=db, current_user=current_user)
     requested = list(include or [])
     unknown = [name for name in requested if name not in TRIAGE_INCLUDES]
     if unknown:
@@ -1889,6 +1914,7 @@ async def update_issue(
             title=title,
         )
 
+    await _require_issue_edit(db=db, current_user=current_user)
     try:
         issue_obj = await _find_or_sync_issue(db, issue, current_user)
     except IssueAmbiguousError as e:
@@ -2928,6 +2954,7 @@ async def add_comment(
     else:
         # This is a regular issue. The lookup parses tracker URLs (GitHub,
         # GitLab /-/issues/ and /-/work_items/, Jira) to an exact key itself.
+        await _require_issue_edit(db=db, current_user=current_user)
         try:
             issue_obj = resolved_issue or await _find_or_sync_issue(
                 db, target, current_user
@@ -3951,6 +3978,7 @@ async def create_pull_request(
     from preloop.schemas.mcp import CreatePullRequestResponse
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
+    await _require_pull_request_create(db=db, current_user=current_user)
 
     # Parse project identifier
     project_path = project
