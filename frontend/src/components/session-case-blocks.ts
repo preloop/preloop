@@ -100,7 +100,12 @@ export function rulesText(rules: SessionCase['rules']): string {
 export function costText(cost: SessionCase['cost']): string {
   if (!cost.visible) return 'Spend needs permission to view cost.';
   if (!cost.metered) return 'Not metered: no model requests were recorded.';
-  const requests = plural(cost.requests, 'model request', 'model requests');
+  const failed = cost.failed_requests ?? 0;
+  const requests =
+    plural(cost.requests, 'model request', 'model requests') +
+    (failed && failed < cost.requests
+      ? ` · ${failed.toLocaleString()} failed`
+      : '');
   if (cost.currency === 'MIXED') return requests + ' · Multiple currencies';
   // List prices are in USD, and covered use has no currency of its own.
   const covered = !!cost.subscription?.request_count;
@@ -113,13 +118,13 @@ export function costText(cost: SessionCase['cost']): string {
       amount: cost.estimated_cost,
       requests: cost.requests,
       unpriced: cost.unpriced_requests,
+      failed: cost.failed_requests,
       covered: cost.subscription,
     },
     format,
     format
   );
-  if (label.kind === 'unknown')
-    return requests + ' · No price is known for them.';
+  if (label.kind === 'unknown') return requests + ' · No cost was recorded.';
   return [label.text + (label.note ? ', ' + label.note : ''), requests].join(
     ' · '
   );

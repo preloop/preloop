@@ -62865,6 +62865,11 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        failed_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Failed Requests
         subscription:
           anyOf:
           - $ref: '#/components/schemas/SessionSubscription'
@@ -111623,6 +111628,10 @@ components:
           type: integer
           title: Unpriced Requests
           default: 0
+        failed_requests:
+          type: integer
+          title: Failed Requests
+          default: 0
         subscription:
           anyOf:
           - $ref: '#/components/schemas/SessionSubscription'
@@ -112332,6 +112341,11 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        failed_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Failed Requests
         subscription:
           anyOf:
           - $ref: '#/components/schemas/SessionSubscription'

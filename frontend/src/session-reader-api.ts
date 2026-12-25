@@ -78,6 +78,7 @@ export interface SessionRow {
   cost_withheld?: boolean;
   currency?: string | null;
   unpriced_requests?: number | null;
+  failed_requests?: number | null;
   /** Requests a subscription paid for; absent from an older server. */
   subscription?: CoveredUse | null;
   can_continue: boolean;
@@ -299,6 +300,7 @@ export interface SessionCase {
     currency: string;
     requests: number;
     unpriced_requests: number;
+    failed_requests?: number;
     subscription?: CoveredUse | null;
     metered: boolean;
     /** Preloop's own requests about the session, left out of the estimate. */

@@ -299,11 +299,17 @@ export function sessionFacts(
     else if (cost.currency === 'MIXED') facts.push('Multiple currencies');
     else if (
       !cost.subscription?.request_count &&
-      (!Number.isFinite(cost.estimated_cost) ||
-        !cost.currency ||
-        cost.unpriced_requests == null)
+      (!cost.currency ||
+        cost.unpriced_requests == null ||
+        (cost.estimated_cost == null && cost.unpriced_requests > 0))
     )
       facts.push('Price unknown');
+    else if (
+      cost.estimated_cost == null &&
+      !cost.subscription?.request_count &&
+      cost.failed_requests !== cost.requests
+    )
+      facts.push('No cost recorded');
     else facts.push(costText(cost).split(' · ')[0]);
   } else if (!cost && row.cost_withheld === false && row.request_count === 0)
     facts.push('Cost not metered');

@@ -1182,6 +1182,8 @@ class SessionCost(BaseModel):
     currency: str = "USD"
     requests: int = 0
     unpriced_requests: int = 0
+    #: Requests that ended in an error, whatever they cost.
+    failed_requests: int = 0
     subscription: Optional[SessionSubscription] = None
     metered: bool = False
     # Preloop's own requests about the session, in USD; not in estimated_cost.
@@ -1426,6 +1428,7 @@ def read_session_case(
             currency=(usage.currency or "USD").upper(),
             requests=usage.requests,
             unpriced_requests=usage.requests - usage.priced,
+            failed_requests=usage.failed,
             subscription=usage.subscription,
             metered=usage.requests > 0,
             internal_cost=usage.internal_spend,

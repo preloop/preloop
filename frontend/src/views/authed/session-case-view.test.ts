@@ -1251,6 +1251,20 @@ describe('session-case-view', () => {
     const unpriced = sessionFacts(cached, { ...cost, visible: true });
     expect(unpriced).not.to.include('$12.34 est.');
     expect(unpriced).to.include('Price unknown');
+    // A refused request used no tokens, so no price is missing.
+    const refused = {
+      ...cost,
+      visible: true,
+      requests: 3,
+      unpriced_requests: 0,
+      failed_requests: 3,
+    };
+    expect(sessionFacts(cached, refused)).to.include(
+      'No cost, every request failed'
+    );
+    expect(costText(refused)).to.equal(
+      'No cost, every request failed · 3 model requests'
+    );
   });
 
   it('names covered use that has no cost of its own', () => {
