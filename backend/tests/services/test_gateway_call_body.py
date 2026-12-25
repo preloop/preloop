@@ -2,6 +2,7 @@
 
 import copy
 import json
+import time
 from typing import Any
 
 import pytest
@@ -10,6 +11,8 @@ from preloop.services.gateway_activity_body import payload_bytes, slim_gateway_p
 from preloop.services.gateway_call_body import (
     PREVIEW_MAX_BYTES,
     PREVIEW_MESSAGE_CHARS,
+    _excerpt,
+    _typed,
     has_content,
     join_gateway_call,
     last_user_excerpt,
@@ -259,3 +262,36 @@ def test_many_parallel_calls_still_fit() -> None:
 def test_no_content_leaves_an_empty_call_alone() -> None:
     assert not has_content({"api_usage_id": "x", "outcome": "error"})
     assert not has_content(None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<system-reminder>a</system-reminder>Fix it.", "Fix it."),
+        (
+            "One <system-reminder>a</system-reminder>two"
+            "<system-reminder>\nb\n</system-reminder> three",
+            "One two three",
+        ),
+        ("Fix <system-reminder>left open", "Fix <system-reminder>left open"),
+        ("</system-reminder> Fix it.", "</system-reminder> Fix it."),
+    ],
+)
+def test_typed_text_leaves_out_whole_reminders(text: str, expected: str) -> None:
+    assert _typed(text) == expected
+
+
+def test_many_unclosed_reminders_are_read_once() -> None:
+    text = "<system-reminder>" * 200_000
+    started = time.perf_counter()
+    assert _typed(text) == text
+    assert time.perf_counter() - started < 1
+
+
+def test_excerpt_ends_at_a_word() -> None:
+    assert _excerpt("Fix it.") == "Fix it."
+    assert _excerpt("ab " * 200) == ("ab " * 100).strip()
+    cut = _excerpt("word " * 59 + "secret-value-that-goes-on")
+    assert cut == ("word " * 59).strip()
+    assert _excerpt("a" * 300 + " b") == "a" * 300
+    assert _excerpt("a" * 5000) == ""

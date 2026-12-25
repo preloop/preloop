@@ -67,7 +67,7 @@ _ENTRY_COUNTS = (64, 32, 16, 8, 4, 2, 1)
 _MARKER_CHARS = 40
 _CUT = re.compile(r"\[\.\.\. truncated \d+ chars \.\.\.\]")
 _CAPPED = re.compile(r"\.\.\. \[truncated( \d+ bytes)?\]$")
-_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+_REMINDER_START, _REMINDER_END = "<system-reminder>", "</system-reminder>"
 
 
 @dataclass(frozen=True)
@@ -288,7 +288,14 @@ def _messages(payload: Any) -> list[dict[str, Any]]:
 
 def _typed(text: str) -> str:
     """Return what a person wrote, without the reminders a harness adds."""
-    return _REMINDER.sub("", text).strip()
+    kept, position = [], 0
+    while (start := text.find(_REMINDER_START, position)) >= 0:
+        end = text.find(_REMINDER_END, start)
+        if end < 0:
+            break
+        kept.append(text[position:start])
+        position = end + len(_REMINDER_END)
+    return "".join([*kept, text[position:]]).strip()
 
 
 def _excerpt(text: str) -> str:
@@ -296,9 +303,12 @@ def _excerpt(text: str) -> str:
     if len(typed) <= USER_EXCERPT_CHARS:
         return typed
     # End at a word: half a value would escape a later redaction of the whole.
-    words = re.match(r"(.*\S)\s", typed[: USER_EXCERPT_CHARS + 1], re.DOTALL)
-    if words is not None:
-        return words.group(1)
+    start = typed[: USER_EXCERPT_CHARS + 1]
+    if start[-1].isspace():
+        return start.rstrip()
+    words = start.split()
+    if len(words) > 1:
+        return start[: start.rindex(words[-1])].rstrip()
     # Not every script separates words.
     return "" if typed.isascii() else typed[:USER_EXCERPT_CHARS]
 
