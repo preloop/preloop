@@ -30,6 +30,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import '../../../components/view-header';
 import '../../../components/mfa-card';
+import { notOffered } from '../../../components/read-failed';
 import '../../../components/sign-in-policy-card';
 import { setSignInNotice } from '../../../services/mfa';
 
@@ -55,6 +56,10 @@ export class SecurityView extends LitElement {
   @state()
   private passkeysEnabled = false;
 
+  /** The passkeys could not be read, which is not the same as none. */
+  @state()
+  private passkeysFailed = false;
+
   @state()
   private passkeyMessage = '';
 
@@ -69,10 +74,16 @@ export class SecurityView extends LitElement {
   private passkeyOnlyBusy = false;
 
   @state()
+  private passkeyOnlyFailed = false;
+
+  @state()
   private cliSessions: CliSession[] = [];
 
   @state()
   private cliSessionsLoaded = false;
+
+  @state()
+  private cliSessionsFailed = false;
 
   @state()
   private cliSessionMessage = '';
@@ -87,9 +98,12 @@ export class SecurityView extends LitElement {
     try {
       this.cliSessions = await listCliSessions();
       this.cliSessionsLoaded = true;
-    } catch {
-      // A failed list must not break the security page; hide the card.
+      this.cliSessionsFailed = false;
+    } catch (error) {
+      // A failed list must not break the security page. Only a server
+      // without this list leaves the card out.
       this.cliSessionsLoaded = false;
+      this.cliSessionsFailed = !notOffered(error);
     }
   }
 
@@ -118,13 +132,29 @@ export class SecurityView extends LitElement {
   }
 
   private renderCliSessions() {
+    if (this.cliSessionsFailed) {
+      return html`
+        <div class="card" data-testid="cli-sessions">
+          <div class="card-header">
+            <h3 tabindex="-1" id="cli-logins">CLI logins</h3>
+          </div>
+          <div class="card-body">
+            <read-failed
+              message="Your CLI logins could not be loaded."
+              .retry=${() => this.loadCliSessions()}
+              .focusAfter=${() => this.heading('cli-logins')}
+            ></read-failed>
+          </div>
+        </div>
+      `;
+    }
     if (!this.cliSessionsLoaded) {
       return '';
     }
     return html`
       <div class="card" data-testid="cli-sessions">
         <div class="card-header">
-          <h3>CLI logins</h3>
+          <h3 tabindex="-1" id="cli-logins">CLI logins</h3>
         </div>
         <div class="card-body">
           <p>
@@ -171,27 +201,36 @@ export class SecurityView extends LitElement {
     `;
   }
 
+  private heading(id: string): HTMLElement | null {
+    return this.renderRoot.querySelector<HTMLElement>('#' + id);
+  }
+
   private async loadPasskeys() {
+    // A browser without passkeys has nothing to load or to try again.
+    if (!passkeysSupported()) return;
     try {
       const features = await getFeatures();
-      this.passkeysEnabled =
-        features.features['passkeys'] !== false && passkeysSupported();
-      if (this.passkeysEnabled) {
+      if (features.features['passkeys'] !== false) {
         this.passkeys = await listPasskeys();
-        await this.loadPasskeyOnly();
+        this.passkeysEnabled = true;
+        void this.loadPasskeyOnly();
       }
-    } catch {
+      this.passkeysFailed = false;
+    } catch (error) {
       // Passkey list failure must not break the security page.
       this.passkeysEnabled = false;
+      this.passkeysFailed = !notOffered(error);
     }
   }
 
   private async loadPasskeyOnly() {
     try {
       this.passkeyOnly = (await getPasskeyOnly()).enabled;
-    } catch {
+      this.passkeyOnlyFailed = false;
+    } catch (error) {
       // An older server has no setting: hide the switch, keep the card.
       this.passkeyOnly = null;
+      this.passkeyOnlyFailed = !notOffered(error);
     }
   }
 
@@ -217,6 +256,16 @@ export class SecurityView extends LitElement {
   }
 
   private renderPasskeyOnly() {
+    if (this.passkeyOnlyFailed) {
+      return html`<div class="passkey-only">
+        <read-failed
+          data-testid="passkey-only-failed"
+          message="Whether a passkey is required to sign in could not be loaded."
+          .retry=${() => this.loadPasskeyOnly()}
+          .focusAfter=${() => this.heading('passkeys')}
+        ></read-failed>
+      </div>`;
+    }
     if (this.passkeyOnly === null) {
       return '';
     }
@@ -478,7 +527,22 @@ export class SecurityView extends LitElement {
                     </div>
                   </div>
                 `
-              : ''
+              : this.passkeysFailed
+                ? html`
+                    <div class="card" data-testid="passkeys-failed">
+                      <div class="card-header">
+                        <h3 tabindex="-1" id="passkeys">Passkeys</h3>
+                      </div>
+                      <div class="card-body">
+                        <read-failed
+                          message="Your passkeys could not be loaded."
+                          .retry=${() => this.loadPasskeys()}
+                          .focusAfter=${() => this.heading('passkeys')}
+                        ></read-failed>
+                      </div>
+                    </div>
+                  `
+                : ''
           }
           ${isNewConsole() ? this.passwordForm() : ''}
           ${this.renderCliSessions()}
