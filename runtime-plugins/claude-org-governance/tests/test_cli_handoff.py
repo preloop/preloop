@@ -207,7 +207,10 @@ def test_both_layers_follow_the_truth_table(
 def test_enrolled_strict_hook_uses_registered_event(
     strict_device: Device, cli_binary: Path
 ) -> None:
-    """Both registered shims give the enrolled CLI the prompt event on bad input."""
+    """protects=Both registered shims give the enrolled CLI the prompt event on bad
+    input; fails_when=the CLI allows or returns a tool envelope;
+    no_claim=malformed fixture input.
+    """
     enroll(strict_device, cli_binary)
     run = strict_device.run_hook("UserPromptExpansion", "{")
     assert run.code == 0, run.stderr

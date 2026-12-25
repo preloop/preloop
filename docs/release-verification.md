@@ -129,6 +129,23 @@ instance release. To do that, set `PRELOOP_CLI_MANIFEST_FILE` to a file with
 the same schema. A file that does not validate is never served, and the error
 is logged.
 
+### Check a downloaded binary against the instance
+
+For example, to check a Linux x86-64 download before running it, use the
+same instance that the [organization owner selected](guide/clients/claude-organization.md).
+Choose the platform and filename for your device. This example needs `jq`
+and GNU `sha256sum`.
+
+```bash
+set -e
+manifest=$(curl -fsS https://preloop.example.com/install/cli-manifest.json)
+expected=$(printf '%s' "$manifest" | jq -er '.assets["linux-amd64"].sha256')
+printf '%s  %s\n' "$expected" preloop-linux-amd64 | sha256sum --check -
+```
+
+Require an `OK` result. If it differs, check the manifest version and download
+source. Do not execute the binary.
+
 ### Images built outside the release workflow
 
 The manifest is a build output (it is not in git), so an image built from a

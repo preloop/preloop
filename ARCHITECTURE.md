@@ -69,6 +69,15 @@ graph LR
     PreloopConsole --> API
 ```
 
+## Claude organization delivery
+
+The [organization plugin and optional runner](docs/architecture/discovery.md#claude-organization-discovery)
+share one device record. A connection enrollment key allows claims and
+missing-plugin reports. A device token authenticates plugin inventory,
+policy and bootstrap exchange. An inventory-only runner credential lets the
+user service report between sessions. See the [admin guide](docs/guide/clients/claude-organization.md)
+for delivery, rotation and removal.
+
 ## Chapters
 
 | Chapter | What it covers |

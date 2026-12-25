@@ -94,7 +94,10 @@ def test_deny_line_denies_with_its_reason(device: Device, event: str) -> None:
 
 @pytest.mark.parametrize("event", EVENTS)
 def test_backslash_id_and_windows_path_deny_reason(device: Device, event: str) -> None:
-    """A literal backslash survives both the lookup and the hook response."""
+    """protects=A literal backslash survives both the lookup and the hook response;
+    fails_when=lookup or JSON escaping changes a literal backslash;
+    no_claim=fixture cache.
+    """
     extension_id = r"foo\bar"
     reason = r"Blocked: C:\Windows\System32"
     device.cache(decisions() + f"skill\t{extension_id}\tdeny\t{reason}\n")
@@ -261,7 +264,10 @@ def test_strict_without_policy_fails_closed(strict_device: Device) -> None:
 
 @pytest.mark.skipif(os.name != "nt", reason="requires Git for Windows and PowerShell")
 def test_git_bash_uses_windows_powershell_hooks(strict_device: Device) -> None:
-    """Git Bash uses Windows managed settings and the correct event envelope."""
+    """protects=Git Bash uses Windows managed settings and the correct event envelope;
+    fails_when=the launcher ignores the managed hook or returns a tool envelope;
+    no_claim=fixture settings.
+    """
     event = "UserPromptExpansion"
     strict_device.shell = "sh"
     run = strict_device.run_hook(event, "{}")
@@ -402,7 +408,10 @@ def test_tool_input_resolves_to_kind_and_id(
 def test_hook_requires_https_or_exact_loopback(
     device: Device, url: str, allowed: bool
 ) -> None:
-    """Only a permitted instance URL lets the hook use the cached policy."""
+    """protects=Only a permitted instance URL lets the hook use the cached policy;
+    fails_when=an invalid URL activates a decision or a valid URL bypasses it;
+    no_claim=cached decision only.
+    """
     device.env["CLAUDE_PLUGIN_OPTION_URL"] = url
     device.cache(decisions())
     run = device.run_hook("PreToolUse", call("PreToolUse", "release-notes"))
@@ -769,7 +778,9 @@ def test_inventory_skips_housekeeping_skill_folders(device: Device) -> None:
 
 
 def test_inventory_backslash_id_round_trips(device: Device) -> None:
-    """A backslash is preserved in the reported id."""
+    """protects=A backslash is preserved in the reported id; fails_when=report encoding
+    changes the name; no_claim=fixture home.
+    """
     plugin_id = r"foo\bar@example-market"
     installed = {"plugins": {plugin_id: [{"version": "1.0"}]}}
     device.write(".claude/plugins/installed_plugins.json", json.dumps(installed))
@@ -783,7 +794,10 @@ def test_inventory_backslash_id_round_trips(device: Device) -> None:
 
 
 def test_inventory_cap_marks_each_omitted_kind_partial(device: Device) -> None:
-    """The report cap cannot imply that later rows or kinds were removed."""
+    """protects=The report cap cannot imply that later rows or kinds were removed;
+    fails_when=a truncated kind claims completeness; no_claim=synthetic file
+    list.
+    """
     skills = device.home / ".claude/skills"
     skills.mkdir(parents=True)
     for i in range(201):
@@ -803,7 +817,10 @@ def test_inventory_cap_marks_each_omitted_kind_partial(device: Device) -> None:
 def test_inventory_invalid_extension_id_marks_its_kind_partial(
     device: Device, extension_id: str
 ) -> None:
-    """Report only valid ids and retain their kind's incomplete status."""
+    """protects=Report only valid ids and retain their kind's incomplete status;
+    fails_when=an invalid id is sent or its kind looks complete;
+    no_claim=fixture files.
+    """
     path = device.write(".claude/agents/reviewer.md", "")
     path.write_text(f"---\nname: {extension_id}\n---\n", encoding="utf-8")
     device.write(".claude/commands/format.md", "Command")
@@ -816,7 +833,10 @@ def test_inventory_invalid_extension_id_marks_its_kind_partial(
 
 
 def test_inventory_empty_extension_id_marks_its_kind_partial(device: Device) -> None:
-    """An empty command id is omitted without declaring a complete scan."""
+    """protects=An empty command id is omitted without declaring a complete scan;
+    fails_when=the empty stem is sent or commands look complete;
+    no_claim=fixture file.
+    """
     device.write(".claude/commands/.md", "Command")
     report = inventory_report(device)
     assert report["extensions"] == []
@@ -841,7 +861,10 @@ def test_inventory_empty_extension_id_marks_its_kind_partial(device: Device) -> 
 def test_skipped_install_records_mark_plugin_inventory_partial(
     device: Device, records: list, reported_versions: list[str]
 ) -> None:
-    """The first supported plugin record is kept and omissions are reported."""
+    """protects=The first supported plugin record is kept and omissions are reported;
+    fails_when=an omission is silent or the supported record is lost;
+    no_claim=fixture manifest.
+    """
     installed = {"plugins": {"formatter@example-market": records}}
     device.write(".claude/plugins/installed_plugins.json", json.dumps(installed))
     report = inventory_report(device)
@@ -850,7 +873,10 @@ def test_skipped_install_records_mark_plugin_inventory_partial(
 
 
 def test_malformed_install_file_marks_plugin_inventory_partial(device: Device) -> None:
-    """Malformed installation JSON is treated as an incomplete scan."""
+    """protects=Malformed installation JSON is treated as an incomplete scan;
+    fails_when=a broken manifest looks like a complete scan; no_claim=fixture
+    file.
+    """
     device.write(".claude/plugins/installed_plugins.json", '{"plugins": {')
     report = inventory_report(device)
     assert report["extensions"] == []
@@ -859,7 +885,10 @@ def test_malformed_install_file_marks_plugin_inventory_partial(device: Device) -
 
 @posix_only
 def test_inventory_hashes_only_bounded_entry_links(device: Device) -> None:
-    """Hash a relinked skill, retaining nested bounds and rejecting escapes."""
+    """protects=Hash a relinked skill, retaining nested bounds and rejecting escapes;
+    fails_when=an escape is followed or a valid link is missed; no_claim=fixture
+    tree.
+    """
     shared = device.write(".claude/shared/review/SKILL.md", "Review")
     kit = device.write("kit/format.md", "Format")
     (shared.parent / "outside.md").symlink_to(kit)
@@ -1077,7 +1106,9 @@ def statuses(device: Device) -> list[tuple[str, str | None]]:
 
 
 def test_bootstrap_refuses_asset_url_with_userinfo(device: Device) -> None:
-    """Refuse an invalid asset URL before contacting its host."""
+    """protects=Refuse an invalid asset URL before contacting its host; fails_when=the
+    starter sends a request to the asset endpoint; no_claim=fake server.
+    """
     host = device.server.url.removeprefix("http://")
     arm_bootstrap(device, asset_url=f"http://127.0.0.1@{host}/assets/preloop")
     assert device.run_script("bootstrap.sh", "start").code == 0
@@ -1214,7 +1245,10 @@ def test_stale_lock_taken_over(device: Device) -> None:
 
 @posix_only
 def test_concurrent_stale_lock_takeover_runs_one_bootstrap(device: Device) -> None:
-    """Contenders for the same expired lock produce one download and exchange."""
+    """protects=Contenders for the same expired lock produce one download and exchange;
+    fails_when=more than one contender installs or the lock remains;
+    no_claim=fake CLI and server.
+    """
     arm_bootstrap(device, delay_s=5.0)
     lock = device.home / ".preloop/org-bootstrap/lock"
     lock.mkdir(parents=True)
@@ -1230,7 +1264,10 @@ def test_concurrent_stale_lock_takeover_runs_one_bootstrap(device: Device) -> No
 
 @posix_only
 def test_delayed_stale_lock_contender_cannot_replace_new_lock(device: Device) -> None:
-    """Force an old lock observation to outlast another process's takeover."""
+    """protects=Force an old lock observation to outlast another process's takeover;
+    fails_when=a stale observer takes a live lock; no_claim=sh timing shim and
+    fake CLI.
+    """
     if device.shell != "sh":
         pytest.skip("uses a sh cat shim to pause the stale lock read")
     arm_bootstrap(device, delay_s=3.0)
@@ -1403,7 +1440,10 @@ def test_remove_runs_cli_remove(device: Device) -> None:
 
 @posix_only
 def test_remove_cli_failure_reports_failed_and_keeps_state(device: Device) -> None:
-    """A failed CLI removal remains retryable and never reports offboarded."""
+    """protects=A failed CLI removal remains retryable and never reports offboarded;
+    fails_when=state is lost or offboarding is acknowledged; no_claim=failing
+    CLI fixture.
+    """
     asset = arm_bootstrap(device, rc=7)
     target = device.home / ".local/bin/preloop"
     target.parent.mkdir(parents=True)
@@ -1618,3 +1658,24 @@ def test_notice_and_claim_failure_share_one_system_message(device: Device) -> No
     message = json.loads(run.stdout)["systemMessage"]
     assert message.startswith("Your organization (Example Org) uses Preloop")
     assert "could not register this device" in message
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows PowerShell and cmd.exe fixture")
+def test_windows_stateless_session(device: Device) -> None:
+    """protects=an unwritable Windows data path still reports and denies a skill;
+    fails_when=the session saves a token, omits stateless or misses the deny;
+    no_claim=a file blocks directory creation and a cmd fixture supplies auth.
+    """
+    device.data.write_text("unwritable directory")
+    run = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert run.code == 0 and not run.stdout, run.stderr
+    [request] = device.server.calls("POST /api/v1/claude-org/devices/report")
+    assert json.loads(request.body)["stateless"] is True
+    assert device.data.read_text() == "unwritable directory"
+    assert not list(device.root.rglob("device.json"))
+    check = device.run_hook("PreToolUse", call("PreToolUse", "release-notes"))
+    assert check.code == 0, check.stderr
+    assert verdict("PreToolUse", check.stdout) == (
+        "deny",
+        "Not approved by Example Org",
+    )

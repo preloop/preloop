@@ -78,9 +78,8 @@ ENROLL = "enro_FIXTUREenrollmentkey000000000000000000"
 def built(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Build the marketplace as CI publishes it."""
     out = tmp_path_factory.mktemp("marketplace")
-    subprocess.run(
-        ["sh", str(SOURCE / "build" / "build-marketplace.sh"), str(out)], check=True
-    )
+    script = SOURCE / "build" / "build-marketplace.sh"
+    subprocess.run(["sh", script.as_posix(), out.as_posix()], check=True)
     return out
 
 
@@ -93,10 +92,14 @@ posix_only = pytest.mark.skipif(WINDOWS, reason="uses sh fakes or POSIX modes")
 
 @pytest.fixture(scope="session")
 def restricted_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A PATH directory with only the allowed tools (on Windows: nothing
-    extra; PowerShell needs no external tool)."""
+    """Provide the fixture Claude executable and allowed shell tools."""
     bin_dir = tmp_path_factory.mktemp("bin")
     if WINDOWS:
+        (bin_dir / "claude.cmd").write_text(
+            '@echo off\nif "%1"=="--version" (echo 2.1.337 ^(Claude Code^) & exit /b)\n'
+            'echo {"loggedIn":true,"email":"jane.doe@example.com",'
+            '"orgId":"00000000-0000-4000-8000-000000000001"}\n'
+        )
         return bin_dir
     for tool in ALLOWED_TOOLS:
         found = shutil.which(tool)
@@ -291,6 +294,17 @@ def make_device(
         "PRELOOP_DISABLE_TELEMETRY": "true",
         "LC_ALL": "C",
     }
+    if WINDOWS:
+        device.env.update(
+            USERPROFILE=str(home),
+            LOCALAPPDATA=str(tmp_path / "local"),
+            TEMP=str(tmp_path),
+            TMP=str(tmp_path),
+            **{
+                name: os.environ[name]
+                for name in ("COMSPEC", "PATHEXT", "WINDIR", "PROCESSOR_ARCHITECTURE")
+            },
+        )
     if shell == "powershell":
         # PowerShell keeps its own module cache under XDG dirs (Windows:
         # LOCALAPPDATA); keep the runtime's files out of the fixture home.

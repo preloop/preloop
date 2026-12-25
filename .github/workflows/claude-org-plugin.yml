@@ -120,3 +120,9 @@ jobs:
       # a stateless report arrived and an unapproved skill was denied.
       - name: Build the image and run recipe B
         run: python runtime-plugins/claude-org-governance/tests/e2e/run_image_e2e.py
+
+      - name: Check seed plus tmpfs and both plugin crash policies
+        run: |
+          for scenario in seed kill-open kill-strict; do
+            python runtime-plugins/claude-org-governance/tests/e2e/run_image_e2e.py --skip-build --scenario "$scenario"
+          done

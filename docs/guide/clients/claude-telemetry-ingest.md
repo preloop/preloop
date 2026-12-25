@@ -174,6 +174,12 @@ rows through the same `next_cursor`.
 
 ### From a Claude organization
 
+[Compose the block](claude-organization.md#compose-and-paste-the-block)
+to deliver the connection's ingest key and choose whether to include tool
+details. Check **Loaded** separately from installed inventory. A zero count
+means no recent seats for this extension on an account with evidence. A blank
+cell means the account has no evidence.
+
 Under Settings > Claude organization, the **Claude Code telemetry** section
 adds the exporter variables to the block you paste into claude.ai:
 

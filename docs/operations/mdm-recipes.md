@@ -17,6 +17,15 @@ Before selecting a rollout population, review the
 Include scheduler output and downstream recipients in the deployment's DPIA;
 the server's discovery purge does not rotate MDM logs or local inventory files.
 
+## Choose a delivery channel
+
+Use [Claude organization delivery](../guide/clients/claude-organization.md)
+for seats using the organization's Claude login. Prefer MDM when IT must
+enforce a device configuration across users, reach API-key or provider
+logins, or install controls before anyone starts Claude Code. Verify which
+managed source is effective before relying on a device overlay alongside
+remote settings. Keep provisioning authorities separate from organization keys.
+
 ## Scope and prerequisites
 
 The commands below ship in current Preloop CLI releases. Check `preloop agents managed-config claude-code --help` and

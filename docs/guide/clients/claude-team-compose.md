@@ -11,6 +11,10 @@ This guide sets up Claude Code agents that run in Docker Compose for a team on a
 
 The files are in [`examples/claude-team-compose`](https://github.com/preloop/preloop/tree/main/examples/claude-team-compose): a `Dockerfile`, a `docker-compose.yml` with two roles (`orchestrator` and `reviewer`), a sample read-only `settings/settings.json`, and a `managed/` directory for the extension overlay.
 
+For [organization delivery](claude-organization.md), choose the
+[seed or read-only directory recipe](sandboxed-agents.md#organization-delivery-in-read-only-images)
+before building. Supply the connection options at runtime.
+
 ## What the image contains
 
 | Path | What | Who writes it |

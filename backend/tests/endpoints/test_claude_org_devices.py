@@ -365,7 +365,10 @@ def test_connection_device_cap_and_raising_it(
 def test_capacity_bounds(
     client: TestClient, org: dict[str, str], limit: int, slots: int
 ) -> None:
-    """The allowance rounds down but never disables small organizations."""
+    """protects=The allowance rounds down but never disables small organizations;
+    fails_when=the unidentified limit is rounded up or zero; no_claim=admin API
+    only.
+    """
     path = f"{API}/{org['id']}"
     assert client.patch(path, json={"max_devices": limit}).status_code == 200
     assert (
@@ -376,7 +379,10 @@ def test_capacity_bounds(
 def test_identified_seat_can_use_reserved_capacity(
     client: TestClient, org: dict[str, str]
 ) -> None:
-    """The subset cap reserves space but never expands the overall cap."""
+    """protects=The subset cap reserves space but never expands the overall cap;
+    fails_when=unidentified claims crowd out a seat or the total exceeds
+    capacity; no_claim=synthetic claims.
+    """
     path = f"{API}/{org['id']}"
     assert client.patch(path, json={"max_devices": 2}).status_code == 200
     for invalid in (0, 100_001):
@@ -392,7 +398,10 @@ def test_identified_seat_can_use_reserved_capacity(
 
 
 def test_concurrent_unidentified_claims(db_engine: Engine) -> None:
-    """Two independent transactions competing for one slot admit one device."""
+    """protects=Two independent transactions competing for one slot admit one device;
+    fails_when=both independent claims succeed or both fail; no_claim=two test
+    transactions.
+    """
     unique = uuid.uuid4().hex
     with Session(db_engine) as db:
         account_id = crud_account.create(db, obj_in={"organization_name": unique}).id
@@ -468,7 +477,10 @@ def test_concurrent_unidentified_claims(db_engine: Engine) -> None:
 
 
 def test_unidentified_capacity(client: TestClient, org: dict[str, str]) -> None:
-    """Lower limits preserve active devices and identification releases a slot."""
+    """protects=Lower limits preserve active devices and identification releases a
+    slot; fails_when=a lower cap evicts devices or identifying one keeps its
+    slot occupied; no_claim=synthetic claims.
+    """
     path = f"{API}/{org['id']}"
     first = _claim_body(org["id"], seat_email=None)
     second = _claim_body(org["id"], plugin_device_ref=_ref("second"), seat_email=" ")
@@ -499,7 +511,10 @@ def test_unidentified_capacity(client: TestClient, org: dict[str, str]) -> None:
 def test_offboarded_claim_needs_capacity(
     client: TestClient, org: dict[str, str]
 ) -> None:
-    """A retired device may return only when an unidentified slot is free."""
+    """protects=A retired device may return only when an unidentified slot is free;
+    fails_when=a returning device bypasses the unidentified cap;
+    no_claim=synthetic claims.
+    """
     path = f"{API}/{org['id']}"
     assert client.patch(path, json={"max_devices": 2}).status_code == 200
     first = _claim_body(org["id"], seat_email=None)
@@ -924,7 +939,10 @@ def test_admin_offboard_survives_a_repeat_claim(client: TestClient, org: dict) -
 def test_admin_offboard_overrides_connection_retirement(
     client: TestClient, org: dict, bulk: bool
 ) -> None:
-    """Keep an explicit admin offboard across re-enable and re-claim."""
+    """protects=Keep an explicit admin offboard across re-enable and re-claim;
+    fails_when=a new claim cancels the administrator's offboard; no_claim=API
+    transitions only.
+    """
     connection_url = f"{API}/{org['id']}"
     body = _claim_body(org["id"])
     claimed = _claim(client, org["key"], body).json()
@@ -972,7 +990,9 @@ def test_repeat_claim_without_email_keeps_verified_seat(
 def test_repeat_claim_adds_email_to_admin_verified_device(
     client: TestClient, org: dict, reenable: bool
 ) -> None:
-    """Store the first seat email without clearing the admin's verification."""
+    """protects=Store the first seat email without clearing the admin's verification;
+    fails_when=adding an email discards verification; no_claim=synthetic claim.
+    """
     connection_url = f"{API}/{org['id']}"
     body = _claim_body(org["id"], seat_email=None)
     first = _claim(client, org["key"], body)

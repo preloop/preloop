@@ -4,6 +4,30 @@ Editions: Preloop (open source) stores observations. Correlation and read policy
 
 This page explains how discovery evidence is split between the core and a plugin. It covers how observations are stored, how reads are scoped to a tenant, and how the console shows them.
 
+## Claude organization discovery
+
+The [organization block](../guide/clients/claude-organization.md) registers
+the hooks. Plugin registrations defer to them. The shell reports a thin
+inventory and caches extension decisions. Once the optional CLI exchanges
+the device token, the same hooks invoke its engine and the per-user runner
+takes over reporting. Bootstrap preserves the user's Claude settings.
+
+```mermaid
+flowchart LR
+    A[Organization block] -->|Enrollment key| B[Claim or report missing plugin]
+    B -->|Device token after claim| C[Plugin]
+    C -->|Report and fetch decisions| D[Preloop API]
+    C -->|Device token| E[CLI bootstrap exchange]
+    E -->|Inventory runner credential| F[User service]
+    F -->|Discovery and extension reports| D
+```
+
+The shared enrollment key cannot read inventory. The device token scopes
+reports, policy and exchange to one device. The runner token cannot lease
+flow jobs. The exchange adds the account-salted fingerprint to the same
+device row and retires that profile's plugin inventory. Optional telemetry
+has a separate ingest key and cannot establish seat identity.
+
 ## Discovery evidence storage
 
 Optional versioned evidence extends the existing discovery report via the named

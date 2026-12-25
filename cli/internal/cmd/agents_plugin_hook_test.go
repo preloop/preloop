@@ -473,6 +473,8 @@ func TestPluginHookPreToolUseMakesNoNetworkCall(t *testing.T) {
 // An attended onboard with built-in approval hooks off keeps only the lifecycle
 // hooks (`agents permission-hook session`, `session-end`, `stop`, `activity`).
 // They make no extension decision, so the plugin must keep making it.
+// protects=only an attended decision hook takes over; fails_when=lifecycle
+// hooks bypass a deny or both layers decide; no_claim=fixture settings.
 func TestPluginHookKeepsDecisionWhenOnlySessionHooksPresent(t *testing.T) {
 	f := newPluginHookFixture(t)
 	decisions := "#preloop.decisions.v1\trevision=sha256:x\tunknown=allow\nskill\trelease-notes\tdeny\tNot approved\n"
@@ -494,6 +496,8 @@ func TestPluginHookKeepsDecisionWhenOnlySessionHooksPresent(t *testing.T) {
 	}
 }
 
+// protects=managed approval ownership; fails_when=the plugin also decides;
+// no_claim=ProgramFiles points to a fixture directory.
 func TestPluginHookDefersToProgramFilesManagedSettings(t *testing.T) {
 	f := newPluginHookFixture(t)
 	programFiles := filepath.Join(f.home, "Program Files")
@@ -511,6 +515,8 @@ func TestPluginHookDefersToProgramFilesManagedSettings(t *testing.T) {
 	}
 }
 
+// protects=the offer notice; fails_when=its system message differs;
+// no_claim=Claude rendering.
 func TestPluginHookOfferNoticeShowsInventoryMessage(t *testing.T) {
 	f := newPluginHookFixture(t)
 	f.write(t, filepath.Join(f.env.PluginData, "policy.json"),
@@ -525,6 +531,8 @@ func TestPluginHookOfferNoticeShowsInventoryMessage(t *testing.T) {
 
 // A headless run (claude -p, the Agent SDK) has nobody to read the notice, so
 // it must leave the notice for the first interactive session.
+// protects=deferred notice delivery; fails_when=headless consumes the notice
+// or the interactive session misses it; no_claim=synthetic entry point.
 func TestPluginHookHeadlessRunLeavesNoticePending(t *testing.T) {
 	f := newPluginHookFixture(t)
 	f.write(t, filepath.Join(f.env.PluginData, "policy.json"),
@@ -551,6 +559,8 @@ func TestPluginHookHeadlessRunLeavesNoticePending(t *testing.T) {
 // the 50 ms budget. Shared runners can add scheduler and filesystem delays.
 // Dedicated CI enforcement: https://github.com/preloop/preloop/issues/2923.
 // The benchmark below measures the 500-file workload on Windows.
+// protects=warm p95 with enforcement enabled; fails_when=p95 reaches 50 ms;
+// no_claim=cold start or latency on other hosts.
 func TestPluginHookPreToolUseLatency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("benchmark-style test")
@@ -597,6 +607,8 @@ func checkPluginHookLatency(t *testing.T, files int) {
 
 // BenchmarkPluginHookPreToolUse reports the per-call cost for a 500-file
 // pinned skill and a 2,000-entry decision set.
+// protects=measurement of a large pinned skill; fails_when=the fixture
+// cannot be built; no_claim=absolute latency bound in the benchmark.
 func BenchmarkPluginHookPreToolUse(b *testing.B) {
 	f := newPluginHookFixture(b)
 	hash := writePinnedSkill(b, f, "big-skill", 500)

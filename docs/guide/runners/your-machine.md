@@ -62,6 +62,17 @@ A decline is remembered, so the prompt does not come back on every login.
 `preloop login --force` asks again. The consent text the prompt links to is in
 [Personal runners: threat model and controls](../../security/personal-runners.md).
 
+## Organization inventory runners
+
+The [Claude organization plugin](../clients/claude-organization.md) can
+install a per-user service that only reports inventory. The server refuses
+flow leases and consent changes for this runner. Check coverage with
+`preloop agents bootstrap --status`. For flows, have the admin offboard
+the inventory runner or opt out if permitted. If removal also removed the
+CLI, [install it again](../cli.md#install). Run `preloop login`, then
+`preloop runner setup` with an account allowed to run flows. Review the
+execution consent and confirm the new service with `preloop runner status`.
+
 ## Daily discovery
 
 The resident runner also reports installed agents and extensions, including agents

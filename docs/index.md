@@ -11,6 +11,36 @@ AI agents now deploy code, change infrastructure, move money, touch production d
   <figcaption>One console for agent activity, policy decisions, model spend, and sessions.</figcaption>
 </figure>
 
+## Get started
+
+### Your team uses Claude Team or Enterprise
+
+Open **Settings > Claude organization** in Preloop. Connect the organization, choose **Discovery and enforcement**, then have a Claude owner merge one block into managed settings in claude.ai. Members get extension inventory and checks when they start Claude Code with the organization login. No CLI install is needed. [Set up the organization and check coverage](guide/clients/claude-organization.md).
+
+### Anything else
+
+For other agents, seats outside the organization login, or a developer who wants local routing or flows, run the installer in a terminal. Set `PRELOOP_URL` to your own instance for self-hosting.
+
+```bash
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=https://preloop.ai sh
+```
+
+The installer stops if the CLI download fails its checksum check. It offers to sign you in and onboard the agents it finds. [CLI quickstart](guide/quickstart-cli.md)
+
+### Which path covers what
+
+| Coverage | Organization plugin | Plugin + background agent | CLI onboarding | MDM |
+| --- | --- | --- | --- | --- |
+| Claude Code extensions | Skills, commands, subagents, plugins | Also hooks and MCP servers | Full inventory | With a collector |
+| Other agents | No | Inventory, including Codex extensions | Selected agents | As deployed |
+| Scans with editor closed | No | Daily by default | With runner | Scheduled by IT |
+| Runtime denial | Claude extensions | Also checks local pins at use | With supported hooks | With deployed controls |
+| Model routing | Optional for Claude | Same organization option | Per agent | As configured |
+| Human approval | Preloop MCP tools | Same MCP controls | Also supported built-in tools | With provisioned hooks |
+| API key or cloud-provider seats | No | No | Yes | Yes |
+
+Claude Code hooks have time limits. If a decision arrives too late, the developer may need to retry.
+
 ## Watch it work
 
 A short series covering onboarding, the MCP firewall, human approvals, and cutting session cost: recorded end to end against a real stack.
@@ -33,10 +63,6 @@ Preloop covers the jobs teams otherwise stitch together from four or five separa
 - **Runtime Observability**: a per-session timeline of tool calls, model calls, policy decisions, approvals, spend, and outcomes, with request-level replay. [Runtime Sessions →](guide/concepts/runtime-sessions.md)
 - **Agentic Flows, the software factory**: start an agent when an issue or pull request changes, on a schedule or from a webhook, on your own runner or in a container the server starts. Each flow is a loop with a trigger, a budget, a tool policy and a record, which is what loop engineering asks for; connected to your tracker and CI, the loops become a software factory whose work people sign off. [Creating Flows →](guide/flows/creating-flows.md)
 - **Audit & AI Act Evidence**: durable logs with the matched policy, approver, inputs, timestamps, and outcome, ready for security review and EU AI Act work. Flow presets additionally turn a CI-emitted SBOM into a versioned evidence pack for a human assessor (evidence in, human assessment out, not a conformity assessment or certification). [Security & Privacy →](security/security-privacy.md) · [Security audit presets →](guide/flows/security-audit-presets.md)
-
-Two more things make it practical to adopt:
-
-- **Onboard existing agents in one command**: `curl -fsSL https://preloop.ai/install/cli | sh` discovers Claude Code, Codex CLI, Cursor, Gemini CLI, Hermes, OpenClaw, OpenCode and other MCP-compatible runtimes already installed on the machine, signs you up (if needed), and rewires them through Preloop without touching the agent's source. Every onboarded agent then appears on a live **Agents** canvas with its onboarding state and activity.
 - **Agent Control**: for long-running agents (OpenClaw, Hermes today), a durable, audited channel to see presence, send operator messages, and keep any resulting tool/model work on the governed paths. [Agent Control adapters →](guide/integrations/agent-control-runtime-adapters.md)
 
 This lets you keep fast automation for low-risk operations while keeping humans in control of risky actions and keeping model spend, sessions, and runtime behavior visible: starting from the agents you already use instead of rebuilding everything from scratch.
