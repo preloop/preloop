@@ -12,17 +12,18 @@ import pytest
 INSTALLER = Path(__file__).resolve().parents[3] / "scripts/install-cli.sh"
 
 
-def _hint(home: Path, shell: str, os_name: str, bin_dir: Path) -> str:
+def _hint(home: Path, shell: str | None, os_name: str, bin_dir: Path) -> str:
     """Run only the installer's hint function."""
     text = INSTALLER.read_text()
     start = text.index("print_path_fix() {")
     function = text[start : text.index("\n}\n", start) + 3]
+    # dash is sh on Debian. Unlike bash it does not set SHELL by itself.
     return subprocess.run(
-        ["sh", "-eu", "-c", function + "print_path_fix"],
+        [shutil.which("dash") or "sh", "-eu", "-c", function + "print_path_fix"],
         env={
             "PATH": os.environ["PATH"],
             "HOME": str(home),
-            "SHELL": shell,
+            **({"SHELL": shell} if shell else {}),
             "OS": os_name,
             "BIN_DIR": str(bin_dir),
         },
@@ -40,10 +41,12 @@ def _hint(home: Path, shell: str, os_name: str, bin_dir: Path) -> str:
         ("/bin/bash", "linux", ".bashrc"),
         ("/bin/bash", "darwin", ".bash_profile"),
         ("/bin/dash", "linux", ".profile"),
+        # Containers often leave SHELL unset.
+        (None, "linux", ".profile"),
     ],
 )
 def test_the_printed_command_fixes_path_now_and_later(
-    tmp_path: Path, shell: str, os_name: str, startup_file: str
+    tmp_path: Path, shell: str | None, os_name: str, startup_file: str
 ) -> None:
     bin_dir = tmp_path / ".local/bin"
     bin_dir.mkdir(parents=True)

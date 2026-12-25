@@ -270,7 +270,8 @@ print_path_fix() {
     "$HOME"/*) path_dir="\$HOME/${BIN_DIR#"$HOME"/}" ;;
   esac
   echo "Note: ${BIN_DIR} is not on your PATH. To fix it, run:"
-  case "${SHELL##*/}" in
+  login_shell="${SHELL:-}" # Containers often leave it unset.
+  case "${login_shell##*/}" in
     fish)
       echo "  fish_add_path \"${path_dir}\""
       return
