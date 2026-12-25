@@ -580,12 +580,16 @@ def _native_push(payload: "AgentPermissionCheckRequest") -> Optional["PushedRef"
     """The branch a native ``git push`` publishes. Never raises."""
     from preloop.services.fleet_work_refs import classify_push
 
-    if payload.repository is None:
+    repository = payload.repository
+    if repository is None:
         return None
+    root = repository.toplevel
+    nested = f"{root}/{repository.relative_path}" if repository.relative_path else None
     return classify_push(
         _shell_command(payload),
-        remote=payload.repository.remote,
+        remote=repository.remote,
         current_branch=payload.git_branch,
+        directories=(payload.cwd, root, nested if root else None),
     )
 
 

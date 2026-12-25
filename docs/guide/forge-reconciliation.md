@@ -43,7 +43,10 @@ grouped by pull request then includes the session's tokens and cost.
   push to `main` or `master` is ignored.
 - The refresh task asks the forge for a pull request with exactly that source
   repository and branch. Without a match nothing is linked. A finished pull
-  request counts only if it ended after the push.
+  request counts only if it ended after the push. Bitbucket Cloud does not
+  list the end time, so there it counts only if it was opened after the push.
+- A push from a directory other than the session's own work tree is ignored,
+  because it may belong to another repository.
 - Each tick claims at most 10 pushes and makes at most 10 reads, one for all
   sessions on the same branch. A branch without a pull request is read again
   after five minutes, then ever less often, and given up after 14 days. A pull

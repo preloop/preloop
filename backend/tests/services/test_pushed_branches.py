@@ -44,9 +44,23 @@ NOW = datetime.now(UTC).replace(microsecond=0)
         ("git checkout -b fix/total && git push -u origin HEAD", "main", "fix/total"),
         ("GIT_TRACE=1 git -c push.default=current push", "fix/total", "fix/total"),
         ("git push origin $(git branch --show-current)", "fix/total", "fix/total"),
-        # Another checkout: only a branch the command names is trusted.
-        ("git -C ../other push", "fix/total", None),
-        ("cd ../other && git push origin fix/total", "other", "fix/total"),
+        # The hook's own work tree, named by path.
+        ("cd /work/storefront && git push", "fix/total", "fix/total"),
+        ("cd /work/storefront/web/ && git push", "fix/total", "fix/total"),
+        ("git -C /work/storefront push", "fix/total", "fix/total"),
+        ("(cd ../other && git pull); git -C . push", "fix/total", None),
+        # Another directory may be another repository, whatever the branch.
+        ("git -C ../other push origin fix/total", "fix/total", None),
+        ("cd ../other && git push origin fix/total", "fix/total", None),
+        ("pushd ../other && git push origin fix/total", "fix/total", None),
+        ("git --git-dir=../other/.git push origin fix/total", None, None),
+        ("GIT_DIR=../other/.git git push origin fix/total", None, None),
+        ("git -C ../other push; git push origin fix/total", None, "fix/total"),
+        (
+            "cd ../other && git checkout -b x && cd /work/storefront && git push",
+            "fix/total",
+            "fix/total",
+        ),
         ("git push origin main", None, None),
         ("git push", None, None),
         ("git push upstream fix/total", None, None),
@@ -61,7 +75,12 @@ NOW = datetime.now(UTC).replace(microsecond=0)
 )
 def test_classify_push(command: str, current: str | None, branch: str | None) -> None:
     """Only a real branch push to the work tree's own remote is read."""
-    found = classify_push(command, remote=REMOTE, current_branch=current)
+    found = classify_push(
+        command,
+        remote=REMOTE,
+        current_branch=current,
+        directories=("/work/storefront", "/work/storefront/web"),
+    )
     expected = PushedRef("bitbucket.org", "example-team/storefront", branch or "")
     assert found == (expected if branch else None)
 
@@ -344,15 +363,18 @@ async def test_session_reaches_the_pull_request_opened_in_the_web_ui(
                 },
             )
         ],
-        # Merged before this push: an earlier use of the branch name.
-        [
-            bitbucket_pull(
-                9,
-                "fix/total",
-                state="MERGED",
-                updated_on=(NOW - timedelta(days=30)).isoformat(),
-            )
-        ],
+        # An earlier use of the branch name. A late comment moves updated_on.
+        *(
+            [
+                bitbucket_pull(
+                    9,
+                    "fix/total",
+                    state=state,
+                    created_on=(NOW - timedelta(days=30)).isoformat(),
+                )
+            ]
+            for state in ("MERGED", "DECLINED")
+        ),
     ],
 )
 async def test_unconfirmed_branch_is_not_linked(
@@ -367,6 +389,18 @@ async def test_unconfirmed_branch_is_not_linked(
     result = await pushed_branches.match_pushed_branches(db_session, now=NOW)
     assert (result["linked"], result["waiting"]) == (0, 1)
     assert spend(db_session, test_user)["rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_pull_request_merged_before_the_lookup_is_linked(
+    db_session: Session, test_user: models.User, forge: Forge
+) -> None:
+    """Opened after the push and already merged: still this push's change."""
+    opened = (NOW + timedelta(minutes=2)).isoformat()
+    forge.pulls = [bitbucket_pull(41, "fix/total", state="MERGED", created_on=opened)]
+    push_from_session(db_session, test_user, "fix/total")
+    result = await pushed_branches.match_pushed_branches(db_session, now=NOW)
+    assert result["linked"] == 1
 
 
 @pytest.mark.asyncio

@@ -119,7 +119,11 @@ def _listed(provider: str, body: Any, repo: str, branch: str) -> list[dict[str, 
             source = (head.get("repository") or {}).get("full_name")
             name = (head.get("branch") or {}).get("name")
             url = ((row.get("links") or {}).get("html") or {}).get("href")
-            state, ended = row.get("state"), row.get("updated_on")
+            state = row.get("state")
+            # The listing has no merge time, and any later comment moves
+            # updated_on. The opening time cannot be too late, so a finished
+            # one counts only when it was opened after the push.
+            ended = row.get("closed_on") or row.get("created_on")
         if str(source or "").lower() == repo and name == branch and url:
             found.append(
                 {
