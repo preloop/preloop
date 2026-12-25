@@ -1709,6 +1709,29 @@ class CIWebhookConfig(BaseModel):
     daily_execution_limit: int | None = Field(default=None, ge=1)
 
 
+_WEBHOOK_INPUT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+MAX_WEBHOOK_INPUTS = 32
+
+
+class WebhookInputMapping(BaseModel):
+    """One named prompt input mapped from a webhook payload path."""
+
+    path: str = Field(min_length=1, max_length=256)
+    default: Optional[str] = Field(default=None, max_length=1024)
+
+
+def _validate_webhook_inputs(
+    value: Dict[str, WebhookInputMapping],
+) -> Dict[str, WebhookInputMapping]:
+    """Reject more than 32 inputs or a name outside ``[a-z][a-z0-9_]{0,63}``."""
+    if len(value) > MAX_WEBHOOK_INPUTS:
+        raise ValueError(f"inputs accepts at most {MAX_WEBHOOK_INPUTS} entries")
+    for name in value:
+        if not _WEBHOOK_INPUT_NAME.match(name):
+            raise ValueError(f"invalid input name: {name!r}")
+    return value
+
+
 class WebhookConfig(BaseModel):
     """Configuration for webhook triggers."""
 
@@ -1759,6 +1782,67 @@ class WebhookConfig(BaseModel):
         ),
     )
 
+    signing_secret: Optional[str] = Field(
+        default=None,
+        min_length=32,
+        max_length=512,
+        repr=False,
+        json_schema_extra={"writeOnly": True},
+        description=(
+            "HMAC key for signed deliveries. Signature checking is on exactly "
+            "when this is set; null clears it, omitted keeps the stored value."
+        ),
+    )
+
+    signature_header: str = Field(
+        default="X-Preloop-Signature",
+        pattern=r"^[A-Za-z0-9-]{1,64}$",
+        description="Request header carrying the delivery signature.",
+    )
+    signature_algorithm: Literal["sha256", "sha512"] = Field(
+        default="sha256", description="HMAC digest."
+    )
+    signature_scheme: Literal["timestamp", "body"] = Field(
+        default="timestamp",
+        description=(
+            "'timestamp': header 't=<unix>,v1=<hex>' over '<t>.<body>'. "
+            "'body': header '<hex>' (optional '<algorithm>=' prefix) over the "
+            "raw body."
+        ),
+    )
+    replay_window_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=86400,
+        description=(
+            "Timestamp tolerance ('timestamp' scheme) or how long a body is "
+            "remembered ('body' scheme)."
+        ),
+    )
+    delivery_id_path: Optional[str] = Field(
+        default=None,
+        max_length=256,
+        description="Dotted path in the signed body to a unique delivery id.",
+    )
+    inputs: Dict[str, WebhookInputMapping] = Field(
+        default_factory=dict,
+        description="Named prompt inputs mapped from payload paths (max 32).",
+    )
+    pass_payload: bool = Field(
+        default=True,
+        description=(
+            "When inputs is not empty, carry the whole body as untrusted data."
+        ),
+    )
+
+    @field_validator("inputs")
+    @classmethod
+    def validate_inputs(
+        cls, value: Dict[str, WebhookInputMapping]
+    ) -> Dict[str, WebhookInputMapping]:
+        """Bound the mapping size and the input names."""
+        return _validate_webhook_inputs(value)
+
     @model_validator(mode="after")
     def validate_ci_scope(self) -> "WebhookConfig":
         """Native CI events carry a project identity."""
@@ -1805,6 +1889,55 @@ class WebhookConfigResponse(BaseModel):
             "to 'attachments.0.title_link' then 'data.issue.id'."
         ),
     )
+
+    signature_header: str = Field(
+        default="X-Preloop-Signature",
+        pattern=r"^[A-Za-z0-9-]{1,64}$",
+        description="Request header carrying the delivery signature.",
+    )
+    signature_algorithm: Literal["sha256", "sha512"] = Field(
+        default="sha256", description="HMAC digest."
+    )
+    signature_scheme: Literal["timestamp", "body"] = Field(
+        default="timestamp",
+        description=(
+            "'timestamp': header 't=<unix>,v1=<hex>' over '<t>.<body>'. "
+            "'body': header '<hex>' (optional '<algorithm>=' prefix) over the "
+            "raw body."
+        ),
+    )
+    replay_window_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=86400,
+        description=(
+            "Timestamp tolerance ('timestamp' scheme) or how long a body is "
+            "remembered ('body' scheme)."
+        ),
+    )
+    delivery_id_path: Optional[str] = Field(
+        default=None,
+        max_length=256,
+        description="Dotted path in the signed body to a unique delivery id.",
+    )
+    inputs: Dict[str, WebhookInputMapping] = Field(
+        default_factory=dict,
+        description="Named prompt inputs mapped from payload paths (max 32).",
+    )
+    pass_payload: bool = Field(
+        default=True,
+        description=(
+            "When inputs is not empty, carry the whole body as untrusted data."
+        ),
+    )
+
+    @field_validator("inputs")
+    @classmethod
+    def validate_inputs(
+        cls, value: Dict[str, WebhookInputMapping]
+    ) -> Dict[str, WebhookInputMapping]:
+        """Bound the mapping size and the input names."""
+        return _validate_webhook_inputs(value)
 
 
 class ModelRoutingLabelMatch(BaseModel):
@@ -2548,6 +2681,19 @@ class FlowResponse(FlowBase):
         secret = self.webhook_config.webhook_secret if self.webhook_config else None
         return secret[-4:] if secret and len(secret) > 4 else None
 
+    @computed_field
+    @property
+    def signing_secret_set(self) -> bool:
+        """Whether deliveries must be signed, without revealing the key."""
+        return bool(self.webhook_config and self.webhook_config.signing_secret)
+
+    @computed_field
+    @property
+    def signing_secret_hint(self) -> Optional[str]:
+        """The last four characters of the signing secret."""
+        secret = self.webhook_config.signing_secret if self.webhook_config else None
+        return secret[-4:] if secret else None
+
     model_config = ConfigDict(from_attributes=True)
 
     @model_validator(mode="after")
@@ -2579,7 +2725,9 @@ class FlowResponse(FlowBase):
         if value is None:
             return None
         return WebhookConfigResponse.model_validate(
-            value.model_dump(exclude={"employee_secret", "webhook_secret"})
+            value.model_dump(
+                exclude={"employee_secret", "webhook_secret", "signing_secret"}
+            )
         )
 
     @computed_field
