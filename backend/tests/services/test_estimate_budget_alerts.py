@@ -525,6 +525,48 @@ def test_cursor_usage_counts_once_and_only_as_an_estimate(
     assert _spend(db_session, admin, "user") == 0
 
 
+def test_export_counts_the_days_no_hook_covered(
+    advanced: Client, db_session: Session
+) -> None:
+    """One export spans the days before and after the hook was installed."""
+    _, _, admin = advanced
+    agent = _agent(db_session, admin, "cursor")
+    # Mid-month and midday, so every event shares one monthly bucket.
+    hooked = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
+    _push(db_session, agent, _record(timestamp=hooked.isoformat()))
+
+    def monthly() -> float:
+        period = models.BudgetPeriod.monthly
+        return crud_budget_spend.get_spend(
+            db_session,
+            admin.account_id,
+            "user_estimate",
+            admin.id,
+            None,
+            period,
+            get_period_start(hooked, period),
+        )
+
+    assert monthly() == pytest.approx(4.5)
+    usage_import.ingest_events(
+        db_session,
+        account_id=str(agent.account_id),
+        user_id=None,
+        agent=agent,
+        events=[
+            UsageImportEvent(timestamp=moment, model=MODEL, cost_usd=cost)
+            for moment, cost in (
+                (hooked - timedelta(days=6), 7.25),
+                # The hook reports a call after it ran, never at the same time.
+                (hooked - timedelta(minutes=4), 4.4),
+                (hooked + timedelta(days=2), 3.5),
+            )
+        ],
+        source="cursor",
+    )
+    assert monthly() == pytest.approx(4.5 + 7.25 + 3.5)
+
+
 def test_export_only_cursor_usage_counts_included_requests(
     advanced: Client, db_session: Session
 ) -> None:

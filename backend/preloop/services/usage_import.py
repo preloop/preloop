@@ -203,10 +203,6 @@ class _EstimateTally:
             else set()
         )
 
-    def skip(self) -> None:
-        """Count nothing: another feed already covers this usage."""
-        self._owner_id = None
-
     def add(
         self,
         *,
@@ -304,16 +300,19 @@ def ingest_events(
         conversation_ids=set(),
     )
     times = [_as_naive_utc(event.timestamp) for event in events]
-    if times and crud_api_usage.has_pushed_usage(
-        db,
-        account_id=account_id,
-        source=source,
-        runtime_principal_id=principal_id,
-        start=min(times),
-        end=max(times),
-    ):
-        # The hook reported these calls as they happened.
-        tally.skip()
+    # On these days the hook reported the calls as they happened.
+    hook_days = (
+        crud_api_usage.pushed_usage_days(
+            db,
+            account_id=account_id,
+            source=source,
+            runtime_principal_id=principal_id,
+            start=min(times),
+            end=max(times),
+        )
+        if times
+        else set()
+    )
     for event in events:
         timestamp = event.timestamp
         if timestamp.tzinfo is not None:
@@ -354,13 +353,14 @@ def ingest_events(
             skipped += 1
         else:
             imported += 1
-            tally.add(
-                timestamp=timestamp,
-                model=event.model,
-                cost_usd=event.resolved_cost_usd(),
-                prompt_tokens=event.prompt_tokens,
-                completion_tokens=event.completion_tokens,
-            )
+            if timestamp.date() not in hook_days:
+                tally.add(
+                    timestamp=timestamp,
+                    model=event.model,
+                    cost_usd=event.resolved_cost_usd(),
+                    prompt_tokens=event.prompt_tokens,
+                    completion_tokens=event.completion_tokens,
+                )
     tally.write()
     if imported:
         # Imported events can land in closed windows: expire cached cost reads.

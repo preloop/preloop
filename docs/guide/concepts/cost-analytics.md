@@ -154,6 +154,8 @@ is never added to metered spend.
   route as other budgets.
 - **A team counts its current members.** When somebody joins or leaves, their
   usage in the running period moves with them.
+- **Cursor usage is counted once.** On a day (UTC) when the Cursor hooks reported
+  usage, an import adds nothing for that agent. It adds the other days.
 - **Usage without a known price is not counted**, so the real figure can be
   higher. Usage from before the upgrade that added this budget is not counted
   either: the first period can be too low.
