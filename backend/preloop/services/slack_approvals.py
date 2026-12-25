@@ -78,7 +78,9 @@ def excerpt_block(excerpt: Excerpt) -> dict[str, Any]:
 
 def ordinary_call(request: models.ApprovalRequest) -> bool:
     """Keep specialized questions, external workflows and reviews unchanged."""
-    question = approval_question_context(request.tool_name, request.tool_args or {})
+    question = approval_question_context(
+        request.tool_name, request.tool_args or {}, request.rule_context
+    )
     return not (
         question["is_question"]
         or question["question_schema"]
@@ -262,7 +264,9 @@ def approval_message(
     headline, rows = approval_context_for_request(
         request, api_key_name=api_key_name, requester=requester
     )
-    question = approval_question_context(request.tool_name, args)
+    question = approval_question_context(
+        request.tool_name, redact_dict(request.tool_args or {}), context
+    )
     can_answer = False
     interactive_question = question["is_question"] and not uses_external_link(workflow)
     contextual = context.get("source") in {

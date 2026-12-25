@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../utils/visible-text';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
@@ -229,7 +230,9 @@ export class ApprovalRuleContextBlock extends LitElement {
                 rule matched this call.
               </div>`
             : context.explanation
-              ? html`<div class="rule-explanation">${context.explanation}</div>`
+              ? html`<div class="rule-explanation">
+                  ${visibleText(context.explanation)}
+                </div>`
               : nothing
         }
         ${
@@ -274,10 +277,12 @@ export class ApprovalRuleContextBlock extends LitElement {
     referenced: string[],
     alsoMatched: string[]
   ) {
+    // On one line with its tags below: the block keeps white space.
+    const expression = visibleText(context.expression ?? '');
     return html`
       ${
         this.hasExpression
-          ? html`<div class="rule-expression">${context.expression}</div>`
+          ? html`<div class="rule-expression">${expression}</div>`
           : nothing
       }
       ${
@@ -296,7 +301,7 @@ export class ApprovalRuleContextBlock extends LitElement {
                 ${referenced.map(
                   (name) =>
                     html`<sl-tag size="small" variant="primary"
-                      >Checks ${name}</sl-tag
+                      >Checks ${visibleLine(name)}</sl-tag
                     >`
                 )}
                 ${

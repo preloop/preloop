@@ -1,4 +1,5 @@
-import { callLabel } from '../../utils/tool-label';
+import { visibleLine, visibleText } from '../../utils/visible-text';
+import { calledTool, callLabel } from '../../utils/tool-label';
 import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
@@ -1045,6 +1046,7 @@ export class ApprovalsView extends AuthedElement {
         approval_workflow_id: message.approval_workflow_id || '',
         execution_id: message.execution_id || null,
         tool_name: message.tool_name,
+        called_name: message.called_name,
         summary: message.summary || null,
         tool_args: message.tool_args || {},
         agent_reasoning: message.agent_reasoning || null,
@@ -1456,7 +1458,7 @@ export class ApprovalsView extends AuthedElement {
 
     // Tool filter
     if (this.toolFilter !== 'all') {
-      filtered = filtered.filter((r) => r.tool_name === this.toolFilter);
+      filtered = filtered.filter((r) => calledTool(r) === this.toolFilter);
     }
 
     // The text search is the server's (`q`): matching it here again, on a
@@ -1474,7 +1476,7 @@ export class ApprovalsView extends AuthedElement {
   }
 
   private getUniqueTools(): string[] {
-    const tools = new Set(this.approvalRequests.map((r) => r.tool_name));
+    const tools = new Set(this.approvalRequests.map(calledTool));
     for (const tool of this.serverStats?.tools ?? []) tools.add(tool);
     if (this.toolFilter !== 'all') tools.add(this.toolFilter);
     return Array.from(tools).sort();
@@ -1642,7 +1644,9 @@ export class ApprovalsView extends AuthedElement {
   }
 
   private questionText(request: ApprovalRequest): string {
-    return request.question || request.summary || callLabel(request);
+    return visibleText(
+      request.question || request.summary || callLabel(request)
+    );
   }
 
   private applyResolution(
@@ -1769,7 +1773,7 @@ export class ApprovalsView extends AuthedElement {
   private bulkItems(): Array<BulkItem & { request: ApprovalRequest }> {
     return this.selection.selectedItems.map((request) => ({
       id: request.id,
-      name: request.summary?.trim() || callLabel(request),
+      name: visibleLine(request.summary?.trim() || callLabel(request)),
       request,
     }));
   }
@@ -2067,7 +2071,10 @@ export class ApprovalsView extends AuthedElement {
             >
               <sl-option value="all">All tools</sl-option>
               ${this.getUniqueTools().map(
-                (tool) => html`<sl-option value=${tool}>${tool}</sl-option>`
+                (tool) =>
+                  html`<sl-option value=${tool}
+                    >${visibleLine(tool)}</sl-option
+                  >`
               )}
             </sl-select>
 
@@ -2447,7 +2454,7 @@ export class ApprovalsView extends AuthedElement {
               ? html`<list-select-checkbox
                   class="row-select"
                   item-id=${request.id}
-                  label=${`Select ${request.summary?.trim() || callLabel(request)}`}
+                  label=${`Select ${visibleLine(request.summary?.trim() || callLabel(request))}`}
                   ?checked=${selected}
                   ?disabled=${this.selection.busy}
                   @selection-toggle=${this.selection.handleToggleEvent}
@@ -2476,8 +2483,10 @@ export class ApprovalsView extends AuthedElement {
                       >${this.questionText(request)}</span
                     >`
                   : request.summary
-                    ? html`<span class="request-title" title=${request.summary}
-                        >${request.summary}</span
+                    ? html`<span
+                        class="request-title"
+                        title=${visibleText(request.summary)}
+                        >${visibleText(request.summary)}</span
                       >`
                     : html`<code>${callLabel(request)}</code>`
               }
@@ -2560,7 +2569,7 @@ export class ApprovalsView extends AuthedElement {
               class="row-attribution"
               .source=${request}
             ></attribution-line>
-            ${request.agent_reasoning ? html`<div class="reason"><strong>Why the agent wants this</strong> · ${request.agent_reasoning}</div>` : nothing}
+            ${request.agent_reasoning ? html`<div class="reason"><strong>Why the agent wants this</strong> · ${visibleText(request.agent_reasoning)}</div>` : nothing}
             ${this._renderTestedArguments(request)}
             ${
               args && Object.keys(args).length

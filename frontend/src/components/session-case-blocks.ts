@@ -27,6 +27,7 @@ import {
   NO_LONGER_WAITING,
 } from '../utils/approvals';
 import { agentMarkdownCss } from '../utils/markdown';
+import { visibleLine } from '../utils/visible-text';
 import { readRunOutput } from '../utils/run-output';
 import './session-model-spend';
 
@@ -284,7 +285,7 @@ export class SessionCaseBlocks extends LitElement {
                     (row) =>
                       html`<li>
                         <a href=${row.href}
-                          >${row.tool_name}${row.rule_name ? ' · ' + row.rule_name : ''}</a
+                          >${visibleLine(row.tool_name)}${row.rule_name ? ' · ' + row.rule_name : ''}</a
                         >
                         ${heldChip(row)}
                       </li>`

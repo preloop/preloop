@@ -107,6 +107,24 @@ describe('session case blocks', () => {
   const text = (el: SessionCaseBlocks) =>
     models(el)!.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
+  it('writes out hidden characters in the name of a held tool', async () => {
+    const data = evidence();
+    data.rules.total = 1;
+    data.rules.rows = [
+      {
+        tool_name: 'read\u202etxt',
+        rule_name: null,
+        status: 'pending',
+        href: '/console/approval/req-1',
+      },
+    ] as unknown as SessionCase['rules']['rows'];
+    const el = await mount(data);
+    const link = el.shadowRoot!.querySelector(
+      'a[href="/console/approval/req-1"]'
+    )!;
+    expect(link.textContent).to.contain('read\\u{202E}txt');
+  });
+
   it('links back to the run that started the session', async () => {
     const el = await mount(evidence());
     const link = el.shadowRoot!.querySelector('a[href="/console/runs/run-1"]')!;

@@ -142,7 +142,7 @@ def _resolve_form_answer(
     from an unvalidated payload cannot be relied on afterwards. A decline
     needs no answer: dismissing a question is not filling its form.
     """
-    schema, _items = question_form(approval_request.tool_args)
+    schema, _items = question_form(approval_request)
     if schema is None and provide_value_missing(
         approval_request, decision.effective_comment, approving=approving
     ):
@@ -159,7 +159,7 @@ def _resolve_form_answer(
         return None, decision.effective_comment
     try:
         answer, summary = prepare_answer(
-            approval_request.tool_args, decision.answer, author=author
+            approval_request, decision.answer, author=author
         )
     except AnswerValidationError as invalid:
         raise HTTPException(
@@ -1492,7 +1492,7 @@ async def decide_requests_batch(
                 )
             )
             continue
-        schema, _items = question_form(approval_request.tool_args)
+        schema, _items = question_form(approval_request)
         if schema is not None and decision.approved:
             # A batch carries one comment for many requests, and a form
             # answer belongs to exactly one. Approving this in bulk would

@@ -62,6 +62,7 @@ import type {
   SessionOptimizationSuggestion,
   SessionReplayMode,
 } from '../utils/session-observer';
+import { visibleLine } from '../utils/visible-text';
 import {
   SESSION_EVENTS_PAGE_REQUESTED_EVENT,
   formatCost,
@@ -1993,7 +1994,7 @@ export class SessionReplayPanel extends LitElement {
       );
     }
     if (event.payload?.tool_name) {
-      return `Tool: ${event.payload.tool_name}`;
+      return `Tool: ${visibleLine(String(event.payload.tool_name))}`;
     }
     return event.type.replace(/_/g, ' ');
   }
@@ -6626,7 +6627,7 @@ export class SessionReplayPanel extends LitElement {
         <div class="tool-row-main">
           <sl-icon name="wrench-adjustable"></sl-icon>
           <span class="tool-row-name">
-            ${item.tool_name || item.title || 'Tool call'}
+            ${visibleLine(item.tool_name || item.title || 'Tool call')}
           </span>
           ${
             getApprovalRepository(item.metadata)
@@ -6637,7 +6638,9 @@ export class SessionReplayPanel extends LitElement {
           }
           ${
             item.server_name
-              ? html`<span class="event-meta">${item.server_name}</span>`
+              ? html`<span class="event-meta"
+                  >${visibleLine(item.server_name)}</span
+                >`
               : nothing
           }
           <span class="event-meta">${this.formatTime(item.timestamp)}</span>

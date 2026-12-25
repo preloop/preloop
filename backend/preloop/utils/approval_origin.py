@@ -52,6 +52,117 @@ def hook_recorded_tool_origin(tool_args: Any) -> Optional[str]:
     return None
 
 
+#: Preloop's own tools that put something to a person. A tool of somebody else
+#: may have the same name: some coding agents ship a native ``ask_user``, and an
+#: MCP server can publish one.
+ASKING_TOOLS = frozenset({"ask_user", "request_approval"})
+
+#: Tool source of native agent tools, distinct from "mcp" and "builtin" so that
+#: policy rules can target them.
+AGENT_TOOL_SOURCE = "agent"
+
+#: Rule source of a request about a route in the MCP tool registry.
+REGISTRY_SOURCE = "registry"
+
+#: Stamps of the routes that record another program's call.
+FOREIGN_CALL_MARKERS = (
+    TOOL_ORIGIN_MARKER,
+    EXTERNAL_GRANT_MARKER,
+    "_preloop_source",
+    "_preloop_origin",
+)
+
+
+def is_own_tool(tool_args: Any, rule_context: Any) -> bool:
+    """Tell whether a stored request is for a tool that Preloop serves itself.
+
+    The name cannot tell. New requests for a name in :data:`ASKING_TOOLS`
+    always carry ``rule_context["tool_source"]``; older ones are told apart by
+    the stamps of the route that stored them.
+    ``crud_approval_request.asks_question`` is the SQL twin.
+
+    Args:
+        tool_args: The stored arguments, with the server's stamps.
+        rule_context: The stored rule context.
+
+    Returns:
+        False when an agent's hook, another runtime or an upstream MCP server
+        named the tool.
+    """
+    context = rule_context if isinstance(rule_context, dict) else {}
+    if source := context.get("tool_source"):
+        return bool(source == "builtin")
+    if context.get("source") == REGISTRY_SOURCE:
+        return False
+    args = tool_args if isinstance(tool_args, dict) else {}
+    return not any(marker in args for marker in FOREIGN_CALL_MARKERS)
+
+
+def is_asking_tool(tool_name: Any, tool_args: Any, rule_context: Any) -> bool:
+    """Tell whether a request came from Preloop's ``ask_user`` or ``request_approval``.
+
+    Only these two take rows and an answer form from the agent. On any other
+    call ``input_schema`` and ``items`` are arguments of the tool.
+
+    Args:
+        tool_name: The request's tool name.
+        tool_args: Its stored arguments, with the server's stamps.
+        rule_context: Its stored rule context.
+
+    Returns:
+        True when the arguments can describe a form for the approver.
+    """
+    return tool_name in ASKING_TOOLS and is_own_tool(tool_args, rule_context)
+
+
+def with_tool_source(
+    tool_name: str, rule_context: Optional[dict[str, Any]]
+) -> Optional[dict[str, Any]]:
+    """Record that a tool named like an asking tool of Preloop is not Preloop's.
+
+    Preloop's own calls arrive with ``tool_source: "builtin"``. Any other
+    caller that names such a tool is reporting somebody else's.
+
+    Args:
+        tool_name: The tool the request names.
+        rule_context: The rule context its caller built.
+
+    Returns:
+        The rule context to store.
+    """
+    if tool_name not in ASKING_TOOLS or (rule_context or {}).get("tool_source"):
+        return rule_context
+    context = rule_context or {}
+    source = "mcp" if context.get("source") == REGISTRY_SOURCE else AGENT_TOOL_SOURCE
+    return {**context, "tool_source": source}
+
+
+def shown_tool_name(tool_name: str, tool_args: Any, rule_context: Any) -> str:
+    """Name a tool for a client that takes the name ``ask_user`` for a question.
+
+    The phone apps draw a question whenever the name is ``ask_user``, whatever
+    ``is_question`` says, and Android ignores the case.
+
+    Args:
+        tool_name: The stored tool name.
+        tool_args: The stored arguments, with the server's stamps.
+        rule_context: The stored rule context.
+
+    Returns:
+        ``mcp/ask_user`` or ``agent/ask_user`` for a tool of that name that is
+        not Preloop's; any other name unchanged.
+    """
+    if not isinstance(tool_name, str) or tool_name.casefold() != "ask_user":
+        return tool_name
+    if tool_name == "ask_user" and is_own_tool(tool_args, rule_context):
+        return tool_name
+    context = rule_context if isinstance(rule_context, dict) else {}
+    upstream = (
+        context.get("tool_source") == "mcp" or context.get("source") == REGISTRY_SOURCE
+    )
+    return f"{'mcp' if upstream else AGENT_TOOL_SOURCE}/{tool_name}"
+
+
 def hook_recorded_approval_note(tool_name: str, origin: str) -> str:
     """Explain what an approved hook-recorded request means for the agent.
 
@@ -92,3 +203,20 @@ def approval_origin_text(
     if len(session) > 16:
         session = f"{session[:8]}…{session[-8:]}"
     return f"Session: {session or 'Unknown'} · Model: {model or 'Unknown'}"
+
+
+def called_tool_name(
+    tool_name: str, tool_args: Any, rule_context: Any
+) -> Optional[str]:
+    """Return the real name of a tool that clients get under another name.
+
+    Args:
+        tool_name: The stored tool name.
+        tool_args: The stored arguments, with the server's stamps.
+        rule_context: The stored rule context.
+
+    Returns:
+        The stored name when ``shown_tool_name`` differs from it, else None.
+    """
+    shown = shown_tool_name(tool_name, tool_args, rule_context)
+    return tool_name if shown != tool_name else None

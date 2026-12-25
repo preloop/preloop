@@ -5,6 +5,7 @@
  * Open page is the one primary. Focus stays inside; Escape or Close returns
  * focus to the originating node or row (the host restores it).
  */
+import { visibleLine, visibleText } from '../utils/visible-text';
 import { consoleDialogMotion } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
@@ -396,7 +397,9 @@ export class MapNodeDrawer extends LitElement {
     if (!entries.length) return 'None';
     return entries.map(
       ([key, value]) =>
-        html`<span class="line">${key}: ${argumentText(value)}</span>`
+        html`<span class="line"
+          >${visibleText(`${key}: ${argumentText(value)}`)}</span
+        >`
     );
   }
 
@@ -405,16 +408,20 @@ export class MapNodeDrawer extends LitElement {
       (held) =>
         html`<dl aria-label="Held request">
           <dt>Asked by</dt>
-          <dd>${held.asked_by}</dd>
+          <dd>${visibleLine(held.asked_by)}</dd>
           <dt>Tool</dt>
-          <dd>${held.tool}${held.server ? ` · ${held.server}` : ''}</dd>
+          <dd>
+            ${visibleLine(`${held.tool}${held.server ? ` · ${held.server}` : ''}`)}
+          </dd>
           <dt>Arguments</dt>
           <dd>${this.renderArguments(held.arguments)}</dd>
           <dt>Rule</dt>
           <dd>
             <span class="line">${held.rule ?? 'Cannot tell yet'}</span>${
               held.compared
-                ? html`<span class="line">${argumentText(held.compared)}</span>`
+                ? html`<span class="line"
+                    >${visibleText(argumentText(held.compared))}</span
+                  >`
                 : nothing
             }
           </dd>

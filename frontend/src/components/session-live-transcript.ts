@@ -21,6 +21,7 @@
  * resumes. Arrivals never
  * move the reader or take focus; completed replies are announced politely.
  */
+import { visibleLine, visibleText } from '../utils/visible-text';
 import {
   getAccountRuntimeSessionActivityTimeline,
   getRuntimeSessionGatewayEventDetail,
@@ -811,15 +812,15 @@ export class SessionLiveTranscript extends LitElement {
     if (facts?.values)
       return html`${Object.entries(facts.values).map(
           ([name, value]) =>
-            html`<p>${name}</p>
-              <pre>${argumentText(value)}</pre>`
+            html`<p>${visibleLine(name)}</p>
+              <pre>${visibleText(argumentText(value))}</pre>`
         )}
         <p>
           ${facts.state === 'cut' ? 'Shown in part. The audit event has the rest. ' : ''}${event}
         </p>`;
     if (facts?.names)
       return html`<p>
-        Arguments: <code>${facts.names}</code>.
+        Arguments: <code>${visibleLine(facts.names)}</code>.
         ${NO_VALUES[facts.state ?? ''] ?? 'Their values are not kept in this record.'}
         ${event}
       </p>`;

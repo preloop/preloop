@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import { disclose } from '../console-motion';
 import { auditHref } from '../utils/audit-link';
 import { REST_API_PREFIX } from '../api-path';
@@ -659,7 +660,9 @@ export function feedEventFromAuditGroup(
       };
     }
     case 'tool_call': {
-      const tool = String(event.resource_id || details.tool_name || 'a tool');
+      const tool = visibleLine(
+        String(event.resource_id || details.tool_name || 'a tool')
+      );
       // A busy hour is a wall of "update_pull_request ran", so every tool
       // line leads with who called it: the agent when the audit knows it,
       // the flow run or session principal otherwise. The row then opens on
@@ -865,7 +868,9 @@ export function feedEventFromAuditGroup(
     case 'approval_approved':
     case 'approval_denied':
     case 'approval_expired': {
-      const tool = String(details.tool_name || event.resource_id || 'a tool');
+      const tool = visibleLine(
+        String(details.tool_name || event.resource_id || 'a tool')
+      );
       const requestId = details.approval_request_id || event.resource_id;
       const href = requestId
         ? `/console/approval/${requestId}`
@@ -1126,7 +1131,7 @@ export function feedEventFromRealtime(
 
   if (topic === 'approvals') {
     const requestId = String(message.approval_request_id || '');
-    const tool = message.tool_name || 'a tool';
+    const tool = visibleLine(message.tool_name || 'a tool');
     const agent = message.managed_agent_name
       ? ` (${message.managed_agent_name})`
       : '';
@@ -2343,13 +2348,12 @@ export class ActivityFeed extends LitElement {
   }
 
   private renderField(item: FeedField) {
-    const value = item.href
-      ? html`<a href=${item.href}>${item.value}</a>`
-      : item.value;
+    const title = visibleLine(item.value);
+    const value = item.href ? html`<a href=${item.href}>${title}</a>` : title;
     return html`
       <div class="field ${item.wide ? 'wide' : ''}">
         <dt>${item.label}</dt>
-        <dd class=${item.copy ? 'mono' : ''} title=${item.value}>${value}</dd>
+        <dd class=${item.copy ? 'mono' : ''} title=${title}>${value}</dd>
       </div>
     `;
   }
@@ -2468,12 +2472,12 @@ export class ActivityFeed extends LitElement {
             <button
               class="row-text"
               type="button"
-              title=${event.text}
+              title=${visibleLine(event.text)}
               aria-expanded=${open ? 'true' : 'false'}
               aria-controls=${bodyId}
               @click=${() => this.toggle(event.id)}
             >
-              ${event.text}${
+              ${visibleLine(event.text)}${
                 count > 1
                   ? html` <span class="count">×${count}</span>`
                   : nothing
@@ -2493,7 +2497,7 @@ export class ActivityFeed extends LitElement {
             ${
               event.trail
                 ? html`<span class="sep">·</span
-                    ><span class="trail">${event.trail}</span>`
+                    ><span class="trail">${visibleLine(event.trail)}</span>`
                 : nothing
             }
           </span>

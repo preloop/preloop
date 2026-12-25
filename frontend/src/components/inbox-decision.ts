@@ -19,7 +19,7 @@ import {
   summaryAmounts,
   titleSaysCommand,
 } from '../utils/call-title';
-import { visibleText } from '../utils/visible-text';
+import { visibleLine, visibleText } from '../utils/visible-text';
 import './bounded-content';
 import { pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
@@ -167,11 +167,11 @@ export function decidedText(
 ): string {
   if (question) {
     // Several questions can wait at once, so the line says which one.
-    const asked = title.trim() ? ` “${clip(title.trim())}”` : '';
+    const asked = title.trim() ? ` “${clip(visibleLine(title.trim()))}”` : '';
     if (!approved) return `Dismissed the question${asked}. The agent was told.`;
     const given = (answer?.answerText ?? answer?.selectedOption ?? '').trim();
     if (!given) return `Answered${asked}. The form was sent.`;
-    return `Answered${asked}: ${clip(given)}`;
+    return `Answered${asked}: ${clip(visibleLine(given))}`;
   }
   if (recorded === 'pending')
     return `Your ${approved ? 'approval' : 'denial'} of ${inboxToolLabel(evidence)} is recorded. Waiting on others.`;
@@ -227,10 +227,12 @@ export function decidedBy(
 /** What was asked, as a statement: the decision about it is made. */
 export function decidedTitle(row: InboxRow): string {
   const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (!evidence?.agent) return row.title;
+  if (!evidence?.agent) return visibleLine(row.title);
   if (row.kind === 'questions')
-    return `${evidence.agent} asked: ${evidence.question || row.title}`;
-  if (row.kind !== 'approvals') return row.title;
+    return visibleLine(
+      `${evidence.agent} asked: ${evidence.question || row.title}`
+    );
+  if (row.kind !== 'approvals') return visibleLine(row.title);
   const who = askedBy(evidence);
   const tool = inboxToolLabel(evidence);
   return (
@@ -250,7 +252,7 @@ export function decidedLine(row: InboxRow): string {
   const why = evidence.status === 'declined' ? evidence.comment?.trim() : '';
   const parts = [
     by && why
-      ? `${by}: “${shortValue(why.replace(/\s+/g, ' '), REASON_LENGTH)}”`
+      ? `${by}: “${shortValue(visibleLine(why).replace(/\s+/g, ' '), REASON_LENGTH)}”`
       : by,
   ];
   if (evidence.status === 'pending')
@@ -372,7 +374,9 @@ export function inlineArguments(args: Record<string, unknown>): string | null {
 /** Who asked: the person and the agent they used, or the agent alone. */
 export function askedBy(evidence: ApprovalEvidence): string {
   const person = evidence.requester?.trim();
-  return person ? `${person} via ${evidence.agent}` : evidence.agent;
+  return visibleLine(
+    person ? `${person} via ${evidence.agent}` : evidence.agent
+  );
 }
 
 /** The rule that held the call and why it applies, in one line. */
@@ -388,8 +392,7 @@ export function whyHeld(evidence: ApprovalEvidence): string {
     evidence.rule ||
     approvalRouteLabel(evidence.workflow || '');
   const why = evidence.why || compared;
-  if (name && why) return `${name}: ${why}`;
-  return name || why;
+  return visibleText(name && why ? `${name}: ${why}` : name || why);
 }
 
 /** The longest rule name the closed row shows; the open row has the rest. */
@@ -406,10 +409,10 @@ const voteLine = (votes: Vote[]): string =>
 
 /** The rule that held the call, by the name people gave it. */
 function heldBy(evidence: ApprovalEvidence): string {
-  return (
+  return visibleText(
     evidence.rule_name ||
-    evidence.rule ||
-    approvalRouteLabel(evidence.workflow || '')
+      evidence.rule ||
+      approvalRouteLabel(evidence.workflow || '')
   );
 }
 
@@ -425,6 +428,11 @@ const names = (text: string, name: string): boolean =>
  * other summary is the agent's text. The arguments stand in the line below.
  */
 export function requestTitle(row: InboxRow): string {
+  return visibleLine(titleOf(row));
+}
+
+/** The title before hidden characters are written out, to compare with. */
+function titleOf(row: InboxRow): string {
   // One flow can fail for several reasons, each a row of its own.
   if (row.kind === 'failures' && row.evidence.flow && row.detail)
     return `${row.title}: ${row.detail.toLowerCase()}`;
@@ -452,7 +460,7 @@ export function requestTitle(row: InboxRow): string {
  */
 export function requestLine(row: InboxRow): string {
   const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (!evidence?.agent) return row.detail;
+  if (!evidence?.agent) return visibleLine(row.detail);
   const title = requestTitle(row);
   const who = askedBy(evidence);
   const parts: string[] = names(title, who) ? [] : [who];
@@ -463,7 +471,9 @@ export function requestLine(row: InboxRow): string {
     if (!names(title, tool)) parts.push(tool);
     const all = visibleApprovalArguments(evidence.arguments);
     const args = argumentSummary(
-      title === row.title ? all : argumentsBesideTitle(evidence.arguments)
+      titleOf(row) === row.title
+        ? all
+        : argumentsBesideTitle(evidence.arguments)
     );
     if (args.line || !Object.keys(all).length)
       parts.push(
@@ -481,7 +491,7 @@ export function requestLine(row: InboxRow): string {
       );
   } else {
     // A question is asked under a rule or a route, as a call is held by one.
-    const rule = heldBy(evidence) || row.detail;
+    const rule = heldBy(evidence) || visibleLine(row.detail);
     if (rule) parts.push(shortRule(rule));
   }
   // Once nobody waits, the deadline ends nothing.
@@ -555,7 +565,7 @@ export function isFinalRefusal(error: unknown): boolean {
 /** What the row was about, in its closed line's words. */
 export function decisionAbout(row: InboxRow): string {
   const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (row.kind === 'questions') return row.title;
+  if (row.kind === 'questions') return visibleLine(row.title);
   const { line } = argumentSummary(
     visibleApprovalArguments(evidence.arguments)
   );
@@ -1228,10 +1238,12 @@ export class InboxDecision extends LitElement {
             <dd>
               ${
                 all
-                  ? [inboxToolLabel(evidence), evidence.server]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : evidence.server
+                  ? visibleLine(
+                      [inboxToolLabel(evidence), evidence.server]
+                        .filter(Boolean)
+                        .join(' · ')
+                    )
+                  : visibleLine(evidence.server ?? '')
               }
             </dd>
           </div>`
@@ -1239,7 +1251,7 @@ export class InboxDecision extends LitElement {
       evidence.reasoning
         ? html`<div class="fact wide">
             <dt>Reason given</dt>
-            <dd>${evidence.reasoning}</dd>
+            <dd>${visibleText(evidence.reasoning)}</dd>
           </div>`
         : nothing,
       all || evidence.inspection || summary.hidden || summary.shortened
@@ -1279,7 +1291,7 @@ export class InboxDecision extends LitElement {
   private titleHasCommand(evidence: ApprovalEvidence): boolean {
     return (
       !!this.row &&
-      requestTitle(this.row) !== this.row.title &&
+      titleOf(this.row) !== this.row.title &&
       titleSaysCommand(evidence.arguments)
     );
   }
@@ -1393,7 +1405,7 @@ export class InboxDecision extends LitElement {
             >`
           : nothing
       }
-      ${evidence.comment ? html`<span>“${evidence.comment}”</span>` : nothing}
+      ${evidence.comment ? html`<span>“${visibleText(evidence.comment)}”</span>` : nothing}
       ${this.renderCaseLinks(evidence)}
     </div>`;
   }
@@ -1450,7 +1462,7 @@ export class InboxDecision extends LitElement {
         slot="trigger"
         type="button"
         class="link-button more"
-        aria-label=${`More for ${this.row?.title ?? 'this request'}`}
+        aria-label=${`More for ${visibleLine(this.row?.title ?? 'this request')}`}
       >
         More<sl-icon name="chevron-down" aria-hidden="true"></sl-icon>
       </button>
