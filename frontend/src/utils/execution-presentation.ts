@@ -450,9 +450,10 @@ export function renderExecutionRunner(
         >`
       : html`<span class="execution-runner-name">${resolved.name}</span>`;
   return html`<span class="execution-runner" data-testid="execution-runner"
-    >${name}${renderExecutionRunnerKind(resolved)}${
+    >${name}
+    ${renderExecutionRunnerKind(resolved)}${
       resolved.pool
-        ? html`<span class="execution-runner-pool">${resolved.pool}</span>`
+        ? html` <span class="execution-runner-pool">${resolved.pool}</span>`
         : ''
     }</span
   >`;

@@ -1,3 +1,4 @@
+import { integrityLabel, integrityNote } from '../utils/evidence-report';
 import { currentConsoleSession } from '../console-session';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -185,8 +186,10 @@ export class ExecutionRecordsCard extends LitElement {
                 </dd>
                 <dt>Integrity</dt>
                 <dd>
-                  ${evidence.integrity || 'Unknown'}
-                  <span class="note">${evidence.integrity_note || ''}</span>
+                  ${integrityLabel(evidence.integrity)}
+                  <span class="note"
+                    >${integrityNote(evidence.integrity_note)}</span
+                  >
                 </dd>
                 <dt>Legal hold</dt>
                 <dd>${evidence.legal_hold ? 'Yes' : 'No'}</dd>

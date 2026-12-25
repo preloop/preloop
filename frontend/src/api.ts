@@ -6859,7 +6859,10 @@ export async function getFlowRepositoryProject(id: string): Promise<Project> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
   );
-  if (!response.ok) throw new Error('Failed to fetch repository project');
+  if (!response.ok)
+    throw Object.assign(new Error('Failed to fetch repository project'), {
+      status: response.status,
+    });
   return response.json();
 }
 

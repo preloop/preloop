@@ -13,6 +13,8 @@ import {
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   findingsSummaryLabel,
+  integrityLabel,
+  integrityNote,
   isCraFindings,
   parseFindings,
   parseRegister,
@@ -259,7 +261,7 @@ export class ExecutionReportPanel extends LitElement {
     return html`
       <p data-testid="report-unavailable">
         Evidence pack: ${label}.
-        ${evidence?.integrity_note || evidence?.error || ''}
+        ${integrityNote(evidence?.integrity_note) || evidence?.error || ''}
       </p>
     `;
   }
@@ -424,7 +426,7 @@ export class ExecutionReportPanel extends LitElement {
               >`
             : nothing
         }
-        <span>Integrity: ${evidence?.integrity || 'Unknown'}</span>
+        <span>Integrity: ${integrityLabel(evidence?.integrity)}</span>
         <span class="mono"
           >SHA-256
           ${
@@ -434,7 +436,7 @@ export class ExecutionReportPanel extends LitElement {
       </div>
       ${
         evidence?.integrity_note
-          ? html`<p class="note">${evidence.integrity_note}</p>`
+          ? html`<p class="note">${integrityNote(evidence.integrity_note)}</p>`
           : nothing
       }
       <div class="table-scroll">
