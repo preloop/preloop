@@ -180,6 +180,20 @@
   get_session_artifact_usage_api_v1_account_session_artifacts_usage_get
 - R GET /api/v1/account/subscriptions
   list_subscriptions_api_v1_account_subscriptions_get
+- P POST /api/v1/account/subscriptions
+  create_subscription_api_v1_account_subscriptions_post
+- R GET /api/v1/account/subscriptions/plans
+  list_plans_api_v1_account_subscriptions_plans_get
+- P PATCH /api/v1/account/subscriptions/{subscription_id}
+  update_subscription_api_v1_account_subscriptions__subscription_id__patch
+- P DELETE /api/v1/account/subscriptions/{subscription_id}
+  delete_subscription_api_v1_account_subscriptions__subscription_id__delete
+- P POST /api/v1/account/subscriptions/{subscription_id}/seats
+  create_seat_api_v1_account_subscriptions__subscription_id__seats_post
+- P PATCH /api/v1/account/subscriptions/{subscription_id}/seats/{seat_id}
+  update_seat_api_v1_account_subscriptions__subscription_id__seats__seat_id__patch
+- P DELETE /api/v1/account/subscriptions/{subscription_id}/seats/{seat_id}
+  delete_seat_api_v1_account_subscriptions__subscription_id__seats__seat_id__delete
 - R GET /api/v1/account/subscriptions/logins/{secret_id}/identity
   get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get
 - P POST /api/v1/account/subscriptions/seats/{seat_id}/merge-logins
