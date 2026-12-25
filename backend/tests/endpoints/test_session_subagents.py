@@ -177,6 +177,61 @@ def test_a_title_needs_the_permission_to_read_what_was_said(
     assert row["title"] == "Subagent"
 
 
+@pytest.mark.parametrize("kind", ["user_prompt", "transcript_message"])
+@pytest.mark.parametrize("state", ["withheld", "metadata_only"])
+@pytest.mark.parametrize("copy", ["request", "document"])
+def test_a_withheld_prompt_is_no_title(
+    client: TestClient,
+    family: Family,
+    db_session: Session,
+    kind: str,
+    state: str,
+    copy: str,
+) -> None:
+    """The request that carried the prompt still has its text."""
+    root = family.add(title="Plan the release")
+    shown = family.add(root, task="Check the changelog")
+    hidden = family.add(root, task="Removed later" if copy == "request" else None)
+    typed = models.RuntimeSessionActivity(
+        account_id=hidden.account_id,
+        runtime_session_id=hidden.id,
+        activity_type=kind,
+        summary="Removed later",
+        metadata_={"role": "user"},
+        timestamp=hidden.started_at,
+    )
+    db_session.add(typed)
+    db_session.flush()
+
+    def document(source_id: str, content: str, redaction_state: str) -> None:
+        db_session.add(
+            models.SessionSearchDocument(
+                account_id=hidden.account_id,
+                runtime_session_id=hidden.id,
+                source_kind="transcript_message",
+                source_id=source_id,
+                chunk_index=0,
+                content=content,
+                content_hash=uuid4().hex,
+                role="user",
+                redaction_state=redaction_state,
+                occurred_at=hidden.started_at,
+            )
+        )
+
+    document(str(typed.id), "", state)
+    if copy == "document":
+        document(str(uuid4()), "Removed later", "clear")
+    db_session.commit()
+    rows = {
+        row["id"]: row["title"] for row in ask(client, parent_id=str(root.id))["items"]
+    }
+    assert rows == {
+        str(shown.id): "Check the changelog",
+        str(hidden.id): "Subagent",
+    }
+
+
 def test_a_hidden_parent_is_neither_named_nor_counted(
     client: TestClient, family: Family, db_session: Session, test_user: models.User
 ) -> None:
