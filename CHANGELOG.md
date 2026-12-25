@@ -303,19 +303,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flow or retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
   with **Details** to open it. A running run has one **Stop**.
-- An approval request says when the agent stopped waiting, before you decide. An
-  approval that came too late now reads **Approved, did not run** in the message,
-  the Decided list and the case. In the setup plan a decision counts only if it
-  reached the call: an approved call ran, or a denied one was refused. This also covers Preloop's own tools; before, only calls to connected
-  servers were noticed when the agent hung up.
-- **Ask agents why** in a rule draft no longer changes the whole account at once.
-  It asks for a confirmation first.
-- A request nobody answered in time is called **Not answered** in the Inbox, the
-  case page and the audit log, in both consoles. Before, it was "Expired" or
-  "Timed out".
 - A request a person denied is called **Denied** wherever its state shows, in
   both consoles. Before, the agent page, the activity feed, the session page and
   the bell said "Declined".
+- The `Signup` analytics goal also fires after a signup with an OAuth provider. It
+  only fired on the email form.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
@@ -387,6 +379,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and private runners were not affected.
 - Built-in Preloop agent: when it repeats a request the person denied, it is
   told "denied" instead of "held".
+- An approval request says when the agent stopped waiting, before you decide. An
+  approval that came too late now reads **Approved, did not run** in the message,
+  the Decided list and the case. In the setup plan a decision counts only if it
+  reached the call: an approved call ran, or a denied one was refused. This
+  also covers Preloop's own tools; before, only calls to connected servers were
+  noticed when the agent hung up.
+- **Ask agents why** in a rule draft no longer changes the whole account at once.
+  It asks for a confirmation first.
+- A request nobody answered in time is called **Not answered** in the Inbox, the
+  case page and the audit log, in both consoles. Before, it was "Expired" or
+  "Timed out".
 - Hosted OpenCode conversations without a repository, such as the built-in
   Preloop agent, no longer mark a finished answer as failed. The answer, or its
   error, is now read from the OpenCode server.
@@ -570,6 +573,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook-triggered flows can require signed deliveries (#1415). Setting
+  `webhook_config.signing_secret` turns on HMAC-SHA256/512 verification of the
+  raw body, in a `timestamp` scheme compatible with Preloop's outbound event
+  webhooks or a raw `body` scheme. Failures return `401` and write a
+  `flow_webhook_rejected` audit row; a replayed delivery returns the first
+  execution with `"replayed": true`. `webhook_config.inputs` maps payload
+  paths to `{{inputs.<name>}}` prompt placeholders with defaults, and the
+  unmapped body is passed as untrusted data. Flows without these keys are
+  unchanged. See [Trigger a flow from a webhook](docs/webhook-triggers.md).
 - GitLab tracker flows can filter events by stable numeric project IDs
   with `trigger_config.gitlab_project_id`, even after a repository rename.
 
