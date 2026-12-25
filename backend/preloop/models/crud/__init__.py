@@ -25,6 +25,8 @@ from ..models import (
     AccountSsoPolicy,
     AccountVerifiedDomain,
     ScimToken,
+    SsoDirectoryMember,
+    SsoDirectorySync,
     SsoGroupMapping,
     SsoReplayGuard,
     ApiUsage,
@@ -97,6 +99,7 @@ from .enterprise_sso import (
     CRUDSsoGroupMapping,
     CRUDSsoReplayGuard,
 )
+from .sso_directory import CRUDSsoDirectoryMember, CRUDSsoDirectorySync
 from .api_usage import CRUDApiUsage
 from .agent_control_attachment import (
     CRUDAgentControlAttachment,
@@ -344,6 +347,8 @@ crud_account_verified_domain = CRUDAccountVerifiedDomain(AccountVerifiedDomain)
 crud_account_sso_policy = CRUDAccountSsoPolicy(AccountSsoPolicy)
 crud_sso_group_mapping = CRUDSsoGroupMapping(SsoGroupMapping)
 crud_scim_token = CRUDScimToken(ScimToken)
+crud_sso_directory_sync = CRUDSsoDirectorySync(SsoDirectorySync)
+crud_sso_directory_member = CRUDSsoDirectoryMember(SsoDirectoryMember)
 crud_sso_replay_guard = CRUDSsoReplayGuard(SsoReplayGuard)
 crud_api_usage = CRUDApiUsage(ApiUsage)
 crud_audit_log = CRUDAuditLog(AuditLog)
@@ -523,6 +528,8 @@ __all__ = [
     "crud_account_sso_policy",
     "crud_sso_group_mapping",
     "crud_scim_token",
+    "crud_sso_directory_sync",
+    "crud_sso_directory_member",
     "crud_sso_replay_guard",
     "crud_api_usage",
     "crud_audit_log",

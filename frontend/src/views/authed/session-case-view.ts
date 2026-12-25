@@ -44,6 +44,7 @@ import {
   caseOptimizationStyles,
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
+import './worker-results-view';
 import '../../components/session-subagents';
 import { costText } from '../../components/session-case-blocks';
 import {
@@ -376,6 +377,8 @@ export class SessionCaseView extends LitElement {
   @state() private sessionId = '';
   @state() private query: SessionCaseQuery = parseSessionCaseQuery('');
   private defaultMode = true;
+  /** The worker a supervision alert or an Inbox row points at. */
+  @state() private spawnId: string | null = null;
   @state() private row: SessionRow | null = null;
   @state() private loading = true;
   @state() private error = '';
@@ -529,6 +532,10 @@ export class SessionCaseView extends LitElement {
   };
   /** A phone gives the conversation the room the header took. */
   @state() private condensed = false;
+  /** Only Live gives the header's room to the conversation. */
+  private get folded(): boolean {
+    return this.condensed && this.query.mode === 'live';
+  }
   /** Only a text field: a layout shift under a pressed button eats the click. */
   private readonly condenseToWrite = (event: Event): void => {
     if (event.composedPath()[0] instanceof HTMLTextAreaElement) this.condense();
@@ -574,17 +581,9 @@ export class SessionCaseView extends LitElement {
           height: var(--sl-spacing-x-large);
           background: var(--console-page-background, var(--sl-color-neutral-0));
         }
-        /* What stays around the transcript, so its last line ends above
-           the message box. */
-        .reader.condensed {
-          --session-chrome: 300px;
-        }
         /* The subagents fold away with the header; "Details" brings both back. */
         .reader.condensed session-subagents {
           display: none;
-        }
-        .reader.condensed:has(.dock:not([hidden])) {
-          --session-chrome: 432px;
         }
       }
       button.link {
@@ -667,6 +666,7 @@ export class SessionCaseView extends LitElement {
   private readEntry(search: string): void {
     const params = new URLSearchParams(search);
     this.query = parseSessionCaseQuery(search);
+    this.spawnId = params.get('spawn_id');
     this.defaultMode =
       !params.has('mode') &&
       !params.has('replay') &&
@@ -1649,7 +1649,7 @@ export class SessionCaseView extends LitElement {
     const live = this.query.mode === 'live';
     if (row && this.hosted && live)
       return html`<div
-        class="reader ${this.condensed ? 'condensed' : ''}"
+        class="reader ${this.folded ? 'condensed' : ''}"
         slot="reader"
         @wheel=${this.condense}
         @touchmove=${this.condense}
@@ -1664,7 +1664,7 @@ export class SessionCaseView extends LitElement {
       row?.control.controller !== 'you' &&
       !this.sentHere;
     return html`<div
-      class="reader ${this.condensed ? 'condensed' : ''}"
+      class="reader ${this.folded ? 'condensed' : ''}"
       slot="reader"
       @wheel=${this.condense}
       @touchmove=${this.condense}
@@ -1819,7 +1819,7 @@ export class SessionCaseView extends LitElement {
         crumb="Sessions"
         crumbHref="/console/sessions"
         ?compact=${this.query.window}
-        ?condensed=${this.condensed && this.query.mode === 'live'}
+        ?condensed=${this.folded}
         @case-expand=${() => (this.condensed = false)}
         .heading=${row ? sessionTitle(row) : ''}
         .chip=${row ? stateLabels[row.state] : ''}
@@ -1854,6 +1854,15 @@ export class SessionCaseView extends LitElement {
           this.selectMode(event.detail.tab)}
       >
         ${this.noAccess ? nothing : this.renderActions()}
+        ${
+          row && this.spawnId && !this.noAccess && !this.query.window
+            ? html`<worker-results-view
+                slot="reader"
+                .sessionId=${this.sessionId}
+                .spawnId=${this.spawnId}
+              ></worker-results-view>`
+            : nothing
+        }
         ${this.noAccess ? nothing : this.renderReader()}
         ${
           this.noAccess

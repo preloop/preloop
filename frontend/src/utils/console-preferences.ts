@@ -223,7 +223,9 @@ type NavigationHint = Pick<
   ConsoleNavigation,
   'scope' | 'children' | 'exists' | 'basis' | 'outcomes'
 >;
-let navigationHint: { raw: string; mask: NavigationHint } | undefined;
+/** The last hint read, with the person, account and permissions it is for. */
+let navigationHint:
+  { raw: string; owner: typeof frameOwner; mask: NavigationHint } | undefined;
 
 /** The sidebar to draw while the live one loads. Never an authority. */
 export function getRememberedNavigation(): NavigationHint | null {
@@ -238,7 +240,8 @@ export function getRememberedNavigation(): NavigationHint | null {
   try {
     const raw = localStorage.getItem(CONSOLE_NAVIGATION_HINT_KEY);
     if (!raw) return null;
-    if (navigationHint?.raw === raw)
+    // Each profile read sets a new owner, which checks the hint again.
+    if (navigationHint?.raw === raw && navigationHint.owner === frameOwner)
       return navigationHint.mask.scope === preferences.scope
         ? navigationHint.mask
         : null;
@@ -262,7 +265,7 @@ export function getRememberedNavigation(): NavigationHint | null {
       basis: hint.basis,
       outcomes: Array.isArray(hint.outcomes) ? hint.outcomes : undefined,
     };
-    navigationHint = { raw, mask };
+    navigationHint = { raw, owner: frameOwner, mask };
     return mask.scope === preferences.scope ? mask : null;
   } catch {
     forgetNavigation();

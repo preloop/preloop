@@ -152,7 +152,10 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   @state() private failed = false;
   @state() private settings?: ExtensionContentSettings;
   @state() private collecting?: boolean;
-  /** Both settings answered or failed: no notice can still arrive on top. */
+  /**
+   * Both settings are known or failed, so no notice can still arrive on top.
+   * Kept answers count: a return shows the list at once.
+   */
   @state() private noticesSettled = false;
   private generation = 0;
   private opener?: HTMLElement;
@@ -237,6 +240,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       getExtensionInventorySettings()
     );
     this.collecting = inventoryRead.hit?.value.collect_enabled;
+    let known = !!inventoryRead.hit;
     const reads: Promise<unknown>[] = [
       inventoryRead.refresh.then((r) => {
         if (this.live && s === this.session)
@@ -249,12 +253,14 @@ export class ExtensionDirectory extends AgentCollection<Row> {
         () => getExtensionContentSettings()
       );
       this.settings = contentRead.hit?.value;
+      known &&= !!contentRead.hit;
       reads.push(
         contentRead.refresh.then((r) => {
           if (this.live && s === this.session) this.settings = r;
         })
       );
     }
+    this.noticesSettled = known;
     void Promise.allSettled(reads).then(() => {
       if (this.live && s === this.session) this.noticesSettled = true;
     });
@@ -752,8 +758,9 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       counts?.snapshot &&
       d.pager.rows.length &&
       counts.snapshot !== d.pager.rows[0].snapshot;
-    // The list takes its place once nothing can still arrive above it.
-    const listed = this.noticesSettled || d.pager.ready;
+    // The list takes its place once nothing can still arrive above it. Rows
+    // that come first wait for that, and later rows fill the list in place.
+    const listed = this.noticesSettled;
     const more = !!(
       f.agent_kind ||
       f.extension_kind ||

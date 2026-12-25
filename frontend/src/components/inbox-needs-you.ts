@@ -53,6 +53,7 @@ import {
   type InboxDecidedDetail,
 } from './inbox-decision';
 import './inbox-discovery';
+import { isWorkerRow } from './inbox-worker';
 import {
   dismissBody,
   dismissChoices,
@@ -1263,12 +1264,12 @@ export class InboxNeedsYou extends LitElement {
    */
   private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
     this.deciding = false;
-    const { id, text, href } = event.detail;
+    const { id, text, href, linkLabel } = event.detail;
     const article = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(id)}"]`
     );
     if (article?.matches(':focus-within')) this.focusSettled = id;
-    const line: Slot = { settled: { id, text, href } };
+    const line: Slot = { settled: { id, text, href, linkLabel } };
     const slots: Slot[] = (this.pending ?? this.rows).map((slot) =>
       'id' in slot && slot.id === id ? line : slot
     );
@@ -1440,11 +1441,14 @@ export class InboxNeedsYou extends LitElement {
   private async readPool(signal: AbortSignal, home: HomeReader): Promise<Page> {
     const whole = await home(signal);
     signal.throwIfAborted();
+    const unreadPart = whole?.failed.some(
+      (part) => part === 'notices' || part === 'workers'
+    );
     const rows: InboxRow[] = [];
     let cursor: string | null = null;
     for (let pages = 0; pages < 3; pages++) {
       const page: NonNullable<HomeInbox['page']> =
-        !pages && whole?.page && !whole.failed.includes('notices')
+        !pages && whole?.page && !unreadPart
           ? whole.page
           : await readInboxPage(
               { state: 'waiting' },
@@ -1483,7 +1487,8 @@ export class InboxNeedsYou extends LitElement {
         await Promise.all(
           unread.map((kind) => {
             const known = whole?.behind?.[kind];
-            if (known) return known.filter((row) => row.eligible);
+            if (known && !unreadPart)
+              return known.filter((row) => row.eligible);
             return readInboxPage(
               { state: 'waiting', kind },
               null,
@@ -1683,6 +1688,8 @@ export class InboxNeedsYou extends LitElement {
   }
 
   private body(row: InboxRow, title?: unknown): unknown {
+    if (isWorkerRow(row))
+      return html`<inbox-worker compact .row=${row}></inbox-worker>`;
     switch (row.kind) {
       case 'approvals':
       case 'questions':
@@ -2384,7 +2391,9 @@ export class InboxNeedsYou extends LitElement {
                 tabindex="-1"
               >
                 <span role="status">${row.settled.text}</span>
-                <a href=${row.settled.href}>Open case</a>
+                <a href=${row.settled.href}
+                  >${row.settled.linkLabel ?? 'Open case'}</a
+                >
               </article>`;
             if (!('id' in row))
               return html`<article
@@ -2408,7 +2417,9 @@ export class InboxNeedsYou extends LitElement {
               ${
                 // The same notice, buttons and words as the Inbox: whatever
                 // can be fixed there can be fixed here.
-                !REQUEST_KINDS.has(row.kind) && row.kind !== 'discoveries'
+                !REQUEST_KINDS.has(row.kind) &&
+                row.kind !== 'discoveries' &&
+                !isWorkerRow(row)
                   ? html`<inbox-notice
                       compact
                       .row=${row}

@@ -40,7 +40,7 @@ Content-Type: application/json
 | `claude_org.device` | `/api/v1/claude-org/devices/*` other than claim and plugin-missing | device token | 120 / 60 s |
 | `notifications.test_push` | `POST /api/v1/notification-preferences/me/test-push` | user | 5 / 60 s |
 | `trackers.connection_test` | `POST /api/v1/trackers/test-and-list-orgs`, `POST /api/v1/trackers/list-projects-for-org`, `POST /api/v1/trackers` | user | 20 / 60 s |
-| `projects.repository_metadata_lookup` | `POST /api/v1/projects`, `POST /api/v1/projects/{project_id}/refresh` (one budget for GitHub App repository lookups) | account | 60 / 60 s |
+| `projects.repository_metadata_lookup` | `POST /api/v1/projects`, `POST /api/v1/projects/{project_id}/refresh`, `POST /api/v1/flows/creation/check-suggestion` (one budget for repository lookups) | account | 60 / 60 s |
 | `account.deletion_request` | `POST /api/v1/account/deletion-request` | client address, and separately the signed-in account or the address a signed-out request names | 3 / 3600 s |
 | `account.deletion_confirm` | `POST /api/v1/account/deletion-request/confirm` | client address | 10 / 3600 s |
 | `result.validation.capability` | internal native-result validation | launch capability | 10 / 86400 s |

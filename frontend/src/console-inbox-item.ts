@@ -144,6 +144,8 @@ export interface InboxOutcomes {
   by_person: number;
   auto: number;
   avg_response_minutes: number | null;
+  /** Answered questions of supervised workers, which are no approval. */
+  worker_answers?: number;
 }
 
 export interface InboxCounts {
@@ -467,7 +469,7 @@ export interface HomeInbox {
   page: { items: InboxRow[]; next_cursor: string | null } | null;
   behind: Partial<Record<'limits' | 'failures', InboxRow[]>> | null;
   counts: InboxCounts | null;
-  failed: ('notices' | 'items' | 'counts')[];
+  failed: ('notices' | 'workers' | 'items' | 'counts')[];
 }
 
 /** When an older server said that it has no answer for Home as a whole. */

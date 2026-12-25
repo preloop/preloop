@@ -17,6 +17,7 @@ from preloop.models.crud import (
     crud_flow_execution_log,
 )
 from preloop.models.crud.flow_runner import crud_flow_runner
+from preloop.models.db.session import release_transaction
 from preloop.services.runner_service import (
     DEFAULT_QUEUE_TIMEOUT,
     HOST_EXEC_LEASE_KEY,
@@ -69,6 +70,14 @@ from .runner_launch import (
 
 logger = logging.getLogger(__name__)
 
+#: Statuses a run has when it was ended before its runner reported exit.
+_STOPPED_STATUSES = frozenset(
+    {"FAILED", "STOPPED", "TIMEOUT", "TIMED_OUT", "ABORTED", "CANCELLED", "CANCELED"}
+)
+#: How long finalization waits for the runner's report of a stopped run.
+STOPPED_REPORT_POLL_SECONDS = 1.0
+STOPPED_REPORT_WAIT_ATTEMPTS = 45
+
 
 class OfflinePolicyError(ValueError):
     """``offline_policy`` failed the run: its pinned runner is away (#1508)."""
@@ -107,6 +116,9 @@ class RemoteRunnerExecutor(AgentExecutor):
 
     # Runner WebSocket handlers already persist and publish log lines.
     streams_logs_externally = True
+    #: The runner sends the agent's result when its process exits, so a run the
+    #: controller stops must be marked first and read afterwards.
+    reports_result_on_exit = True
 
     def __init__(
         self,
@@ -517,11 +529,35 @@ class RemoteRunnerExecutor(AgentExecutor):
     async def get_result_artifact(
         self, session_reference: str
     ) -> Optional[Dict[str, Any]]:
-        """Expose the runner's validated report to normal flow finalization."""
-        execution = crud_flow_execution.get(
-            self.db, id=_execution_id_from_ref(session_reference), refresh=True
-        )
+        """Expose the runner's validated report to normal flow finalization.
+
+        A stopped run is terminal before its process has exited, and the
+        runner reports the agent's document only then. Wait a bounded time for
+        that report instead of finalizing without it.
+        """
+        execution_id = _execution_id_from_ref(session_reference)
+        execution = crud_flow_execution.get(self.db, id=execution_id, refresh=True)
+        for _ in range(STOPPED_REPORT_WAIT_ATTEMPTS):
+            if (
+                execution is None
+                or execution.status not in _STOPPED_STATUSES
+                or not self._runner_still_reporting(execution_id)
+            ):
+                break
+            release_transaction(self.db)
+            await asyncio.sleep(STOPPED_REPORT_POLL_SECONDS)
+            execution = crud_flow_execution.get(self.db, id=execution_id, refresh=True)
         return execution.result if execution else None
+
+    def _runner_still_reporting(self, execution_id: Any) -> bool:
+        """Whether a connected runner still holds this execution."""
+        assignment = crud_flow_runner.get_assignment_by_execution(
+            self.db, execution_id=execution_id
+        )
+        if assignment is None:
+            return False
+        runner = crud_flow_runner.get_fresh(self.db, runner_id=assignment.runner_id)
+        return runner is not None and runner.status != "offline"
 
     def fail_if_unleased(
         self, session_reference: str, wait_seconds: int, *, detail: str | None = None

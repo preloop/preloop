@@ -1129,14 +1129,16 @@ export class ConsoleNavigation extends LitElement {
    * Scroll the nav list, never the page, so a group just opened is in view:
    * the whole group when it fits, otherwise its row and first pages.
    */
-  private _revealGroup(panelId: string): void {
+  private _revealGroup(panelId: string, settled = false): void {
     const panel = this.renderRoot.querySelector<HTMLElement>(`#${panelId}`);
     const row = panel?.previousElementSibling;
     const list = panel?.closest<HTMLElement>('.navmain');
     if (!panel || !row || !list) return;
-    if (panel.dataset.disclose !== undefined) {
+    // Wait once. The motion can end before its mark is removed, and asking
+    // again until the mark is gone would never let the page remove it.
+    if (!settled && panel.dataset.disclose !== undefined) {
       void motionSettled(panel).then(() => {
-        if (panel.isConnected) this._revealGroup(panelId);
+        if (panel.isConnected) this._revealGroup(panelId, true);
       });
       return;
     }

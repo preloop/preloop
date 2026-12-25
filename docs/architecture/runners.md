@@ -34,6 +34,14 @@ harness independently, strips platform-owned fields from the document and
 merges trusted metadata. A parent can read the agent's fields directly, and
 the harness success status does not become an extra field in the flow schema.
 
+A run that is stopped keeps its last document too. When a turn, token or cost
+ceiling, the tool loop detector, the time limit or a person ends the run, the
+runner sends what the agent had written with the same masking and size limit.
+The controller stores it even when the run was already closed. It never changes
+the status or the reason, and `GET .../result` reports it with `partial: true`.
+For a run it stopped itself, the controller waits up to 45 seconds for a
+connected runner to report.
+
 ## Native host publication and Copilot continuation
 
 Every native host profile (Codex, Claude Code, Cursor, Devin, OpenCode,

@@ -129,11 +129,14 @@ def log_model_gateway_request(
     total_tokens: Optional[int] = None,
     estimated_cost: Optional[float] = None,
     gateway_subject: Optional[dict[str, Any]] = None,
+    model_denial: Optional[dict[str, str]] = None,
 ) -> None:
     """Log a high-signal model gateway request event to the audit trail.
 
     ``gateway_subject`` names the developer a trusted upstream gateway
     identified (``id``, ``email``, ``external_subject``, ``api_key_id``).
+    ``model_denial`` holds the ``denial_reason`` and ``denying_scope`` of a
+    refused model.
     """
     from preloop.services.audit.service import safe_gateway_subject
 
@@ -175,6 +178,7 @@ def log_model_gateway_request(
             total_tokens=total_tokens,
             estimated_cost=estimated_cost,
             gateway_subject=gateway_subject,
+            model_denial=model_denial,
         )
         _emit_model_gateway_audit_event(
             account_id=account_id,
@@ -211,6 +215,8 @@ def log_model_gateway_request(
     plugin_extra: dict[str, Any] = (
         {"gateway_subject": gateway_subject} if gateway_subject else {}
     )
+    if model_denial:
+        plugin_extra["model_denial"] = model_denial
     try:
         audit_service.log_model_gateway_request(
             **plugin_extra,
@@ -285,6 +291,7 @@ def log_model_gateway_request(
             total_tokens=total_tokens,
             estimated_cost=estimated_cost,
             gateway_subject=gateway_subject,
+            model_denial=model_denial,
         )
     _emit_model_gateway_audit_event(
         account_id=account_id,
@@ -350,6 +357,7 @@ def _log_model_gateway_request_fallback(
     total_tokens: Optional[int] = None,
     estimated_cost: Optional[float] = None,
     gateway_subject: Optional[dict[str, Any]] = None,
+    model_denial: Optional[dict[str, str]] = None,
 ) -> None:
     """Persist a compatible audit log when the audit service fails."""
     details = {
@@ -389,6 +397,7 @@ def _log_model_gateway_request_fallback(
         details["estimated_cost"] = estimated_cost
     if gateway_subject:
         details["gateway_subject"] = gateway_subject
+    details.update(model_denial or {})
     crud_audit_log.log_action(
         db,
         account_id=account_id,

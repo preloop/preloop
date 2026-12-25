@@ -1594,6 +1594,23 @@ describe('console-header bell approvals', () => {
     expect(item.classList.contains('unread')).to.be.false;
   });
 
+  it('says when the agent behind a request has gone', async () => {
+    const el = await header();
+    const time = () =>
+      el.shadowRoot!.querySelector('.approval-time')!.textContent;
+    expect(time()).to.contain('Expires');
+
+    const loaded = (
+      el as unknown as { _pendingApprovals: Array<Record<string, unknown>> }
+    )._pendingApprovals;
+    loaded[0].rule_context = { caller_stopped_at: new Date().toISOString() };
+    el.requestUpdate();
+    await el.updateComplete;
+
+    expect(time()).to.contain('Agent no longer waiting');
+    expect(time()).to.not.contain('Expires');
+  });
+
   it('drops an approval that expires while the tab stays open', async () => {
     const el = await header();
 

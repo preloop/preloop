@@ -1008,6 +1008,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270305_server_request",
         # One new table and a unique index built without blocking writes.
         "20270219_signed_delivery",
+        # Nullable columns and one constant-default counter; no rewrite.
+        "20270306_mcp_sign_in_recovery",
+        # Two new tables, two nullable columns and a wider source check.
+        "20270306_sso_directory",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

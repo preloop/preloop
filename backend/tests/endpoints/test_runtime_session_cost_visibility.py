@@ -775,7 +775,6 @@ def test_indexed_gateway_prices(
     """Check both stored copies, search matches, headlines and similarity previews."""
     from preloop.models.crud.session_search_document import SessionSearchChunk
     from preloop.models.models.session_search_document import EMBEDDING_DIMENSIONS
-    from preloop.services.gateway_usage_search import GatewayUsageSearchService
 
     db = db_session
     row = _session(db, test_user, "Comparison")
@@ -793,19 +792,14 @@ def test_indexed_gateway_prices(
         total_tokens=12,
         estimated_cost=27.89,
     )
-    text = GatewayUsageSearchService(db).build_searchable_text(
-        usage=usage,
-        request_payload={"cost": 86.41},
-        response_payload={
-            "content": {"cost": 74.26, "text": "ordinary"},
-            "usage": {
-                "cost": 27.89,
-                "cost_details": {"upstream_inference_cost": 23.67},
-            },
-        },
-        newest_first=True,
+    # Rows written before the index was limited to content hold cost lines.
+    text = (
+        "request.cost: 86.41\n"
+        "response.content.cost: 74.26\n"
+        "response.content.text: ordinary\n"
+        "response.usage.cost: 27.89\n"
+        "response.usage.cost_details.upstream_inference_cost: 23.67"
     )
-    assert "response.usage.cost: 27.89" in text
     crud.crud_gateway_usage_search_document.upsert_for_api_usage(
         db, api_usage=usage, searchable_text=text
     )

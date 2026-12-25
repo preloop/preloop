@@ -323,6 +323,12 @@ interface ViewCheck {
   focused: boolean;
 }
 
+/** The mounted editor, as far as a refused save writes back to it. */
+type EditorForm = HTMLElement & {
+  formError?: string;
+  revisionConflict?: boolean;
+};
+
 @customElement('flow-view')
 export class FlowView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -1386,6 +1392,10 @@ export class FlowView extends LitElement {
       let flow: Flow;
       this.loadProblem = null;
       this.resetEdit();
+      // Listen before the first read. What changes while the flow or its lists
+      // still load would otherwise reach nobody.
+      if (!this.isEditing && check?.mode !== 'view')
+        this.connectToFlowUpdates();
       // Cases need only the flow id: read them beside the flow, not after.
       if (this.consolePage && !this.isEditing) {
         const { filter, page } = caseLocation(this._routeSearch);
@@ -1414,6 +1424,7 @@ export class FlowView extends LitElement {
         }
       } catch (error) {
         if (generation !== this.flowLoadGeneration) return;
+        this.stopFlowUpdates();
         this.loadProblem = flowLoadProblem(error);
         const noAccess = this.loadProblem === 'no-access';
         const fallback = readStatus(error)
@@ -1553,9 +1564,6 @@ export class FlowView extends LitElement {
         } finally {
           this._loadingReferenceData = false;
         }
-
-        if (generation === this.flowLoadGeneration && !this.runsRefused)
-          this.connectToFlowUpdates();
       }
     } else {
       this.isNew = true;
@@ -1638,7 +1646,7 @@ export class FlowView extends LitElement {
   /** A case page, its count and the definition can finish in any order. */
   private withholdRunHistory(): void {
     this.runsRefused = true;
-    this.unsubscribe?.();
+    this.stopFlowUpdates();
     this.casesRead?.abort();
     this.cases = this.casesTotal = null;
     this.caseFocus = this.caseReturn = undefined;
@@ -1995,6 +2003,11 @@ export class FlowView extends LitElement {
     });
   }
 
+  private stopFlowUpdates(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+  }
+
   private connectToFlowUpdates() {
     // Connect to WebSocket for real-time flow execution updates
     const unsubscribe = unifiedWebSocketManager.subscribe(
@@ -2279,6 +2292,27 @@ export class FlowView extends LitElement {
     void getUserProfile().catch(() => null);
     showToast('Checking access. Nothing was sent. Try again.', 'warning');
     return false;
+  }
+
+  /**
+   * The profile read lives 45 seconds, less than editing takes. Read it again
+   * for the save a person just asked for. Only unchanged access lets that
+   * press go on; returns why nothing was sent otherwise.
+   */
+  private async renewProfile(): Promise<string | undefined> {
+    if (currentUserProfile()) return;
+    const before = this.verificationRead?.reader;
+    await getUserProfile().catch(() => null);
+    const after = currentUserProfile();
+    if (!after) return 'Could not check your access. Nothing was sent.';
+    const grants = (profile: typeof after | null | undefined) =>
+      JSON.stringify(profile?.permissions && [...profile.permissions].sort());
+    if (
+      before?.id !== after.id ||
+      before.account_id !== after.account_id ||
+      grants(before) !== grants(after)
+    )
+      return 'Your access changed. Nothing was sent. Check your changes and try again.';
   }
 
   /** A question, its answer and the response all belong to one detail. */
@@ -2661,6 +2695,18 @@ export class FlowView extends LitElement {
     currentConsoleSession()?.cache.invalidate('flow', 'flows');
   }
 
+  /** The link asked for the editor once; a reload must not ask again. */
+  private verificationOpened(): void {
+    const params = new URLSearchParams(this._routeSearch);
+    params.delete('verification');
+    this._routeSearch = params.size ? `?${params}` : '';
+    history.replaceState(
+      history.state,
+      '',
+      location.pathname + this._routeSearch + location.hash
+    );
+  }
+
   private renderPublicationPolicy() {
     const policy = this.flow?.effective_publication_policy;
     if (!policy || policy.mode === 'disabled') return '';
@@ -2701,6 +2747,8 @@ export class FlowView extends LitElement {
                 .flow=${this.flow}
                 .editable=${this.verificationAccess()}
                 .checkAccess=${this.checkVerificationAccess}
+                .openEditor=${new URLSearchParams(this._routeSearch).get('verification') === 'edit'}
+                @editor-opened=${this.verificationOpened}
                 @flow-updated=${this.applyVerification}
               ></flow-verification-profile>`
             : nothing
@@ -3988,6 +4036,14 @@ export class FlowView extends LitElement {
     }
   }
 
+  /** Renew the profile for a press in the review step; say so if it fails. */
+  private async renewEditAccess(): Promise<boolean> {
+    const refused = await this.renewProfile();
+    if (!refused) return this.canWriteFlow();
+    showToast(refused, 'warning');
+    return false;
+  }
+
   /**
    * Flow changed under the draft: read the latest revision and compare the
    * same draft with it. Someone else's change then shows in What changes,
@@ -3997,7 +4053,8 @@ export class FlowView extends LitElement {
     const flowId = this.flowId;
     if (!flowId) return;
     if (this.editStep !== 2 || this.editSaving) return;
-    if (!this.actionProfileReady() || !this.canWriteFlow()) return;
+    if (!(await this.renewEditAccess())) return;
+    if (this.editStep !== 2 || this.editSaving) return;
     if (this.editStale) {
       this.editRead?.abort();
       const controller = (this.editRead = new AbortController());
@@ -4034,16 +4091,13 @@ export class FlowView extends LitElement {
   /** Step 2 → 3: the conditional save, then read the revision back. */
   private async saveEdit(): Promise<void> {
     const flowId = this.flowId;
-    if (
-      !flowId ||
-      !this.editDraft ||
-      !this.canSaveEdit ||
-      !this.actionProfileReady() ||
-      !this.canWriteFlow()
-    )
+    const draft = this.editDraft;
+    if (!flowId || !draft || !this.canSaveEdit) return;
+    if (!(await this.renewEditAccess())) return;
+    // The page can move on, or a second press can win, during that read.
+    if (flowId !== this.flowId || draft !== this.editDraft || !this.canSaveEdit)
       return;
     const read = this.verificationRead;
-    const draft = this.editDraft;
     const revision = this.editBaseRevision;
     if (revision == null) return;
     this.editSaving = true;
@@ -5573,20 +5627,30 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (form && !(await form.confirmLeave())) return commands.prevent();
   }
 
-  /** A submit can arrive before Lit removes the old controls. Never queue it. */
-  private canSubmitForm(event: CustomEvent): boolean {
-    const profile = currentUserProfile();
+  /** A submit can arrive before Lit removes the old controls. */
+  private canSubmitForm(): boolean {
     if (!this.flowLogin || this.flowLogin !== getConsoleReaderIdentity()) {
       this.discardFlow();
       return false;
     }
-    if (!profile) {
-      const form = event.target as { formError?: string };
-      form.formError = 'Nothing was sent. Try again after the access check.';
-      void getUserProfile().catch(() => null);
+    return (this.isNew || this.isEditing) && this.canWriteFlow();
+  }
+
+  /** Renew an expired profile once, then submit only what is still allowed. */
+  private async submitAfterRenewal(
+    event: CustomEvent,
+    form: EditorForm,
+    current: () => boolean
+  ): Promise<void | false> {
+    const revision = this.flow.revision;
+    const refused = await this.renewProfile();
+    if (!current() || this.editSaving) return false;
+    if (refused) {
+      form.formError = refused;
       return false;
     }
-    return (this.isNew || this.isEditing) && this.canWriteFlow();
+    if (revision !== this.flow.revision || !this.canSubmitForm()) return false;
+    return this.saveFlowFromForm(event, form);
   }
 
   /** Check the live reader even when Lit has not removed the old control yet. */
@@ -5651,10 +5715,19 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           @flow-submit=${(e: CustomEvent) => {
             // Hand the save back so the form's button stays busy until the
             // request settles; a double click must not create two flows.
-            if (!current(e) || this.editSaving || !this.canSubmitForm(e))
+            if (!current(e) || this.editSaving) return;
+            const form = e.target as EditorForm;
+            if (currentUserProfile()) {
+              if (this.canSubmitForm())
+                e.detail.waitUntil?.(this.saveFlowFromForm(e, form));
               return;
-            const save = this.saveFlowFromForm(e);
-            e.detail.waitUntil?.(save);
+            }
+            const mounted = () =>
+              form.isConnected &&
+              !this.checkingDraft &&
+              !this.costScope?.disposed &&
+              instance === this._formInstanceId;
+            e.detail.waitUntil?.(this.submitAfterRenewal(e, form, mounted));
           }}
           @flow-reload=${(e: Event) => current(e) && this.loadFlowData()}
           @flow-cancel=${(e: Event) =>
@@ -5667,7 +5740,11 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     );
   }
 
-  private async saveFlowFromForm(e: CustomEvent): Promise<void> {
+  private async saveFlowFromForm(
+    e: CustomEvent,
+    // Once dispatch ends, a target inside this shadow root is cleared.
+    form = e.target as EditorForm | null
+  ): Promise<void> {
     if (this.checkingDraft || this.costScope?.disposed) return;
     if (this.consolePage && !this.isNew) {
       // New console: fields, then a review of what the save changes, then
@@ -5683,13 +5760,6 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       this.flowLogin === getConsoleReaderIdentity();
     this.editSaving = true;
     const payload = e.detail.flow;
-    // Read the form now: once dispatch ends, a target inside this view's
-    // shadow root is cleared, so a later server error had nowhere to go.
-    const form = e.target as {
-      formError?: string;
-      revisionConflict?: boolean;
-      markSaved?: () => void;
-    } | null;
     try {
       if (this.isNew) {
         if (this.sourcePresetId) {
