@@ -16,6 +16,7 @@ from preloop.api.endpoints.console_navigation import operator_id, permitted_chil
 from preloop.api.endpoints.console_views import PinnedView, canonical, read_pins
 from preloop.models import models
 from preloop.models.crud import (
+    agent_settings,
     console_inbox,
     console_pin,
     crud_ci_administration,
@@ -77,6 +78,13 @@ class ConsolePreferences(BaseModel):
     usage_unit: UsageUnit | None
     pins: list[PinnedView]
     pin_scope: str | None
+
+
+class ConsoleAgentWork(BaseModel):
+    """The person's own built-in agent work that a switch to Classic ends."""
+
+    conversations: int
+    changes: int
 
 
 def view_scope(scope: str, owner: UUID | None) -> str:
@@ -263,6 +271,20 @@ def read_preferences(
         else {}
     )
     return _response(db, user, state, operator is not None, allowed)
+
+
+@router.get("/me/agent-work")
+def read_agent_work(
+    user: models.User = Depends(get_current_active_user),
+    operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> ConsoleAgentWork:
+    """Say what switching to Classic would end, in all of the person's accounts."""
+    # A delegated switch saves nothing, and the operator must not learn of it.
+    if operator is not None or user.person_id is None:
+        return ConsoleAgentWork(conversations=0, changes=0)
+    conversations, changes = agent_settings.count_open_work(db, user.person_id)
+    return ConsoleAgentWork(conversations=conversations, changes=changes)
 
 
 @router.patch("/me")

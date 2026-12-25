@@ -69,6 +69,7 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.db.session import get_db_session
+from preloop.models.crud.approval_request import local_prompt_outcome
 from preloop.models.crud.billing import billing
 from preloop.models.crud.console_inbox_usage import (
     answered_models,
@@ -2378,6 +2379,9 @@ class AgentRecentCase(BaseModel):
     server_name: Optional[str] = None
     summary: Optional[str] = None
     status: str
+    #: The agent asked again at its own prompt after nobody answered: ``ran``
+    #: when it reported the call, ``unknown`` when it did not.
+    local_prompt: Optional[Literal["ran", "unknown"]] = None
     approver: Optional[str] = None
     approver_hidden: bool = False
     decided_by_rule: bool = False
@@ -2398,6 +2402,24 @@ class AgentActivityResponse(BaseModel):
     cases: list[AgentRecentCase] = Field(default_factory=list)
     cases_visible: bool = True
     next_cursor: Optional[str] = None
+    #: What was read. The rest is empty because nobody asked, not because
+    #: there is nothing.
+    parts: list[Literal["facts", "cost", "cases"]] = Field(default_factory=list)
+
+
+#: Each part of the activity answer and what it costs: counting the calls of a
+#: busy agent takes seconds, its last cases take milliseconds.
+ACTIVITY_PARTS = ("facts", "cost", "cases")
+
+
+def _activity_parts(value: Optional[str]) -> list[str]:
+    """Read the comma list of parts; an unknown one is a 422."""
+    if value is None:
+        return list(ACTIVITY_PARTS)
+    asked = {item.strip() for item in value.split(",") if item.strip()}
+    if not asked or asked - set(ACTIVITY_PARTS):
+        raise HTTPException(422, "Choose parts from: " + ", ".join(ACTIVITY_PARTS))
+    return [part for part in ACTIVITY_PARTS if part in asked]
 
 
 def _case_cursor(value: Optional[str]) -> Optional[tuple[datetime, UUID]]:
@@ -2428,6 +2450,13 @@ def read_agent_activity(
     case_status: Optional[
         Literal["pending", "approved", "declined", "expired", "cancelled"]
     ] = Query(None),
+    parts: Optional[str] = Query(
+        None,
+        description=(
+            "Comma list of facts, cost and cases. All three when omitted. "
+            "The answer names the parts it holds."
+        ),
+    ),
 ) -> AgentActivityResponse:
     """Return one agent's range facts and recent cases, newest first.
 
@@ -2444,6 +2473,7 @@ def read_agent_activity(
         request: Verified console operator context.
         credential_id: Filter cases by this agent credential.
         count_only: Include totals without loading a case page.
+        parts: The parts to read, so that a slow one does not hold the others.
 
     Returns:
         The facts and a page of cases. Cases name an approver only when the
@@ -2456,6 +2486,7 @@ def read_agent_activity(
     from preloop.models.crud import crud_work_case
     from preloop.services.session_reader import reader_scope
 
+    asked = _activity_parts(parts)
     account_id = str(account.id)
     summary = crud_managed_agent.get_summary_for_account(
         db, account_id=account_id, agent_id=agent_id, include_usage=False
@@ -2492,18 +2523,25 @@ def read_agent_activity(
     if (credential_id or count_only) and not enhanced:
         raise HTTPException(404, "Open the new console to filter this view.")
     scope = reader_scope(db, current_user) if sessions_visible else None
-    facts = agent_activity.range_facts(
-        db,
-        include_key_calls=enhanced,
-        account_id=account.id,
-        agent_id=agent_uuid,
-        scope=scope,
-        cases_visible=cases_visible,
-        since=since,
-        until=until,
-    )
+    facts = agent_activity.AgentRangeFacts(None, None, None, None, None)
+    if "facts" in asked:
+        facts = agent_activity.range_facts(
+            db,
+            include_key_calls=enhanced,
+            account_id=account.id,
+            agent_id=agent_uuid,
+            scope=scope,
+            cases_visible=cases_visible,
+            since=since,
+            until=until,
+        )
     cost = None
-    if enhanced and scope and agent_fact_allowed(db, current_user, "view_cost"):
+    if (
+        "cost" in asked
+        and enhanced
+        and scope
+        and agent_fact_allowed(db, current_user, "view_cost")
+    ):
         from preloop.models.crud import session_collection
 
         cost = session_collection.agent_range_cost(db, scope, agent_uuid, since, until)
@@ -2516,7 +2554,9 @@ def read_agent_activity(
         last_seen=facts.last_seen,
     )
     if not cases_visible:
-        return AgentActivityResponse(totals=totals, cases_visible=False)
+        return AgentActivityResponse(totals=totals, cases_visible=False, parts=asked)
+    if "cases" not in asked:
+        return AgentActivityResponse(totals=totals, parts=asked)
     rows = agent_activity.recent_cases(
         db,
         account_id=account.id,
@@ -2530,7 +2570,7 @@ def read_agent_activity(
         count_only=count_only,
     )
     if isinstance(rows, int):
-        return AgentActivityResponse(totals=totals, case_count=rows)
+        return AgentActivityResponse(totals=totals, case_count=rows, parts=asked)
     more = len(rows) > limit
     rows = rows[:limit]
     voters: list[Any] = []
@@ -2571,6 +2611,7 @@ def read_agent_activity(
                 server_name=row.server_name,
                 summary=row.summary,
                 status=str(row.status),
+                local_prompt=local_prompt_outcome(row),
                 approver=name,
                 approver_hidden=decisive is not None and person is None,
                 decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
@@ -2590,7 +2631,11 @@ def read_agent_activity(
         last = rows[-1]
         next_cursor = f"{last.requested_at.isoformat()}|{last.id}"
     return AgentActivityResponse(
-        totals=totals, cases=cases, cases_visible=True, next_cursor=next_cursor
+        totals=totals,
+        cases=cases,
+        cases_visible=True,
+        next_cursor=next_cursor,
+        parts=asked,
     )
 
 

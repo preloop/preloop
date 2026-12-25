@@ -112,6 +112,90 @@ def test_failures_group_by_cause_with_count(
     assert crud.read_counts(db_session, test_user, ADVISORY)["by_kind"]["failures"] == 4
 
 
+def test_failures_leave_once_a_later_run_settles_them(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A group leaves when all its runs are settled; until then all are counted."""
+
+    def shown(target: models.Flow) -> int:
+        return sum(
+            row["evidence"]["count"]
+            for row in items(db_session, test_user, kind="failures", group="problems")
+            if row["evidence"]["flow_id"] == str(target.id)
+        )
+
+    def count() -> int:
+        found = crud.read_counts(db_session, test_user, ADVISORY)
+        return found["by_kind"]["failures"]
+
+    def succeed(target: models.Flow, **fields: object) -> None:
+        run = fail(db_session, target, None, status="SUCCEEDED", ago=timedelta())
+        for name, value in fields.items():
+            setattr(run, name, value)
+        db_session.flush()
+
+    nightly = flow(db_session, test_user)
+    nightly.trigger_event_source = "schedule"
+    fail(db_session, nightly, "tool_error")
+    reviews = flow(db_session, test_user)
+    reviews.trigger_event_source = str(uuid4())
+    first = fail(db_session, reviews, "tool_error", ago=timedelta(hours=2))
+    again = fail(db_session, reviews, "tool_error", ago=timedelta(hours=1))
+    again.retry_of_execution_id = first.id
+    last = fail(db_session, reviews, "tool_error")
+    db_session.flush()
+    assert (shown(nightly), shown(reviews)) == (1, 3)
+    before = count()
+
+    succeed(nightly)
+    succeed(reviews)
+    assert (shown(nightly), shown(reviews)) == (0, 3)
+    assert count() == before - 1
+    succeed(reviews, retry_of_execution_id=again.id)
+    # One failure is still open. The link lists all three, so the count does too.
+    assert shown(reviews) == 3
+    succeed(reviews, retry_of_execution_id=last.id)
+    assert shown(reviews) == 0
+    fail(db_session, nightly, "tool_error", ago=timedelta(seconds=-5))
+    assert shown(nightly) == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "events", "leaves"),
+    [
+        ("manual", [], True),
+        ("manual", None, True),
+        (None, None, True),
+        ("", [], True),
+        ("schedule", ["schedule"], True),
+        # Without a source, event types match events of every tracker.
+        (None, ["pull_request_opened"], False),
+        ("webhook", ["webhook"], False),
+        ("chat", ["chat_question"], False),
+        ("flow_execution", ["flow_execution_finished"], False),
+    ],
+)
+def test_a_later_success_settles_only_flows_without_events(
+    db_session: Session,
+    test_user: models.User,
+    source: str | None,
+    events: list[str] | None,
+    leaves: bool,
+) -> None:
+    """A manual flow's failure leaves; one event does not settle another."""
+    target = flow(db_session, test_user)
+    target.trigger_event_source = source
+    target.trigger_event_types = events
+    # Another flow's success never counts, whatever starts it.
+    other = flow(db_session, test_user)
+    other.trigger_event_source = "manual"
+    fail(db_session, target, "tool_error")
+    fail(db_session, other, None, status="SUCCEEDED", ago=timedelta())
+    assert len(items(db_session, test_user, kind="failures")) == 1
+    fail(db_session, target, None, status="SUCCEEDED", ago=timedelta())
+    assert bool(items(db_session, test_user, kind="failures")) is not leaves
+
+
 def test_failures_need_flow_access(db_session: Session, test_user: models.User) -> None:
     """A person without flow access gets no failure rows and no count."""
     fail(db_session, flow(db_session, test_user), "tool_error")

@@ -206,7 +206,9 @@ export class AgentPageActivity extends LitElement {
     const loading = this.activityLoading && !activity;
     let body: TemplateResult;
     if (loading) {
-      body = html`${[0, 1].map(
+      // As many as the list shows, so that a busy agent's sessions below
+      // stay where they are.
+      body = html`${[0, 1, 2, 3, 4].map(
         () =>
           html`<li class="ap-row" aria-hidden="true">
             <div class="ap-row-main">

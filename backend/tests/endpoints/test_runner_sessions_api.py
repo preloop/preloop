@@ -298,6 +298,50 @@ def test_admin_starts_session_on_another_members_runner(
     _assert_audited(db_session, runner, test_user, "runner_session.start_requested")
 
 
+@pytest.mark.parametrize("admin", ["superuser", "primary"])
+def test_a_refused_admin_uses_only_their_own_runner(
+    db_session, test_user, service, monkeypatch, admin
+):
+    """The account's refusal decides before superusers and the primary user."""
+    from preloop.services.owner_consent import OwnerConsentResult
+
+    monkeypatch.setattr(
+        "preloop.services.owner_consent.check_owner_consent",
+        lambda *args, **kwargs: OwnerConsentResult("approved", uuid4(), False),
+    )
+    monkeypatch.setattr(
+        "preloop.models.crud.owner_consent.consume", lambda *args, **kwargs: True
+    )
+    account = db_session.get(models.Account, test_user.account_id)
+    account.primary_user_id = test_user.id if admin == "primary" else None
+    test_user.is_superuser = admin == "superuser"
+    runner = _runner(db_session, _member(db_session, test_user, "dana"))
+    own = _runner(db_session, test_user)
+    client = _client(db_session, test_user)
+    refused: set[str] = set()
+
+    def start(target: models.FlowRunner) -> int:
+        return client.post(
+            f"/api/v1/runners/{target.id}/sessions",
+            json=_start_body(consent_request_id=str(uuid4())),
+        ).status_code
+
+    account_hooks.register_authorizer(
+        lambda ctx, action, resource: (
+            Decision("deny") if action in refused else account_hooks.ALLOW
+        )
+    )
+    assert start(runner) == 202
+    refused.add("manage_account")
+    assert start(runner) == 403
+    for path in ("session-options", "sessions"):
+        assert client.get(f"/api/v1/runners/{runner.id}/{path}").status_code == 403
+    assert start(own) == 202
+    assert len(service.plans) == 2
+    account_hooks.register_authorizer(None)
+    assert start(runner) == 202
+
+
 def test_owner_may_pass_a_subpath_and_allow_dirty(db_session, test_user, service):
     runner = _runner(db_session, test_user)
     response = _client(db_session, test_user).post(

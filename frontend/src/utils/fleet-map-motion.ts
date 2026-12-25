@@ -405,7 +405,7 @@ export function messagesForRealtime(
       const name = decider
         ? graph.nodes.find((node) => node.id === decider)?.label
         : '';
-      const verb = type === 'approval_approved' ? 'Approved' : 'Declined';
+      const verb = type === 'approval_approved' ? 'Approved' : 'Denied';
       return [
         {
           from: decider || agent,

@@ -58,6 +58,7 @@ from preloop.plugins.account_hooks import (
     AuthorizationContext,
     Decision,
     VISIBLE_RUNNER,
+    authorize,
     filter_viewable,
     get_authorizer,
     may_start_runner_session,
@@ -272,9 +273,15 @@ def _refresh_presence(db: Session, runner: FlowRunner) -> bool:
 
 
 def _can_manage_runner_fingerprints(db: Session, viewer: models.User) -> bool:
-    """Fingerprint access follows manage_agents, including the implicit owner."""
+    """Fingerprint access follows manage_agents, including the implicit owner.
+
+    The account authorizer can refuse any of them.
+    """
     from preloop.utils.permissions import user_holds_permission
 
+    context = AuthorizationContext(account_id=viewer.account_id, db=db, user=viewer)
+    if not authorize(context, "manage_agents").allowed:
+        return False
     account = crud_account.get(db, id=viewer.account_id)
     return (
         account is not None and str(account.primary_user_id) == str(viewer.id)
@@ -672,9 +679,12 @@ def list_runners(
     if purpose == "sessions":
         from preloop.api.endpoints.runner_sessions import _is_account_admin
 
-        is_admin = _is_account_admin(db, current_user)
         rows, decisions = _session_runner_page(
-            db, current_user, skip=skip, limit=limit, is_admin=is_admin
+            db,
+            current_user,
+            skip=skip,
+            limit=limit,
+            is_admin=_is_account_admin(db, current_user),
         )
     elif get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
@@ -683,11 +693,6 @@ def list_runners(
         )
         rows = crud_flow_runner.list_for_account(
             db, account_id=current_user.account_id, skip=skip, limit=limit
-        )
-        is_admin = (
-            viewer_is_account_admin(db, current_user)
-            if any(row.harness_inventory is not None for row in rows)
-            else False
         )
     else:
         # Visibility is per row, so filter every candidate before paging;
@@ -702,12 +707,12 @@ def list_runners(
         )
         response.headers["X-Total-Count"] = str(len(visible))
         rows = visible[max(skip, 0) : max(skip, 0) + max(limit, 0)]
-        # One admin check for the page, rather than two queries per runner.
-        is_admin = (
-            viewer_is_account_admin(db, current_user)
-            if any(row.harness_inventory is not None for row in rows)
-            else False
-        )
+    # One admin check for the page, rather than two queries per runner.
+    is_admin = (
+        viewer_is_account_admin(db, current_user)
+        if any(row.harness_inventory is not None for row in rows)
+        else False
+    )
     can_manage_fingerprints = (
         _can_manage_runner_fingerprints(db, current_user)
         if any(row.workstation_fingerprint for row in rows)

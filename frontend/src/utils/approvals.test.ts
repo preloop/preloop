@@ -14,6 +14,7 @@ import {
   normalizeApprovalRequest,
   isAbandoned,
   partitionApprovalRequests,
+  historyDetail,
   requestsHoldingAgentUp,
 } from './approvals';
 import type { ApprovalRequest } from '../types';
@@ -278,5 +279,29 @@ describe('formatNextWaitingLabel', () => {
     expect(formatNextWaitingLabel(100, APPROVAL_REQUESTS_PAGE_LIMIT)).to.equal(
       'Next waiting (100+)'
     );
+  });
+});
+
+describe('historyDetail', () => {
+  it('says a stored denial and expiry in the words of the page', () => {
+    for (const [stored, shown] of [
+      [
+        'Declined by sam@example.com (1 decline(s)) via console',
+        'Denied by sam@example.com via console',
+      ],
+      ['One decline closes this request', 'One denial closes the request'],
+      [
+        'Approval request declined (quorum cannot be reached: 2 decline(s))',
+        'Denied: too few approvals were still possible',
+      ],
+      [
+        'Expired: no response within the approval window',
+        'Not answered: no response within the approval window',
+      ],
+      // Everything else stays as it was recorded.
+      ['Approved by sam@example.com', 'Approved by sam@example.com'],
+    ])
+      expect(historyDetail(stored)).to.equal(shown);
+    expect(historyDetail(null)).to.equal(undefined);
   });
 });

@@ -27,6 +27,7 @@ from preloop.models.crud import (
     crud_user,
     crud_user_role,
 )
+from preloop.models import models
 from preloop.models.models.user import User
 from preloop.utils import permissions
 from preloop.utils.permissions import user_holds_permission
@@ -243,6 +244,44 @@ def test_get_user_permissions_direct_custom_role_does_not_raise(
     crud_user_role.assign_role(db_session, user_id=roleless_user.id, role_id=role.id)
 
     assert set(get_user_permissions(roleless_user, db_session)) == {PERMISSION}
+
+
+def test_reading_what_a_role_allows_does_not_ask_per_permission(
+    db_session, roleless_user
+):
+    """Permission checks walk the grants of a role, on every request."""
+    rows = crud_permission.get_multi(db_session, limit=30)
+    granted = [(row.id, row.name) for row in rows]
+    assert len(granted) == 30
+
+    def statements(count: int) -> int:
+        role = _make_role(
+            db_session,
+            roleless_user.account_id,
+            name=f"holds-{count}",
+            permission=None,
+        )
+        for permission_id, _ in granted[:count]:
+            db_session.add(
+                models.RolePermission(role_id=role.id, permission_id=permission_id)
+            )
+        db_session.flush()
+        db_session.expire_all()
+        seen: list[str] = []
+
+        def capture(_: object, __: object, sql: str, *rest: object) -> None:
+            seen.append(sql)
+
+        connection = db_session.connection()
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            names = {grant.permission.name for grant in role.role_permissions}
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+        assert names == {name for _, name in granted[:count]}
+        return len(seen)
+
+    assert statements(30) == statements(2)
 
 
 def test_get_user_permissions_unions_direct_and_team_roles(db_session, roleless_user):

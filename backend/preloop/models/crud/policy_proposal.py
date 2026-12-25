@@ -46,11 +46,22 @@ def record_attempt(db: Session, account: UUID, actor: UUID, pid: UUID) -> None:
         db.commit()
 
 
-def create(db: Session, **fields: Any) -> models.PolicyProposal:
+def create(
+    db: Session, *, replaces: models.PolicyProposal | None = None, **fields: Any
+) -> models.PolicyProposal:
     """Publish the immutable document and its audit record together."""
     row = Proposal(**fields)
     db.add(row)
     db.flush()
+    if replaces is not None:
+        # The proposer locked this row before revalidation. Retire a live
+        # conflict together with its replacement and preserve prior decisions.
+        replaces.review = {**replaces.review, "resubmitted_as": str(row.id)}
+        if replaces.status == "conflict":
+            replaces.status = "withdrawn"
+            replaces.decided_by = UUID(row.proposer["user_id"])
+            replaces.decided_at = datetime.now(UTC)
+            audit(db, replaces, "withdrawn")
     audit(db, row, "proposed")
     db.commit()
     return row
@@ -119,10 +130,16 @@ def page(
     if authors is not None:
         query = query.where(Proposal.author.in_(authors))
     else:
-        query = query.where(
-            Proposal.status.in_(("pending", "conflict")),
-            Proposal.expires_at > datetime.now(UTC),
-        )
+        visible = Proposal.status.in_(("pending", "conflict"))
+        if proposer_id is not None:
+            # Keep requested updates in the proposer's list until replaced
+            # or expired, without returning them to the reviewer queue.
+            visible = visible | (
+                (Proposal.status == "declined")
+                & Proposal.review["update_requested"].as_boolean().is_(True)
+                & Proposal.review["resubmitted_as"].astext.is_(None)
+            )
+        query = query.where(visible, Proposal.expires_at > datetime.now(UTC))
     return list(
         db.scalars(
             query.order_by(Proposal.created_at.desc(), Proposal.id.desc())

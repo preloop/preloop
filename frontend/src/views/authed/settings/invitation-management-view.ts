@@ -1,4 +1,7 @@
-import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import '../members-view';
 import { keyed } from 'lit/directives/keyed.js';
 import {
@@ -213,10 +216,24 @@ export class InvitationManagementView extends LitElement {
 
   private directoryLocation = '';
 
+  private unbindFrame?: () => void;
+
   connectedCallback(): void {
     super.connectedCallback();
     this.directoryLocation = '';
     this.onAfterEnter();
+    // See user-management-view: Classic has its own list to read.
+    let combined = this.combinedDirectory;
+    this.unbindFrame = subscribeConsolePreferences(() => {
+      const before = combined;
+      combined = this.combinedDirectory;
+      if (before && !combined) this.editPermissions.reload();
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.unbindFrame?.();
+    super.disconnectedCallback();
   }
 
   /** Back and same-page actions reuse this route host. */

@@ -1,5 +1,5 @@
 /** Authenticated console reads. An older server may lack either endpoint. */
-import { ApiError, fetchWithAuth } from './api';
+import { ApiError, fetchWithAuth, fetchWithTimeout } from './api';
 import { REST_API_PREFIX } from './api-path';
 import type {
   ConsoleNavigation,
@@ -51,6 +51,31 @@ export function patchConsolePreferences(
   signal: AbortSignal
 ): Promise<ConsolePreferences | null> {
   return request('/me', signal, patch);
+}
+
+/** The person's own built-in agent work that a switch to Classic ends. */
+export interface ConsoleAgentWork {
+  conversations: number;
+  changes: number;
+}
+
+/** Null when the server cannot say, so the caller has to ask the person. */
+export async function fetchConsoleAgentWork(): Promise<ConsoleAgentWork | null> {
+  try {
+    const response = await fetchWithTimeout(
+      base + '/me/agent-work',
+      { cache: 'no-store', passive: true } as RequestInit,
+      // The person waits for this one. No answer in time asks, to be safe.
+      2000
+    );
+    const data = response.ok ? await response.json() : null;
+    return Number.isInteger(data?.conversations) &&
+      Number.isInteger(data?.changes)
+      ? data
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function fetchConsoleNavigation(

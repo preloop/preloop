@@ -512,6 +512,47 @@ class TestApproveRequest:
                 assert exc_info.value.status_code == 400
                 assert "already" in exc_info.value.detail
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("approving", "stands"),
+        [(True, "declined"), (True, "expired"), (False, "approved")],
+    )
+    async def test_a_decision_that_came_second_is_refused(
+        self, mock_user, mock_approval_request, mock_db_session, approving, stands
+    ):
+        """Losing the race answers 409. A 200 would read as having counted."""
+        from preloop.models.schemas.approval_request import ApprovalDecision
+
+        mock_http_request = MagicMock()
+        mock_http_request.base_url = "http://localhost"
+        endpoints = "preloop.api.endpoints.approval_requests"
+        with (
+            patch(f"{endpoints}.get_async_db_session") as session,
+            patch(f"{endpoints}.ApprovalService") as service_class,
+        ):
+            session.return_value.__aenter__.return_value = AsyncMock()
+            service = service_class.return_value = AsyncMock()
+            service.get_approval_request.return_value = mock_approval_request
+            settled = MagicMock(status=stands)
+            service.approve_request.return_value = settled
+            service.decline_request.return_value = settled
+            service.resolved_in_this_call = False
+            decide = (
+                approval_requests.approve_request
+                if approving
+                else approval_requests.decline_request
+            )
+            with pytest.raises(HTTPException) as refused:
+                await decide(
+                    request_id=mock_approval_request.id,
+                    decision=ApprovalDecision(approved=approving, comment=None),
+                    request=mock_http_request,
+                    current_user=mock_user,
+                    db=mock_db_session,
+                )
+        assert refused.value.status_code == 409
+        assert refused.value.detail == f"Request already {stands}"
+
 
 class TestDeclineRequest:
     """Tests for the decline_request endpoint."""

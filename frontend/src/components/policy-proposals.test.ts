@@ -98,6 +98,61 @@ describe('Rule proposals', () => {
     ]);
   });
 
+  for (const status of ['conflict', 'declined']) {
+    it(`resubmits a ${status} request for a separate review`, async () => {
+      const row = {
+        ...proposal,
+        status,
+        targets: ['Only member · Payments · lookup'],
+        submitted_at: new Date().toISOString(),
+        can_resubmit: true,
+      };
+      const request = sinon
+        .stub(window, 'fetch')
+        .callsFake(async () =>
+          Response.json(
+            { id: 'replacement', status: 'pending' },
+            { status: 201 }
+          )
+        );
+      const view = await fixture<PolicyProposals>(
+        html`<policy-proposals
+          mine
+          expanded
+          .proposal=${row}
+        ></policy-proposals>`
+      );
+      const root = view.shadowRoot!;
+      const button = root.querySelector<HTMLElement>('.actions sl-button')!;
+      expect(button.textContent).to.include('Resubmit for review');
+      button.click();
+      const confirmation = await answerConfirmDialog(true);
+      expect(confirmation).to.include('until another reviewer approves');
+      await waitUntil(() => !!root.querySelector('.receipt'));
+      expect(root.querySelector('.receipt a')?.getAttribute('href')).to.include(
+        '?proposal=replacement'
+      );
+      const writes = request
+        .getCalls()
+        .filter((call) => call.args[1]?.method === 'POST');
+      expect(writes).to.have.length(1);
+      expect(String(writes[0].args[0])).to.include(
+        '/proposals/sample/resubmit'
+      );
+      expect(writes[0].args[1]?.body).to.equal(undefined);
+    });
+  }
+
+  it('shows the next step when reopening a conflict', async () => {
+    const row = { ...proposal, status: 'conflict' };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    expect(
+      view.shadowRoot!.querySelector('[role=alert]')!.textContent
+    ).to.include('Ask the proposer to check the current rules and resubmit');
+  });
+
   describe('review deadlines', () => {
     const start = Date.UTC(2030, 0, 1);
     const expires = (ms: number): string => new Date(start + ms).toISOString();
@@ -499,6 +554,9 @@ describe('Rule proposals', () => {
               call.args[1]?.method === 'POST'
           );
         expect(decisions).to.have.length(1);
+        expect(root.textContent!.includes('Ask the proposer')).to.equal(
+          !retryable
+        );
       }
     );
   }

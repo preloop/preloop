@@ -27,6 +27,7 @@ import {
 } from './extension-evidence';
 import { invalidateVersionConstraints } from '../extension-inventory-api';
 import './extension-summary';
+import { ExtensionContentFacts } from '../utils/extension-content-facts';
 import { when } from '../views/authed/agent-collection';
 
 type Choice =
@@ -72,6 +73,23 @@ export class ExtensionBulkReview extends LitElement {
       sl-button[aria-pressed='true']::part(base) {
         border-color: var(--console-action);
         color: var(--console-link-color);
+      }
+      .missing {
+        margin-inline-end: auto;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--console-link-color, var(--sl-color-primary-700));
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
+      .missing:hover {
+        text-decoration: underline;
+      }
+      .missing:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
       }
       footer {
         flex-wrap: nowrap;
@@ -206,6 +224,28 @@ export class ExtensionBulkReview extends LitElement {
       ) && this.choice !== 'Unpin'
     );
   }
+  /** The one thing a chosen decision still needs, and where to give it. */
+  private get missing(): { text: string; field: string } | undefined {
+    if (!this.choice || this.step !== 1 || this.changed) return;
+    if (['Pin', 'Unpin'].includes(this.choice) && !this.pin)
+      return { text: 'Choose one hash first', field: '.hash-choice input' };
+    if (this.partial && !this.acknowledge)
+      return { text: 'Accept the listed hashes first', field: '.accept' };
+    if (this.choice === 'Any version' && !this.note.trim())
+      return { text: 'Give a reason first', field: 'sl-textarea' };
+    return;
+  }
+  /** Bring the required field into view, with the keyboard on it. */
+  private showMissing = async (): Promise<void> => {
+    await this.updateComplete;
+    const { missing } = this;
+    const field =
+      missing && this.renderRoot.querySelector<LitElement>(missing.field);
+    if (!field) return;
+    await field.updateComplete;
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: 'nearest' });
+  };
   private get valid(): boolean {
     return (
       this.manager &&
@@ -224,6 +264,12 @@ export class ExtensionBulkReview extends LitElement {
           (r) => this.available(r).length === 0 || this.available(r).length > 50
         ))
     );
+  }
+  /** Version and devices of each hash of the extension on screen. */
+  private readonly facts = new ExtensionContentFacts(this);
+  protected willUpdate(): void {
+    const shown = this.reviews[this.index];
+    this.facts.show(shown?.hashes.length ? shown : undefined);
   }
   connectedCallback(): void {
     super.connectedCallback();
@@ -330,6 +376,7 @@ export class ExtensionBulkReview extends LitElement {
     this.retain = false;
     this.acknowledge = false;
     this.error = '';
+    void this.showMissing();
   }
   private routed(r: Key): Selection | undefined {
     return this.selection.find(
@@ -514,7 +561,11 @@ export class ExtensionBulkReview extends LitElement {
         >${decisionLabel(r)} · Revision ${r.revision}
         ${r.approval?.version_constraint} ${r.approval?.note}</small
       >
-      <extension-files .review=${r} .manage=${this.manager}></extension-files>
+      <extension-files
+        .review=${r}
+        .manage=${this.manager}
+        .contents=${this.facts.contents}
+      ></extension-files>
       <div class="line">
         <div>Reported loads <small>${loads(r)}</small></div>
       </div>
@@ -587,6 +638,7 @@ export class ExtensionBulkReview extends LitElement {
   private pickPin(h: string): void {
     this.pin = h;
     this.acknowledge = false;
+    void this.showMissing();
   }
   private choices(): unknown {
     const r = this.eligible[0];
@@ -622,9 +674,23 @@ export class ExtensionBulkReview extends LitElement {
             </details>`
           : nothing
       }
-      ${remove || this.choice === 'Pin' ? (remove ? pins(r) : this.available(r)).map((h) => html`<label class="hash-choice"><input type="radio" name="pin" .checked=${this.pin === h} @change=${() => this.pickPin(h)} /><code>${h}</code></label>`) : nothing}
+      ${
+        remove || this.choice === 'Pin'
+          ? (remove ? pins(r) : this.available(r)).map(
+              (h) =>
+                html`<label class="hash-choice"
+                  ><input
+                    type="radio"
+                    name="pin"
+                    .checked=${this.pin === h}
+                    @change=${() => this.pickPin(h)}
+                  /><span>${this.facts.of(h)}<code>${h}</code></span></label
+                >`
+            )
+          : nothing
+      }
       ${(this.choice === 'Approve' || this.choice === 'Pin') && this.eligible.some((s) => pins(s).length) ? html`<sl-checkbox .checked=${this.retain} @sl-change=${(e: Event) => (this.retain = (e.target as HTMLInputElement).checked)}>Keep earlier pins too</sl-checkbox>` : nothing}
-      ${this.partial ? html`<sl-checkbox .checked=${this.acknowledge} @sl-change=${(e: Event) => (this.acknowledge = (e.target as HTMLInputElement).checked)}>I accept the listed hashes even where text is missing or unverified.</sl-checkbox>` : nothing}
+      ${this.partial ? html`<sl-checkbox class="accept" .checked=${this.acknowledge} @sl-change=${(e: Event) => (this.acknowledge = (e.target as HTMLInputElement).checked)}>I accept the listed hashes even where text is missing or unverified.</sl-checkbox>` : nothing}
       ${this.choice ? html`<sl-textarea rows="2" maxlength="512" label=${this.choice === 'Any version' ? 'Reason for trusting all future versions (required)' : 'Reason (optional)'} .value=${this.note} @sl-input=${(e: Event) => (this.note = (e.target as HTMLInputElement).value)}></sl-textarea>` : nothing}`;
   }
   private consequence(r: Review): unknown {
@@ -649,7 +715,7 @@ export class ExtensionBulkReview extends LitElement {
         ${r.devices.length === 1 ? 'machine' : 'machines'}.
       </p>
       ${pins(r).length ? html`<small>Earlier pins</small>${pins(r).map((h) => html`<code>${h}</code>`)}` : nothing}
-      ${exact ? html`<small>Accepted after save</small>${after.map((h) => html`<code>${h}</code>`)}` : nothing}
+      ${exact ? html`<small>Accepted after save</small>${after.map((h) => html`<div>${r === this.reviews[this.index] ? this.facts.of(h) : nothing}<code>${h}</code></div>`)}` : nothing}
       <small
         >${r.runtime ? 'Supported calls are checked when the runtime rule applies.' : 'Cannot tell yet · Check use with the owner.'}
         No provider access is granted. Other rules still apply.</small
@@ -771,6 +837,7 @@ export class ExtensionBulkReview extends LitElement {
               }`
       }
       <footer slot="footer">
+        ${this.missing && this.manager ? html`<button type="button" class="missing" @click=${this.showMissing}>${this.missing.text}</button>` : nothing}
         ${this.step === 2 && !this.changed ? html`<sl-button size="small" ?disabled=${this.busy} @click=${() => this.go(1)}>Back</sl-button>` : html`<sl-button size="small" @click=${() => this.renderRoot.querySelector('sl-dialog')?.hide()}>${this.step === 3 ? 'Done' : 'Cancel'}</sl-button>`}
         ${
           this.step !== 3 && this.manager

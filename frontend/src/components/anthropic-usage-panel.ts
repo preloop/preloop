@@ -1,5 +1,6 @@
 import { formatCurrencyAmount } from '../utils/money';
 import { tableScrollStyles } from '../styles/table-scroll';
+import { forgetKept, readKept } from '../console-session';
 import { parseUTCDate } from '../utils/date';
 import { html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -44,6 +45,8 @@ export class AnthropicUsagePanel extends AuthedElement {
   @state() private syncing = false;
   @state() private formKey = '';
   @state() private formKeyNames = '';
+  /** The range by name, so a return finds the answer kept a minute ago. */
+  @property({ attribute: false }) keptRange = '';
   private loadSeq = 0;
 
   static styles = [
@@ -131,13 +134,28 @@ export class AnthropicUsagePanel extends AuthedElement {
     this.loading = true;
     this.error = null;
     try {
-      const summary = await getAnthropicUsage({
-        startDate: this.startDate,
-        endDate: this.endDate,
-      });
+      const read = readKept(
+        {
+          resource: 'imports.anthropic',
+          range: this.keptRange || `${this.startDate}/${this.endDate}`,
+        },
+        () =>
+          getAnthropicUsage({
+            startDate: this.startDate,
+            endDate: this.endDate,
+          })
+      );
+      const kept = read.hit?.value;
+      if (kept) {
+        this.summary = kept;
+        if (!kept.connection) this.editing = true;
+      }
+      const summary = await read.refresh;
       if (seq !== this.loadSeq) return;
       this.summary = summary;
       if (!summary.connection) this.editing = true;
+      // Connected elsewhere since the kept copy: the setup form is not needed.
+      else if (kept && !kept.connection) this.editing = false;
     } catch (error) {
       if (seq !== this.loadSeq) return;
       this.error =
@@ -179,6 +197,7 @@ export class AnthropicUsagePanel extends AuthedElement {
       await saveAnthropicConnection(payload);
       this.editing = false;
       this.formKey = '';
+      forgetKept('imports.anthropic');
       await this.load();
     } catch (error) {
       this.actionError =
@@ -208,6 +227,7 @@ export class AnthropicUsagePanel extends AuthedElement {
     this.actionError = null;
     try {
       await saveAnthropicConnection({ is_active: isActive });
+      forgetKept('imports.anthropic');
       await this.load();
     } catch (error) {
       this.actionError =
@@ -220,6 +240,7 @@ export class AnthropicUsagePanel extends AuthedElement {
     this.notice = null;
     try {
       await deleteAnthropicConnection();
+      forgetKept('imports.anthropic');
       await this.load();
     } catch (error) {
       this.actionError =

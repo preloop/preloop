@@ -57,6 +57,20 @@ export const CAPABILITY_EXTENSIONS: Record<string, ExtensionEntry> = {
   },
 };
 
+/**
+ * Whether this deployment has the extension. Its code starts loading beside
+ * the page's own reads, so it is there when the page needs it.
+ */
+export async function preloadExtension(name: string): Promise<boolean> {
+  const entry = CAPABILITY_EXTENSIONS[name];
+  const capabilities = await loadCapabilities();
+  if (!entry?.capabilities.some((capability) => capabilities.has(capability)))
+    return false;
+  // A failed download is reported where the extension is mounted.
+  entry.load().catch(() => undefined);
+  return true;
+}
+
 export function contextChanged(
   next: Record<string, unknown> | undefined,
   previous: Record<string, unknown> | undefined

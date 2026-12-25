@@ -606,7 +606,7 @@
                     </svg>
                     <div class="alert-body">
                         <strong>Account created successfully!</strong>
-                        <div>Your account has been created. Redirecting to login...</div>
+                        <div id="success-next">Opening your workspace...</div>
                     </div>
                 </div>
             </div>
@@ -736,13 +736,47 @@
             document.getElementById('error-message').textContent = message;
         }
 
-        function showSuccess() {
+        /**
+         * Sign the new member in with the password just chosen, through the
+         * normal sign-in. The server applies the account's own rules there:
+         * a second factor, single sign-on or an unproved address refuses it,
+         * and the sign-in page takes over.
+         */
+        async function signIn(username, password) {
+            try {
+                const response = await fetch('/api/v1/auth/token/json', {
+                    method: 'POST',
+                    redirect: 'error',
+                    cache: 'no-store',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password }),
+                });
+                const tokens = response.ok ? await response.json() : {};
+                if (!tokens.access_token) return false;
+                localStorage.setItem('accessToken', tokens.access_token);
+                if (tokens.refresh_token) {
+                    localStorage.setItem('refreshToken', tokens.refresh_token);
+                } else {
+                    localStorage.removeItem('refreshToken');
+                }
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        function showSuccess(signedIn) {
             // An earlier refusal no longer applies.
             for (const toast of document.querySelectorAll('.toast')) toast.remove();
             document.getElementById('content').style.display = 'none';
             document.getElementById('success').style.display = 'block';
 
-            // Redirect to login after 3 seconds
+            if (signedIn) {
+                window.location.replace('/console');
+                return;
+            }
+            document.getElementById('success-next').textContent = 'Sign in to open your workspace.';
+            // Time to read it before the sign-in page opens.
             setTimeout(() => {
                 window.location.href = '/login';
             }, 3000);
@@ -837,7 +871,12 @@
 
                 if (!response.ok) throw new Error(await acceptanceError(response));
 
-                showSuccess();
+                // Somebody who already has a login keeps it; the password
+                // typed here is not theirs.
+                const joined = await response.json().catch(() => ({}));
+                showSuccess(
+                    !joined.linked && !!joined.username && await signIn(joined.username, password)
+                );
             } catch (error) {
                 // Structured content (textContent only) to prevent XSS.
                 const strong = document.createElement('strong');

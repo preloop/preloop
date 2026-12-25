@@ -3,7 +3,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { disclose, motionSettled } from '../console-motion';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../styles/console-dialog';
-import { request, type Totals } from './tool-directory';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
+import { DirectoryError, request, type Totals } from './tool-directory';
 
 export type OutcomeKey =
   'allowed' | 'approval' | 'blocked' | 'depends' | 'unknown';
@@ -46,6 +49,13 @@ interface Review {
   unchanged: ReviewItem[];
   kept: ReviewItem[];
   revision: string;
+  /** None of several routes is the default, so the person picks one. */
+  routes?: Route[];
+}
+
+interface Route {
+  id: string;
+  name: string;
 }
 
 export type SavedOutcome = ToolOutcomeFields & { id: string; name: string };
@@ -160,7 +170,39 @@ const problem = (error: unknown): string =>
     ? error.message
     : 'Could not complete the change. Try again.';
 
+const routeMissing = (error: unknown): boolean =>
+  error instanceof DirectoryError && error.code === 'approval_route_missing';
+
+const routesLink = html`<a href="/console/inbox/approval-routes"
+  >Approval routes</a
+>`;
+
+function routePicker(
+  routes: Route[],
+  chosen: string,
+  disabled: boolean,
+  pick: (id: string) => void
+): unknown {
+  return html`<sl-select
+    class="route"
+    size="small"
+    hoist
+    label="Approval route"
+    placeholder="Choose who approves"
+    .value=${chosen}
+    ?disabled=${disabled}
+    @sl-change=${(event: Event) =>
+      pick(String((event.target as SlSelect).value))}
+    >${routes.map(
+      ({ id, name }) => html`<sl-option value=${id}>${name}</sl-option>`
+    )}</sl-select
+  >`;
+}
+
 const controlStyles = css`
+  .route {
+    max-width: 22rem;
+  }
   :host {
     --target: 32px;
     display: block;
@@ -359,6 +401,9 @@ export class ToolOutcome extends LitElement {
   @property({ type: Boolean }) test = false;
   @state() private draft?: Choice;
   @state() private review?: Review;
+  @state() private routes: Route[] = [];
+  @state() private route = '';
+  @state() private noRoute = false;
   @state() private error = '';
   @state() private saving = false;
   @state() private done = '';
@@ -397,7 +442,9 @@ export class ToolOutcome extends LitElement {
   private reset(): void {
     this.read?.abort();
     this.draft = this.review = undefined;
-    this.error = '';
+    this.routes = [];
+    this.route = this.error = '';
+    this.noRoute = false;
   }
 
   private pick = async (choice: Choice): Promise<void> => {
@@ -406,24 +453,43 @@ export class ToolOutcome extends LitElement {
     this.undo = undefined;
     if (choice === this.tool.outcome) return;
     this.draft = choice;
+    await this.check();
+  };
+
+  private chooseRoute = (id: string): void => {
+    if (!id || id === this.route) return;
+    this.route = id;
+    void this.check();
+  };
+
+  private async check(): Promise<void> {
+    this.read?.abort();
+    this.review = undefined;
     const { signal } = (this.read = new AbortController());
     try {
       const review = await post<Review>(
         this.tool.source_id,
         'review',
-        { outcome: choice, tools: [this.tool.id] },
+        {
+          outcome: this.draft,
+          tools: [this.tool.id],
+          ...(this.route ? { approval_workflow_id: this.route } : {}),
+        },
         signal
       );
       if (signal.aborted) return;
+      if (review.routes) this.routes = review.routes;
       if (review.changes.length === 1) this.review = review;
       else
         this.error = review.kept.length
           ? 'This tool now has its own rules. Open the rule to change it.'
           : 'The rules already do this. Reload the list.';
     } catch (error) {
-      if (!signal.aborted) this.error = problem(error);
+      if (signal.aborted) return;
+      this.noRoute = routeMissing(error);
+      this.error = problem(error);
     }
-  };
+  }
 
   private focusCurrent(): void {
     void this.updateComplete.then(() => {
@@ -454,7 +520,7 @@ export class ToolOutcome extends LitElement {
 
   private confirm = async (): Promise<void> => {
     const { review, tool } = this;
-    if (!review || this.saving) return;
+    if (!review || review.routes || this.saving) return;
     const propose = this.access === 'propose';
     this.saving = true;
     this.error = '';
@@ -462,6 +528,7 @@ export class ToolOutcome extends LitElement {
       outcome: review.outcome,
       tools: [tool.id],
       revision: review.revision,
+      ...(this.route ? { approval_workflow_id: this.route } : {}),
     };
     try {
       if (propose) {
@@ -535,7 +602,9 @@ export class ToolOutcome extends LitElement {
   private pending(): unknown {
     if (this.error)
       return html`<div class="draft">
-        <span role="alert">${this.error}</span>
+        <span role="alert"
+          >${this.error} ${this.noRoute ? routesLink : nothing}</span
+        >
         <sl-button size="small" @click=${this.cancel}>Close</sl-button>
       </div>`;
     const { draft, review } = this;
@@ -543,16 +612,19 @@ export class ToolOutcome extends LitElement {
     return html`<div class="draft">
       <span role="status"
         >${
-          review
-            ? (propose ? 'If accepted: ' : '') +
-              effect('Calls to ' + this.tool.name, draft!, review.route)
-            : 'Checking what this changes…'
+          review?.routes
+            ? `Who approves calls to ${this.tool.name}?`
+            : review
+              ? (propose ? 'If accepted: ' : '') +
+                effect('Calls to ' + this.tool.name, draft!, review.route)
+              : 'Checking what this changes…'
         }</span
       >
+      ${this.routes.length ? routePicker(this.routes, this.route, this.saving, this.chooseRoute) : nothing}
       <sl-button
         size="small"
         variant="primary"
-        ?disabled=${!review}
+        ?disabled=${!review || !!review.routes}
         ?loading=${this.saving}
         @click=${this.confirm}
         >${propose ? 'Propose' : 'Confirm'}</sl-button
@@ -730,6 +802,9 @@ export class ToolGroups extends LitElement {
   @property({ type: Boolean }) filtered = false;
   @state() private target?: { kind: ToolKind; outcome: Choice };
   @state() private review?: Review;
+  @state() private routes: Route[] = [];
+  @state() private route = '';
+  @state() private noRoute = false;
   @state() private error = '';
   @state() private saving = false;
   @state() private message = '';
@@ -740,22 +815,42 @@ export class ToolGroups extends LitElement {
     super.disconnectedCallback();
   }
 
-  private open = async (kind: ToolKind, outcome: Choice): Promise<void> => {
-    this.read?.abort();
+  private open = (kind: ToolKind, outcome: Choice): Promise<void> => {
     this.target = { kind, outcome };
+    this.routes = [];
+    this.route = this.message = '';
+    return this.check();
+  };
+
+  private chooseRoute = (id: string): void => {
+    if (!id || id === this.route) return;
+    this.route = id;
+    void this.check();
+  };
+
+  private check = async (): Promise<void> => {
+    this.read?.abort();
     this.review = undefined;
-    this.error = this.message = '';
+    this.error = '';
+    this.noRoute = false;
     const { signal } = (this.read = new AbortController());
     try {
       const review = await post<Review>(
         this.server,
         'review',
-        { outcome, kind },
+        {
+          ...this.target,
+          ...(this.route ? { approval_workflow_id: this.route } : {}),
+        },
         signal
       );
-      if (!signal.aborted) this.review = review;
+      if (signal.aborted) return;
+      if (review.routes) this.routes = review.routes;
+      this.review = review;
     } catch (error) {
-      if (!signal.aborted) this.error = problem(error);
+      if (signal.aborted) return;
+      this.noRoute = routeMissing(error);
+      this.error = problem(error);
     }
   };
 
@@ -776,7 +871,7 @@ export class ToolGroups extends LitElement {
 
   private confirm = async (): Promise<void> => {
     const { review, target } = this;
-    if (!review || !target || this.saving) return;
+    if (!review || review.routes || !target || this.saving) return;
     const propose = this.totals?.rule_access === 'propose';
     this.saving = true;
     this.error = '';
@@ -785,7 +880,11 @@ export class ToolGroups extends LitElement {
       const answer = await post<{ items?: SavedOutcome[] }>(
         this.server,
         propose ? 'propose' : 'apply',
-        { ...target, revision: review.revision }
+        {
+          ...target,
+          revision: review.revision,
+          ...(this.route ? { approval_workflow_id: this.route } : {}),
+        }
       );
       items = answer.items ?? [];
     } catch (error) {
@@ -847,20 +946,23 @@ export class ToolGroups extends LitElement {
       }}
     >
       <div class="fields">
-        ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.open(target.kind, target.outcome)}>Check again</sl-button></p>` : nothing}
+        ${this.error ? html`<p role="alert">${this.error} ${this.noRoute ? routesLink : nothing} <sl-button size="small" @click=${this.check}>Check again</sl-button></p>` : nothing}
         ${!review && !this.error ? html`<p role="status">Checking what this changes…</p>` : nothing}
+        ${this.routes.length ? routePicker(this.routes, this.route, this.saving, this.chooseRoute) : nothing}
         ${
           review
             ? html`<p role="status">
                   ${
-                    count
-                      ? (propose ? 'If accepted: ' : '') +
-                        effect(
-                          `Calls to ${tools(count)}`,
-                          target.outcome,
-                          review.route
-                        )
-                      : `Nothing to change in the ${kindTools[target.kind]}.`
+                    review.routes && count
+                      ? `Choose who approves calls to ${tools(count)}.`
+                      : count
+                        ? (propose ? 'If accepted: ' : '') +
+                          effect(
+                            `Calls to ${tools(count)}`,
+                            target.outcome,
+                            review.route
+                          )
+                        : `Nothing to change in the ${kindTools[target.kind]}.`
                   }
                 </p>
                 ${tooMany ? html`<p role="alert">A proposal holds up to 100 tools. Change them one by one, or ask an account admin.</p>` : nothing}
@@ -877,7 +979,7 @@ export class ToolGroups extends LitElement {
         <sl-button
           size="small"
           variant="primary"
-          ?disabled=${!count || tooMany}
+          ?disabled=${!count || tooMany || !!review?.routes}
           ?loading=${this.saving}
           @click=${this.confirm}
           >${propose ? 'Propose' : 'Change'}

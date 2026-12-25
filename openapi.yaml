@@ -5070,8 +5070,7 @@ paths:
       tags:
       - Agent discovery
       summary: Current Hashes
-      description: List the content hashes an Approve would pin right now, for the
-        dialog.
+      description: List what an Approve would pin right now, for the dialog.
       operationId: current_hashes_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__current_hashes_get
       security:
       - bearerAuth: []
@@ -5109,13 +5108,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties:
-                  type: array
-                  items:
-                    type: string
-                title: Response Current Hashes Api V1 Agents Extension Approvals  Agent
-                  Kind   Extension Kind   Extension Id  Current Hashes Get
+                $ref: '#/components/schemas/CurrentContentList'
         '422':
           description: Validation Error
           content:
@@ -9673,7 +9666,8 @@ paths:
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
         \    request: Verified console operator context.\n    credential_id: Filter\
         \ cases by this agent credential.\n    count_only: Include totals without\
-        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ loading a case page.\n    parts: The parts to read, so that a slow one does\
+        \ not hold the others.\n\nReturns:\n    The facts and a page of cases. Cases\
         \ name an approver only when the\n    caller may read other people's work.\n\
         \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
@@ -9751,6 +9745,18 @@ paths:
             type: string
           - type: 'null'
           title: Case Status
+      - name: parts
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Comma list of facts, cost and cases. All three when omitted.
+            The answer names the parts it holds.
+          title: Parts
+        description: Comma list of facts, cost and cases. All three when omitted.
+          The answer names the parts it holds.
       responses:
         '200':
           description: Successful Response
@@ -26213,6 +26219,30 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/me/agent-work:
+    get:
+      tags:
+      - Console
+      summary: Read Agent Work
+      description: Say what switching to Classic would end, in all of the person's
+        accounts.
+      operationId: read_agent_work_api_v1_console_me_agent_work_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleAgentWork'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/console/navigation:
     get:
       tags:
@@ -26685,6 +26715,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26827,6 +26858,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26899,6 +26931,35 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/home:
+    get:
+      tags:
+      - Console
+      summary: Read Home Inbox
+      description: 'Return the first waiting rows, the notices behind them and the
+        counts.
+
+
+        The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+
+        cursor continues on ``/inbox``. Nothing is kept between requests.'
+      operationId: read_home_inbox_api_v1_console_inbox_home_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomeInbox'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/inbox/dismissed:
     get:
@@ -48019,6 +48080,48 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/proposals/{pid}/resubmit:
+    post:
+      tags:
+      - Policies
+      summary: Resubmit
+      description: Revalidate the proposer's original change and queue a new independent
+        review.
+      operationId: resubmit_api_v1_policies_proposals__pid__resubmit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Pid
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Resubmit Api V1 Policies Proposals  Pid  Resubmit
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/policies/proposals/{pid}/withdraw:
     post:
       tags:
@@ -59940,6 +60043,15 @@ components:
           - type: string
           - type: 'null'
           title: Next Cursor
+        parts:
+          items:
+            type: string
+            enum:
+            - facts
+            - cost
+            - cases
+          type: array
+          title: Parts
       type: object
       required:
       - totals
@@ -61555,6 +61667,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         approver:
           anyOf:
           - type: string
@@ -73229,6 +73349,20 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleAgentWork:
+      properties:
+        conversations:
+          type: integer
+          title: Conversations
+        changes:
+          type: integer
+          title: Changes
+      type: object
+      required:
+      - conversations
+      - changes
+      title: ConsoleAgentWork
+      description: The person's own built-in agent work that a switch to Classic ends.
     ConsoleMapOut:
       properties:
         scope:
@@ -75290,6 +75424,56 @@ components:
       - expr
       title: CronSchedule
       description: 'Advanced schedule form: a raw 5-field crontab expression.'
+    CurrentContent:
+      properties:
+        content_hash:
+          type: string
+          title: Content Hash
+        versions:
+          items:
+            type: string
+          type: array
+          title: Versions
+        device_count:
+          type: integer
+          title: Device Count
+        device:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device
+          description: Short device identifier when exactly one device reports it
+        last_seen_at:
+          type: string
+          format: date-time
+          title: Last Seen At
+      type: object
+      required:
+      - content_hash
+      - versions
+      - device_count
+      - device
+      - last_seen_at
+      title: CurrentContent
+      description: One content an Approve would pin, in terms a person can check.
+    CurrentContentList:
+      properties:
+        content_hashes:
+          items:
+            type: string
+          type: array
+          title: Content Hashes
+        contents:
+          items:
+            $ref: '#/components/schemas/CurrentContent'
+          type: array
+          title: Contents
+      type: object
+      required:
+      - content_hashes
+      - contents
+      title: CurrentContentList
+      description: What an Approve would pin right now.
     CustomCommands:
       properties:
         enabled:
@@ -83677,7 +83861,8 @@ components:
             the flow result schema), result_selection_failed (the agent''s answer
             arrived but Preloop could not select the result from it), review_binding_mismatch
             (a read-only review result names another revision than the admitted one),
-            review_degenerate (a review has no usable narrative), review_not_inspected
+            review_degenerate (a review has no usable narrative), review_not_posted
+            (the review ran but was not found on the pull request), review_not_inspected
             (no command read the bound change), setup_failed, repository_access (git
             refused the repository credential), verification_failed, verification_blocked,
             tool_error, agent_error, model_stream_idle (timed out while the model
@@ -88313,6 +88498,53 @@ components:
       - zero_model_requests
       title: HollowSuccesses
       description: Successful executions without tool calls or without model requests.
+    HomeInbox:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        page:
+          anyOf:
+          - $ref: '#/components/schemas/InboxPage'
+          - type: 'null'
+        behind:
+          anyOf:
+          - additionalProperties:
+              items:
+                additionalProperties: true
+                type: object
+              type: array
+            type: object
+          - type: 'null'
+          title: Behind
+        counts:
+          anyOf:
+          - $ref: '#/components/schemas/InboxCount'
+          - type: 'null'
+        failed:
+          items:
+            type: string
+            enum:
+            - notices
+            - workers
+            - items
+            - counts
+          type: array
+          title: Failed
+          default: []
+      type: object
+      required:
+      - scope
+      - page
+      - behind
+      - counts
+      title: HomeInbox
+      description: 'The waiting queue as Home shows it, from one evaluation.
+
+
+        A part that could not be read is null and named in ``failed``. The caller
+
+        can then ask for that part alone.'
     HostExecProfileAdvertisement:
       properties:
         name:
@@ -111028,6 +111260,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         agent_gone:
           type: boolean
           title: Agent Gone
@@ -119272,6 +119512,7 @@ components:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits

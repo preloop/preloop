@@ -42,7 +42,6 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.auth.approval_credentials import requester_fields
 from preloop.models import models
 from preloop.models.crud import (
-    crud_account,
     crud_audit_log,
     crud_project,
     crud_tracker,
@@ -52,6 +51,7 @@ from preloop.models.db.session import get_db_session as get_db
 from preloop.models.schemas.flow_runner import HarnessId, HarnessInventory
 from preloop.models.schemas.runner_session import RunnerSessionStopMode
 from preloop.services import runner_workspace_credentials as workspace_credentials
+from preloop.services.harness_inventory import viewer_is_account_admin
 from preloop.plugins.account_hooks import (
     AuthorizationContext,
     may_start_runner_session,
@@ -61,7 +61,6 @@ from preloop.plugins.account_hooks import (
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
-    user_holds_permission,
 )
 
 router = APIRouter()
@@ -462,12 +461,8 @@ def _error(status_code: int, code: str, message: str) -> HTTPException:
 
 
 def _is_account_admin(db: Session, user: Any) -> bool:
-    if getattr(user, "is_superuser", False):
-        return True
-    account = crud_account.get(db, id=user.account_id)
-    if account is not None and str(account.primary_user_id) == str(user.id):
-        return True
-    return user_holds_permission(db, user, "manage_account")
+    """Whether the user administers the account and it does not refuse that."""
+    return viewer_is_account_admin(db, user)
 
 
 def _get_runner(db: Session, runner_id: UUID, user: Any) -> Any:

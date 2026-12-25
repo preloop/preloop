@@ -27,7 +27,7 @@ import {
 } from '../../services/chat-api';
 import { relativeTime } from '../../utils/relative-time';
 import { customElement, state } from 'lit/decorators.js';
-import { AuthedElement, getUserProfile } from '../../api';
+import { AuthedElement, getFeatures, getUserProfile } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -88,6 +88,7 @@ interface TestPushResult {
 @customElement('notification-preferences-view')
 export class NotificationPreferencesView extends AuthedElement {
   @state() private chatAvailable = false;
+  @state() private mailMissing = false;
   @state() private chatConnections: ChatConnection[] = [];
   @state() private chatLink?: { id: string; code: ChatLinkCode };
   @state() private chatError = '';
@@ -505,6 +506,12 @@ export class NotificationPreferencesView extends AuthedElement {
       this.release = session.cache.onDispose(this.clearScope);
     this.expired = false;
     this.pageOpenedAt = Date.now();
+    void getFeatures()
+      .then(({ features }) => {
+        if (generation === this.generation)
+          this.mailMissing = features?.email_delivery === false;
+      })
+      .catch(() => undefined);
     await this.loadPreferences();
     if (generation !== this.generation) return;
     void this.fetchAdminStatus();
@@ -1316,9 +1323,21 @@ export class NotificationPreferencesView extends AuthedElement {
     );
   }
 
+  /** New says when no mail server is set up. The saved choice stays as it is. */
+  private get noMail(): boolean {
+    return this.mailMissing && isNewConsole();
+  }
+
+  private get emailOn(): boolean {
+    return Boolean(
+      !this.noMail &&
+      (this.pending.enable_email ?? this.preferences?.enable_email)
+    );
+  }
+
   private get showStaggerToggle(): boolean {
     return Boolean(
-      (this.pending.enable_email ?? this.preferences?.enable_email) &&
+      this.emailOn &&
       ((this.pending.enable_mobile_push ??
         this.preferences?.enable_mobile_push) ||
         (this.chatAvailable &&
@@ -1494,13 +1513,13 @@ export class NotificationPreferencesView extends AuthedElement {
             <div class="preference-label">
               <sl-switch
                 class="preference-switch"
-                ?checked=${this.pending.enable_email ?? this.preferences?.enable_email}
+                ?checked=${this.emailOn}
                 @sl-change=${this.handleToggleEmail}
-                ?disabled=${this.isSaving}
+                ?disabled=${this.isSaving || this.noMail}
                 >Email notifications</sl-switch
               >
               <div class="preference-description">
-                Receive approval requests via email
+                ${this.noMail ? 'This server cannot send email.' : 'Receive approval requests via email'}
               </div>
             </div>
           </div>

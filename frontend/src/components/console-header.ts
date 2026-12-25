@@ -1,8 +1,17 @@
+import {
+  PersonalNotices,
+  markNoticesRead,
+  noticeWords,
+  personalNotices,
+  setPersonalNotices,
+  type PersonalNotice,
+} from '../utils/personal-notices';
 import { callLabel } from '../utils/tool-label';
 import { isAbandoned, NO_LONGER_WAITING } from '../utils/approvals';
 import { onLiveReturn } from '../utils/live-return';
 import './live-notice';
 import { tabPoll } from '../services/tab-poll';
+import { afterPageReads } from '../utils/after-page-reads';
 import { ActivityRefresh } from '../utils/activity-refresh';
 import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
@@ -22,6 +31,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import './talking-indicator';
 import './theme-switcher.ts';
+import { consoleMoves } from '../utils/console-moves';
 import './console-frame-switch';
 import './user-avatar.ts';
 import * as api from '../api';
@@ -77,6 +87,8 @@ export function personHelpLinks(
   if (!hasBrandConfig()) return [];
   const brand = getBrandConfig();
   const links: [string, string][] = [];
+  if (isNewConsole() && consoleMoves().length)
+    links.push(['What moved', 'what-moved']);
   if (cloudSupport) links.push(['Ask Preloop support', 'cloud-support']);
   if (brand.docs_url) links.push(['Documentation', brand.docs_url]);
   const changelog = releaseBlogUrl(brand.changelog_url, version);
@@ -85,6 +97,7 @@ export function personHelpLinks(
     links.push(['Report an issue', brand.report_issue_url]);
   return links.filter(([, value]) => {
     if (value === 'cloud-support') return cloudSupport;
+    if (value === 'what-moved') return true;
     try {
       return ['https:', 'http:'].includes(
         new URL(value, location.origin).protocol
@@ -96,6 +109,10 @@ export function personHelpLinks(
 }
 
 export function openPersonHelp(value: string): void {
+  if (value === 'what-moved') {
+    void import('./what-moved').then((module) => module.openWhatMoved());
+    return;
+  }
   if (value === 'cloud-support') {
     window.dispatchEvent(new Event('preloop-open-support'));
     return;
@@ -109,7 +126,10 @@ function decisionErrorMessage(
   action: 'approve' | 'decline' | 'answer'
 ): string {
   const message = error instanceof Error ? error.message.trim() : '';
-  return message || `Could not ${action} the request. Try again.`;
+  return (
+    message ||
+    `Could not ${action === 'decline' ? 'deny' : action} the request. Try again.`
+  );
 }
 
 /**
@@ -141,24 +161,6 @@ interface FlowExecution {
 }
 
 type BellCheck = 'checking' | 'ready' | 'failed';
-
-interface UserNotification {
-  id: string;
-  type:
-    | 'team_added'
-    | 'team_removed'
-    | 'policy_added'
-    | 'policy_removed'
-    | 'role_changed'
-    | 'system';
-  title: string;
-  message: string;
-  created_at: string;
-  read: boolean;
-  /** Console route this notification is about, when it is about something. */
-  href?: string;
-  metadata?: Record<string, unknown>;
-}
 
 @customElement('console-header')
 export class ConsoleHeader extends LitElement {
@@ -192,6 +194,44 @@ export class ConsoleHeader extends LitElement {
   });
   private countTimer?: ReturnType<typeof setTimeout>;
 
+  /** The first count of this visit is due, or was read already. */
+  private counted = false;
+  private heldScope = '';
+  private stopHolding?: () => void;
+
+  /**
+   * The first count of a visit waits for the page that is opening: it costs
+   * the server more than most pages. The badge shows its last number until
+   * then. Later counts, and every change the person makes, do not wait.
+   */
+  private holdFirstCount(scope: string): boolean {
+    if (!this.newFrame || !scope || !this.isConnected) return false;
+    if (this.counted) return false;
+    if (this.heldScope === scope) return true;
+    this.stopHolding?.();
+    this.heldScope = scope;
+    this.stopHolding = afterPageReads(() => {
+      this.countNow();
+      void this.refreshCount(true);
+    });
+    return true;
+  }
+
+  /** Somebody waits for the count: read it now. */
+  private countNow(): void {
+    this.stopHolding?.();
+    this.stopHolding = undefined;
+    this.heldScope = '';
+    this.counted = true;
+  }
+
+  private forgetHeldCount(): void {
+    this.stopHolding?.();
+    this.stopHolding = undefined;
+    this.heldScope = '';
+    this.counted = false;
+  }
+
   private cancelCount(): void {
     this.countRequest?.abort();
     this.counting = '';
@@ -200,6 +240,7 @@ export class ConsoleHeader extends LitElement {
 
   private refreshCount(passive = false): Promise<void> {
     const scope = this.countScope || this.inboxScope;
+    if (this.holdFirstCount(scope)) return Promise.resolve();
     // The bar, the socket and the page can all ask while one read is out.
     if (this.newFrame && scope && this.isConnected && this.counting === scope)
       return Promise.resolve();
@@ -240,9 +281,7 @@ export class ConsoleHeader extends LitElement {
         !Number.isSafeInteger(result.count) ||
         result.count < 0
       ) {
-        this.countCheck = 'failed';
-        this.reviewCounts = undefined;
-        this.publishWaiting(undefined);
+        this.countFailed();
         return;
       }
       this.reviewCounts = result;
@@ -256,14 +295,17 @@ export class ConsoleHeader extends LitElement {
         );
       }
     } catch {
-      if (!signal.aborted) {
-        this.reviewCounts = undefined;
-        this.countCheck = 'failed';
-        this.publishWaiting(undefined);
-      }
+      if (!signal.aborted) this.countFailed();
     } finally {
       if (!signal.aborted) this.counting = '';
     }
+  }
+
+  private countFailed(): void {
+    this.reviewCounts = undefined;
+    this.countCheck = 'failed';
+    this.publishWaiting(undefined);
+    this.dispatchEvent(new Event('inbox-count-failed'));
   }
 
   private publishWaiting(count: number | undefined): void {
@@ -318,6 +360,7 @@ export class ConsoleHeader extends LitElement {
   private userRequestVersion = 0;
   private handleIdentityChange = (event: Event): void => {
     if (!api.isTokenRefresh(event)) {
+      this.forgetHeldCount();
       this.cancelCount();
       this.reviewCounts = undefined;
       this.closeReview();
@@ -350,8 +393,20 @@ export class ConsoleHeader extends LitElement {
   @state()
   private _pendingApprovalsLoaded = false;
 
-  @state()
-  private _userNotifications: UserNotification[] = [];
+  private readonly personalNotices = new PersonalNotices(this);
+  constructor() {
+    super();
+    // They belong to the session of the header that hears about them.
+    setPersonalNotices([]);
+  }
+
+  /** Shared with the Inbox, which lists and counts the same notices. */
+  private get _userNotifications(): PersonalNotice[] {
+    return [...personalNotices()];
+  }
+  private set _userNotifications(next: PersonalNotice[]) {
+    setPersonalNotices(next);
+  }
 
   @state()
   private _processingApproval: string | null = null;
@@ -384,6 +439,7 @@ export class ConsoleHeader extends LitElement {
   private onDecision = (): void => {
     if (!this.newFrame) return;
     // The person changed the queue: an answer already on its way is old.
+    this.countNow();
     this.cancelCount();
     this.refreshPendingApprovals();
   };
@@ -939,6 +995,7 @@ export class ConsoleHeader extends LitElement {
     this.reviewOpener = opener;
     this.countCheck = this.countScope || this.inboxScope ? 'checking' : 'ready';
     this.reviewing = true;
+    this.countNow();
     this.approvalsCheck = this.inboxScope ? 'checking' : 'ready';
     this.runsCheck = this.canViewRuns ? 'checking' : 'ready';
     void this.updateComplete.then(() =>
@@ -1041,6 +1098,7 @@ export class ConsoleHeader extends LitElement {
   }
 
   disconnectedCallback() {
+    this.forgetHeldCount();
     this.cancelCount();
     this.activity.reset();
     this.closeReview();
@@ -1336,19 +1394,14 @@ export class ConsoleHeader extends LitElement {
   }
 
   private markNotificationAsRead(notificationId: string) {
-    this._userNotifications = this._userNotifications.map((n) =>
-      n.id === notificationId ? { ...n, read: true } : n
-    );
-    // Read state lives in this tab only. Bell notifications are delivered
-    // over the WebSocket for the current session and the backend keeps no
-    // notification store, so there is nothing server-side to update.
+    markNoticesRead(notificationId);
   }
 
   /**
    * Open what the notification is about, then mark it read. A bell item that
    * names an approval and goes nowhere when clicked is a dead end.
    */
-  private handleNotificationClick(notification: UserNotification) {
+  private handleNotificationClick(notification: PersonalNotice) {
     this.markNotificationAsRead(notification.id);
     if (notification.href) {
       Router.go(notification.href);
@@ -1567,7 +1620,7 @@ export class ConsoleHeader extends LitElement {
           message.type === 'policy_assigned' ||
           message.type === 'role_changed'
         ) {
-          const notification: UserNotification = {
+          const notification: PersonalNotice = {
             id: message.id || randomUuid(),
             type: this.mapMessageTypeToNotificationType(message.type),
             title: message.title || this.getNotificationTitle(message.type),
@@ -1584,8 +1637,8 @@ export class ConsoleHeader extends LitElement {
 
   private mapMessageTypeToNotificationType(
     messageType: string
-  ): UserNotification['type'] {
-    const typeMap: Record<string, UserNotification['type']> = {
+  ): PersonalNotice['type'] {
+    const typeMap: Record<string, PersonalNotice['type']> = {
       team_member_added: 'team_added',
       team_member_removed: 'team_removed',
       policy_assigned: 'policy_added',
@@ -1779,7 +1832,7 @@ export class ConsoleHeader extends LitElement {
 
     const statusMap: Record<string, { title: string; emoji: string }> = {
       approval_approved: { title: 'Approved', emoji: '✅' },
-      approval_declined: { title: 'Declined', emoji: '❌' },
+      approval_declined: { title: 'Denied', emoji: '❌' },
       approval_expired: { title: 'Not answered', emoji: '⏰' },
       approval_cancelled: { title: 'Cancelled', emoji: '🚫' },
     };
@@ -1984,7 +2037,7 @@ export class ConsoleHeader extends LitElement {
           ${pending.slice(0, 10).map(
             (approval) => html`
               <!--
-                The row holds its own Approve and Decline buttons, so it
+                The row holds its own Approve and Deny buttons, so it
                 cannot be a role="link" itself (a link's children are
                 presentational, which would hide the buttons from a screen
                 reader). The tool name is the keyboard way in instead; the
@@ -2092,7 +2145,7 @@ export class ConsoleHeader extends LitElement {
         @click=${(e: Event) => this.handleDecline(approval.id, e)}
       >
         <sl-icon slot="prefix" name="x-lg"></sl-icon>
-        Decline
+        Deny
       </sl-button>
     `;
   }
@@ -2187,8 +2240,8 @@ export class ConsoleHeader extends LitElement {
     `;
   }
 
-  private getNotificationIcon(type: UserNotification['type']): string {
-    const iconMap: Record<UserNotification['type'], string> = {
+  private getNotificationIcon(type: PersonalNotice['type']): string {
+    const iconMap: Record<PersonalNotice['type'], string> = {
       team_added: 'people',
       team_removed: 'people',
       policy_added: 'file-earmark-text',
@@ -2314,9 +2367,7 @@ export class ConsoleHeader extends LitElement {
     const pending = this.unexpiredPendingApprovals().length;
     const attention = this.liveAttentionSummary();
     const attentionCount = attention?.total ?? pending;
-    const bellCount = this._userNotifications.filter(
-      (item) => !item.read
-    ).length;
+    const bellCount = this.personalNotices.unread;
     const label = [
       'Notifications',
       bellCount && `${bellCount} unread`,
@@ -2439,11 +2490,10 @@ export class ConsoleHeader extends LitElement {
               slot="trigger"
               class="user-menu-trigger"
               type="button"
-              aria-label=${this.newFrame ? `Person menu${bellCount ? `, ${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}` : ''}` : 'User Menu'}
+              aria-label=${this.newFrame ? `Person menu${bellCount ? `, ${noticeWords(bellCount)}` : ''}` : 'User Menu'}
             >
               ${
-                // Role, team and policy notices have no page of their own:
-                // Review Inbox in this menu lists them.
+                // The Inbox and Review Inbox in this menu list them.
                 this.newFrame && bellCount
                   ? html`<span aria-hidden="true" class="notification-badge"
                       >${bellCount > 99 ? '99+' : bellCount}</span
@@ -2504,7 +2554,7 @@ export class ConsoleHeader extends LitElement {
                     >
                       <sl-icon name="inbox" slot="prefix"></sl-icon>
                       Review Inbox
-                      ${bellCount ? html`<span class="notice-words">${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}</span>` : nothing}
+                      ${bellCount ? html`<span class="notice-words">${noticeWords(bellCount)}</span>` : nothing}
                       <span slot="suffix">Alt+I</span>
                     </sl-menu-item>`
                   : nothing

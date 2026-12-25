@@ -77,6 +77,7 @@ describe('Reviewed console rules', () => {
   let made = 0;
   let rows: unknown[];
   let native: unknown;
+  let defaultsDown = false;
   let denied: boolean;
   let renewed: string;
   let canSave = true;
@@ -250,6 +251,8 @@ describe('Reviewed console rules', () => {
           overrides: 1,
           route: flow,
         });
+      if (path.endsWith('/governance-defaults') && defaultsDown)
+        return Response.json({}, { status: 500 });
       if (path.endsWith('/governance-defaults'))
         return Response.json({
           defaults: {
@@ -572,6 +575,28 @@ describe('Reviewed console rules', () => {
     expect(
       list.shadowRoot!.querySelector('.details strong')?.textContent
     ).to.contain(name);
+  });
+  it('shows no part of a third line of a long rule name on a phone', async () => {
+    await setViewport({ width: 320, height: 844 });
+    rows = [
+      {
+        ...items[0],
+        name: 'Ask the person who sent it before another run '.repeat(4).trim(),
+        tool_name: 'a_tool_with_a_long_name_that_takes_more_lines',
+        source: 'A server whose name also needs more than one line here',
+      },
+    ];
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => !!list.shadowRoot!.querySelector('tr.data .name a'));
+    const link = list.shadowRoot!.querySelector<HTMLElement>('.name a')!;
+    const line = parseFloat(getComputedStyle(link).lineHeight);
+    expect(link.getBoundingClientRect().height).to.be.at.most(2 * line + 1);
+    link.style.webkitLineClamp = 'none';
+    expect(
+      link.getBoundingClientRect().height,
+      'the whole name needs a third line'
+    ).to.be.above(2 * line + 1);
   });
   it('uses a single scrollable tab row and puts sorting under Filters on phones', async () => {
     await setViewport({ width: 390, height: 844 });
@@ -1024,6 +1049,30 @@ describe('Reviewed console rules', () => {
     expect(writes).to.be.empty;
   });
 
+  it('ends the wait when the account default cannot be read', async () => {
+    defaultsDown = true;
+    const root = await mount('native');
+    try {
+      await waitUntil(() => root.querySelector('[role=alert]'));
+      const summary = root.querySelector('main > details > summary')!;
+      expect(summary.querySelector('sl-skeleton')).to.equal(null);
+      expect(summary.textContent!.trim()).to.equal(
+        'Account default not loaded'
+      );
+      const alert = root.querySelector('[role=alert]')!;
+      expect(alert.textContent).to.contain(
+        'Could not load the account default.'
+      );
+      const again = alert.querySelector('sl-button')!;
+      expect(again.textContent!.trim()).to.equal('Try again');
+      defaultsDown = false;
+      again.click();
+      await waitUntil(() => summary.textContent!.includes('Enforce'));
+      expect(root.querySelector('[role=alert]')).to.equal(null);
+    } finally {
+      defaultsDown = false;
+    }
+  });
   it('omits native changes and imports for readers', async () => {
     session.permissions = ['view_tools'];
     const root = await mount('native');

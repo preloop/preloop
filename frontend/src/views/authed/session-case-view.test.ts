@@ -890,6 +890,85 @@ describe('session-case-view', () => {
     await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
   });
 
+  it('gives the conversation the room of the header on a phone, not beside it', async () => {
+    const el = await mount();
+    const frame = shadow(el, 'work-case') as HTMLElement & {
+      condensed: boolean;
+    };
+    const wheel = () =>
+      shadow(el, '.reader')!.dispatchEvent(new WheelEvent('wheel'));
+    wheel();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    // A pressed button must not move before the click lands.
+    shadow(el, '[data-testid="open-requests"]')!.focus();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+    wheel();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(true);
+    frame.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+  });
+
+  it('folds the subagents away with the header on a phone', async () => {
+    summary = () =>
+      json(row({ subagents: { total: 2, running: 1, finished: 1 } }));
+    const el = await mount();
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    const list = shadow(el, '[data-testid="case-subagents"]')!;
+    const move = (target: Element) =>
+      target.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, composed: true })
+      );
+    // Scrolling the list itself keeps it open.
+    move(list);
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).not.to.equal('none');
+    move(shadow(el, 'session-live-transcript')!);
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).to.equal('none');
+    shadow(el, 'work-case')!.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).not.to.equal('none');
+  });
+
+  for (const mode of ['optimize', 'replay'] as const)
+    it(`shows the whole header and the subagents in ${mode} after a folded Live`, async () => {
+      summary = () =>
+        json(row({ subagents: { total: 2, running: 1, finished: 1 } }));
+      const el = await mount();
+      await setViewport({ width: 390, height: 844 });
+      await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+      const folded = () => ({
+        header: (frame(el) as HTMLElement & { condensed: boolean }).condensed,
+        subagents:
+          getComputedStyle(shadow(el, '[data-testid="case-subagents"]')!)
+            .display === 'none',
+      });
+      const show = async (next: string) => {
+        frame(el)!.dispatchEvent(
+          new CustomEvent('case-tab', { detail: { tab: next } })
+        );
+        await el.updateComplete;
+      };
+      shadow(el, 'session-live-transcript')!.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, composed: true })
+      );
+      await el.updateComplete;
+      expect(folded()).to.deep.equal({ header: true, subagents: true });
+      await show(mode);
+      expect(el['query'].mode).to.equal(mode);
+      expect(folded()).to.deep.equal({ header: false, subagents: false });
+      // Back in Live, "Details" is there to open both again.
+      await show('live');
+      expect(folded()).to.deep.equal({ header: true, subagents: true });
+    });
+
   it('follows Live with the turn window and mounts requests on intent', async () => {
     const el = await mount();
     await waitUntil(() => !!shadow(el, 'session-live-transcript'));
@@ -2561,5 +2640,113 @@ describe('session-case-view', () => {
     const el = await mount('?mode=live', ['view_runtime_sessions']);
     expect(shadow(el, '[data-testid="case-new-session"]')).to.equal(null);
     expect(shadow(el, 'session-new-dialog')).to.equal(null);
+  });
+
+  describe('the first load', () => {
+    const paths = (): string[] =>
+      (window.fetch as sinon.SinonStub).args.map(
+        ([input]) => new URL(String(input), location.origin).pathname
+      );
+    const count = (path: string): number =>
+      paths().filter((item) => item === path).length;
+    const open = async (id: string, search = ''): Promise<SessionCaseView> => {
+      history.replaceState(null, '', '/console/sessions/' + id + search);
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      return fixture<SessionCaseView>(
+        html`<session-case-view></session-case-view>`
+      );
+    };
+    const DETAIL = '/api/v1/runtime-sessions/' + ID;
+    const CASE = '/api/v1/cases/session/';
+
+    it('asks for the summary, the blocks and the transcript together', async () => {
+      const held = Promise.withResolvers<Response>();
+      summary = () => json(row({ state: 'ended' }));
+      extra = (url) =>
+        url.pathname === DETAIL
+          ? json({ session: { ...row(), id: ID }, related_sessions: [] })
+          : url.pathname === '/api/v1/sessions/resolve'
+            ? (held.promise as unknown as Response)
+            : url.pathname === CASE + ID
+              ? json(evidence())
+              : null;
+      const el = await open(ID);
+      await waitUntil(() => count(DETAIL) && count(CASE + ID));
+      // Nothing shows before the summary confirms that this person may look.
+      expect(frame(el)?.heading ?? '').to.equal('');
+      expect(shadow(el, 'preloop-session-observer')).to.equal(null);
+      held.resolve(json(row({ state: 'ended' })));
+      await waitUntil(() => frame(el)?.heading);
+      await waitUntil(() => paths().some((path) => path.endsWith('/activity')));
+      expect(
+        paths()
+          .filter((path) => path === DETAIL || path === CASE + ID)
+          .sort()
+      ).to.deep.equal([CASE + ID, DETAIL]);
+    });
+
+    it('reads the transcript again when the early read failed', async () => {
+      summary = () => json(row({ state: 'ended' }));
+      let reads = 0;
+      extra = (url) =>
+        url.pathname === DETAIL
+          ? ++reads === 1
+            ? json({ detail: 'Busy' }, 500)
+            : json({ session: { ...row(), id: ID }, related_sessions: [] })
+          : null;
+      await open(ID);
+      await waitUntil(() => paths().some((path) => path.endsWith('/activity')));
+      expect(reads).to.equal(2);
+    });
+
+    it('does not read the detail that Live does not open with', async () => {
+      await open(ID, '?mode=live');
+      await waitUntil(() => count(CASE + ID));
+      expect(count(DETAIL)).to.equal(0);
+    });
+
+    for (const [what, address, detail] of [
+      ['an exact id', ID, true],
+      [
+        'an id in capitals',
+        ID.toUpperCase().replace('10420000', 'ABCDEF00'),
+        true,
+      ],
+      ['a thread alias', 'thread-' + ID, false],
+      ['something else', 'latest', false],
+    ] as const) {
+      it('lets the summary resolve ' + what, async () => {
+        await open(address);
+        await waitUntil(() => resolves > 0);
+        const [input] = (window.fetch as sinon.SinonStub).args.find(([url]) =>
+          String(url).includes('/sessions/resolve')
+        )!;
+        expect(
+          new URL(String(input), location.origin).searchParams.get('session_id')
+        ).to.equal(address);
+        expect(count(CASE + address)).to.equal(1);
+        expect(
+          paths().some((path) => path === '/api/v1/runtime-sessions/' + address)
+        ).to.equal(detail);
+      });
+
+      for (const status of [403, 404]) {
+        it(`shows nothing of ${what} after ${status}`, async () => {
+          summary = () => json({ detail: 'Not found' }, status);
+          // Even an answer that slipped through must not reach the screen.
+          extra = (url) =>
+            url.pathname.startsWith('/api/v1/runtime-sessions/')
+              ? json({ session: { ...row(), id: ID }, related_sessions: [] })
+              : null;
+          const el = await open(address);
+          await waitUntil(() => frame(el)?.noAccess);
+          expect(shadow(el, 'preloop-session-observer')).to.equal(null);
+          expect(shadow(el, 'session-live-transcript')).to.equal(null);
+          expect(el.shadowRoot!.textContent).not.to.contain(
+            'Check refund retries'
+          );
+        });
+      }
+    }
   });
 });

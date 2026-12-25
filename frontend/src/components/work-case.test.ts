@@ -399,4 +399,38 @@ describe('work-case long titles', () => {
       false
     );
   });
+
+  it('folds a phone header to one line and asks for the rest on Details', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<WorkCase>(
+      html`<work-case
+        kind="session"
+        crumb="Sessions"
+        crumbHref="/console/sessions"
+        heading="Fix the invoice rounding and get it reviewed by the billing team"
+        chip="Live"
+        .facts=${['Billing coder', 'Started 2m ago', '14 turns']}
+        .tabs=${[{ id: 'live', label: 'Live' }]}
+        tab="live"
+      ></work-case>`
+    );
+    const head = el.shadowRoot!.querySelector<HTMLElement>('.page-head')!;
+    const whole = head.getBoundingClientRect().height;
+    el.condensed = true;
+    await el.updateComplete;
+    expect(head.getBoundingClientRect().height).to.be.at.most(48);
+    expect(whole).to.be.above(80);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid=case-chip]')!.checkVisibility()
+    ).to.equal(true);
+    const details = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid=case-expand]'
+    )!;
+    expect(details.getBoundingClientRect().height).to.be.at.least(44);
+    el.addEventListener('case-expand', () => (el.condensed = false));
+    details.click();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(head.getBoundingClientRect().height).to.equal(whole);
+    expect(el.shadowRoot!.activeElement!.id).to.equal('case-title');
+  });
 });

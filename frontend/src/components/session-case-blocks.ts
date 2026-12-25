@@ -14,7 +14,7 @@ import { costLabel } from '../utils/cost-label';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
-import { NO_LONGER_WAITING } from '../utils/approvals';
+import { LOCAL_PROMPT_LABELS, NO_LONGER_WAITING } from '../utils/approvals';
 import { formatRelativeTime } from '../utils/date';
 import { agentText } from '../utils/agent-text';
 import { agentMarkdownCss } from '../utils/markdown';
@@ -30,19 +30,22 @@ const STATE_WORDS: Record<SessionCase['result']['state'], string> = {
 const HELD_WORDS: Record<string, string> = {
   pending: 'Waiting',
   approved: 'Approved',
-  declined: 'Declined',
-  denied: 'Declined',
+  declined: 'Denied',
+  denied: 'Denied',
   expired: 'Not answered',
   cancelled: 'Cancelled',
 };
 
 /** Held-call chip; literal variants keep the chip palette reviewable. */
-function heldChip(status: string, agentGone = false) {
-  if (agentGone)
+function heldChip(row: SessionCase['rules']['rows'][number]) {
+  const { status } = row;
+  if (row.agent_gone)
     return html`<sl-badge pill variant="neutral"
       >${NO_LONGER_WAITING}</sl-badge
     >`;
-  const label = HELD_WORDS[status] ?? status;
+  const label = row.local_prompt
+    ? LOCAL_PROMPT_LABELS[row.local_prompt]
+    : (HELD_WORDS[status] ?? status);
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
   if (status === 'pending')
@@ -65,17 +68,17 @@ export function askedByText(data: SessionCase['asked_by']): string {
   return parts.join(' · ');
 }
 
-/** "3 held calls · 1 approved · 1 declined · 1 waiting". */
+/** "3 held calls · 1 approved · 1 denied · 1 waiting". */
 export function rulesText(rules: SessionCase['rules']): string {
   if (!rules.total) return 'No rule held a call in this session.';
   const parts = [plural(rules.total, 'held call', 'held calls')];
   if (rules.approved) parts.push(rules.approved.toLocaleString() + ' approved');
-  if (rules.declined) parts.push(rules.declined.toLocaleString() + ' declined');
+  if (rules.declined) parts.push(rules.declined.toLocaleString() + ' denied');
   if (rules.pending) parts.push(rules.pending.toLocaleString() + ' waiting');
   if (rules.agent_gone)
     parts.push(rules.agent_gone.toLocaleString() + ' no longer waiting');
   if (rules.other)
-    parts.push(rules.other.toLocaleString() + ' expired or cancelled');
+    parts.push(rules.other.toLocaleString() + ' not answered or cancelled');
   return parts.join(' · ');
 }
 
@@ -266,7 +269,7 @@ export class SessionCaseBlocks extends LitElement {
                         <a href=${row.href}
                           >${row.tool_name}${row.rule_name ? ' · ' + row.rule_name : ''}</a
                         >
-                        ${heldChip(row.status, row.agent_gone)}
+                        ${heldChip(row)}
                       </li>`
                   )}
                 </ul>`
