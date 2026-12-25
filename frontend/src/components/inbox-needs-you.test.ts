@@ -23,6 +23,7 @@ import {
 import { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import { workerRow } from '../test-helpers/worker-row';
 import './inbox-needs-you';
 import type { InboxNeedsYou } from './inbox-needs-you';
 
@@ -195,6 +196,73 @@ describe('Needs you and the Inbox badge', () => {
         .shadowRoot!.querySelector('[data-trouble="budgets"] a')!
         .getAttribute('href')
     ).to.equal('/console/spend/budgets?policy=p1');
+  });
+
+  it('shows worker questions and failures, answered and put away in place', async () => {
+    setConsoleSession({ ...currentConsoleSession()!, permissions: null });
+    const items = [
+      workerRow(),
+      workerRow(
+        { worker_state: 'failed', question: null },
+        {
+          id: 'worker:spawn-2',
+          kind: 'failures',
+          title: 'Worker docs-2 failed',
+          detail: 'No disk space.',
+          fingerprint: 'failed:outcome-2',
+        }
+      ),
+    ];
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          waiting: 2,
+          decisions: 1,
+          by_kind: { questions: 1, failures: 1 },
+        });
+      if (url.pathname.endsWith('/answer'))
+        return json({
+          item_id: 'worker:spawn-1',
+          delivered_to: {
+            kind: 'parent',
+            session_id: 'parent-session',
+            name: 'Release conductor',
+          },
+          delivery: 'prompt',
+          state: 'pending',
+        });
+      return json({ items, next_cursor: null });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelectorAll('inbox-worker').length === 2);
+    const [question, failure] = root.querySelectorAll('article');
+    expect(question.textContent).to.contain('Worker docs-1 has a question');
+    expect(
+      [...failure.querySelectorAll('sl-menu-item')].map((i) =>
+        i.textContent!.trim()
+      )
+    ).to.deep.equal(['Hide from Home', 'Mark as handled']);
+    const worker = question.querySelector('inbox-worker')!.shadowRoot!;
+    worker.querySelector<HTMLElement>('[data-open]')!.click();
+    await waitUntil(() => worker.querySelector('sl-textarea'));
+    const field = worker.querySelector('sl-textarea')!;
+    field.value = 'main';
+    field.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(
+      () =>
+        !worker.querySelector<HTMLElement & { disabled: boolean }>(
+          '[data-send]'
+        )!.disabled
+    );
+    worker.querySelector<HTMLElement>('[data-send]')!.click();
+    await waitUntil(() => root.querySelector('.settled'));
+    const settled = root.querySelector('.settled')!;
+    expect(settled.textContent).to.contain('Answer sent to Release conductor.');
+    expect(settled.querySelector('a')!.textContent).to.equal('Open session');
   });
 
   it('names the flow that fails most, wherever the page ended', async () => {

@@ -58,6 +58,7 @@ import {
   type InboxDecision,
 } from '../../components/inbox-decision';
 import '../../components/inbox-discovery';
+import { isWorkerRow } from '../../components/inbox-worker';
 import '../../components/extension-bulk-review';
 import {
   route,
@@ -150,7 +151,15 @@ const LIVE_TOPICS = [
   'managed_agents',
   'flow_executions',
   'budget_health',
+  'runtime_sessions',
 ];
+
+/** Sessions report every step. Only these can add or remove a worker row. */
+const WORKER_EVENTS = new Set([
+  'runtime_session_supervision_changed',
+  'runtime_session_outcome_declared',
+  'runtime_session_question_answered',
+]);
 
 interface InboxReturn {
   href: string;
@@ -1227,7 +1236,12 @@ export class InboxView extends LitElement {
     );
     for (const topic of LIVE_TOPICS) {
       this.cleanup.push(
-        unifiedWebSocketManager.subscribe(topic, () => {
+        unifiedWebSocketManager.subscribe(topic, (message) => {
+          if (
+            topic === 'runtime_sessions' &&
+            !WORKER_EVENTS.has(String(message?.type))
+          )
+            return;
           this.cache?.expire('console.inbox.count');
           // A new request has somebody waiting. The rest only adds notices.
           if (topic === 'approvals') this.activity.prompt();
@@ -1983,7 +1997,9 @@ export class InboxView extends LitElement {
         focusDecision?: (options?: FocusOptions) => boolean | void;
         updateComplete?: Promise<unknown>;
       }
-    >('inbox-decision, inbox-access, inbox-discovery, inbox-notice');
+    >(
+      'inbox-decision, inbox-access, inbox-discovery, inbox-notice, inbox-worker'
+    );
     if (body?.updateComplete) await body.updateComplete;
     if (!live()) return;
     const opened = article.querySelector<HTMLElement>('.body') ?? article;
@@ -2003,7 +2019,7 @@ export class InboxView extends LitElement {
   /** Say what was decided once the row itself has left the list. */
   private keepLine(
     detail?: Pick<InboxDecidedDetail, 'id' | 'text'> &
-      Pick<ResultLine, 'href' | 'undo'>
+      Pick<ResultLine, 'href' | 'linkLabel' | 'undo'>
   ): void {
     const rows = this.pager?.rows ?? [];
     const at = detail ? rows.findIndex((row) => row.id === detail.id) : -1;
@@ -2021,6 +2037,7 @@ export class InboxView extends LitElement {
         id: detail.id,
         text: detail.text,
         href: detail.href,
+        linkLabel: detail.linkLabel,
         undo: detail.undo,
         after,
         height,
@@ -2045,7 +2062,7 @@ export class InboxView extends LitElement {
             style=${line.height ? `min-height:${line.height}px` : nothing}
           >
             <span role="status">${line.text}</span>
-            ${line.href ? html`<a href=${line.href}>Open case</a>` : nothing}
+            ${line.href ? html`<a href=${line.href}>${line.linkLabel ?? 'Open case'}</a>` : nothing}
             ${
               line.undo
                 ? html`<sl-button
@@ -2861,6 +2878,11 @@ export class InboxView extends LitElement {
   }
 
   private renderBody(row: InboxRow): unknown {
+    if (isWorkerRow(row))
+      return html`<inbox-worker
+        .row=${row}
+        .permissions=${this.permissions}
+      ></inbox-worker>`;
     switch (row.kind) {
       case 'approvals':
       case 'questions':
@@ -3007,7 +3029,9 @@ export class InboxView extends LitElement {
           void this.openRow(row);
         }}
       ></inbox-decision>`;
-    const label = row.kind === 'questions' ? 'Answer' : 'Review';
+    const answerable =
+      row.kind === 'questions' && row.evidence.can_answer !== false;
+    const label = answerable ? 'Answer' : 'Review';
     return html`<sl-button
       class="open-row"
       size="small"
@@ -3403,7 +3427,9 @@ export class InboxView extends LitElement {
                 row.reason === 'snoozed'
                   ? `Hidden until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`
                   : row.reason === 'fixed'
-                    ? 'Marked as fixed'
+                    ? isWorkerRow(row)
+                      ? 'Marked as handled'
+                      : 'Marked as fixed'
                     : 'Expected, not told again'
               }
               ${row.dismissed_at ? html` · ${formatRelativeTime(row.dismissed_at)}` : nothing}

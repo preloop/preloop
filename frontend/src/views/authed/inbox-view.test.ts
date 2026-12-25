@@ -29,6 +29,7 @@ import { readPins } from '../../console-pins';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './inbox-view';
 import './attention-view';
+import { workerRow } from '../../test-helpers/worker-row';
 import { ConsoleReadCache } from '../../console-read-cache';
 import {
   beginConsoleSession,
@@ -153,6 +154,89 @@ describe('Inbox, the routed queue', () => {
     localStorage.clear();
     invalidateApiCaches();
     resetConsolePreferencesForTest();
+  });
+
+  describe('supervised workers', () => {
+    const question = workerRow();
+    const broken = workerRow(
+      { worker_state: 'failed', question: null, summary: 'No disk space.' },
+      {
+        id: 'worker:spawn-2',
+        kind: 'failures',
+        title: 'Worker docs-2 failed',
+        detail: 'No disk space. · Refresh docs',
+        fingerprint: 'failed:outcome-2',
+      }
+    );
+    const article = (view: InboxView, id: string) =>
+      root(view).querySelector<HTMLElement>(`article[data-id="${id}"]`);
+
+    it('lists a question under decisions and a failure under failures', async () => {
+      pages = () => json({ items: [question, broken], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      expect(
+        [...root(view).querySelectorAll('.group h2')].map((h) => h.textContent)
+      ).to.deep.equal(['Needs your decision', 'Failures']);
+      const row = article(view, 'worker:spawn-1')!;
+      expect(row.querySelector('.title')!.textContent).to.equal(
+        'Worker docs-1 has a question'
+      );
+      expect(row.querySelector('.detail')!.textContent).to.contain(
+        'Which branch? · Refresh docs · under Release conductor'
+      );
+      if (!row.querySelector('inbox-worker'))
+        row.querySelector<HTMLElement>('.open-row')!.click();
+      await waitUntil(() =>
+        row
+          .querySelector('inbox-worker')
+          ?.shadowRoot?.querySelector('sl-textarea')
+      );
+    });
+
+    it('opens the linked worker and marks its failure as handled with Undo', async () => {
+      let items = [question, broken];
+      pages = () => json({ items, next_cursor: null });
+      const view = await mount('/console/inbox', '?item=worker:spawn-2');
+      await ready(view);
+      const button = () =>
+        article(view, 'worker:spawn-2')
+          ?.querySelector('inbox-worker')
+          ?.shadowRoot?.querySelector<HTMLElement>('[data-handled]');
+      await waitUntil(button);
+      items = [question];
+      button()!.click();
+      await waitUntil(() =>
+        root(view).querySelector('[data-decided="worker:spawn-2"]')
+      );
+      const line = root(view).querySelector('[data-decided="worker:spawn-2"]')!;
+      expect(line.textContent).to.contain(
+        'Worker docs-2 failed: marked as handled for everyone.'
+      );
+      expect(line.textContent).to.contain('Undo');
+      const write = fetchStub
+        .getCalls()
+        .find((c) => String(c.args[0]).includes('/attention/dismissals/'))!;
+      expect(JSON.parse(write.args[1].body)).to.deep.equal({
+        fingerprint: 'failed:outcome-2',
+        reason: 'fixed',
+      });
+    });
+
+    it('re-reads for worker events, not for every session step', async () => {
+      pages = () => json({ items: [question], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      const subscribe = unifiedWebSocketManager.subscribe as sinon.SinonStub;
+      const live = subscribe
+        .getCalls()
+        .find((call) => call.args[0] === 'runtime_sessions')!.args[1];
+      const request = sinon.spy(view['activity'], 'request');
+      live({ type: 'runtime_session_tool_ended' });
+      expect(request.callCount).to.equal(0);
+      live({ type: 'runtime_session_outcome_declared' });
+      expect(request.callCount).to.equal(1);
+    });
   });
 
   describe('a request raised while live updates were away', () => {
