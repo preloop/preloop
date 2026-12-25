@@ -167,6 +167,58 @@ def prompt_boundary() -> Any:
     )
 
 
+#: Documents whose text no reader may see.
+WITHHELD_STATES = ("withheld", "metadata_only")
+
+
+def text_withheld() -> Any:
+    """The text of this event may not be shown to a reader."""
+    event = models.RuntimeSessionActivity
+    doc = models.SessionSearchDocument
+    return (
+        select(doc.id)
+        .where(
+            doc.account_id == event.account_id,
+            doc.runtime_session_id == event.runtime_session_id,
+            doc.source_id == cast(event.id, Text),
+            doc.redaction_state.in_(WITHHELD_STATES),
+        )
+        .correlate(event)
+        .exists()
+    )
+
+
+def sessions_with_withheld_prompt(session_ids: Any) -> Any:
+    """Which of these sessions have a prompt whose text is withheld.
+
+    A request or a search document can hold the same text under an id of its
+    own. Nothing links the two, so neither may stand in for the prompt.
+
+    Args:
+        session_ids: Session ids, or a select of them.
+
+    Returns:
+        A select of session ids. It reads the withheld documents once, rather
+        than once for each prompt of a long session.
+    """
+    event = models.RuntimeSessionActivity
+    doc = models.SessionSearchDocument
+    withheld = (
+        select(doc.source_id)
+        .where(
+            doc.runtime_session_id.in_(session_ids),
+            doc.redaction_state.in_(WITHHELD_STATES),
+        )
+        .cte("withheld_text")
+        .prefix_with("MATERIALIZED")
+    )
+    return select(event.runtime_session_id).where(
+        event.runtime_session_id.in_(session_ids),
+        prompt_boundary(),
+        cast(event.id, Text).in_(select(withheld.c.source_id)),
+    )
+
+
 #: Calls after a prompt that can carry it: harness side requests come first.
 PROMPT_CALLS = 4
 #: What a harness writes in the user role. Keep in step with the console's
@@ -750,6 +802,41 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             db.refresh(db_obj)
         return db_obj
 
+    def tool_end(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        tool_use_id: str,
+        since: datetime,
+    ) -> Optional[RuntimeSessionActivity]:
+        """Find the recorded end of one harness tool call.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            runtime_session_id: Session the call belongs to.
+            tool_use_id: The harness's id of the call.
+            since: Earliest end to read, which bounds the scan. Naive is UTC.
+
+        Returns:
+            The ``tool_end`` row, or None when none was reported.
+        """
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        return (
+            db.query(RuntimeSessionActivity)
+            .filter(
+                RuntimeSessionActivity.account_id == account_id,
+                RuntimeSessionActivity.runtime_session_id == runtime_session_id,
+                RuntimeSessionActivity.timestamp >= since,
+                RuntimeSessionActivity.activity_type == "tool_end",
+                RuntimeSessionActivity.metadata_["tool_use_id"].astext == tool_use_id,
+            )
+            .first()
+        )
+
     def log_hook_turn_event(
         self,
         db: Session,
@@ -1240,15 +1327,17 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
 
         Returns:
             Session id to the first operator prompt or hook ``user_prompt``
-            text. Agent replies, progress and interrupts are not prompts.
+            text. Agent replies, progress and interrupts are not prompts. A
+            session whose first prompt is withheld is left out: a later one
+            would be mistaken for the first.
         """
         wanted = [str(value) for value in runtime_session_ids]
         if not wanted:
             return {}
         role = self.model.metadata_["role"].astext
         kind = self.model.metadata_["kind"].astext
-        rows = (
-            db.query(self.model.runtime_session_id, self.model.summary)
+        first = (
+            db.query(self.model.id)
             .filter(
                 self.model.account_id == account_id,
                 self.model.runtime_session_id.in_(wanted),
@@ -1266,7 +1355,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             )
             .distinct(self.model.runtime_session_id)
             .order_by(self.model.runtime_session_id, self.model.timestamp.asc())
-            .all()
+        )
+        rows = db.query(self.model.runtime_session_id, self.model.summary).filter(
+            self.model.id.in_(first), ~text_withheld()
         )
         return {str(session_id): summary for session_id, summary in rows}
 
@@ -2009,7 +2100,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .subquery()
         )
         r = ranked.c
-        withheld = self._withheld()
+        withheld = text_withheld()
         facts = (
             select(
                 ranked,
@@ -2149,7 +2240,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .where(
                 within,
                 event.activity_type == "model_gateway_call",
-                ~self._withheld(),
+                ~text_withheld(),
                 event.timestamp >= since if since is not None else true(),
             )
             .correlate(bounds)
@@ -2221,9 +2312,17 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         session_ids: list[UUID],
         captured_since: datetime | None,
     ) -> dict[UUID, str]:
-        """What each session was asked first, from its captured requests."""
+        """What each session was asked first, from its captured requests.
+
+        A session with a withheld prompt is left out: a request holds the same
+        text under an id of its own.
+        """
         event = models.RuntimeSessionActivity
         session = models.RuntimeSession
+        withheld = set(db.scalars(sessions_with_withheld_prompt(session_ids)))
+        session_ids = [id for id in session_ids if id not in withheld]
+        if not session_ids:
+            return {}
         bounds = (
             select(session.id)
             .where(session.account_id == account_id, session.id.in_(session_ids))
@@ -2239,23 +2338,6 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             (event.timestamp, event.id),
             set(session_ids),
             captured_since,
-        )
-
-    @staticmethod
-    def _withheld() -> Any:
-        """The text of this event may not be shown to a reader."""
-        event = models.RuntimeSessionActivity
-        doc = models.SessionSearchDocument
-        return (
-            select(doc.id)
-            .where(
-                doc.account_id == event.account_id,
-                doc.runtime_session_id == event.runtime_session_id,
-                doc.source_id == cast(event.id, Text),
-                doc.redaction_state.in_(("withheld", "metadata_only")),
-            )
-            .correlate(event)
-            .exists()
         )
 
     def list_timeline_turn_page(

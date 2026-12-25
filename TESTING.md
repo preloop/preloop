@@ -204,9 +204,12 @@ GitHub Actions (`.github/workflows/ci.yml`) runs backend unit tests
 `main` pushes, `scripts/ci_select.py` selects test files the diff can affect
 with the static import graph in `scripts/ci_import_graph.py`. Shared roots
 (models, CRUD and migrations, `config.py`, any `conftest.py`, packaging and
-lock files, `.github/**`), version tags, the `ci:full` label, full reruns,
-stacked pull requests, the merge queue, the nightly schedule and manual
-runs select the whole suite. The `ci-selection` artifact records the files
+lock files, `.github/**`) select the whole suite on `main`. Version tags, the
+`ci:full` label, full reruns, the merge queue, the nightly schedule and manual
+runs also select it. Pull requests, including stacked ones, run at most eight
+shards of the closest tests, plus smoke tests and whole-codebase checks.
+Approval adds the whole suite only when the change touches dependencies, CI or
+the shared test setup. The `ci-selection` artifact records the files
 and reason.
 
 `scripts/run_backend_shard.py plan --budget` packs those files using the latest

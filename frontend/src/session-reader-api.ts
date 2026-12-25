@@ -7,6 +7,7 @@ import type {
   SessionSearchResponse,
   TerminalLocation,
 } from './types';
+import type { ConsoleReadCache } from './console-read-cache';
 import type { CaseRecord } from './work-case-api';
 
 export type SessionState = 'live' | 'idle' | 'ended';
@@ -301,6 +302,19 @@ export function readSessionCase(
   signal?: AbortSignal
 ): Promise<SessionCase> {
   return request('/cases/session/' + encodeURIComponent(id), signal);
+}
+
+/** Read the blocks beside the summary. The page asks for them next. */
+export function beginSessionCase(
+  cache: ConsoleReadCache,
+  id: string,
+  signal: AbortSignal
+): void {
+  cache.begin(
+    { resource: 'session.case', filters: { id } },
+    (inner) => readSessionCase(id, inner),
+    signal
+  );
 }
 
 export type TurnPosition =

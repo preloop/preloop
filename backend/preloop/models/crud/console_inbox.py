@@ -11,9 +11,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence, TypeVar
 from uuid import UUID
 
 from sqlalchemy import (
@@ -64,26 +65,32 @@ from preloop.models.schemas.approval_request import (
     names_danger,
 )
 
+logger = logging.getLogger(__name__)
+
+_Part = TypeVar("_Part")
+
 WAITING = "waiting"
 DECIDED = "decided"
 KINDS = (
     "approvals",
     "questions",
     "access",
+    "steps",
     "discoveries",
     "failures",
     "limits",
     "assignments",
 )
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
-# Requests a person asked for (approvals, questions, access) come before
-# every notice, so an approver lands on what needs their decision (#3355).
+# Requests a person asked for (approvals, questions, access and plan steps
+# handed over) come before every notice, so an approver lands on what needs their decision (#3355).
 # Discoveries come last: with no rule for new extensions an account can have
 # hundreds, and a budget or a failing flow must not wait behind them.
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
     "access": 1,
+    "steps": 1,
     "limits_hard": 2,
     "limits": 3,
     "failures": 4,
@@ -98,11 +105,12 @@ FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
 DECISION_KINDS = ("approvals", "questions", "access")
 # Two places on the Inbox: what a person must decide, and what went wrong or
 # needs someone to act. New discoveries are a choice as well, so they stay
-# with the requests, after all of them and counted on their own.
+# with the requests, after all of them and counted on their own. A plan step
+# somebody handed to this person is a request as well.
 REQUESTS = "requests"
 PROBLEMS = "problems"
 GROUPS = {
-    REQUESTS: (*DECISION_KINDS, "discoveries"),
+    REQUESTS: (*DECISION_KINDS, "steps", "discoveries"),
     PROBLEMS: ("failures", "limits", "assignments"),
 }
 # Grouped sources are one aggregate row per decision identity, flow and
@@ -623,34 +631,35 @@ def request_askers(
     access: InboxAccess,
     rows: Sequence[models.ApprovalRequest],
 ) -> dict[UUID, str]:
-    """Name the agent or flow behind each request that stored no agent name.
+    """Name the agent, flow or key behind each request that stored no name.
 
     A request can carry only ids. The agent is found by its id, else by the
     session the call was made in, else the flow whose run made it is named.
     Being allowed to decide a request does not show who made it: a name is
-    returned only when this person may open that agent or flow. Reads nothing
-    when every request already has a name.
+    returned only when this person may open that agent or flow. A call with
+    neither was made with a plain API key, which is named instead. Reads
+    nothing when every request already has a name.
     """
     bare = [row for row in rows if not (row.managed_agent_name or "").strip()]
     if not bare:
         return {}
     agents: dict[str, str] = {}
     acting: dict[UUID, str] = {}
-    if access.view_agents:
-        session = models.RuntimeSession
-        sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
-        if sessions:
-            acting = {
-                found: principal
-                for found, principal in db.execute(
-                    select(session.id, session.runtime_principal_id).where(
-                        session.id.in_(sessions),
-                        session.account_id == user.account_id,
-                        session.runtime_principal_type == "managed_agent",
-                    )
+    session = models.RuntimeSession
+    sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
+    if sessions:
+        acting = {
+            found: principal
+            for found, principal in db.execute(
+                select(session.id, session.runtime_principal_id).where(
+                    session.id.in_(sessions),
+                    session.account_id == user.account_id,
+                    session.runtime_principal_type == "managed_agent",
                 )
-                if principal
-            }
+            )
+            if principal
+        }
+    if access.view_agents:
         wanted = {str(row.managed_agent_id) for row in bare if row.managed_agent_id}
         wanted |= set(acting.values())
         if wanted:
@@ -676,20 +685,63 @@ def request_askers(
             runs[row.id] = UUID(str(row.execution_id))
         except ValueError:
             continue
-    if runs and access.view_flows:
+    flow_of: dict[UUID, UUID] = {}
+    if runs:
         from preloop.models.crud import crud_flow_execution
 
         found = crud_flow_execution.get_for_attribution(
             db, ids=list(set(runs.values())), account_ids=[user.account_id]
         )
         flow_of = {run_id: flow.id for run_id, (_, flow) in found.items() if flow}
-        flows = visible_flows(db, user, set(flow_of.values())) if flow_of else {}
+    if flow_of and access.view_flows:
+        flows = visible_flows(db, user, set(flow_of.values()))
         for request_id, run_id in runs.items():
             if run_id in flow_of:
                 label = (flows.get(flow_of[run_id]) or "").strip()
                 if label:
                     names[request_id] = label
+    # An agent or run that stays unnamed must not show through its key's name.
+    names.update(
+        _key_names(
+            db,
+            user,
+            [
+                row
+                for row in bare
+                if row.id not in names
+                and not row.managed_agent_id
+                and runs.get(row.id) not in flow_of
+                and row.runtime_session_id not in acting
+            ],
+        )
+    )
     return names
+
+
+def _key_names(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[UUID, str]:
+    """Name the plain API key behind each request, in one read."""
+    keys = {row.api_key_id for row in rows if row.api_key_id}
+    if not keys:
+        return {}
+    found = {
+        key: name
+        for key, name, context in db.execute(
+            select(
+                models.ApiKey.id, models.ApiKey.name, models.ApiKey.context_data
+            ).where(
+                models.ApiKey.id.in_(keys),
+                models.ApiKey.account_id == user.account_id,
+            )
+        )
+        if not {"managed_agent_id", "flow_execution_id"} & set(context or {})
+    }
+    return {
+        row.id: f"API key {found[row.api_key_id]}"
+        for row in rows
+        if row.api_key_id in found
+    }
 
 
 def rule_text(context: dict[str, Any] | None) -> str | None:
@@ -808,6 +860,13 @@ def _approval_entry(
         ],
         "my_vote": None if mine is None else _approval_vote(mine),
         "status": status,
+        "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
+        # Names the agent only for a prompt Claude Code raised itself, so the
+        # row can link to the setting that decides about such prompts.
+        "prompt_agent_id": str(row.managed_agent_id)
+        if row.managed_agent_id and rule_context.get("asked_locally_on_expiry") is True
+        else None,
+        "local_run": rule_context.get("local_run"),
         "item_kind": row.item_kind,
         "question": (asked["question"] or row.summary) if question else None,
         "options": asked["question_options"],
@@ -1285,8 +1344,8 @@ def _assignment_entries(
         entries.append(
             InboxEntry(
                 id=f"assignment:{step.step_key}",
-                kind="assignments",
-                priority=PRIORITY["assignments"],
+                kind="steps",
+                priority=PRIORITY["steps"],
                 deadline=None,
                 requested=_aware(step.updated_at) or now,
                 revision=f"step:{step.step_key}:{step.revision}",
@@ -1760,12 +1819,17 @@ def _grouped(
         "discoveries": _discovery_entries,
         "failures": _failure_entries,
         "limits": _limit_entries,
-        "assignments": _assignment_entries,
     }
     entries: list[InboxEntry] = []
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "steps", "assignments"):
+        entries.extend(
+            entry
+            for entry in _assignment_entries(db, user, access, now, coverage)
+            if kind is None or entry.kind == kind
+        )
     if kind in (None, "failures"):
         entries.extend(agent_entries(db, user, access, now, coverage))
     if kind in (None, "assignments"):
@@ -2073,6 +2137,7 @@ def read_page(
     routed_to_me: bool = False,
     group: str | None = None,
     for_others: bool = False,
+    grouped: Sequence[InboxEntry] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return one page of the routed queue in tab order and the next cursor.
 
@@ -2097,6 +2162,8 @@ def read_page(
         group: Only the kinds of one place, a key of ``GROUPS``.
         for_others: Only approvals and questions that other people decide, as
             far as the caller may see them.
+        grouped: Notices already read for this caller, search and moment, so
+            that several answers of one request share one evaluation.
 
     Returns:
         Serialized rows and the cursor of the next page, or ``None``.
@@ -2199,7 +2266,8 @@ def read_page(
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
         candidates.extend(_server_requests(db, user, access, state, search, since))
     if not routed_to_me and state == WAITING and set(kinds) - set(DECISION_KINDS):
-        grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
+        if grouped is None:
+            grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
         candidates.extend(entry for entry in grouped if entry.kind in kinds)
     if not routed_to_me and not history_filter and "discoveries" in kinds:
         from . import discovery_review
@@ -2287,6 +2355,7 @@ def read_counts(
     tool: str | None = None,
     history: bool = False,
     now: datetime | None = None,
+    grouped: tuple[Sequence[InboxEntry], InboxCoverage] | None = None,
 ) -> dict[str, Any]:
     """Count routed items independently of paging.
 
@@ -2298,7 +2367,8 @@ def read_counts(
     caller or one of their teams. ``outcomes`` splits the approvals and
     questions within ``decided`` and is read only with ``history``.
     ``for_others`` counts what other people decide, in the state asked for, and
-    is never part of the other numbers.
+    is never part of the other numbers. ``grouped`` holds the notices and their
+    coverage when the same request has read them already.
     """
     moment = now or datetime.now(UTC)
     by_kind: dict[str, int] = {kind: 0 for kind in KINDS}
@@ -2413,10 +2483,14 @@ def read_counts(
                 .scalar()
                 or 0
             )
-    coverage = InboxCoverage()
-    for entry in _grouped(
-        db, user, access, kind=None, search=search, now=moment, coverage=coverage
-    ):
+    if grouped is None:
+        coverage = InboxCoverage()
+        notices: Sequence[InboxEntry] = _grouped(
+            db, user, access, kind=None, search=search, now=moment, coverage=coverage
+        )
+    else:
+        notices, coverage = grouped
+    for entry in notices:
         by_kind[entry.kind] += 1
     for tab in (WAITING, DECIDED):
         if tab == DECIDED and (kind not in (None, "access") or status or tool):
@@ -2460,6 +2534,116 @@ def read_counts(
         "outcomes": outcomes,
         "by_kind": by_kind,
     }
+
+
+@dataclass
+class HomeInbox:
+    """What Home shows of the waiting queue. A part that failed is ``None``."""
+
+    items: list[dict[str, Any]] | None = None
+    next_cursor: str | None = None
+    #: The first notices of each kind that ``items`` may not reach.
+    behind: dict[str, list[dict[str, Any]]] | None = None
+    counts: dict[str, Any] | None = None
+    #: The parts that failed: ``notices``, ``items`` or ``counts``.
+    failed: list[str] = field(default_factory=list)
+
+
+#: Notice kinds that Home names even when many requests come first.
+HOME_BEHIND = ("limits", "failures")
+
+
+def read_home(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    since: datetime | None,
+    cursor_scope: str,
+    period: str,
+    limit: int,
+    behind_limit: int,
+    now: datetime | None = None,
+) -> HomeInbox:
+    """Read the first waiting rows, the notices behind them and the counts.
+
+    The three answers are those of ``read_page`` and ``read_counts``, for one
+    moment and with one evaluation of the notices, so they agree with each
+    other and with the Inbox page. Each part runs in its own savepoint: a part
+    that fails is named and does not take the others with it.
+
+    Args:
+        db: Active session.
+        user: The caller; every source is filtered to their routing.
+        access: The caller's rights per source.
+        since: Lower bound for the decided count.
+        cursor_scope: Membership and operator identity.
+        period: Relative range the cursor is bound to.
+        limit: Rows of the first page.
+        behind_limit: Rows per notice kind behind it.
+        now: Clock for tests.
+
+    Returns:
+        The parts that could be read.
+    """
+    moment = now or datetime.now(UTC)
+    result = HomeInbox()
+
+    def part(name: str, read: Callable[[], _Part]) -> _Part | None:
+        try:
+            with db.begin_nested():
+                return read()
+        except Exception:
+            logger.exception("Could not read the %s of the Home inbox", name)
+            result.failed.append(name)
+            return None
+
+    def read_notices() -> tuple[list[InboxEntry], InboxCoverage]:
+        coverage = InboxCoverage()
+        return (
+            _grouped(
+                db, user, access, kind=None, search=None, now=moment, coverage=coverage
+            ),
+            coverage,
+        )
+
+    notices = part("notices", read_notices)
+    page = part(
+        "items",
+        lambda: read_page(
+            db,
+            user,
+            access,
+            since=since,
+            cursor_scope=cursor_scope,
+            period=period,
+            limit=limit,
+            now=moment,
+            # Requests still show when the notices could not be read.
+            grouped=notices[0] if notices else (),
+        ),
+    )
+    if page is not None:
+        result.items, result.next_cursor = page
+    if notices is None:
+        # Without the notices a total would be too low, and look exact.
+        result.failed.append("counts")
+        return result
+    result.behind = {
+        kind: [
+            entry.to_dict()
+            for entry in sorted(
+                (entry for entry in notices[0] if entry.kind == kind),
+                key=lambda entry: entry.key(WAITING),
+            )[:behind_limit]
+        ]
+        for kind in HOME_BEHIND
+    }
+    result.counts = part(
+        "counts",
+        lambda: read_counts(db, user, access, since=since, now=moment, grouped=notices),
+    )
+    return result
 
 
 def read_dismissed(

@@ -622,6 +622,7 @@ def test_decider_and_caller(
         linked = console.post(EVENTS + "/page", json={**WINDOW, key: str(value)}).json()
         assert [r["id"] for r in linked["items"]] == [str(call.id)]
     assert row["decider"] == "Jane Doe" and row["actor"] == test_user.full_name
+    assert row["approval"]["requested_at"] and row["approval"]["resolved_at"]
     assert (
         console.post(EVENTS + "/count", json={**filters, "actor": "Jane"}).json()[
             "matched"
@@ -632,6 +633,49 @@ def test_decider_and_caller(
     assert review["manifest"]["counts"] == dict(
         events=1, decisions=1, receipts=0, files=0
     )
+
+
+def test_a_request_past_its_deadline_reads_expired(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Nobody decided it and nobody can, although its row still says pending."""
+    workflow = models.ApprovalWorkflow(
+        account_id=test_user.account_id,
+        name="Review",
+        approval_type="manual",
+        channel="email",
+    )
+    db_session.add(workflow)
+    db_session.flush()
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for key, left in (("late", -1), ("open", 60), ("endless", None)):
+        event(
+            db_session,
+            test_user,
+            START,
+            correlation_id=key,
+            outcome="pending_approval",
+        )
+        db_session.add(
+            models.ApprovalRequest(
+                execution_id=str(uuid4()),
+                account_id=test_user.account_id,
+                approval_workflow_id=workflow.id,
+                correlation_id=key,
+                tool_name="lookup",
+                tool_args={},
+                status="pending",
+                requested_at=START.replace(tzinfo=None),
+                expires_at=None if left is None else now + timedelta(minutes=left),
+            )
+        )
+    db_session.flush()
+    rows = console.post(EVENTS + "/page", json=WINDOW).json()["items"]
+    found = {
+        row["details"]["correlation_id"]: row["approval"]["status"] for row in rows
+    }
+    assert found == {"late": "expired", "open": "pending", "endless": "pending"}
+    assert {row["decision"] for row in rows} == {"expired", "pending"}
 
 
 @pytest.mark.parametrize(

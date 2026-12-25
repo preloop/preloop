@@ -1,8 +1,14 @@
+import type { ApprovalRuleContext } from '../types';
+import {
+  approvalOutcomeLabel,
+  type LocalPromptFacts,
+} from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
+import { claudePromptSettingLink } from '../utils/claude-prompts';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
-import { currentConsoleSession } from '../console-session';
+import { argumentSummary } from '../utils/argument-summary';
 import { visibleApprovalArguments } from '../utils/approval-identity';
 import {
   agentCallTitle,
@@ -22,9 +28,14 @@ import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { approveRequest, declineRequest } from '../api';
 import {
   hasDecisionFacts,
+  INBOX_CHANGED_EVENT,
   pendingDecision,
+  readInboxPage,
+  refreshInboxCount,
   type InboxRow,
 } from '../console-inbox-item';
+import { keepRefusal, refusedDecisions } from '../console-refusals';
+import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import { Router } from '../router';
@@ -94,6 +105,11 @@ export interface ApprovalEvidence {
   can_approve?: boolean;
   /** The server marks this call as hard to undo. Unknown counts as marked. */
   high_risk?: boolean;
+  /** Claude Code asked the same question in its terminal. */
+  asked_locally_on_expiry?: boolean;
+  /** The agent whose own prompt this is; set only for such a prompt. */
+  prompt_agent_id?: string | null;
+  local_run?: ApprovalRuleContext['local_run'];
 }
 
 export interface InboxDecidedDetail {
@@ -228,19 +244,31 @@ export function decidedLine(row: InboxRow): string {
   return parts.filter(Boolean).join(' · ');
 }
 
+/** An approval nobody gave has its own state on every decided row. */
+export function decidedState(
+  status: string,
+  evidence: { auto_approved_reason?: string | null } | null | undefined
+): string {
+  return status === 'approved' && evidence?.auto_approved_reason
+    ? 'auto_approved'
+    : status;
+}
+
 /** One literal chip per decision state; the chip check reads each variant. */
 export function decisionChip(
   status: string,
   question = false,
+  evidence: LocalPromptFacts['rule_context'] = null,
   didNotRun = false,
   awaitingPoll = false
 ): unknown {
-  // Amber: the person said yes and nothing happened.
-  if (didNotRun && status === 'approved')
+  const approved = status === 'approved' || status === 'auto_approved';
+  // Amber: the call was approved and nothing happened.
+  if (didNotRun && approved)
     return html`<sl-badge class="chip" variant="warning" pill
       >${DID_NOT_RUN}</sl-badge
     >`;
-  if (awaitingPoll && status === 'approved')
+  if (awaitingPoll && approved)
     return html`<sl-badge class="chip" variant="warning" pill
       >${NOT_RUN_YET_LABEL}</sl-badge
     >`;
@@ -258,13 +286,17 @@ export function decisionChip(
       return html`<sl-badge class="chip" variant="success" pill
         >Approved</sl-badge
       >`;
+    case 'auto_approved':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Auto-approved</sl-badge
+      >`;
     case 'declined':
       return html`<sl-badge class="chip" variant="danger" pill
         >Denied</sl-badge
       >`;
     case 'expired':
       return html`<sl-badge class="chip" variant="neutral" pill
-        >Expired</sl-badge
+        >${approvalOutcomeLabel({ status, rule_context: evidence })}</sl-badge
       >`;
     case 'cancelled':
       return html`<sl-badge class="chip" variant="neutral" pill
@@ -290,7 +322,7 @@ export function timeLeft(deadline: string | null, now = Date.now()): string {
   if (!deadline) return '';
   const ms = Date.parse(deadline) - now;
   if (!Number.isFinite(ms)) return '';
-  if (ms <= 0) return 'Expired';
+  if (ms <= 0) return 'Not answered';
   const minutes = Math.ceil(ms / 60_000);
   if (minutes < 60) return `${minutes} min left`;
   const hours = Math.round(minutes / 60);
@@ -335,48 +367,8 @@ export function whyHeld(evidence: ApprovalEvidence): string {
   return name || why;
 }
 
-/** How many arguments Home shows before it summarises the rest. */
-export const HOME_ARGUMENTS = 3;
-/** The longest single value Home shows before it shortens it. */
-const HOME_VALUE_LENGTH = 60;
-// eslint-disable-next-line no-control-regex
-const UNREADABLE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
 /** The longest rule name the closed row shows; the open row has the rest. */
 const RULE_LENGTH = 80;
-
-/**
- * The first few arguments, each shortened, and how many were left out. Home
- * uses it so one request with forty arguments does not fill the briefing.
- */
-export function argumentSummary(
-  args: Record<string, unknown>,
-  limit = HOME_ARGUMENTS
-): { line: string; hidden: number; shortened: boolean } {
-  const entries = Object.entries(args ?? {}).filter(
-    ([, value]) => value !== null && value !== undefined
-  );
-  let shortened = false;
-  const line = entries
-    .slice(0, limit)
-    .map(([key, value]) => {
-      let text =
-        typeof value === 'object'
-          ? JSON.stringify(value)
-          : String(value) || 'empty';
-      // A line break or a text-direction mark would not read as it is.
-      if (UNREADABLE.test(text)) {
-        text = text.replace(new RegExp(UNREADABLE, 'g'), ' ');
-        shortened = true;
-      }
-      if (text.length > HOME_VALUE_LENGTH) {
-        text = text.slice(0, HOME_VALUE_LENGTH - 1) + '…';
-        shortened = true;
-      }
-      return `${key}: ${text}`;
-    })
-    .join(' · ');
-  return { line, hidden: Math.max(0, entries.length - limit), shortened };
-}
 
 /** Who has voted, and how. */
 const voteLine = (votes: Vote[]): string =>
@@ -516,6 +508,109 @@ export function ruleFromCallHref(evidence: ApprovalEvidence): string | null {
     return null;
   return `/console/rule-editor?from_approval=${encodeURIComponent(evidence.request_id)}`;
 }
+
+/** A refusal that no second press can change: this answer is lost. */
+export function isFinalRefusal(error: unknown): boolean {
+  const { status, message } = (error ?? {}) as {
+    status?: number;
+    message?: string;
+  };
+  return (
+    [403, 404, 409, 412].includes(status ?? 0) ||
+    (status === 400 && /^Request already /.test(message ?? ''))
+  );
+}
+
+/** What the row was about, in its closed line's words. */
+export function decisionAbout(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (row.kind === 'questions') return row.title;
+  const { line } = argumentSummary(
+    visibleApprovalArguments(evidence.arguments)
+  );
+  return [inboxToolLabel(evidence), line].filter(Boolean).join(' · ');
+}
+
+/** Who decided instead, as far as this person may know. */
+async function outcomeOf(row: InboxRow): Promise<InboxRow | undefined> {
+  try {
+    const page = await readInboxPage(
+      {
+        state: 'decided',
+        range: '30d',
+        kind: row.kind,
+        ...(row.evidence.tool ? { tool: String(row.evidence.tool) } : {}),
+      },
+      null,
+      50
+    );
+    return page.items.find((item) => item.id === row.id);
+  } catch {
+    return undefined;
+  }
+}
+
+/** One plain sentence on what stands, and one on the answer that is lost. */
+function lostText(
+  row: InboxRow,
+  approved: boolean,
+  status?: string,
+  decided?: InboxRow
+): string {
+  const question = row.kind === 'questions';
+  const mine = question
+    ? approved
+      ? 'Your answer'
+      : 'Your Dismiss'
+    : approved
+      ? 'Your Approve'
+      : 'Your Deny';
+  const evidence = decided?.evidence as unknown as ApprovalEvidence | undefined;
+  const state = evidence?.status ?? status;
+  if (!state || state === 'pending')
+    return `This request changed or is no longer yours to decide. ${mine} did not count.`;
+  if (state === 'expired')
+    return `The time to answer was over. ${mine} came too late and did not count.`;
+  const by = evidence ? decidedBy(evidence, question) : '';
+  const word =
+    by ||
+    (state === 'approved' ? 'Approved' : state === 'declined' ? 'Denied' : '');
+  const first = word
+    ? `Already ${word[0].toLowerCase()}${word.slice(1)}.`
+    : 'This request is closed.';
+  return `${first} ${mine} did not count.`;
+}
+
+/**
+ * Keep a refused decision in view until the person puts it away, first with
+ * what the refusal itself says and then with who decided.
+ */
+export async function reportRefusal(
+  row: InboxRow,
+  approved: boolean,
+  status?: string
+): Promise<string> {
+  const keep = (text: string): string => {
+    keepRefusal({
+      id: row.id,
+      about: decisionAbout(row),
+      text,
+      href: `/console/approvals/${encodeURIComponent(String(row.evidence.request_id))}`,
+    });
+    return text;
+  };
+  const cache = currentConsoleSession()?.cache;
+  const text = keep(lostText(row, approved, status));
+  const decided = await outcomeOf(row);
+  if (!decided || cache !== currentConsoleSession()?.cache) return text;
+  // Read and put away before the name arrived.
+  if (!refusedDecisions().some((item) => item.id === row.id)) return text;
+  return keep(lostText(row, approved, status, decided));
+}
+
+/** The state a refusal names: "Request already declined". */
+export const refusedStatus = (message?: string): string | undefined =>
+  /^Request already (\w+)/.exec(message ?? '')?.[1];
 
 function refusal(error: unknown): string {
   const status = (error as { status?: number })?.status;
@@ -871,7 +966,8 @@ export class InboxDecision extends LitElement {
       !hasDecisionFacts(this.row)
     )
       return;
-    const id = this.row.id;
+    const { row } = this;
+    const id = row.id;
     if (approved && evidence.can_approve === false) return;
     const question = this.row.kind === 'questions';
     // Never approve from a summary: the first press shows what it leaves out.
@@ -914,6 +1010,12 @@ export class InboxDecision extends LitElement {
         awaiting_poll?: boolean;
         rule_context?: { caller_stopped_at?: string } | null;
       } | null;
+      // Somebody was faster: the server answers with what stands instead.
+      const lost = approved ? 'declined' : 'approved';
+      if ([lost, 'expired', 'cancelled'].includes(result?.status ?? ''))
+        throw Object.assign(new Error(`Request already ${result!.status}`), {
+          status: 409,
+        });
       if (this.isConnected && this.row?.id === id) {
         this.done = approved;
         // The answer knows better than the row: the agent may have left
@@ -960,7 +1062,30 @@ export class InboxDecision extends LitElement {
       settle(false);
     } catch (error) {
       settle(true);
-      if (!this.isConnected || this.row?.id !== id) return;
+      const here = this.isConnected && this.row?.id === id;
+      if (isFinalRefusal(error)) {
+        // The row may be gone already, and this element with it.
+        void reportRefusal(
+          row,
+          approved,
+          refusedStatus((error as Error).message)
+        );
+        currentConsoleSession()?.cache.invalidate(
+          'console.inbox',
+          'console.inbox.count',
+          'console.home.inbox'
+        );
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+        void refreshInboxCount();
+      } else if (!here)
+        // The page moved on before the answer, so no row can say it.
+        keepRefusal({
+          id,
+          about: decisionAbout(row),
+          text: `Could not confirm your ${approved ? 'Approve' : 'Deny'}. Open the case to see if it counted.`,
+          href: `/console/approvals/${encodeURIComponent(evidence.request_id)}`,
+        });
+      if (!here) return;
       this.message = refusal(error);
       this.dispatchEvent(
         new CustomEvent('inbox-refused', {
@@ -1015,9 +1140,11 @@ export class InboxDecision extends LitElement {
     const denying = 'Deny stops it and tells the agent.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
-      ? evidence.timeout_decision === 'approve'
-        ? ` With no answer in ${left}, it is approved.`
-        : ` With no answer in ${left}, it expires and does not run.`
+      ? evidence.asked_locally_on_expiry
+        ? ` With no answer in ${left}, Claude Code asks in its terminal.`
+        : evidence.timeout_decision === 'approve'
+          ? ` With no answer in ${left}, it is approved.`
+          : ` With no answer in ${left}, it expires and does not run.`
       : '';
     return `${approving} ${denying}${fallback}`;
   }
@@ -1198,7 +1325,7 @@ export class InboxDecision extends LitElement {
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence.did_not_run, evidence.awaiting_poll)}
+      ${decisionChip(status === 'pending' ? 'waiting' : decidedState(status, evidence), row.kind === 'questions', evidence, evidence.did_not_run, evidence.awaiting_poll)}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when
@@ -1378,7 +1505,7 @@ export class InboxDecision extends LitElement {
     if (this.bar)
       return this.done !== null
         ? html`<span role="status"
-            >${decisionChip(this.done ? 'approved' : 'declined', false, this.idle, this.later)}</span
+            >${decisionChip(this.done ? 'approved' : 'declined', false, null, this.idle, this.later)}</span
           >`
         : html`<div
               class="actions"
@@ -1448,6 +1575,7 @@ export class InboxDecision extends LitElement {
                         </div>
                       </div>`
       }
+      ${this.closed || !evidence.prompt_agent_id ? nothing : html`<p class="consequence" data-prompt-line>${claudePromptSettingLink(evidence.prompt_agent_id, currentConsoleSession()?.permissions)}</p>`}
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}
     `;
   }

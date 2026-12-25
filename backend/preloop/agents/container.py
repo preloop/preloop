@@ -29,6 +29,7 @@ from preloop.agents.docker_lifecycle import (
     image_pull_timeout,
 )
 from preloop.services.upstream_identity import instance_id
+from preloop.agents.docker_workspace import own_workspace
 from preloop.agents.resources import docker_memory_bytes
 from preloop.services.native_result import (
     NATIVE_RESULT_BUNDLE_PATH,
@@ -55,7 +56,7 @@ from .publication_failure import (
     PUSH_REASON_REJECTED,
     PUSH_REASON_TOKEN_WORKFLOW,
 )
-from .log_lines import LogLine, StampedLines, map_line
+from .log_lines import LogLine, StampedLines, map_line, read_tail
 from .kubernetes_placement import (
     client_tolerations as agent_client_tolerations,
     node_selector as agent_node_selector,
@@ -1864,6 +1865,11 @@ class ContainerAgentExecutor(AgentExecutor):
             if restore_workspace:
                 await self._restore_docker_workspace(container, execution_context)
 
+            await self._own_docker_workspace(
+                container,
+                container_config.get("WorkingDir") or "/workspace",
+                execution_context,
+            )
             await self._seed_docker_repository_setup(container, execution_context)
 
             if self.check_launch_claim:
@@ -1882,6 +1888,26 @@ class ContainerAgentExecutor(AgentExecutor):
                 f"Failed to start container for execution {execution_id}: {type(e).__name__}"
             )
             raise RuntimeError(f"Failed to start agent container: {e}")
+
+    async def _own_docker_workspace(
+        self, container: Any, working_dir: str, execution_context: Dict[str, Any]
+    ) -> None:
+        """Let a non-root image write its workspace, before it starts.
+
+        Best effort: an image that brings its own writable workspace still
+        starts when its user cannot be resolved here.
+        """
+        clone_config = execution_context.get("git_clone_config") or {}
+        checkouts = [
+            self._resolve_repository_clone_path(repository, index)
+            for index, repository in enumerate(clone_config.get("repositories") or [])
+        ]
+        try:
+            await own_workspace(container, working_dir, checkouts)
+        except (DockerError, KeyError, ValueError, tarfile.TarError) as exc:
+            self.logger.warning(
+                "Could not give the agent user its workspace: %s", type(exc).__name__
+            )
 
     async def _seed_docker_repository_setup(
         self, container: Any, execution_context: Dict[str, Any]
@@ -4289,22 +4315,23 @@ class ContainerAgentExecutor(AgentExecutor):
             docker = await self._get_docker_client()
             container = await docker.containers.get(session_reference)
 
-            log_kwargs: dict = {"stdout": True, "stderr": True, "timestamps": True}
-            if tail is not None:
-                log_kwargs["tail"] = tail
-            logs = await container.log(**log_kwargs)
-            # Handle both bytes and str (aiodocker API can return either)
-            stamped = StampedLines()
-            return self._clean_lines(
-                [
-                    stamped.read(
-                        line.decode("utf-8", errors="replace")
-                        if isinstance(line, bytes)
-                        else line
-                    )
+            async def fetch(count: int | None = None) -> list[str]:
+                limit = {} if count is None else {"tail": count}
+                logs = await container.log(
+                    stdout=True, stderr=True, timestamps=True, **limit
+                )
+                # Handle both bytes and str (aiodocker API can return either)
+                return [
+                    line.decode("utf-8", errors="replace")
+                    if isinstance(line, bytes)
+                    else line
                     for line in logs
                 ]
-            )
+
+            if tail is not None:
+                return self._clean_lines(await read_tail(fetch, tail))
+            stamped = StampedLines()
+            return self._clean_lines([stamped.read(line) for line in await fetch()])
 
         except DockerError as e:
             self.logger.error(
@@ -4384,10 +4411,6 @@ class ContainerAgentExecutor(AgentExecutor):
                 decoded_line = map_line(stamped.read(line), str.rstrip)
 
                 if decoded_line:  # Skip empty lines
-                    if line_count <= 5:  # Log first 5 lines for debugging
-                        self.logger.debug(
-                            f"Docker log line #{line_count}: {decoded_line[:100]}"
-                        )
                     yield decoded_line
 
             self.logger.info(
@@ -4450,27 +4473,30 @@ class ContainerAgentExecutor(AgentExecutor):
                 "namespace": self.agent_namespace,
                 "_preload_content": False,  # Get raw response
             }
-            if tail is not None:
-                log_kwargs["tail_lines"] = tail
             if not include_artifact_streams:
                 log_kwargs["timestamps"] = True
 
-            logs = await self._k8s_core_api.read_namespaced_pod_log(**log_kwargs)
+            async def fetch(count: int | None) -> list[str]:
+                limit = {} if count is None else {"tail_lines": count}
+                logs = await self._k8s_core_api.read_namespaced_pod_log(
+                    **log_kwargs, **limit
+                )
+                log_data = await logs.read()
+                log_text = log_data.decode("utf-8", errors="replace").strip()
+                return log_text.split("\n") if log_text else []
 
-            # Read and decode the logs
-            log_data = await logs.read()
-            log_text = log_data.decode("utf-8", errors="replace")
-
-            # Split into lines
-            lines = log_text.strip().split("\n") if log_text.strip() else []
-            if not include_artifact_streams:
+            if include_artifact_streams:
+                return await fetch(tail)
+            if tail is not None:
+                lines = await read_tail(fetch, tail)
+            else:
                 stamped = StampedLines()
-                lines = [
-                    line
-                    for line in map(stamped.read, lines)
-                    if not line.strip().startswith(ARTIFACT_STREAM_LINE_PREFIX)
-                ]
-            return lines
+                lines = [stamped.read(line) for line in await fetch(None)]
+            return [
+                line
+                for line in lines
+                if not line.strip().startswith(ARTIFACT_STREAM_LINE_PREFIX)
+            ]
 
         except ApiException as e:
             if e.status == 404:

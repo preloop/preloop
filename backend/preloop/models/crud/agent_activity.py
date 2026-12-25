@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import String, and_, cast, func, literal_column, or_, select
+from sqlalchemy import String, and_, cast, func, literal_column, or_, select, true
 from sqlalchemy.orm import Session, load_only
 
 from preloop.models import models
@@ -56,12 +56,16 @@ class AgentRangeFacts:
     last_seen: datetime | None
 
 
-def _call_count(model: Any, metadata: Any) -> Any:
+def _call_identity(model: Any, metadata: Any) -> Any:
     """A pending call and its final outcome share one gateway correlation."""
-    identity = func.coalesce(
+    return func.coalesce(
         func.nullif(metadata["correlation_id"].as_string(), ""), cast(model.id, String)
     )
-    return func.count(func.distinct(identity))
+
+
+def _call_count(model: Any, metadata: Any) -> Any:
+    """Count each call once, however many events it left."""
+    return func.count(func.distinct(_call_identity(model, metadata)))
 
 
 def range_facts(
@@ -94,41 +98,58 @@ def range_facts(
     calls = holds = None
     standalone = refusals = 0
     if scope is not None and scope.account == account_id:
-        visible = session_collection.agent_sessions(
-            scope, agent_id, datetime.now(timezone.utc)
-        )
+        owned = select(
+            session_collection.agent_sessions(
+                scope, agent_id, datetime.now(timezone.utc)
+            )
+        ).cte("visible_sessions")
+        visible = owned.c
         activity = models.RuntimeSessionActivity
-        in_range = and_(visible.c.activity >= since, visible.c.activity < until)
-        # Classic reports individual activity rows, including pending calls.
-        call_count = (
-            _call_count(activity, activity.metadata_)
-            if include_key_calls
-            else func.count(activity.id)
-        )
-        calls = db.execute(
+        in_range = and_(visible.activity >= since, visible.activity < until)
+        sessions = select(
+            func.count(func.distinct(visible.id)).filter(in_range).label("sessions"),
+            func.max(visible.activity).filter(in_range).label("seen"),
+        ).subquery()
+        # Only three narrow columns of an event go on. Counting distinct calls
+        # over whole events sorted every stored argument and result.
+        events = (
             select(
-                func.count(func.distinct(visible.c.id))
-                .filter(in_range)
-                .label("sessions"),
-                func.max(visible.c.activity).filter(in_range).label("seen"),
-                call_count.label("calls"),
-                call_count.filter(activity.status.in_(DENIED_STATUSES)).label(
+                _call_identity(activity, activity.metadata_).label("call")
+                if include_key_calls
+                # Classic reports individual activity rows, including pending calls.
+                else activity.id.label("call"),
+                func.coalesce(activity.status.in_(DENIED_STATUSES), False).label(
                     "refused"
                 ),
-                func.max(activity.timestamp).label("latest"),
+                activity.timestamp,
             )
-            .select_from(visible)
-            .outerjoin(
-                activity,
-                and_(
-                    activity.runtime_session_id == visible.c.runtime_id,
-                    activity.account_id == account_id,
-                    activity.activity_type == "tool_call",
-                    activity.timestamp >= since,
-                    activity.timestamp < until,
-                ),
+            .join(owned, visible.runtime_id == activity.runtime_session_id)
+            .where(
+                activity.account_id == account_id,
+                activity.activity_type == "tool_call",
+                activity.timestamp >= since,
+                activity.timestamp < until,
             )
-        ).one()
+            .subquery()
+            .c
+        )
+        if include_key_calls:
+            events = (
+                select(
+                    events.call,
+                    func.bool_or(events.refused).label("refused"),
+                    func.max(events.timestamp).label("timestamp"),
+                )
+                .group_by(events.call)
+                .subquery()
+                .c
+            )
+        counted = select(
+            func.count(events.call).label("calls"),
+            func.count(events.call).filter(events.refused).label("refused"),
+            func.max(events.timestamp).label("latest"),
+        ).subquery()
+        calls = db.execute(select(sessions, counted).join(counted, true())).one()
         observed.extend((_aware(calls.latest), _aware(calls.seen)))
     if include_key_calls and scope is not None and scope.account == account_id:
         # Tools-only agents do not have a session. Only count real gateway

@@ -875,9 +875,9 @@ export function feedEventFromAuditGroup(
         event.action === 'approval_approved'
           ? 'Approved'
           : event.action === 'approval_denied'
-            ? 'Declined'
+            ? 'Denied'
             : event.action === 'approval_expired'
-              ? 'Expired'
+              ? 'Not answered'
               : 'Pending';
       const shape = {
         ...base,
@@ -918,10 +918,14 @@ export function feedEventFromAuditGroup(
         return {
           ...shape,
           tone: 'danger',
-          text: `Approval declined${by}: ${tool}`,
+          text: `Approval denied${by}: ${tool}`,
         };
       }
-      return { ...shape, tone: 'warning', text: `Approval expired: ${tool}` };
+      return {
+        ...shape,
+        tone: 'warning',
+        text: `Approval not answered: ${tool}`,
+      };
     }
     case 'policy_allow':
     case 'policy_require_approval':
@@ -1146,9 +1150,9 @@ export function feedEventFromRealtime(
           type === 'approval_approved'
             ? 'Approved'
             : type === 'approval_declined' || type === 'approval_denied'
-              ? 'Declined'
+              ? 'Denied'
               : type === 'approval_expired'
-                ? 'Expired'
+                ? 'Not answered'
                 : 'Pending'
         ),
         field('Decided by', by),
@@ -1178,11 +1182,15 @@ export function feedEventFromRealtime(
       return {
         ...base,
         tone: 'danger',
-        text: `Approval declined${by ? ` by ${by}` : ''}: ${tool}`,
+        text: `Approval denied${by ? ` by ${by}` : ''}: ${tool}`,
       };
     }
     if (type === 'approval_expired') {
-      return { ...base, tone: 'warning', text: `Approval expired: ${tool}` };
+      return {
+        ...base,
+        tone: 'warning',
+        text: `Approval not answered: ${tool}`,
+      };
     }
     return null;
   }

@@ -9,7 +9,11 @@ import {
 import { LOCATION_CHANGED, router, type RouterCommands } from '../router';
 import {
   CONSOLE_FRAME_HINT_KEY,
+  CONSOLE_BADGE_HINT_KEY,
   CONSOLE_NAVIGATION_HINT_KEY,
+  forgetBadge,
+  getRememberedBadge,
+  rememberBadge,
   consoleSwitchState,
   getConsolePreferences,
   getNavigation,
@@ -92,6 +96,7 @@ describe('console preferences', () => {
     localStorage.removeItem('preloop.console.changed');
     localStorage.removeItem('preloop.console.frame');
     localStorage.removeItem('preloop.console.navigation');
+    localStorage.removeItem('preloop.console.badge');
   });
 
   describe('frame bootstrap', () => {
@@ -376,6 +381,57 @@ describe('console preferences', () => {
         localStorage.setItem(CONSOLE_NAVIGATION_HINT_KEY, '{"children":1');
         await reload();
         expect(getRememberedNavigation()).to.equal(null);
+      });
+
+      describe('the last number on the Inbox badge', () => {
+        beforeEach(() => rememberBadge({ waiting: 7, partial: true }));
+
+        it('is there after a reload', async () => {
+          await reload();
+          expect(getRememberedBadge()).to.deep.equal({
+            waiting: 7,
+            partial: true,
+          });
+        });
+
+        it('goes when the count fails, and is unknown rather than 0', async () => {
+          forgetBadge();
+          await reload();
+          expect(getRememberedBadge()).to.equal(null);
+        });
+
+        for (const [who, person, account, permissions] of [
+          [
+            'another person',
+            'other',
+            'current',
+            ['view_flows', 'view_ai_models'],
+          ],
+          [
+            'another account',
+            'member',
+            'other',
+            ['view_flows', 'view_ai_models'],
+          ],
+          ['fewer permissions', 'member', 'current', ['view_flows']],
+        ] as const) {
+          it('is never shown to ' + who, async () => {
+            allow(person, account, [...permissions]);
+            await reload();
+            expect(getRememberedBadge()).to.equal(null);
+          });
+        }
+
+        it('is dropped at sign-out', async () => {
+          window.dispatchEvent(new Event('auth-change'));
+          expect(localStorage.getItem(CONSOLE_BADGE_HINT_KEY)).to.equal(null);
+        });
+
+        it('ignores a damaged copy', async () => {
+          localStorage.setItem(CONSOLE_BADGE_HINT_KEY, '{"waiting":');
+          await reload();
+          expect(getRememberedBadge()).to.equal(null);
+        });
       });
     });
 
@@ -1038,6 +1094,60 @@ describe('console preferences', () => {
       router.unsubscribe();
       router.setOutlet(null);
     }
+  });
+
+  it('asks a page about its edits before the frame changes at the same address', async () => {
+    let stay = true;
+    customElements.define(
+      'console-same-address-test',
+      class extends HTMLElement {
+        onBeforeLeave(_location: unknown, commands: RouterCommands): unknown {
+          return stay ? commands.prevent() : undefined;
+        }
+      }
+    );
+    router.setOutlet(document.createElement('div'));
+    history.replaceState(null, '', '/console/flows/new');
+    try {
+      await router.setRoutes(
+        [
+          {
+            path: '/console/flows/new',
+            component: 'console-same-address-test',
+          },
+        ],
+        true
+      );
+      await router.render('/console/flows/new', { history: 'replace' });
+      server.new_console = true;
+      await setConsoleFramesAvailable(true);
+      expect(await setNewConsole(false)).to.be.false;
+      expect(isNewConsole()).to.be.true;
+      expect(patches).to.have.length(0);
+      stay = false;
+      expect(await setNewConsole(false)).to.be.true;
+      expect(isNewConsole()).to.be.false;
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+
+  it('returns to the agent page that New left, not to the session Classic opened', async () => {
+    const agent = '/console/agents/agent-1';
+    history.replaceState(null, '', agent + '?tab=rules');
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    expect(await setNewConsole(false)).to.be.true;
+    history.replaceState(null, '', agent + '?tab=rules&session=session-1');
+    expect(await setNewConsole(true)).to.be.true;
+    expect(location.pathname + location.search).to.equal(agent + '?tab=rules');
+
+    // Another agent's page keeps its own address.
+    expect(await setNewConsole(false)).to.be.true;
+    history.replaceState(null, '', '/console/agents/agent-2?session=session-2');
+    expect(await setNewConsole(true)).to.be.true;
+    expect(location.search).to.equal('?session=session-2');
   });
 
   for (const [path, target] of [

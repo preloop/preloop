@@ -22,6 +22,7 @@ import {
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
 import type { ApprovalCase } from '../../work-case-api';
+import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 
 /** Rendered text with template line wrapping collapsed. */
 function text(node: Node | null | undefined): string {
@@ -180,6 +181,37 @@ describe('ApprovalView in the new console', () => {
     resetConsolePreferencesForTest();
     invalidateApiCaches();
     localStorage.clear();
+  });
+
+  it("links one of Claude Code's own prompts to its setting", async () => {
+    const prompt = {
+      managed_agent_id: 'a-1',
+      rule_context: { asked_locally_on_expiry: true },
+    };
+    stubFetch(request(prompt), caseOf());
+    const { view } = await mount();
+    const links = view.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+      '[data-prompt-setting]'
+    );
+    expect(links.length).to.equal(1);
+    expect(links[0].getAttribute('href')).to.contain(
+      '/console/agents/a-1?tab=tools#claude-code-prompts'
+    );
+    expect(links[0].closest('[slot="side"]'), 'beside the actions').to.exist;
+  });
+
+  it('says that nobody reviewed an automatic approval', async () => {
+    stubFetch(
+      request({
+        managed_agent_id: 'a-1',
+        rule_context: { asked_locally_on_expiry: true },
+        status: 'approved',
+        auto_approved_reason: 'claude_code_prompts_auto',
+      }),
+      caseOf({ status: 'approved', can_decide: false })
+    );
+    const { frame } = await mount();
+    expect(text(frame.shadowRoot)).to.contain('No person reviewed this call.');
   });
 
   it('learns of a decision made while live updates were away and keeps the typed comment', async () => {
@@ -610,6 +642,42 @@ describe('ApprovalView in the new console', () => {
     expect(decisions).to.deep.equal([]);
   });
 
+  for (const status of [400, 409])
+    it(`never shows a decision refused with ${status} as made`, async () => {
+      const current = request();
+      stubFetch(current, caseOf());
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (init?.method === 'POST' && url.includes('/req-1/')) {
+            Object.assign(current, { status: 'declined' });
+            return json({ detail: 'Request already declined' }, status);
+          }
+          return url.endsWith('/api/v1/approval-requests/req-1')
+            ? json(current)
+            : url.endsWith('/api/v1/cases/approval/req-1')
+              ? json(caseOf({ status: current.status as string }))
+              : json([]);
+        }
+      );
+      const { view } = await mount();
+      view
+        .shadowRoot!.querySelector<HTMLElement>(
+          'work-case > sl-button.approve'
+        )!
+        .click();
+      await waitUntil(() => refusedDecisions().length === 1);
+      const [lost] = refusedDecisions();
+      expect(lost.text).to.equal('Already denied. Your Approve did not count.');
+      expect(lost.about).to.contain('24000');
+      expect(view['decisionTaken']).to.equal(false);
+      await waitUntil(() => view['approvalRequest']?.status === 'declined');
+      expect(
+        view.shadowRoot!.querySelector('work-case > sl-button.approve')
+      ).to.equal(null);
+      putAwayRefusal(lost.id);
+    });
+
   it('answers a routed question without using the tool-call shortcuts', async () => {
     stubFetch(
       request({
@@ -1013,6 +1081,60 @@ describe('ApprovalView in the new console', () => {
       'Cannot tell yet. No result was recorded'
     );
   });
+
+  it('names a plain key once when it is what asked', async () => {
+    stubFetch(
+      request({ managed_agent_name: null }),
+      caseOf({ agent_name: 'API key Example key' })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal(
+      'API key Example key asked to run create_refund'
+    );
+    expect(text(frame.shadowRoot)).not.to.include('signed in as');
+  });
+
+  for (const [ran, chip, result] of [
+    [
+      false,
+      'Not answered in Preloop',
+      'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.',
+    ],
+    [true, 'Allowed in the terminal', 'The call ran.'],
+  ] as const)
+    it(`does not say that a prompt answered in the terminal did not run: ${chip}`, async () => {
+      const at = new Date().toISOString();
+      stubFetch(
+        request({
+          status: 'expired',
+          resolved_at: at,
+          rule_context: {
+            source: 'agent_permission_hook',
+            decision: 'require_approval',
+            asked_locally_on_expiry: true,
+            ...(ran && { local_run: { at, status: 'executed' } }),
+          },
+        }),
+        caseOf({
+          status: 'expired',
+          can_decide: false,
+          receipt: ran
+            ? {
+                state: 'received',
+                status: 'executed',
+                summary: null,
+                ran_at: at,
+              }
+            : { state: 'missing', status: null, summary: null },
+        })
+      );
+      const { frame } = await mount();
+      expect(frame.chip).to.equal(chip);
+      const words = text(frame.shadowRoot);
+      expect(words).to.include(result);
+      expect(words).not.to.include('Timed out');
+      expect(words).not.to.include('did not run');
+    });
 
   it('names the asker as the Inbox does, and the route when no rule was kept', async () => {
     stubFetch(

@@ -49,7 +49,7 @@ const OUTCOME_LABELS: Record<string, string> = {
   denied: 'Denied',
   budget_denied: 'Budget denied',
   model_not_allowed: 'Model not allowed',
-  declined: 'Declined',
+  declined: 'Denied',
   timeout: 'Timed out',
   cancelled: 'Cancelled',
   canceled: 'Cancelled',

@@ -9,7 +9,8 @@ import { setViewport } from '@web/test-runner-commands';
 
 import { invalidateApiCaches } from '../../api';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
-import { LOCATION_CHANGED, Router } from '../../router';
+import { LOCATION_CHANGED, Router, router } from '../../router';
+import { currentConsoleSession } from '../../console-session';
 import { publishAttentionSummary } from '../../utils/attention-summary';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import { replaceListFilters } from '../../utils/list-filter-url';
@@ -928,6 +929,89 @@ describe('ConsoleShell', () => {
       }
     });
   }
+
+  describe("the person's access before another page", () => {
+    const query = { resource: 'spend.example' };
+    let previous: string;
+    let clock: sinon.SinonStub | undefined;
+    let nav: sinon.SinonStub;
+    const mask = { scope: 'test', children: {}, exists: {}, sections: [] };
+    const open = async () => {
+      previous = location.href;
+      history.replaceState(history.state, '', '/console/start');
+      fetchStub.withArgs('/api/v1/console/me').callsFake(async () =>
+        Response.json({
+          scope: 'test',
+          revision: '1',
+          new_console: true,
+          revealed: [],
+          sections: {},
+        })
+      );
+      nav = fetchStub.withArgs('/api/v1/console/navigation');
+      nav.callsFake(async () =>
+        Response.json({ ...mask, permission_revision: 'p1' })
+      );
+      await fixture<ConsoleShell>(html`<console-shell></console-shell>`);
+      await waitUntil(
+        () =>
+          getNavigation()?.permission_revision === 'p1' &&
+          currentConsoleSession()
+      );
+      const { cache } = currentConsoleSession()!;
+      await cache.read(query, async () => '$1,240').refresh;
+      expect(cache.read(query, async () => '$1,240').hit?.value).to.equal(
+        '$1,240'
+      );
+      const now = Date.now();
+      clock = sinon.stub(Date, 'now').callsFake(() => now + 60_000);
+      return cache;
+    };
+    const kept = () =>
+      currentConsoleSession()?.cache.read(query, async () => 'live').hit;
+    afterEach(() => {
+      clock?.restore();
+      clock = undefined;
+      history.replaceState(history.state, '', previous);
+      resetConsolePreferencesForTest();
+    });
+
+    it('applies a lower role on the next page', async () => {
+      const cache = await open();
+      nav.callsFake(async () =>
+        Response.json({ ...mask, permission_revision: 'p2' })
+      );
+      await router.beforePage!();
+      expect(cache.disposed).to.equal(true);
+      expect(kept()).to.equal(undefined);
+    });
+
+    it('asks once and changes nothing for the same access', async () => {
+      const cache = await open();
+      const reads = nav.callCount;
+      await router.beforePage!();
+      expect(nav.callCount).to.equal(reads + 1);
+      expect(cache.disposed).to.equal(false);
+      expect(kept()?.value).to.equal('$1,240');
+      expect(router.beforePage!()).to.equal(undefined);
+      expect(nav.callCount).to.equal(reads + 1);
+    });
+
+    it('reads the page anew without an answer in time', async () => {
+      const cache = await open();
+      nav.callsFake(() => new Promise<Response>(() => {}));
+      await router.beforePage!();
+      expect(cache.disposed).to.equal(false);
+      expect(kept()).to.equal(undefined);
+    });
+
+    it('changes nothing when the read fails', async () => {
+      await open();
+      nav.callsFake(async () => Response.json({}, { status: 503 }));
+      await router.beforePage!();
+      expect(kept()?.value).to.equal('$1,240');
+    });
+  });
 
   it('shows the account menu after the first read of the accounts fails', async () => {
     const previous = location.href;

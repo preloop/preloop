@@ -1485,4 +1485,153 @@ describe('AgentDetailView in the new console', () => {
         el.shadowRoot!.activeElement?.getAttribute('data-tab') === 'extensions'
     );
   });
+
+  describe('the first load', () => {
+    const asked = (part: string): number =>
+      world.requests.filter(({ url }) => url.includes(part)).length;
+
+    it('reads its own parts first and the header counts after them', async () => {
+      const activity = Promise.withResolvers<Response>();
+      const value = world.activity;
+      world.activity = () => activity.promise;
+      const el = await mount();
+      await waitUntil(() => asked('/sessions/query'));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(asked('/governance')).to.equal(0);
+      expect(asked('/credentials')).to.equal(0);
+      // Not read yet is not "0 connections".
+      expect($(el, '[data-testid="agent-connections-link"]')).to.equal(null);
+      expect($(el, '[data-testid="agent-rules-link"]')).to.equal(null);
+      // Their place is held, so nothing in the line moves when they come.
+      const facts = $(el, '[data-testid="agent-header-facts"]')!;
+      const right = (): number =>
+        [...facts.children].at(-1)!.getBoundingClientRect().right;
+      const [before, height] = [right(), facts.offsetHeight];
+      activity.resolve(json(value));
+      await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect($(el, '.ap-hold')).to.equal(null);
+      expect(right()).to.be.closeTo(before, 20);
+      expect(facts.offsetHeight).to.equal(height);
+      expect($(el, '[data-testid="agent-connections-link"]')).to.exist;
+    });
+
+    it('shows the cases while the counts are still being read', async () => {
+      const facts = Promise.withResolvers<Response>();
+      const value = world.activity as Json;
+      world.activity = () =>
+        world.requests.at(-1)!.url.includes('parts=facts')
+          ? facts.promise
+          : Promise.resolve(
+              json({ ...value, totals: { sessions: null }, parts: ['cases'] })
+            );
+      const el = await mount();
+      const list = () => $(el, 'agent-page-activity')!.textContent!;
+      await waitUntil(() => list().includes('Read a customer record'));
+      const strip = () => $(el, '[data-testid="agent-facts"]')!;
+      await waitUntil(() => strip().textContent!.includes('$'));
+      // Not known yet is a placeholder, never a dash or a zero.
+      expect(strip().querySelectorAll('sl-skeleton').length).to.equal(5);
+      expect(strip().textContent).not.to.match(/—|\b0\b/);
+      facts.resolve(json({ ...value, cases: [], parts: ['facts'] }));
+      await waitUntil(() => !strip().querySelector('sl-skeleton'));
+      expect(strip().textContent).to.contain('742');
+      expect(list()).to.contain('Read a customer record');
+      expect(
+        world.requests.filter((r) => r.url.includes('/activity')).length
+      ).to.equal(2);
+    });
+
+    for (const failing of ['facts', 'cases'])
+      it(`keeps the other part when only the ${failing} fail`, async () => {
+        const value = world.activity as Json;
+        world.activity = async () =>
+          world.requests.at(-1)!.url.includes('parts=' + failing)
+            ? json({ detail: 'busy' }, 500)
+            : json(value);
+        const el = await mount();
+        const strip = () => $(el, '[data-testid="agent-facts"]')!;
+        const list = () => $(el, 'agent-page-activity')!.textContent!;
+        await waitUntil(() =>
+          failing === 'facts'
+            ? strip().querySelector('[title="Could not load"]')
+            : list().includes('Could not load')
+        );
+        await waitUntil(() =>
+          failing === 'facts'
+            ? list().includes('Read a customer record')
+            : strip().textContent!.includes('742')
+        );
+      });
+
+    it('holds the place of the five cases it is about to show', async () => {
+      const waiting = Promise.withResolvers<Response>();
+      const value = world.activity;
+      world.activity = () => waiting.promise;
+      const el = await mount();
+      await waitUntil(() => $(el, 'agent-page-activity li.ap-row'));
+      expect(
+        el.renderRoot.querySelectorAll(
+          'agent-page-activity li.ap-row[aria-hidden="true"]'
+        ).length
+      ).to.be.at.least(5);
+      waiting.resolve(json(value));
+    });
+
+    it('takes the newest session from the list it reads anyway', async () => {
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+      await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect(
+        world.requests
+          .filter(({ url }) => url.includes('/sessions/query'))
+          .map(({ body }) => body?.limit)
+      ).to.deep.equal([5]);
+    });
+
+    it('asks for the newest session when the range shows none', async () => {
+      world.sessions = () => [];
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+      expect(
+        world.requests
+          .filter(({ url }) => url.includes('/sessions/query'))
+          .map(({ body }) => body?.limit)
+      ).to.deep.equal([5, 1]);
+    });
+
+    it('reads the people only for the Change owner dialog', async () => {
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect(asked('/users')).to.equal(1); // the profile, /auth/users/me
+      const users = Promise.withResolvers<Response>();
+      fetchStub.callsFake(async (input: RequestInfo | URL, init) =>
+        String(input).endsWith('/api/v1/users')
+          ? users.promise
+          : route(input, init)
+      );
+      const host = el as unknown as { promptChangeOwner(): Promise<void> };
+      const opened = host.promptChangeOwner();
+      await el.updateComplete;
+      const select = () =>
+        $(el, 'sl-dialog[label="Change Owner"] sl-select') as HTMLElement & {
+          disabled: boolean;
+          placeholder: string;
+          value: string;
+        };
+      expect(select().disabled).to.equal(true);
+      expect(select().placeholder).to.equal('Loading people…');
+      users.resolve(
+        json({
+          users: [
+            { id: 'user-2', username: 'jane', email: 'jane@example.com' },
+            { id: 'user-1', username: 'Example owner', email: 'o@example.com' },
+          ],
+        })
+      );
+      await opened;
+      await el.updateComplete;
+      expect(select().disabled).to.equal(false);
+      expect(select().value).to.equal('user-1');
+    });
+  });
 });

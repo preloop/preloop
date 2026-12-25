@@ -1125,7 +1125,7 @@ DENY if:
       </ol>
       <p class="slack-guide">
         Each request arrives with a <strong>Review</strong> button that opens it
-        in Preloop to approve or decline.
+        in Preloop to approve or deny.
         <a
           href="https://docs.preloop.ai/guide/approvals/slack"
           target="_blank"
@@ -1407,7 +1407,7 @@ DENY if:
           <div class="form-field">
             <sl-select
               label="If nobody answers in time"
-              help-text="Approve lets the tool run when the timer ends unless an approver declines it first."
+              help-text="Approve lets the tool run when the timer ends unless an approver denies it first."
               .value=${this._timeoutDecision}
               @sl-change=${(event: Event) => {
                 this._timeoutDecision =
@@ -1416,9 +1416,7 @@ DENY if:
                     : 'decline';
               }}
             >
-              <sl-option value="decline"
-                >${this.reviewed ? 'Refuse' : 'Decline'}</sl-option
-              >
+              <sl-option value="decline">Deny</sl-option>
               <sl-option value="approve">Approve</sl-option>
             </sl-select>
           </div>
@@ -1431,7 +1429,7 @@ DENY if:
                   event.target as HTMLInputElement
                 ).checked;
               }}
-              >One decline closes the request</sl-switch
+              >One denial closes the request</sl-switch
             >
           </div>
 

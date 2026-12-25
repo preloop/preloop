@@ -64,10 +64,14 @@ import {
   canWriteToolRules,
   permissionErrorFromResponse,
 } from '../../permissions';
-import { parseUTCDate } from '../../utils/date';
+import { formatDurationBetween, parseUTCDate } from '../../utils/date';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
-import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import {
+  visibleApprovalArguments,
+  withoutApprovalMetadata,
+} from '../../utils/approval-identity';
+import { argumentSummary } from '../../utils/argument-summary';
 import { ruleArgumentIssue } from '../../utils/rule-arguments';
 import {
   ConnectionState,
@@ -99,8 +103,11 @@ import '../../components/audit-integrity-strip';
 import '../../components/permission-denied';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import {
+  approvalOutcomeLabel,
   approvalStatusLabel,
   approvalStatusVariant,
+  localPromptOutcome,
+  type LocalPromptFacts,
 } from '../../utils/approvals';
 
 interface AuditEvent extends AuditLog {
@@ -118,8 +125,11 @@ interface AuditEvent extends AuditLog {
   retention: Retention;
   approval?: {
     id: string;
+    /** Where the request stands now, not when the event was written. */
+    status?: string;
     workflow: string;
     connection?: string;
+    requested_at?: string;
     resolved_at?: string;
     rule?: unknown;
     retention: Retention;
@@ -878,11 +888,70 @@ export class AuditView extends AuthedElement {
       .filter(Boolean)
       .join(' · ');
   }
+  /** The arguments of a call as its record shows them, on one short line. */
+  private argumentLine(row: AuditEvent): unknown {
+    const args = row.details?.tool_args ?? row.details?.arguments;
+    if (
+      !args ||
+      typeof args !== 'object' ||
+      Array.isArray(args) ||
+      '_preloop_reference' in args
+    )
+      return nothing;
+    const { line, hidden } = argumentSummary(visibleApprovalArguments(args));
+    return line
+      ? html`<div class="meta" data-arguments>
+          ${line}${hidden ? ` · ${hidden} more` : ''}
+        </div>`
+      : nothing;
+  }
+
+  /** Who made a call and with which key; for the rest, who decided or acted. */
+  private whoFor(row: AuditEvent): string {
+    if (row.action !== 'tool_call')
+      return (!this.isNotice(row) && row.decider) || this.actorFor(row);
+    const key = row.actor && row.details?.api_key_name;
+    return this.actorFor(row) + (key ? ` with key ${key}` : '');
+  }
+
+  /** Who decided the request behind a call, and how long that took. */
+  private decided(row: AuditEvent): unknown {
+    const request = row.approval;
+    if (
+      !request ||
+      row.action !== 'tool_call' ||
+      !['approved', 'declined'].includes(request.status ?? '')
+    )
+      return nothing;
+    const took = request.resolved_at
+      ? formatDurationBetween(request.requested_at, request.resolved_at)
+      : '';
+    return html`<div data-decided>
+      ${approvalStatusLabel(request.status!)}${row.decider ? ` by ${row.decider}` : ''}${took ? ` after ${took}` : ''}
+    </div>`;
+  }
+
+  /** The decision of a prompt Claude Code also asked in its terminal. */
+  private localOutcome(row: AuditEvent): string | null {
+    const facts = {
+      status: row.decision ?? '',
+      rule_context: row.approval?.rule as LocalPromptFacts['rule_context'],
+    };
+    return localPromptOutcome(facts) ? approvalOutcomeLabel(facts) : null;
+  }
+
   private eventBadge(row: AuditEvent): unknown {
-    const state = gatewayOutcome(
-      row.details?.outcome ?? row.status,
-      row.details
-    );
+    const recorded = row.details?.outcome ?? row.status;
+    // A record written while the call waited says "pending" for ever.
+    const outcome =
+      ['pending', 'pending_approval'].includes(recorded) &&
+      row.approval?.status &&
+      row.approval.status !== 'pending'
+        ? row.approval.status
+        : recorded;
+    const state = gatewayOutcome(outcome, row.details);
+    const local = state === 'expired' && this.localOutcome(row);
+    if (local) return badge(local, 'neutral');
     const label =
       (
         {
@@ -894,6 +963,8 @@ export class AuditView extends AuthedElement {
           deny: 'Blocked',
           budget_denied: 'Budget denied',
           model_not_allowed: 'Model not allowed',
+          declined: approvalStatusLabel('declined'),
+          expired: approvalStatusLabel('expired'),
         } as Record<string, string>
       )[state] || humaniseAction(state);
     return badge(
@@ -973,17 +1044,18 @@ export class AuditView extends AuthedElement {
       activate: () => this.openGroup(row.id),
       busy: this.focusBusy && row.id === this._deepLinkEventId,
       warm: () => this.warmGroup(row.id),
-      annotation: this.agentActions(row),
+      annotation: html`${this.argumentLine(row)}${this.agentActions(row)}`,
       facts: [
         this.eventBadge(row),
-        html`${(!this.isNotice(row) && row.decider) || this.actorFor(row)} ·
-        ${relativeTime(row.timestamp)}
+        html`${this.whoFor(row)} · ${relativeTime(row.timestamp)}
+        ${this.decided(row)}
         ${row.action === 'model_gateway_request' ? this.spent(row.details) : nothing}`,
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>
         ${this.behind(row)}
         <div>
-          Decision · ${row.decision || 'No decision recorded'}
+          Decision ·
+          ${this.localOutcome(row) || row.decision || 'No decision recorded'}
           ${row.decider || ''}
         </div>
         <div>${kept(row.retention)}</div>
@@ -1081,7 +1153,7 @@ export class AuditView extends AuthedElement {
             </div>
             ${this.behind(row)}
             <div>
-              ${row.decision ? humaniseAction(row.decision) : 'No decision recorded'}
+              ${this.localOutcome(row) || (row.decision ? humaniseAction(row.decision) : 'No decision recorded')}
               ${row.decider ? 'by ' + row.decider : ''}
             </div>
             ${
@@ -1271,7 +1343,7 @@ export class AuditView extends AuthedElement {
                             @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
                           >
                             <option value="">Any decision</option>
-                            ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
+                            ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${approvalStatusLabel(d)}</option>`)}
                           </select></label
                         >
                         <label
@@ -1294,7 +1366,7 @@ export class AuditView extends AuthedElement {
                 ? this.renderCalls(none)
                 : list.render(
                     'Events',
-                    ['Event', 'Outcome', 'Details'],
+                    ['Event', 'Outcome', { label: 'Details', wrap: true }],
                     (row) => this.eventRow(row),
                     none,
                     (rows) => this.withoutTwins(rows)
@@ -2754,7 +2826,9 @@ export class AuditView extends AuthedElement {
       case 'approval_denied':
         return `Denied${d.approver_id ? ` by ${this._getUserDisplay(d.approver_id)}` : ''}${d.reason ? ` — ${d.reason}` : ''}`;
       case 'approval_expired':
-        return 'Approval timed out';
+        return d.asked_locally
+          ? 'Not answered in Preloop'
+          : 'Approval not answered';
       case 'approval_escalated':
         return `Escalated${d.escalation_reason ? ` — ${d.escalation_reason}` : ''}`;
       case 'approval_notification_sent': {
@@ -3439,7 +3513,7 @@ export class AuditView extends AuthedElement {
 
   /**
    * Who decided a tool call's approval and how long it waited, for the
-   * row itself: "approved by Jane Doe after 1m 42s", "timed out after 5m".
+   * row itself: "approved by Jane Doe after 1m 42s", "not answered after 5m".
    * Empty when the call needed no approval or is still waiting.
    */
   private _approvalPhrase(group: AuditGroup): string {
@@ -3465,13 +3539,15 @@ export class AuditView extends AuthedElement {
       return `automatically approved at timeout${after}`;
     }
     if (resolved.action === 'approval_expired') {
-      return `timed out${after}, nobody decided`;
+      return resolved.details?.asked_locally
+        ? `not answered in Preloop${after}`
+        : `not answered${after}`;
     }
     const who = resolved.details?.approver_id
       ? ` by ${this._getUserDisplay(resolved.details.approver_id)}`
       : '';
     const verb =
-      resolved.action === 'approval_approved' ? 'approved' : 'declined';
+      resolved.action === 'approval_approved' ? 'approved' : 'denied';
     return `${verb}${who}${after}`;
   }
 
@@ -3501,9 +3577,14 @@ export class AuditView extends AuthedElement {
     const event = group.primary_event;
     const hasSubs = group.sub_events.length > 0;
     const canExpand = this._canExpandGroup(group);
-    const badge = this._getOutcomeBadge(
-      gatewayOutcome(group.outcome, event.details)
+    const asked = group.sub_events.find(
+      (sub) => sub.action === 'approval_expired' && sub.details?.asked_locally
     );
+    const badge =
+      group.outcome === 'expired' &&
+      (asked || group.primary_event.details?.asked_locally)
+        ? { variant: 'neutral', label: 'Not answered in Preloop' }
+        : this._getOutcomeBadge(gatewayOutcome(group.outcome, event.details));
     const isToolCall = event.action === 'tool_call';
     const hasAmountSummary = Boolean(event.amount_summary?.length);
     const actor = this._formatActorLabel(event);
@@ -3742,13 +3823,15 @@ export class AuditView extends AuthedElement {
               ? 'Preloop automatically approved it at timeout. '
               : `${u} approved it. `;
         } else if (approvalResolutionSubevent.action === 'approval_denied') {
-          story += `${u} declined it`;
+          story += `${u} denied it`;
           if (approvalResolutionSubevent.details?.reason) {
             story += ` — "${approvalResolutionSubevent.details.reason}"`;
           }
           story += '. ';
         } else if (approvalResolutionSubevent.action === 'approval_expired') {
-          story += `The approval request timed out. `;
+          story += approvalResolutionSubevent.details?.asked_locally
+            ? 'Nobody answered in Preloop. Claude Code may have asked in its terminal. '
+            : `Nobody answered the approval request in time. `;
         }
       } else {
         story += `It is currently pending approval. `;

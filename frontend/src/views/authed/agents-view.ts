@@ -1551,6 +1551,27 @@ export class AgentsView extends LitElement {
     if (!this.isConnected || consoleSessionResolving()) return;
     this.resolving = false;
     const session = currentConsoleSession();
+    // The view chosen last, in either console. A link that says more than
+    // the page itself (a filter, a dialog, a view) shows what it names.
+    if (
+      session?.enabled &&
+      isNewConsole() &&
+      !this.inlineExtensions &&
+      /^\/console\/agents\/?$/.test(location.pathname) &&
+      !location.search
+    ) {
+      const kept = loadViewMode(
+        VIEW_MODE_KEY,
+        ['list', 'cards', 'canvas'],
+        'list'
+      );
+      if (kept !== 'list')
+        history.replaceState(
+          history.state,
+          '',
+          `${location.pathname}?view=${kept}${location.hash}`
+        );
+    }
     const params = new URLSearchParams(location.search);
     const mode = params.get('view');
     if (this.showsGuidedOnboard && params.get('dialog') !== 'onboard')
@@ -1635,6 +1656,7 @@ export class AgentsView extends LitElement {
       action === 'canvas' ||
       action === 'metrics'
     ) {
+      if (action !== 'metrics') saveViewMode(VIEW_MODE_KEY, action);
       const url = new URL(location.href);
       url.searchParams.set('view', action);
       Router.go(url.pathname + url.search + url.hash);
@@ -6133,6 +6155,10 @@ export class AgentsView extends LitElement {
               html`<a
                 href=${href(view)}
                 data-mode=${view || 'list'}
+                @click=${() => {
+                  if (view !== 'metrics')
+                    saveViewMode(VIEW_MODE_KEY, view || 'list');
+                }}
                 aria-current=${this.modeBody === view ? 'page' : nothing}
                 >${label}</a
               >`

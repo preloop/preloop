@@ -10,6 +10,7 @@ import { callLabel } from '../utils/tool-label';
 import { onLiveReturn } from '../utils/live-return';
 import './live-notice';
 import { tabPoll } from '../services/tab-poll';
+import { afterPageReads } from '../utils/after-page-reads';
 import { ActivityRefresh } from '../utils/activity-refresh';
 import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
@@ -29,6 +30,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import './talking-indicator';
 import './theme-switcher.ts';
+import { consoleMoves } from '../utils/console-moves';
 import './console-frame-switch';
 import './user-avatar.ts';
 import * as api from '../api';
@@ -84,6 +86,8 @@ export function personHelpLinks(
   if (!hasBrandConfig()) return [];
   const brand = getBrandConfig();
   const links: [string, string][] = [];
+  if (isNewConsole() && consoleMoves().length)
+    links.push(['What moved', 'what-moved']);
   if (cloudSupport) links.push(['Ask Preloop support', 'cloud-support']);
   if (brand.docs_url) links.push(['Documentation', brand.docs_url]);
   const changelog = releaseBlogUrl(brand.changelog_url, version);
@@ -92,6 +96,7 @@ export function personHelpLinks(
     links.push(['Report an issue', brand.report_issue_url]);
   return links.filter(([, value]) => {
     if (value === 'cloud-support') return cloudSupport;
+    if (value === 'what-moved') return true;
     try {
       return ['https:', 'http:'].includes(
         new URL(value, location.origin).protocol
@@ -103,6 +108,10 @@ export function personHelpLinks(
 }
 
 export function openPersonHelp(value: string): void {
+  if (value === 'what-moved') {
+    void import('./what-moved').then((module) => module.openWhatMoved());
+    return;
+  }
   if (value === 'cloud-support') {
     window.dispatchEvent(new Event('preloop-open-support'));
     return;
@@ -116,7 +125,10 @@ function decisionErrorMessage(
   action: 'approve' | 'decline' | 'answer'
 ): string {
   const message = error instanceof Error ? error.message.trim() : '';
-  return message || `Could not ${action} the request. Try again.`;
+  return (
+    message ||
+    `Could not ${action === 'decline' ? 'deny' : action} the request. Try again.`
+  );
 }
 
 /**
@@ -181,6 +193,44 @@ export class ConsoleHeader extends LitElement {
   });
   private countTimer?: ReturnType<typeof setTimeout>;
 
+  /** The first count of this visit is due, or was read already. */
+  private counted = false;
+  private heldScope = '';
+  private stopHolding?: () => void;
+
+  /**
+   * The first count of a visit waits for the page that is opening: it costs
+   * the server more than most pages. The badge shows its last number until
+   * then. Later counts, and every change the person makes, do not wait.
+   */
+  private holdFirstCount(scope: string): boolean {
+    if (!this.newFrame || !scope || !this.isConnected) return false;
+    if (this.counted) return false;
+    if (this.heldScope === scope) return true;
+    this.stopHolding?.();
+    this.heldScope = scope;
+    this.stopHolding = afterPageReads(() => {
+      this.countNow();
+      void this.refreshCount(true);
+    });
+    return true;
+  }
+
+  /** Somebody waits for the count: read it now. */
+  private countNow(): void {
+    this.stopHolding?.();
+    this.stopHolding = undefined;
+    this.heldScope = '';
+    this.counted = true;
+  }
+
+  private forgetHeldCount(): void {
+    this.stopHolding?.();
+    this.stopHolding = undefined;
+    this.heldScope = '';
+    this.counted = false;
+  }
+
   private cancelCount(): void {
     this.countRequest?.abort();
     this.counting = '';
@@ -189,6 +239,7 @@ export class ConsoleHeader extends LitElement {
 
   private refreshCount(passive = false): Promise<void> {
     const scope = this.countScope || this.inboxScope;
+    if (this.holdFirstCount(scope)) return Promise.resolve();
     // The bar, the socket and the page can all ask while one read is out.
     if (this.newFrame && scope && this.isConnected && this.counting === scope)
       return Promise.resolve();
@@ -229,9 +280,7 @@ export class ConsoleHeader extends LitElement {
         !Number.isSafeInteger(result.count) ||
         result.count < 0
       ) {
-        this.countCheck = 'failed';
-        this.reviewCounts = undefined;
-        this.publishWaiting(undefined);
+        this.countFailed();
         return;
       }
       this.reviewCounts = result;
@@ -245,14 +294,17 @@ export class ConsoleHeader extends LitElement {
         );
       }
     } catch {
-      if (!signal.aborted) {
-        this.reviewCounts = undefined;
-        this.countCheck = 'failed';
-        this.publishWaiting(undefined);
-      }
+      if (!signal.aborted) this.countFailed();
     } finally {
       if (!signal.aborted) this.counting = '';
     }
+  }
+
+  private countFailed(): void {
+    this.reviewCounts = undefined;
+    this.countCheck = 'failed';
+    this.publishWaiting(undefined);
+    this.dispatchEvent(new Event('inbox-count-failed'));
   }
 
   private publishWaiting(count: number | undefined): void {
@@ -307,6 +359,7 @@ export class ConsoleHeader extends LitElement {
   private userRequestVersion = 0;
   private handleIdentityChange = (event: Event): void => {
     if (!api.isTokenRefresh(event)) {
+      this.forgetHeldCount();
       this.cancelCount();
       this.reviewCounts = undefined;
       this.closeReview();
@@ -385,6 +438,7 @@ export class ConsoleHeader extends LitElement {
   private onDecision = (): void => {
     if (!this.newFrame) return;
     // The person changed the queue: an answer already on its way is old.
+    this.countNow();
     this.cancelCount();
     this.refreshPendingApprovals();
   };
@@ -524,10 +578,7 @@ export class ConsoleHeader extends LitElement {
     :host([new-frame]) .header-container {
       height: 56px;
       box-sizing: border-box;
-      /* The shell makes room for its button while the navigation is hidden. */
-      padding: 0 24px 0 var(--console-bar-start, 24px);
-      transition: padding-left var(--console-nav-motion, 0ms)
-        var(--console-motion-easing, ease-out);
+      padding: 0 24px;
       gap: 12px;
       justify-content: flex-start;
     }
@@ -943,6 +994,7 @@ export class ConsoleHeader extends LitElement {
     this.reviewOpener = opener;
     this.countCheck = this.countScope || this.inboxScope ? 'checking' : 'ready';
     this.reviewing = true;
+    this.countNow();
     this.approvalsCheck = this.inboxScope ? 'checking' : 'ready';
     this.runsCheck = this.canViewRuns ? 'checking' : 'ready';
     void this.updateComplete.then(() =>
@@ -1045,6 +1097,7 @@ export class ConsoleHeader extends LitElement {
   }
 
   disconnectedCallback() {
+    this.forgetHeldCount();
     this.cancelCount();
     this.activity.reset();
     this.closeReview();
@@ -1778,8 +1831,8 @@ export class ConsoleHeader extends LitElement {
 
     const statusMap: Record<string, { title: string; emoji: string }> = {
       approval_approved: { title: 'Approved', emoji: '✅' },
-      approval_declined: { title: 'Declined', emoji: '❌' },
-      approval_expired: { title: 'Expired', emoji: '⏰' },
+      approval_declined: { title: 'Denied', emoji: '❌' },
+      approval_expired: { title: 'Not answered', emoji: '⏰' },
       approval_cancelled: { title: 'Cancelled', emoji: '🚫' },
     };
 
@@ -1983,7 +2036,7 @@ export class ConsoleHeader extends LitElement {
           ${pending.slice(0, 10).map(
             (approval) => html`
               <!--
-                The row holds its own Approve and Decline buttons, so it
+                The row holds its own Approve and Deny buttons, so it
                 cannot be a role="link" itself (a link's children are
                 presentational, which would hide the buttons from a screen
                 reader). The tool name is the keyboard way in instead; the
@@ -2089,7 +2142,7 @@ export class ConsoleHeader extends LitElement {
         @click=${(e: Event) => this.handleDecline(approval.id, e)}
       >
         <sl-icon slot="prefix" name="x-lg"></sl-icon>
-        Decline
+        Deny
       </sl-button>
     `;
   }

@@ -1340,7 +1340,7 @@ export interface SubjectGovernanceConfig {
   claude_code_prompts?: ClaudeCodePrompts | null;
 }
 
-export type ClaudeCodePrompts = 'ask' | 'terminal';
+export type ClaudeCodePrompts = 'ask' | 'rules' | 'auto' | 'terminal';
 
 export interface SubjectGovernanceResponse {
   subject_type: string;
@@ -3130,8 +3130,8 @@ export interface ApprovalRequest {
   /** True when an AI judged this request rather than a person. */
   decided_by_ai?: boolean;
   /**
-   * Recorded automatic cause: bypass, native_tool_approvals_off, or
-   * flow_approval_policy. Unknown future values must not imply a bypass.
+   * Recorded automatic cause: bypass, native_tool_approvals_off,
+   * claude_code_prompts_auto, or flow_approval_policy. Unknown future values must not imply a bypass.
    */
   auto_approved_reason?: string | null;
   timeout_decision?: 'decline' | 'approve';
@@ -3195,6 +3195,8 @@ export interface ApprovalRuleContext {
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */
   asked_locally_on_expiry?: boolean;
+  /** Such a prompt nobody answered here, whose call is known to have ended. */
+  local_run?: { at: string; status: 'executed' | 'failed' };
   upstream_identity?: {
     mode: string;
     credential_kind?: string;

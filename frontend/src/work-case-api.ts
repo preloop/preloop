@@ -230,6 +230,15 @@ export function readRunCase(
   );
 }
 
+/** Read the run case beside the run itself. The page asks for it next. */
+export function beginRunCase(id: string, signal?: AbortSignal): void {
+  currentConsoleSession()?.cache.begin(
+    { resource: 'run-case', filters: { id } },
+    (inner) => request<RunCase>('/cases/run/' + encodeURIComponent(id), inner),
+    signal
+  );
+}
+
 /** Drop a case from the frame cache after a decision, stop or retry. */
 export function invalidateCase(kind: 'approval' | 'run'): void {
   currentConsoleSession()?.cache.invalidate(kind + '-case');

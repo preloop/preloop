@@ -31,6 +31,7 @@ import {
   setConsoleFramesAvailable,
   setNewConsole,
   CONSOLE_FRAME_HINT_KEY,
+  CONSOLE_BADGE_HINT_KEY,
   CONSOLE_NAVIGATION_HINT_KEY,
 } from '../../utils/console-preferences';
 import './console-shell';
@@ -46,6 +47,7 @@ import {
   consoleSessionReady,
   currentConsoleSession,
   matchesConsoleReader,
+  setConsoleSession,
 } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -377,7 +379,7 @@ describe('console frame in the shell', () => {
     return el.shadowRoot!.querySelector('console-navigation')!;
   }
 
-  it('keeps the selected preset and unsaved flow name when switching back', async () => {
+  it('keeps the console and an unsaved flow when the person stays with it', async () => {
     const { PreloopFlowForm } =
       await import('../../components/preloop-flow-form');
     fetchStub
@@ -424,8 +426,11 @@ describe('console frame in the shell', () => {
     >('sl-input[data-field="name"]')!;
     field.value = 'Draft';
     field.dispatchEvent(new CustomEvent('sl-input'));
-    for (const enabled of [true, false]) {
-      await setNewConsole(enabled);
+    // The page asked whether to give up the edits, and the answer was no.
+    const asked = sinon.stub(router, 'mayRebuild').resolves(false);
+    for (const enabled of [true, true]) {
+      expect(await setNewConsole(enabled)).to.equal(false);
+      expect(isNewConsole()).to.equal(false);
       await el.updateComplete;
       await form.updateComplete;
       expect(form.isConnected).to.equal(true);
@@ -435,6 +440,8 @@ describe('console frame in the shell', () => {
         '?preset_id=preset#draft'
       );
     }
+    expect(asked.callCount).to.equal(2);
+    asked.restore();
   });
 
   for (const route of ['runs', 'sessions']) {
@@ -651,9 +658,16 @@ describe('console frame in the shell', () => {
     /** Where the page starts, from the shell's own left edge. */
     const start = (el: ConsoleShell) =>
       main(el).getBoundingClientRect().left - el.getBoundingClientRect().left;
-    const spot = (node: Element) => {
-      const { left, top, width } = node.getBoundingClientRect();
-      return [left, top, width];
+    /** The button and the account name, measured from the main view. */
+    const spot = (el: ConsoleShell) => {
+      const from = main(el).getBoundingClientRect();
+      return [
+        toggle(el),
+        el.shadowRoot!.querySelector('[slot=account-switcher]')!,
+      ].map((node) => {
+        const { left, top, width } = node.getBoundingClientRect();
+        return [left - from.left, top - from.top, width];
+      });
     };
     /** Compared as a boolean: a failed comparison would print the page. */
     const focused = (el: ConsoleShell, node: Element) =>
@@ -672,7 +686,15 @@ describe('console frame in the shell', () => {
         await setViewport({ width, height: 800 });
         let el = await mount();
         const button = toggle(el);
-        const place = spot(button);
+        const place = spot(el);
+        // The bar's first item. Its lines start 3 px inside the icon, so they
+        // start on the 24 px inset of the bar.
+        expect(button.assignedSlot!.name).to.equal('nav-toggle');
+        const icon = button.querySelector('sl-icon')!.getBoundingClientRect();
+        expect(icon.left - main(el).getBoundingClientRect().left).to.equal(21);
+        expect(icon.top + icon.height / 2).to.equal(
+          el.getBoundingClientRect().top + 28
+        );
         expect(button.getAttribute('aria-expanded')).to.equal('true');
         expect(button.getAttribute('aria-label')).to.equal('Hide navigation');
         expect(nav(el).id).to.equal(button.getAttribute('aria-controls'));
@@ -690,33 +712,65 @@ describe('console frame in the shell', () => {
         );
         expect(button.getAttribute('aria-expanded')).to.equal('false');
         expect(button.getAttribute('aria-label')).to.equal('Show navigation');
-        expect(spot(button)).to.deep.equal(place);
+        expect(spot(el)).to.deep.equal(place);
 
         // Another visit, with the navigation still hidden.
         el.remove();
         el = await mount();
         expect(start(el)).to.equal(0);
-        expect(spot(toggle(el))).to.deep.equal(place);
+        expect(spot(el)).to.deep.equal(place);
         toggle(el).click();
         await waitUntil(() => start(el) === full);
         expect(localStorage.getItem(KEY)).to.equal('shown');
       });
     }
 
-    it('uses a wide window fully only while it is hidden', async () => {
-      await setViewport({ width: 1920, height: 900 });
+    for (const width of [1440, 1920]) {
+      it(`keeps the page at its width and centred at ${width} px`, async () => {
+        await setViewport({ width, height: 900 });
+        const el = await mount();
+        // Real views import the console styles, which declare the token again.
+        await import('./agents-view');
+        el.replaceChildren(document.createElement('agents-view'));
+        const page = () => {
+          const area = main(el).getBoundingClientRect();
+          const box = el.firstElementChild!.getBoundingClientRect();
+          return {
+            width: box.width,
+            off: box.left - area.left - (area.right - box.right),
+          };
+        };
+        const room = () => main(el).getBoundingClientRect().width - 64;
+        expect(page()).to.eql({ width: Math.min(1280, room()), off: 0 });
+        toggle(el).click();
+        await waitUntil(() => start(el) === 0);
+        expect(page()).to.eql({ width: 1280, off: 0 });
+      });
+    }
+
+    it('starts the logo with the icons and headings, on the middle of the bar', async () => {
+      await setViewport({ width: 1440, height: 800 });
       const el = await mount();
-      // Real views import the console styles, which declare the token again.
-      await import('./agents-view');
-      el.replaceChildren(document.createElement('agents-view'));
-      const page = () => el.firstElementChild!.getBoundingClientRect().width;
-      expect(page()).to.equal(1280);
-      toggle(el).click();
-      const free = main(el).getBoundingClientRect().width;
-      expect(free).to.be.greaterThan(1280);
-      await waitUntil(() => page() > el.clientWidth - 80);
-      toggle(el).click();
-      await waitUntil(() => page() === 1280);
+      const find = (selector: string) =>
+        side(el).querySelector<HTMLElement>(selector)!;
+      await waitUntil(() => side(el).querySelector('.nav-label'));
+      const from = side(el).getBoundingClientRect().left;
+      const logo = find('.logo logo-component').getBoundingClientRect();
+      const heading = find('.nav-label');
+      // The drawing starts 1 px inside the file, and 1 px low.
+      expect(logo.left - from + 1).to.equal(20);
+      expect(
+        find('a.nav-item sl-icon').getBoundingClientRect().left - from
+      ).to.equal(20);
+      expect(
+        heading.getBoundingClientRect().left -
+          from +
+          parseFloat(getComputedStyle(heading).paddingLeft)
+      ).to.equal(20);
+      const button = toggle(el).getBoundingClientRect();
+      expect(logo.top + logo.height / 2 + 1).to.equal(
+        button.top + button.height / 2
+      );
     });
 
     it('is hidden from the first paint on, without a transition', async () => {
@@ -753,13 +807,14 @@ describe('console frame in the shell', () => {
       await nav(el).updateComplete;
       expect(focused(el, toggle(el))).to.equal(true);
       expect(side(el).inert).to.equal(true);
-      await sendKeys({ press: 'Tab' });
+      await sendKeys({ press: 'Shift+Tab' });
       expect(focused(el, nav(el))).to.equal(false);
       toggle(el).click();
       await el.updateComplete;
       await nav(el).updateComplete;
       expect(side(el).inert).to.equal(false);
-      await sendKeys({ press: 'Tab' });
+      toggle(el).focus();
+      await sendKeys({ press: 'Shift+Tab' });
       expect(focused(el, nav(el))).to.equal(true);
     });
 
@@ -778,10 +833,18 @@ describe('console frame in the shell', () => {
         'Show navigation, 1251 waiting in Inbox'
       );
       expect(toggle(el).textContent!.trim()).to.equal('99+');
+      const count = toggle(el).querySelector('.count')!.getBoundingClientRect();
+      const account = el
+        .shadowRoot!.querySelector('[data-testid=frame-account] sl-icon')!
+        .getBoundingClientRect();
+      expect(count.right).to.be.below(account.left);
+      const place = spot(el);
       toggle(el).click();
       await el.updateComplete;
       expect(toggle(el).getAttribute('aria-label')).to.equal('Hide navigation');
       expect(toggle(el).textContent!.trim()).to.equal('');
+      await waitUntil(() => start(el) === 232);
+      expect(spot(el)).to.deep.equal(place);
     });
 
     it('leaves the phone and Classic as they are', async () => {
@@ -1178,6 +1241,55 @@ describe('console frame in the shell', () => {
     await el.updateComplete;
     await nav(el).updateComplete;
     expect(badge()).not.to.exist;
+  });
+
+  /** What a reload keeps is only what the browser stored. */
+  const reloadPage = async (el: Element): Promise<void> => {
+    const kept = localStorage.getItem(CONSOLE_BADGE_HINT_KEY)!;
+    expect(kept).to.contain('"waiting":5');
+    el.remove();
+    setConsoleSession(null);
+    invalidateApiCaches();
+    localStorage.setItem(CONSOLE_BADGE_HINT_KEY, kept);
+  };
+
+  it('shows the last known badge until the count arrives, never 0', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows');
+    const held = Promise.withResolvers<Response>();
+    const count = fetchStub.withArgs('/api/v1/console/inbox/count');
+    count.callsFake(async () =>
+      json({ waiting: 5, mine: 0, decided: 0, by_kind: {} })
+    );
+    let el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector('.badge')?.textContent?.trim();
+    await waitUntil(() => badge() === '5');
+    await reloadPage(el);
+    count.callsFake(() => held.promise);
+    el = await mount();
+    await waitUntil(() => badge() === '5', 'last known number');
+    held.resolve(json({ waiting: 3, mine: 0, decided: 0, by_kind: {} }));
+    await waitUntil(() => badge() === '3', 'live number');
+  });
+
+  it('drops the last known badge when the count fails', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows');
+    const count = fetchStub.withArgs('/api/v1/console/inbox/count');
+    count.callsFake(async () =>
+      json({ waiting: 5, mine: 0, decided: 0, by_kind: {} })
+    );
+    let el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector('.badge')?.textContent?.trim();
+    await waitUntil(() => badge() === '5');
+    await reloadPage(el);
+    count.callsFake(async () => json({}, 500));
+    el = await mount();
+    await waitUntil(() => badge() === undefined, 'old number gone', {
+      timeout: 4_000,
+    });
   });
 
   it('never draws Classic or an account label from a superseded identity', async () => {
@@ -2538,6 +2650,11 @@ describe('console frame in the shell', () => {
     await setNewConsole(true);
     const add = () => el.shadowRoot!.querySelector('console-add-menu')!;
     const find = () => el.shadowRoot!.querySelector('console-find-dialog')!;
+    // Find also lists the Help links, which need no permission.
+    const forms = () =>
+      find()
+        .actions.map((row) => row.id)
+        .filter((id) => !id.startsWith('help.'));
     await waitUntil(() => add()?.actions.length === 1);
     expect(add().actions[0]).to.include({
       id: 'model.add',
@@ -2549,11 +2666,11 @@ describe('console frame in the shell', () => {
     );
     await el.updateComplete;
     expect(add().actions.map((row) => row.id)).to.eql(['model.add']);
-    expect(find().actions.map((row) => row.id)).to.eql(['model.add']);
+    expect(forms()).to.eql(['model.add']);
     catalogue.callsFake(async () => new Response(null, { status: 403 }));
     await find().open();
     await waitUntil(() => add().actions.length === 0);
-    expect(find().actions).to.be.empty;
+    expect(forms()).to.be.empty;
     await setNewConsole(false);
     expect(find()).to.equal(null);
   });

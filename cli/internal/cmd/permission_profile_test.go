@@ -72,7 +72,7 @@ func TestPermissionHookCredentialFile(t *testing.T) {
 	if !strings.Contains(got, "selected-policy") || strings.Contains(got, "unrelated note") || wrong.Load() != 0 || calls.Load() != 1 || acks.Load() != 1 {
 		t.Fatalf("unbound hook: %s requests=%d receipts=%d wrong=%d", got, calls.Load(), acks.Load(), wrong.Load())
 	}
-	if len(defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "same-session")) != 1 {
+	if len(defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "same-session", "")) != 1 {
 		t.Fatal("drained ambient notes")
 	}
 	reject := func(p string) {
@@ -127,7 +127,7 @@ func TestProfileNoteSurvivesTokenRotation(t *testing.T) {
 		return r
 	}
 	route("original").spoolOperatorNote(permissionSourceCodexCLI, "session", "pending note")
-	notes := route("rotated").drainOperatorNoteSpool(permissionSourceCodexCLI, "session")
+	notes := route("rotated").drainOperatorNoteSpool(permissionSourceCodexCLI, "session", "")
 	if len(notes) != 1 || notes[0] != "pending note" {
 		t.Fatalf("lost pending note after rotation: %v", notes)
 	}

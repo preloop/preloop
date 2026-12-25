@@ -1,3 +1,4 @@
+import { requestStarted } from './utils/after-page-reads';
 import { GovernanceStaleError } from './utils/governance-change';
 import { setBuiltinPrefix } from './utils/tool-label';
 import {
@@ -895,11 +896,24 @@ async function rateLimitMessage(response: Response): Promise<string> {
   return RATE_LIMIT_FALLBACK_MESSAGE;
 }
 
-async function performFetchWithAuth(
+function performFetchWithAuth(
   url: string,
   requested: AuthFetchOptions,
   page: ReadPage,
   accessToken = localStorage.getItem('accessToken')
+): Promise<Response> {
+  const answered = requestStarted();
+  const sent = sendWithAuth(url, requested, page, accessToken);
+  // Counted beside the answer, so nobody gets it a tick later.
+  sent.then(answered, answered);
+  return sent;
+}
+
+async function sendWithAuth(
+  url: string,
+  requested: AuthFetchOptions,
+  page: ReadPage,
+  accessToken: string | null
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
   const {

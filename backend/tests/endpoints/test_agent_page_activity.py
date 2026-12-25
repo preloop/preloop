@@ -486,3 +486,86 @@ def test_calls_outside_the_tool_set_count_as_denied(
     assert totals["denied"] == 2
     assert totals["tool_calls"] == 2
     assert client.get(URL.format(agent_id=other.id)).json()["totals"]["denied"] == 1
+
+
+def test_cases_do_not_wait_for_the_facts(
+    client: Any, db_session: Any, test_user: Any, monkeypatch: Any
+) -> None:
+    """A part that was not asked for is not read, and the answer says so."""
+    from preloop.models.crud import agent_activity
+
+    agent, session = _agent(db_session, test_user)
+    _call(db_session, test_user, session, "succeeded")
+    _case(db_session, test_user, agent, status="approved", ago_minutes=3)
+    db_session.commit()
+    url = URL.format(agent_id=agent.id)
+    whole = client.get(url).json()
+    assert whole["parts"] == ["facts", "cost", "cases"]
+
+    facts = client.get(url, params={"parts": "facts"}).json()
+    assert facts["parts"] == ["facts"]
+    assert facts["totals"] == whole["totals"]
+    assert facts["cases"] == []
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("The counts were not asked for.")
+
+    monkeypatch.setattr(agent_activity, "range_facts", refuse)
+    cases = client.get(url, params={"parts": "cases"}).json()
+    assert cases["parts"] == ["cases"]
+    assert cases["cases"] == whole["cases"]
+    assert cases["totals"]["tool_calls"] is None
+
+    assert client.get(url, params={"parts": "cases,prices"}).status_code == 422
+    assert client.get(url, params={"parts": ""}).status_code == 422
+    unknown = URL.format(agent_id=uuid4())
+    assert client.get(unknown, params={"parts": "cases"}).status_code == 404
+
+
+def test_a_call_with_two_events_counts_once(db_session: Any, test_user: Any) -> None:
+    """A pending call and its refusal are one call, and one refused call."""
+    from preloop.models.crud import agent_activity
+    from preloop.services.session_reader import reader_scope
+
+    agent, session = _agent(db_session, test_user)
+    now = datetime.now(UTC)
+    for status, call, ago in (
+        ("pending_approval", "one", 5),
+        ("denied", "one", 4),
+        ("denied", "one", 3),
+        ("succeeded", "two", 2),
+        ("denied", "", 6),
+        ("denied", None, 7),
+        (None, "three", 8),
+    ):
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=test_user.account_id,
+                runtime_session_id=session.id,
+                activity_type="tool_call",
+                status=status,
+                metadata_={} if call is None else {"correlation_id": call},
+                timestamp=now - timedelta(minutes=ago),
+            )
+        )
+    db_session.flush()
+
+    def facts(new: bool) -> Any:
+        return agent_activity.range_facts(
+            db_session,
+            account_id=test_user.account_id,
+            agent_id=agent.id,
+            scope=reader_scope(db_session, test_user),
+            cases_visible=True,
+            since=now - timedelta(days=1),
+            until=now + timedelta(minutes=1),
+            include_key_calls=new,
+        )
+
+    assert (facts(True).sessions, facts(True).tool_calls, facts(True).denied) == (
+        1,
+        5,
+        3,
+    )
+    # Classic counts the events.
+    assert (facts(False).tool_calls, facts(False).denied) == (7, 4)

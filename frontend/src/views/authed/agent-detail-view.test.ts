@@ -3939,6 +3939,15 @@ describe('AgentDetailView', () => {
       '#agent-approval-workflow-select'
     ) as any;
     expect(select.disabled).to.be.false;
+    // A rule that requires approval asks a person on this route in "auto" too.
+    for (const claude_code_prompts of ['rules', 'auto']) {
+      (element as any).governance = {
+        ...(element as any).governance,
+        claude_code_prompts,
+      };
+      await element.updateComplete;
+      expect(select.disabled, claude_code_prompts).to.be.false;
+    }
     (element as any).governance = {
       ...(element as any).governance,
       claude_code_prompts: 'terminal',
@@ -3989,8 +3998,24 @@ describe('AgentDetailView', () => {
       element.shadowRoot?.querySelector('#agent-claude-code-prompts') as any;
     expect(control().value).to.equal('');
     expect(control().textContent.replace(/\s+/g, ' ')).to.contain(
-      'Default: ask in Preloop'
+      'Account default: Ask in Preloop'
     );
+    const options = [...control().querySelectorAll('sl-option')] as any[];
+    expect(options.map((option) => option.value)).to.deep.equal([
+      '',
+      'ask',
+      'rules',
+      'auto',
+      'terminal',
+    ]);
+    // The closed control shows the name only; the sentence is beside it.
+    expect(options[3].getTextLabel()).to.equal('Approve automatically');
+    const now = () =>
+      element
+        .shadowRoot!.querySelector('[data-prompts-now]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(now()).to.contain('Now: Ask in Preloop. A person answers');
 
     control().value = 'terminal';
     control().dispatchEvent(new CustomEvent('sl-change'));
@@ -4008,10 +4033,30 @@ describe('AgentDetailView', () => {
     expect(body.claude_code_prompts).to.equal('terminal');
     // The other setting is not touched.
     expect(body.native_tool_approvals).to.equal(null);
-
-    (element as any).accountClaudeCodePrompts = 'terminal';
     await element.updateComplete;
-    expect(control().textContent).to.contain('Default: terminal');
+
+    for (const choice of ['rules', 'auto']) {
+      control().value = choice;
+      control().dispatchEvent(new CustomEvent('sl-change'));
+      await waitUntil(
+        () =>
+          JSON.parse(put()!.args[1].body).claude_code_prompts === choice &&
+          (element as any).governance.claude_code_prompts === choice
+      );
+      await element.updateComplete;
+    }
+    expect(now()).to.contain('They will run without anyone seeing them first');
+
+    (element as any).governance = {
+      ...(element as any).governance,
+      claude_code_prompts: null,
+    };
+    (element as any).accountClaudeCodePrompts = 'rules';
+    await element.updateComplete;
+    expect(control().textContent.replace(/\s+/g, ' ')).to.contain(
+      'Account default: Follow my rules'
+    );
+    expect(now()).to.contain('Now: Follow my rules.');
 
     (element as any).agent = {
       ...(element as any).agent,

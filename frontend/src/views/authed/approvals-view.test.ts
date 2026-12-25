@@ -793,7 +793,7 @@ describe('ApprovalsView', () => {
 
       expect((element as any).waitingRequests.length).to.equal(0);
       expect(element.shadowRoot?.querySelector('.row-approve')).to.not.exist;
-      expect(element.shadowRoot?.textContent).to.contain('Timed out');
+      expect(element.shadowRoot?.textContent).to.contain('Not answered');
     });
 
     it('moves a pending row to history when it expires while the list is open', async () => {
@@ -818,7 +818,7 @@ describe('ApprovalsView', () => {
       await element.updateComplete;
 
       expect(element.shadowRoot?.querySelector('.row-approve')).to.not.exist;
-      expect(element.shadowRoot?.textContent).to.contain('Timed out');
+      expect(element.shadowRoot?.textContent).to.contain('Not answered');
       expect(
         (element as any).historyRequests.map((r: { id: string }) => r.id)
       ).to.deep.equal(['about-to-expire']);
@@ -1464,7 +1464,7 @@ describe('ApprovalsView', () => {
       // The separators are their own spans, spaced by the flex gap, so the
       // text node reading is the facts joined by the middle dot.
       expect((strip.textContent || '').replace(/\s+/g, ' ').trim()).to.equal(
-        '3 requests·1 waiting in this view·1 approved·1 denied·0 timed out·1 of 2 decisions by a person approved·avg response 2m'
+        '3 requests·1 waiting in this view·1 approved·1 denied·0 not answered·1 of 2 decisions by a person approved·avg response 2m'
       );
     });
 

@@ -50,8 +50,10 @@ import '../../components/inbox-decision';
 import { heldCallNews, NOT_RUN_YET } from '../../utils/approvals';
 import {
   decidedLine,
+  decidedState,
   decidedTitle,
   decisionChip,
+  reportRefusal,
   requestLine,
   requestTitle,
   timeLeft,
@@ -95,6 +97,7 @@ import {
   groupCount,
   groupOf,
   groupOfItem,
+  inboxAsides,
   problemsText,
 } from '../../console-inbox-item';
 import {
@@ -145,6 +148,7 @@ const KIND_ICON: Record<InboxKind, string> = {
   approvals: 'shield',
   questions: 'chat-left-text',
   access: 'key',
+  steps: 'list-check',
   discoveries: 'eye',
   failures: 'exclamation-triangle',
   limits: 'speedometer2',
@@ -294,7 +298,7 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
+    }${decisionChip(decidedState(String(status), row.evidence), question, row.evidence, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
       at
         ? html`<time
             class="when"
@@ -2551,11 +2555,18 @@ export class InboxView extends LitElement {
     this.bulkBusy = true;
     this.bulkResult = '';
     try {
-      const { done, failed } = await runBulk(rows, choice);
+      const { done, failed, lost } = await runBulk(rows, choice);
+      // Kept above the page: these rows leave the list with the next read.
+      for (const { row, status } of lost)
+        void reportRefusal(row, approve, status);
       if (!this.isConnected || this.cache?.disposed) return;
       const verb = approve ? 'Approved' : 'Denied';
       const parts: string[] = [];
       if (done.length) parts.push(`${verb} ${done.length}.`);
+      if (lost.length)
+        parts.push(
+          `${lost.length} did not count: already decided. See the top of the page.`
+        );
       if (failed.length) {
         const reasons = new Map<string, string[]>();
         for (const { row, message } of failed)
@@ -2573,7 +2584,7 @@ export class InboxView extends LitElement {
       }
       this.bulkResult = parts.join(' ');
       this.selected = new Map(failed.map(({ row }) => [row.id, row]));
-      if (done.length) this.onChanged();
+      if (done.length || lost.length) this.onChanged();
     } finally {
       this.bulkBusy = false;
     }
@@ -2673,8 +2684,12 @@ export class InboxView extends LitElement {
         : 'Nothing is routed to you by name.';
     }
     if (!kind && !q && counts.decisions !== undefined)
-      return counts.decisions
-        ? decisionSentence(counts.decisions, 0)
+      return groupCount(counts, 'requests') || counts.by_kind.discoveries
+        ? decisionSentence(counts.decisions, 0, {
+            ...inboxAsides(counts),
+            // The line under the requests already counts them.
+            ...(counts.decisions && { discoveries: 0 }),
+          })
         : 'Nothing needs your decision.';
     if (waiting && kind) return this.partSentence(kind, waiting, counts);
     return waiting
@@ -2921,7 +2936,7 @@ export class InboxView extends LitElement {
         this.bulkResult
           ? html`<div
               class="bulk-result"
-              role=${this.bulkResult.includes('Could not') ? 'alert' : 'status'}
+              role=${/Could not|did not count/.test(this.bulkResult) ? 'alert' : 'status'}
             >
               ${this.bulkResult}
             </div>`

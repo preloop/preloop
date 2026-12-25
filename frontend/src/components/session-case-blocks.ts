@@ -30,9 +30,9 @@ const STATE_WORDS: Record<SessionCase['result']['state'], string> = {
 const HELD_WORDS: Record<string, string> = {
   pending: 'Waiting',
   approved: 'Approved',
-  declined: 'Declined',
-  denied: 'Declined',
-  expired: 'Expired',
+  declined: 'Denied',
+  denied: 'Denied',
+  expired: 'Not answered',
   cancelled: 'Cancelled',
 };
 
@@ -61,15 +61,15 @@ export function askedByText(data: SessionCase['asked_by']): string {
   return parts.join(' · ');
 }
 
-/** "3 held calls · 1 approved · 1 declined · 1 waiting". */
+/** "3 held calls · 1 approved · 1 denied · 1 waiting". */
 export function rulesText(rules: SessionCase['rules']): string {
   if (!rules.total) return 'No rule held a call in this session.';
   const parts = [plural(rules.total, 'held call', 'held calls')];
   if (rules.approved) parts.push(rules.approved.toLocaleString() + ' approved');
-  if (rules.declined) parts.push(rules.declined.toLocaleString() + ' declined');
+  if (rules.declined) parts.push(rules.declined.toLocaleString() + ' denied');
   if (rules.pending) parts.push(rules.pending.toLocaleString() + ' waiting');
   if (rules.other)
-    parts.push(rules.other.toLocaleString() + ' expired or cancelled');
+    parts.push(rules.other.toLocaleString() + ' not answered or cancelled');
   return parts.join(' · ');
 }
 

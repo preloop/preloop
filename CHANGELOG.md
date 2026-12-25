@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no rule or approval on record are left out.
 - Agent replies in sessions and reports are shown with their tables, lists and
   emphasis. The text is sanitised: HTML in it is not run, and images are links.
+- Claude Code's own prompts can be answered without a person. The setting
+  **Claude Code's own prompts**, on the agent and as account default, gets
+  **Follow my rules** (an allow rule you wrote, or an AI review that approves)
+  and **Approve automatically** (approved at once, recorded, no notification).
+  Asking a person stays the default. Deny rules, rules that require approval and
+  the emergency stop still apply. Needs an updated CLI on the agent's machine;
+  with an older one these prompts stay in the terminal. The approval of such a
+  prompt links to the setting.
+- Mattermost: approvals in the bot's direct message have **Approve** and **Deny**
+  buttons that decide in place, with the request laid out in fields. The
+  Mattermost server needs outbound HTTPS to your Preloop address.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run
@@ -48,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: end a session, or stop its runner, from the **Live** page.
 - Inbox: `A` approves and `D` denies the selected request. Decided requests
   can be listed for all time.
+- New console, **What moved**: under **Help** at any time, with every page that
+  has another name or place.
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
@@ -58,6 +71,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Use Classic** and **New console** build the page again, so no page of one
+  console stays inside the other. Unsaved edits, also an unsaved flow draft, are
+  asked about first; **Stay** keeps the page and the console.
+- New console: a decision the server refuses never looks like a success. A line
+  above every page says who decided and that yours did not count, until you put
+  it away. A decision that lost a race answers 409 instead of 200.
+- New console: a lower role takes effect on the next page.
+- New console, **Audit log**: the list shows the arguments, the key and who
+  decided, with the same access checks and masking as the event.
+- New console, **Inbox**: a request names the API key when no agent stands
+  behind it. A plan step handed to you is listed under **Requests** with its own
+  kind, `steps`, and new discoveries are named instead of "Nothing needs your
+  decision".
+- New console, **Home**: a refused call counts once. While an update is held
+  back, the strip says how many requests wait.
+- New console, **Spend**: the daily bars are back. The Agents list remembers
+  **Cards** in both consoles.
+- New console, **Tools**: **Ask** uses the only approval route when none is the
+  default, and lets you choose when there are several.
+- New console: budgets say when they reset, and why one cannot be edited here.
+  Report and extension dialogs bring a refusal or a missing field into view.
+- App consent: an app that asks for no scope is judged by your rules, as its
+  calls are, instead of "Cannot tell yet" on every line.
+- An invited person is signed in after choosing a password. An account that asks
+  for a second factor or single sign-on still sends them to sign in.
+- **Notifications**: email is shown as unavailable when the server cannot send.
+- New console: agent, run and session pages and Home open faster. Their parts
+  are read side by side, and nothing is read twice. The Inbox badge shows its
+  last known number until the page has loaded, two seconds at most.
+  Home reads the Inbox rows and count in one request.
+  On a busy agent, recent cases show at once and no longer wait for the
+  counts. Those, and the cost, are counted several times faster. A Spend
+  breakdown reads its rows beside the totals.
 - New console: one wording for what use cost, on Agents, Sessions, Spend and
   Home. Use that a subscription covers says **Covered by subscription** with its
   value at list price where there is one, instead of $0.00. **Spend** also shows
@@ -115,8 +161,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: every page opens with the same frame. The title, the sentence
   under it, the tabs and the first control stand in one place on every list, and
   in one place on every detail page. Detail pages start with a breadcrumb.
-- New console: a button at the top left hides and shows the navigation from
-  768 px up, so a page can use the full width. The choice is kept in this
+- New console: a button at the start of the top bar hides and shows the
+  navigation from 768 px up. The page stays centred. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
 - New console: a person's page and **Delivery** no longer jump while they load.
 - New console: an agent, a run, a person, **Gateway traffic** and **Imports**
@@ -284,6 +330,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers were noticed when the agent hung up.
 - **Ask agents why** in a rule draft no longer changes the whole account at once.
   It asks for a confirmation first.
+- A request nobody answered in time is called **Not answered** in the Inbox, the
+  case page and the audit log, in both consoles. Before, it was "Expired" or
+  "Timed out".
+- A request a person denied is called **Denied** wherever its state shows, in
+  both consoles. Before, the agent page, the activity feed, the session page and
+  the bell said "Declined".
+- Claude Code and Codex: the result of an approval now reaches only the agent
+  or subagent that asked, and names the tool and the call. Before, the next
+  agent of the same session to make a call could get it.
+- Approval pushes are sent for immediate delivery. Ordinary requests used the
+  power-saving priority, so a sleeping phone could hold them back. On Android the
+  app now builds the notification, which lets it offer Approve and Decline.
+  Pushes stop at the request's deadline.
+- Emails, pushes, chat posts and escalations read the request again right before
+  sending, and are skipped once it is decided or expired.
+- Claude Code's own prompts: `preloop agents status` and
+  `preloop agents approvals enable` no longer say "Asked in Preloop" when the
+  account has no approval route. They say what is missing and link to it.
+- Claude Code's own prompts: an approval nobody answered in Preloop no longer
+  says "Timed out" and "The call did not run". It says "Not answered in
+  Preloop", or "Allowed in the terminal" once Claude Code reports that the call
+  ran. Inbox, case page and audit log agree. The second needs an updated CLI.
+- Agent hooks: a permission check that the server answers with "busy, ask again"
+  (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
+  time limit. Before, one busy answer denied the tool call. A check that stays
+  unanswered still denies, and no other error is repeated. Needs the new CLI.
+- Access rules: reading an account's subjects and resources no longer loads every
+  session of the account or the whole context of every API key, so it stays quick
+  for accounts with a long history. Rule outcomes are unchanged.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
@@ -326,6 +401,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.
+- Servers that run agents on plain Docker: agent images that do not run as root,
+  such as the default OpenCode and Gemini images, can write `/workspace`. Runs
+  failed there with "Permission denied". No custom image is needed. Kubernetes
+  and private runners were not affected.
+- Built-in Preloop agent: when it repeats a request the person denied, it is
+  told "denied" instead of "held".
 - Hosted OpenCode conversations without a repository, such as the built-in
   Preloop agent, no longer mark a finished answer as failed. The answer, or its
   error, is now read from the OpenCode server.
@@ -406,6 +487,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New console: a session's header and **In this case** keep up with the turns,
   the cost and the time while the page is open.
+
+- A session is no longer titled by, or found through, a first prompt whose text
+  is withheld.
 
 - New console: a session names the arguments of its tool calls and says that
   their values are not kept. A new

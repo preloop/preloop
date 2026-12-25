@@ -42,8 +42,10 @@ from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
 from preloop.services.agent_permission_service import (
+    CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
     CLAUDE_CODE_PROMPTS_RELEASE_REASON,
     PermissionConfigTimeoutError,
+    PromptAnsweredBy,
     is_claude_code_prompt,
     request_agent_permission,
 )
@@ -804,6 +806,15 @@ class AgentPermissionCheckRequest(BaseModel):
         ),
     )
 
+    accepts_prompt_answers: bool = Field(
+        False,
+        description=(
+            "The hook reads prompt_answered_by, so a setting may answer Claude "
+            "Code's own prompt without a person. Without it such a call is left "
+            "to the terminal prompt."
+        ),
+    )
+
     evaluation_phase: Literal["permission_request", "pre_tool_use"] = Field(
         "permission_request",
         description=(
@@ -850,6 +861,16 @@ class AgentPermissionCheckResponse(BaseModel):
     )
     approval_outcome: ApprovalOutcome | None = Field(
         default=None, exclude_if=lambda outcome: outcome is None
+    )
+    prompt_answered_by: PromptAnsweredBy | None = Field(
+        default=None,
+        exclude_if=lambda by: by is None,
+        description=(
+            "Set when the claude_code_prompts setting answered Claude Code's own "
+            "prompt without a person: 'rule' (an allow rule a person wrote), "
+            "'ai_review' (the approval route's AI approved) or 'auto_approve'. "
+            "The hook passes on such an allow only when this is set."
+        ),
     )
     timed_out: bool = Field(
         default=False,
@@ -969,6 +990,9 @@ async def agent_permission_check(
         fallback = (
             "approval_pending"
             if result.parked
+            else "approval_not_answered"
+            if result.timed_out
+            and is_claude_code_prompt(payload.source, payload.hook_event_name)
             else "approval_expired"
             if result.timed_out
             else "approval_denied"
@@ -1383,7 +1407,7 @@ async def _agent_permission_check(
     # The rule decision keeps the arguments, the timeline only their names.
     # This id lets a reader of both see them together.
     call_id = str(uuid4())
-    decision, reason, request_id, timed_out = await request_agent_permission(
+    verdict = await request_agent_permission(
         base_url=_permission_check_base_url(),
         account_id=identity.account_id,
         user_id=identity.user_id,
@@ -1410,7 +1434,10 @@ async def _agent_permission_check(
         approval_request_id=payload.approval_request_id,
         flow_execution_id=identity.flow_execution_id,
         call_id=call_id,
+        accepts_prompt_answers=payload.accepts_prompt_answers,
+        runs_in_flow=bool(payload.flow_execution_id),
     )
+    decision, reason, request_id, timed_out = verdict
     parked = decision == "park"
     if parked:
         decision = "deny"
@@ -1500,6 +1527,8 @@ async def _agent_permission_check(
     reason_code = None
     if released and reason == CLAUDE_CODE_PROMPTS_RELEASE_REASON:
         reason_code = "claude_code_prompts_terminal"
+    elif released and reason == CLAUDE_CODE_PROMPTS_OLD_CLI_REASON:
+        reason_code = "claude_code_prompts_old_cli"
     elif released:
         reason_code = "approval_route_missing"
     elif reason == "Required approval route is unavailable":
@@ -1516,6 +1545,7 @@ async def _agent_permission_check(
         operator_note=operator_note,
         decided_by=decided_by,
         approval_outcome=outcome,
+        prompt_answered_by=getattr(verdict, "prompt_answered_by", None),
         parked=parked,
     )
 
@@ -1550,6 +1580,15 @@ class ApprovalExpireRequest(BaseModel):
 
     reason: Literal["hook_deadline"] = "hook_deadline"
     waited_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    tool_use_id: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "The harness's id of the held call. For a prompt the harness also "
+            "asks itself, a recorded end of this call shows that it ran."
+        ),
+    )
 
 
 class ApprovalExpireResponse(BaseModel):
@@ -1625,6 +1664,9 @@ async def expire_approval_by_hook(
         comment = agent_visible_comment(updated) if updated is not None else None
     if updated is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
+    if payload.tool_use_id:
+        tool_use_id = payload.tool_use_id
+        await run_db_off_loop(lambda: _link_local_call(approval_id, tool_use_id))
     outcome, decided_by = await run_db_off_loop(
         lambda: _native_approval_details(identity, str(updated.id))
     )
@@ -1635,6 +1677,17 @@ async def expire_approval_by_hook(
         decided_by=decided_by,
         approval_outcome=outcome,
     )
+
+
+def _link_local_call(approval_id: UUID, tool_use_id: str) -> None:
+    """Remember which call an unanswered prompt was about; never raises."""
+    from preloop.services.local_prompt_run import link_local_call
+
+    try:
+        with get_session_factory()() as db:
+            link_local_call(db, approval_id=approval_id, tool_use_id=tool_use_id)
+    except Exception as exc:
+        logger.warning("Could not link the held call: %s", type(exc).__name__)
 
 
 def _flow_approval_grant(

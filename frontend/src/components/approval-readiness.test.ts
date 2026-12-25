@@ -51,6 +51,64 @@ describe('Approval readiness', () => {
     ).to.exist;
     expect(String(fetch.firstCall.args[0])).to.include('agent_id=agent-1');
   });
+  it('claims no route when the server names one without an id', async () => {
+    localStorage.setItem('accessToken', 'test-token');
+    sinon.stub(window, 'fetch').resolves(
+      new Response(
+        JSON.stringify({
+          ...route,
+          workflow_id: null,
+          issues: ['No approval route is configured.'],
+        })
+      )
+    );
+    const el = await fixture<ApprovalReadiness>(
+      html`<approval-readiness .agentId=${'agent-1'}></approval-readiness>`
+    );
+    await waitUntil(() => !!el.shadowRoot?.querySelector('section'));
+    const text = el.shadowRoot!.textContent!;
+    expect(text).to.contain('No approval route is configured.');
+    expect(text).not.to.contain('Tool review');
+    expect(text).not.to.contain('Requests that need review go to');
+    expect(
+      el.shadowRoot!.querySelector(
+        'a[href="/console/inbox/approval-routes?edit_workflow=new"]'
+      )
+    ).to.exist;
+  });
+  it('checks the route of Claude Code prompts with native approvals off', async () => {
+    localStorage.setItem('accessToken', 'test-token');
+    for (const [claudePrompts, claude_code_prompts, shown] of [
+      [true, 'ask', true],
+      [true, 'rules', true],
+      [true, 'auto', true],
+      [true, 'terminal', false],
+      [true, undefined, false],
+      [false, 'ask', false],
+    ] as const) {
+      const fetch = sinon.stub(window, 'fetch').resolves(
+        new Response(
+          JSON.stringify({
+            ...route,
+            workflow_id: null,
+            enforced: false,
+            claude_code_prompts,
+            issues: ['No approval route is configured.'],
+          })
+        )
+      );
+      const el = await fixture<ApprovalReadiness>(
+        html`<approval-readiness
+          .claudePrompts=${claudePrompts}
+        ></approval-readiness>`
+      );
+      await waitUntil(() => !el.shadowRoot!.textContent!.includes('Checking'));
+      expect(
+        el.shadowRoot!.textContent!.includes('No approval route is configured.')
+      ).to.equal(shown);
+      fetch.restore();
+    }
+  });
   it('hides the warning in Off mode without checking or changing enforcement', async () => {
     const fetch = sinon.stub(window, 'fetch');
     const el = await fixture<ApprovalReadiness>(

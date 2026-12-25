@@ -143,7 +143,16 @@ def describe_event(
     )
     via = bool(log and log.acting_agent_id)
     owner = bool(log and log.user_id == user.id)
-    decision = approval.status if approval else details.get("decision")
+    state = approval.status if approval else None
+    if (
+        approval
+        and state == "pending"
+        and approval.expires_at
+        and record_expiry.utc(approval.expires_at) <= datetime.now(UTC)
+    ):
+        # Nobody can decide it any more, whether or not the sweep has run.
+        state = "expired"
+    decision = state if approval else details.get("decision")
     if approval and approval.decided_by_ai and not decider:
         decider = "Automated decision"
     expiry = record_expiry.projection(
@@ -164,7 +173,7 @@ def describe_event(
         )
         approval_info = {
             "id": str(approval.id),
-            "status": approval.status,
+            "status": state,
             "tool": approval.tool_name,
             "execution_id": approval.execution_id,
             "agent": approval.managed_agent_name,

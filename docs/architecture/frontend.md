@@ -364,11 +364,12 @@ Links to related pages go in the header's More menu. A new page adds the styles
 last in `static styles`. `tests/csp/page-frame.spec.ts` walks the routes at 1440
 and 390 pixels and fails when a page leaves the frame.
 
-From 768 pixels up the shell's `.frame-nav-toggle` hides and shows the sidebar
-or the rail. `utils/console-nav-choice.ts` keeps the choice in this browser, and
+From 768 pixels up the shell's `.frame-nav-toggle`, the first item of the top
+bar, hides and shows the sidebar or the rail. `utils/console-nav-choice.ts` keeps the choice in this browser, and
 the shell reads it before its first render. A hidden navigation is inert, has no
-width and sets `--console-main-offset` to 0; the page then also drops its maximum
-width. The width moves only after a click, with the console motion tokens.
+width and sets `--console-main-offset` to 0; the page keeps its maximum width and
+stays centred. The width moves only after a click, with the console motion
+tokens.
 
 ### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
 
@@ -468,6 +469,23 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on
   installations that expose them through the optional findings API.
+  A plan step handed to a person has its own kind, `steps`, and stands with the
+  requests; notices about hand-offs stay `assignments`.
+- A decision the server refused is kept in `src/console-refusals.ts` and shown
+  above every page by `refused-decisions` until the person puts it away.
+- The router asks the shell through `beforePage` before it builds another page,
+  so that the page matches the person's current access.
+- Home reads its rows, the notices behind them and the count with
+  `GET /api/v1/console/inbox/home`: one evaluation, the same rights and order
+  as the Inbox. A part that fails is null and named, and Home asks for it
+  alone. With an older server Home uses the separate requests.
+- The first Inbox count of a visit waits for the page's own reads
+  (`src/utils/after-page-reads.ts`): 150 ms without a request, two seconds at
+  most. Until then the badge shows the last known number of this person and
+  account. A decision or opening the review reads the count at once. Runner
+  notices do not wait.
+- `ConsoleReadCache.begin` starts a read for a part that mounts a moment
+  later. The part's own `read` joins it or takes its answer.
 - Home reads three live sessions once for its "working now" line
   (`src/components/working-now.ts`) and again only when the person returns to
   the page after a minute. It needs `view_runtime_sessions`.

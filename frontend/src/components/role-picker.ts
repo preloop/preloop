@@ -16,7 +16,7 @@ import {
 export const permissionGroups: Record<string, Record<string, string>> = {
   Tools: { execute_tools: 'Use tools', view_tools: 'View tools' },
   Approvals: {
-    decide_approvals: 'Approve or decline requests',
+    decide_approvals: 'Approve or deny requests',
     view_approvals: 'View requests',
     manage_approval_routes: 'Manage approval routes',
   },

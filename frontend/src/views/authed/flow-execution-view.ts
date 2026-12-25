@@ -27,6 +27,7 @@ import { formatElapsedCompact } from '../../utils/duration';
 import {
   CaseReadError,
   invalidateCase,
+  beginRunCase,
   readRunCase,
   type CaseLink,
   type RunApprovalEvidence,
@@ -152,6 +153,7 @@ import '../../components/preloop-execution-continuation';
 import '../../components/preloop-execution-tree';
 import '../../components/view-header.ts';
 import '../../components/execution-records-card';
+import type { EarlyEvidence } from '../../components/execution-records-card';
 import '../../components/execution-report-panel';
 import '../../components/execution-platform-review';
 import '../../components/flow-precheck-decision';
@@ -571,8 +573,8 @@ function approvalResult(item: RunApprovalEvidence): string {
       : item.scope
         ? `Approved ${scope[item.scope]}`
         : 'Approved',
-    declined: item.automatic === 'ai' ? 'Declined by AI review' : 'Declined',
-    expired: 'Expired',
+    declined: item.automatic === 'ai' ? 'Denied by AI review' : 'Denied',
+    expired: 'Not answered',
     cancelled: 'Cancelled',
   };
   const wait =
@@ -3010,7 +3012,7 @@ export class FlowExecutionView extends LitElement {
         bounded && metadataOnly
           ? readKept(
               { resource: 'run-calls', filters: { id: executionId } },
-              load,
+              (inner) => this.readFirstCalls(executionId, inner),
               signal
             )
           : { refresh: load(signal) };
@@ -3255,6 +3257,24 @@ export class FlowExecutionView extends LitElement {
       this.hostSessions = null;
     }
 
+    // The case has the run's own address, so it need not wait for the run.
+    // Nor need the timeline, which is shown only once the run is read.
+    if (isNewConsole() && !this.runCaseKey) {
+      beginRunCase(executionId, signal);
+      const cache = currentConsoleSession()?.cache;
+      const filters = { id: executionId };
+      cache?.begin(
+        { resource: 'run-logs', filters },
+        (inner) => this.readFirstLogs(executionId, inner),
+        signal
+      );
+      cache?.begin(
+        { resource: 'run-calls', filters },
+        (inner) => this.readFirstCalls(executionId, inner),
+        signal
+      );
+    }
+
     let execution: FlowExecution;
     try {
       const read = readKept<FlowExecution>(
@@ -3363,19 +3383,33 @@ export class FlowExecutionView extends LitElement {
     }
   }
 
+  private readFirstLogs(id: string, signal?: AbortSignal) {
+    return getFlowExecutionLogs(id, {
+      signal,
+      tail: INITIAL_LOGS_TAIL,
+      // Model calls come from the gateway-events read as cards; as log
+      // rows they were a second, much larger copy of each call.
+      excludeModelCalls: true,
+    });
+  }
+
+  /** The newest model calls without their text, as the timeline opens. */
+  private readFirstCalls(id: string, signal?: AbortSignal) {
+    return getFlowExecutionGatewayEvents(
+      id,
+      INITIAL_GATEWAY_EVENTS_TAIL,
+      true,
+      true,
+      { signal }
+    );
+  }
+
   private async loadInitialLogs(executionId: string, current: () => boolean) {
     const usage = this.usageRevision;
     this.logsSkip = 0;
     const read = readKept(
       { resource: 'run-logs', filters: { id: executionId } },
-      (signal) =>
-        getFlowExecutionLogs(executionId, {
-          signal,
-          tail: INITIAL_LOGS_TAIL,
-          // Model calls come from the gateway-events read as cards; as log
-          // rows they were a second, much larger copy of each call.
-          excludeModelCalls: true,
-        }),
+      (signal) => this.readFirstLogs(executionId, signal),
       this.detailRead?.signal
     );
     if (read.hit) {
@@ -4234,6 +4268,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private evidenceRequest = 0;
+  private evidenceRead?: EarlyEvidence;
 
   private async loadEvidenceStatus(executionId: string): Promise<void> {
     const request = ++this.evidenceRequest;
@@ -4245,11 +4280,10 @@ export class FlowExecutionView extends LitElement {
       generation === this.executionGeneration &&
       this.execution?.status === run?.status &&
       this.matchesRun({ execution_id: executionId, flow_id: run?.flow_id });
+    const read = getEvidenceStatus(executionId, this.detailRead?.signal);
+    this.evidenceRead = { id: executionId, read };
     try {
-      const status = await getEvidenceStatus(
-        executionId,
-        this.detailRead?.signal
-      );
+      const status = await read;
       if (!current()) return;
       if (sameEvidencePack(this.evidenceStatus, status)) return;
       this.evidenceStatus = status;
@@ -7164,6 +7198,7 @@ ${text}</pre>`;
               <execution-records-card
                 execution-id=${execution.id}
                 run-status=${execution.status || ''}
+                .early=${this.evidenceRead}
               ></execution-records-card>
             </details>`;
       }

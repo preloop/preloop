@@ -1291,6 +1291,45 @@ def test_permission_check_rejects_a_malformed_content_hash(client):
 
 
 @pytest.mark.parametrize(
+    ("event", "code"),
+    [
+        ("PermissionRequest", "approval_not_answered"),
+        ("PreToolUse", "approval_expired"),
+    ],
+)
+def test_an_unanswered_claude_prompt_is_not_audited_as_a_refusal(
+    client: TestClient, event: str, code: str
+) -> None:
+    """Claude Code asks such a prompt itself; other calls are refused."""
+    from preloop.api.endpoints import agent_permission
+
+    timed_out = agent_permission.AgentPermissionCheckResponse(
+        decision="deny", reason="Approval expired", timed_out=True, request_id="r-1"
+    )
+    audit = AsyncMock()
+    with (
+        patch.object(
+            agent_permission,
+            "_agent_permission_check",
+            AsyncMock(return_value=timed_out),
+        ),
+        patch.object(agent_permission, "_audit_permission_denial_safely", audit),
+    ):
+        response = client.post(
+            PERMISSION_CHECK_URL,
+            headers={"Authorization": "Bearer synthetic"},
+            json={
+                "source": "claude_code",
+                "hook_event_name": event,
+                "tool_name": "Bash",
+                "tool_input": {"command": "echo example"},
+            },
+        )
+    assert response.status_code == 200
+    assert audit.await_args.args[2] == code
+
+
+@pytest.mark.parametrize(
     ("decision", "outcome", "errors"),
     [("denied", "declined", 1), ("expired", "expired", 1), ("approved", "approved", 0)],
 )
@@ -1506,3 +1545,46 @@ def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
         )
     assert response.json()["native_hook_released"] is True
     assert response.json()["reason_code"] == "claude_code_prompts_terminal"
+
+
+@pytest.mark.parametrize("supported", [True, False])
+@pytest.mark.parametrize("execution", [None, "not-a-known-run"])
+def test_an_answer_without_a_person_is_named_for_the_hook(
+    client: TestClient, supported: bool, execution: str | None
+) -> None:
+    """The hook acts on a field, and the service learns what the hook reads."""
+    from preloop.services.agent_permission_service import (
+        CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
+        PermissionDecision,
+    )
+
+    answered = PermissionDecision(("allow", "Allowed by your rule", None, False))
+    answered.prompt_answered_by = "rule"
+    released = ("release", CLAUDE_CODE_PROMPTS_OLD_CLI_REASON, None, False)
+    body = {
+        "source": "claude_code",
+        "tool_name": "Bash",
+        "tool_input": {"command": "rm -rf build/*"},
+        "hook_event_name": "PermissionRequest",
+    }
+    if supported:
+        body["accepts_prompt_answers"] = True
+    if execution:
+        body["flow_execution_id"] = execution
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(return_value=answered if supported else released),
+    ) as decide:
+        response = _post_permission_check(
+            client, _issue_opencode_runtime_token(client), body
+        )
+    assert response.status_code == 200, response.text
+    assert decide.await_args.kwargs["accepts_prompt_answers"] is supported
+    assert decide.await_args.kwargs["runs_in_flow"] is bool(execution)
+    data = response.json()
+    if supported:
+        assert data["prompt_answered_by"] == "rule"
+        return
+    assert "prompt_answered_by" not in data
+    assert data["native_hook_released"] is True
+    assert data["reason_code"] == "claude_code_prompts_old_cli"

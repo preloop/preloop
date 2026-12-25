@@ -1662,6 +1662,13 @@ export class CostView extends AuthedElement {
       if (this.reconciliationEnabled)
         void this.loadTab('reconciliation', generation);
     }
+    let totalsShown = (): void => undefined;
+    this.headlineShown = new Promise((resolve) => (totalsShown = resolve));
+    // Nor do the rows of a breakdown. Only drawing them needs the totals.
+    if (this.section === 'breakdowns' && this.requestedPeriod) {
+      this.currentPeriod = { ...this.requestedPeriod };
+      void this.loadTab(this.activeTab, generation);
+    }
     const scope = this.digestBlocked
       ? Promise.resolve(null)
       : getConsoleSnapshotScope(['view_cost']);
@@ -1740,6 +1747,7 @@ export class CostView extends AuthedElement {
       // The imports already loading for this same window keep it.
       if (!samePeriod(this.currentPeriod, answered))
         this.currentPeriod = answered;
+      totalsShown();
       const fetchedAt = summary.fetched_at ?? new Date().toISOString();
       this.loadedAt = fetchedAt;
       void scope.then((owner) => {
@@ -1791,8 +1799,12 @@ export class CostView extends AuthedElement {
           : 'Failed to load cost analytics';
     } finally {
       if (generation === this.loadGeneration) this.loading = false;
+      totalsShown();
     }
   }
+
+  /** Rows join the totals of their load, so they wait for those to be there. */
+  private headlineShown: Promise<void> = Promise.resolve();
 
   /** The comparison window's totals, for the period-over-period figures. */
   private async loadPreviousRange(
@@ -1910,12 +1922,14 @@ export class CostView extends AuthedElement {
         !this.readyBreakdowns.has(name) && !this.pendingBreakdowns.has(name)
     );
     if (missing.length) {
+      const headline = this.headlineShown;
       const request = getCostAnalyticsSummary({
         ...this.currentPeriod,
         projection: 'sections',
         breakdowns: missing,
       })
-        .then((result) => {
+        .then(async (result) => {
+          await headline;
           if (generation !== this.loadGeneration || !this.summary) return;
           const fields = {
             models: 'usage_by_model',
@@ -1957,6 +1971,7 @@ export class CostView extends AuthedElement {
     generation: number
   ) {
     if (!this.currentPeriod) return;
+    const headline = this.headlineShown;
     const detail = await getCostAnalyticsSummary({
       ...this.currentPeriod,
       projection,
@@ -1965,6 +1980,7 @@ export class CostView extends AuthedElement {
         ? { breakdowns: ['sessions', 'flows'] as CostUsageBreakdown[] }
         : { includeBreakdown: false }),
     });
+    await headline;
     if (generation !== this.loadGeneration || !this.summary) return;
     if (projection === 'attribution') {
       this.summary = detail.attribution

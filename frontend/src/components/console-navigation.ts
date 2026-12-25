@@ -746,9 +746,10 @@ export class ConsoleNavigation extends LitElement {
         width: 0;
         border-right-width: 0;
       }
-      /* The shell's button stands left of the mark, on the bar's middle. */
+      /* The mark starts with the icons and headings and stands on the middle
+         of the top bar. Its drawing begins 1 px inside its file and 1 px low. */
       .static .logo {
-        margin: calc(14px - var(--frame-hit) / 2) 20px 16px 60px;
+        margin: calc(13px - var(--frame-hit) / 2) 20px 17px 19px;
       }
       /* A full-size target (44 px in the drawer) around a 24 px mark. */
       .logo {
@@ -1007,8 +1008,8 @@ export class ConsoleNavigation extends LitElement {
           justify-content: center;
           flex: none;
           height: 34px;
-          /* Below the shell's button. */
-          margin: 42px 0 8px;
+          /* On the middle of the top bar. */
+          margin: -3px 0 8px;
         }
       }
       @media (max-width: 767px) {

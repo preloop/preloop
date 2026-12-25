@@ -217,6 +217,7 @@ def test_denied_shell_calls_are_individual_agent_events(
     [
         ("approval_pending", "pending_approval"),
         ("approval_expired", "expired"),
+        ("approval_not_answered", "expired"),
         ("approval_denied", "declined"),
     ],
 )
@@ -241,6 +242,40 @@ def test_shell_approval_outcome(
         )
     ).one()
     assert row.status == status
+    # Claude Code decides an unanswered prompt itself: that is no refusal.
+    handed_back = reason == "approval_not_answered"
+    assert row.details.get("asked_locally") is (True if handed_back else None)
+    assert row.details.get("policy_decision") == (None if handed_back else "deny")
+
+
+def test_an_unanswered_prompt_of_any_tool_is_not_counted_as_a_refusal(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Tools without a command get the same record, without their arguments."""
+    write_denial(
+        db_session,
+        account_id=test_user.account_id,
+        principal_id=uuid4(),
+        principal_type="managed_agent",
+        action="agent_permission_denied",
+        target="Write",
+        reason_code="approval_not_answered",
+        approval_id="example-approval",
+    )
+    row = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id
+        )
+    ).one()
+    assert (row.action, row.resource_id, row.status) == (
+        "tool_call",
+        "Write",
+        "expired",
+    )
+    assert row.details["asked_locally"] is True
+    assert row.details["approval_id"] == "example-approval"
+    assert row.details["tool_args"] == {}
+    assert "policy_decision" not in row.details
 
 
 def test_denied_shell_command_preview_is_bounded(

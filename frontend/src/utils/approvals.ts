@@ -1,4 +1,4 @@
-import type { ApprovalRequest } from '../types';
+import type { ApprovalRequest, ApprovalRuleContext } from '../types';
 import { parseUTCDate } from './date';
 
 /**
@@ -85,9 +85,9 @@ export function pendingDeclineMessage(request: ApprovalRequest): string {
     ? parseUTCDate(request.expires_at).toLocaleString()
     : null;
   const next = request.remaining_approver
-    ? `${request.remaining_approver} can still approve. It closes if they decline too${expiry ? ` or at ${expiry}` : ''}.`
+    ? `${request.remaining_approver} can still approve. It closes if they deny too${expiry ? ` or at ${expiry}` : ''}.`
     : `Other approvers can still vote${expiry ? ` until ${expiry}` : ''}.`;
-  return `Your decline is recorded. ${next}`;
+  return `Your denial is recorded. ${next}`;
 }
 
 /** True once the request reached a final state (not pending). */
@@ -102,7 +102,7 @@ export function isResolvedStatus(status: string | undefined): boolean {
 
 /**
  * Returns the request as it should be rendered: a pending request whose
- * expiry has passed reads as timed out, resolved at its expiry.
+ * expiry has passed reads as not answered, resolved at its expiry.
  */
 export function normalizeApprovalRequest(
   request: ApprovalRequest,
@@ -281,12 +281,44 @@ export function approvalStatusLabel(status: string): string {
     case 'declined':
       return 'Denied';
     case 'expired':
-      return 'Timed out';
+      return 'Not answered';
     case 'cancelled':
       return 'Cancelled';
     default:
       return status;
   }
+}
+
+/**
+ * What an expired request says when Claude Code also asked it in its terminal:
+ * the call ran, or nobody can tell. Null for every other request.
+ */
+export function localPromptOutcome(
+  request: LocalPromptFacts
+): 'ran' | 'unknown' | null {
+  if (
+    request.status !== 'expired' ||
+    !request.rule_context?.asked_locally_on_expiry
+  )
+    return null;
+  return request.rule_context.local_run ? 'ran' : 'unknown';
+}
+
+export interface LocalPromptFacts {
+  status: string;
+  rule_context?: Partial<
+    Pick<ApprovalRuleContext, 'asked_locally_on_expiry' | 'local_run'>
+  > | null;
+}
+
+/** The status label, except for a prompt Claude Code also asked in its terminal. */
+export function approvalOutcomeLabel(request: LocalPromptFacts): string {
+  const local = localPromptOutcome(request);
+  if (local)
+    return local === 'ran'
+      ? 'Allowed in the terminal'
+      : 'Not answered in Preloop';
+  return approvalStatusLabel(request.status);
 }
 
 /** Attribute decisions only to affirmative evidence stored on the request. */
@@ -307,6 +339,10 @@ export function approvalDecisionCause(request: ApprovalRequest): {
     native_tool_approvals_off: {
       label: 'Native approvals off',
       decider: 'the native tool approvals setting (Off)',
+    },
+    claude_code_prompts_auto: {
+      label: 'Approved automatically',
+      decider: "the setting for Claude Code's own prompts",
     },
     bypass: { label: 'Time-boxed bypass', decider: 'a time-boxed bypass' },
     flow_approval_policy: {

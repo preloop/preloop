@@ -335,38 +335,60 @@ shows in the terminal, so read the command.
 | Main conversation | The terminal prompt and the approval are open together. The first answer wins. A terminal answer closes the approval. In bypass mode Claude Code blocks the call itself after its two minute countdown. |
 | Background agent | Claude Code shows no terminal prompt until the hook ends. During that wait the prompt can be answered **only in Preloop**. |
 | Nobody answers in time | The approval expires, the call is not denied, and Claude Code asks in the terminal. |
+| How that is recorded | "Not answered in Preloop", because Preloop does not see the terminal's answer. When Claude Code reports that the call ran, the approval says "Allowed in the terminal". This needs a CLI and a server that both have this feature. |
 | Preloop unreachable, or the connection is lost while waiting | No decision. Claude Code asks in the terminal. |
 | Native approvals off, on the agent or for the account | Still asked in Preloop. Other calls are approved automatically, as before. |
-| **Claude Code's own prompts** set to **Leave in the terminal** | Asked in Preloop only if one of your rules requires approval for the call. Otherwise Claude Code asks in the terminal. |
-| No approval route | Not asked in Preloop. Claude Code asks in the terminal. |
+| **Claude Code's own prompts** set to another choice | See [Who answers these prompts](#who-answers-these-prompts). |
+| No approval route | A person cannot be asked in Preloop. Claude Code asks in the terminal. |
 | `claude -p`, Agent SDK, flow runs | Not asked in Preloop. Claude Code refuses the call at once and tells the model how to rephrase it. |
-
-A person has to answer. An allow rule, a safe-read default, an earlier approval
-or a route that approves on timeout does not answer this prompt. On a route
-with AI review, the AI's view is added to the approval and a person is asked.
-When a time-boxed bypass approves it in Preloop, the terminal prompt still
-appears. An explicit deny rule does refuse the call.
 
 An answer covers one call: permission changes that Claude Code suggests are
 never applied. If your rules also required an approval for the call before
 Claude Code raised its prompt, you are asked twice, because the first approval
 did not cover Claude Code's own warning.
 
-**Switch it off centrally.** Native approvals do not decide about these
-prompts. They have their own setting, **Claude Code's own prompts**, below
-**Native tool approvals** on the agent's Tools & governance tab (**Rules** in
-the New UI):
+#### Who answers these prompts
 
-- **Ask in Preloop**: a person is asked on the agent's approval route.
-- **Leave in the terminal**: only Claude Code asks.
-- **Default**: the account's choice. Without one, Preloop asks,
-  because the hook is there only when somebody installed it.
+Native approvals do not decide about these prompts. They have their own
+setting, **Claude Code's own prompts**, below **Native tool approvals** on the
+agent's Tools & governance tab (**Rules** in the New UI). On the approval of
+such a prompt, **Change how these prompts are answered** opens it.
 
-An administrator can set the account default with
+| Choice | What answers the prompt |
+| --- | --- |
+| **Ask in Preloop** | A person, on the agent's approval route. This is what happens when nobody chose anything. |
+| **Follow my rules** | An allow rule a person wrote that matches the call, or the AI review of the agent's approval route when it approves. A person is asked about everything else, also when the AI denies or is not sure. |
+| **Approve automatically** | Preloop, at once. Nobody is notified. The call is listed under **Decided** and in the audit log as approved automatically. |
+| **Leave in the terminal** | Only Claude Code asks, in its terminal. |
+
+!!! warning "Approve automatically runs risky calls unseen"
+    Claude Code raises these prompts for calls it finds risky, such as removing
+    files with a wildcard. With this choice they run without anyone seeing them
+    first. Add deny rules for what must never run.
+
+These hold for every choice:
+
+- A deny rule refuses the call.
+- A rule that requires approval asks a person, even if its route has an AI
+  review. The AI's view is added to the approval.
+- An emergency stop and a paused agent stop the call.
+- Flow runs and `claude -p` work as in the table above.
+
+These do not answer a prompt under **Follow my rules**: rules that Preloop
+created and nobody edited, the safe-read defaults, an earlier approval, and a
+route that approves on timeout. A person is asked. While a time-boxed bypass is
+active, nobody is asked in Preloop and the prompt appears in the terminal.
+
+**Account default.** An administrator can set it with
 `PUT /api/v1/account/governance-defaults` and
-`{"claude_code_prompts": "terminal"}`. An agent's own choice wins over it.
-Changing either needs permission to manage policies. On one machine, use the
-opt-out below.
+`{"claude_code_prompts": "ask"}`, or `rules`, `auto` or `terminal`. An agent's
+own choice wins over it. Changing either needs permission to manage policies.
+On one machine, use the opt-out below.
+
+**The installed CLI matters.** **Follow my rules** and **Approve automatically**
+need a CLI that knows them. With an older CLI, a prompt these choices would
+have answered stays in the terminal; the others are asked in Preloop as before.
+Run `preloop update` on the machine.
 
 Questions (`AskUserQuestion`) and plan approval are not forwarded by this hook.
 
@@ -378,8 +400,9 @@ applies to every approval on that route. A proxy in front of Preloop can end
 the wait earlier; the bundled Helm chart allows 24 hours.
 
 **Check it.** `preloop agents status "Claude Code"` says whether the hook is
-installed, whether the prompts are asked in Preloop, which setting decides,
-and which route and timeout apply.
+installed, which choice applies and whether the agent or the account made it,
+and which route and timeout apply. It also says when the installed CLI does not
+know the choice made on the server.
 
 **Already onboarded?** Add only this hook:
 

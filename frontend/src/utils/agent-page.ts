@@ -216,11 +216,11 @@ export function caseDecision(row: Pick<AgentRecentCase, 'status'>): {
     case 'approved':
       return { label: 'Approved', tone: 'ok' };
     case 'declined':
-      return { label: 'Declined', tone: 'bad' };
+      return { label: 'Denied', tone: 'bad' };
     case 'pending':
       return { label: 'Held', tone: 'warn' };
     case 'expired':
-      return { label: 'Expired', tone: 'bad' };
+      return { label: 'Not answered', tone: 'bad' };
     case 'cancelled':
       return { label: 'Cancelled', tone: '' };
     default:

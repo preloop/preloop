@@ -51,7 +51,7 @@ import { approvalRequesterName } from '../../utils/approval-identity';
 import '../../components/repository-chip';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
@@ -2055,7 +2055,7 @@ export class ApprovalsView extends AuthedElement {
               }
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
-              <sl-option value="expired">Timed out</sl-option>
+              <sl-option value="expired">Not answered</sl-option>
               <sl-option value="cancelled">Cancelled</sl-option>
             </sl-select>
 
@@ -2266,7 +2266,7 @@ export class ApprovalsView extends AuthedElement {
       )}
       approved`,
       html`${count(stats.declined)} denied`,
-      html`${count(stats.expired)} timed out`,
+      html`${count(stats.expired)} not answered`,
     ];
     // Auto-approved calls never waited for anyone, so they are not counted
     // under a page about calls that waited for a human decision.
@@ -2489,8 +2489,8 @@ export class ApprovalsView extends AuthedElement {
                 ${
                   request.status === 'pending' &&
                   request.my_decision === 'declined'
-                    ? 'Decline recorded'
-                    : approvalStatusLabel(request.status)
+                    ? 'Denial recorded'
+                    : approvalOutcomeLabel(request)
                 }
               </sl-badge>
               <sl-badge pill class="tag-chip" variant="neutral">

@@ -329,6 +329,56 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             .limit(200)
         ]
 
+    def get_for_update(self, db: Session, request_id: UUID) -> ApprovalRequest | None:
+        """Read one request and lock it until the transaction ends.
+
+        Args:
+            db: Database session.
+            request_id: The request, already authorized by the caller.
+
+        Returns:
+            The current row, or None when it is gone.
+        """
+        return db.scalar(
+            select(self.model)
+            .where(self.model.id == request_id)
+            .with_for_update(of=self.model)
+            .execution_options(populate_existing=True)
+        )
+
+    def unanswered_local_prompt(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        tool_use_id: Any,
+    ) -> UUID | None:
+        """Find the expired prompt of one call that Claude Code also asked.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            runtime_session_id: Session the call belongs to.
+            tool_use_id: Claude Code's id of the call.
+
+        Returns:
+            The request id, or None when no prompt names this call or its run
+            is already recorded.
+        """
+        context = self.model.rule_context
+        return db.scalar(
+            select(self.model.id)
+            .where(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.status == "expired",
+                context["local_tool_use_id"].astext == str(tool_use_id),
+                ~context.has_key("local_run"),
+            )
+            .limit(1)
+        )
+
     def expire_stale_pending(
         self,
         db: Session,
@@ -1392,6 +1442,42 @@ async def get_approval_request_async(
         .options(selectinload(ApprovalRequest.approval_workflow))
     )
     return result.scalar_one_or_none()
+
+
+async def awaiting_decision_async(db: Session, request_id: UUID) -> bool:
+    """Async: Read from the database whether a person can still decide.
+
+    Selects columns, not the entity, so an instance the session loaded before
+    another session's vote cannot answer with its old status.
+
+    Args:
+        db: The async database session.
+        request_id: The ID of the approval request.
+
+    Returns:
+        True while the request is pending and its deadline has not passed. A
+        tools halt freezes the deadline, so the request stays open past it.
+    """
+    row = (
+        await db.execute(
+            select(
+                ApprovalRequest.status,
+                ApprovalRequest.expires_at,
+                ApprovalRequest.account_id,
+            ).where(ApprovalRequest.id == request_id)
+        )
+    ).one_or_none()
+    if row is None or row.status != "pending":
+        return False
+    if row.expires_at is None or row.expires_at > datetime.utcnow():
+        return True
+    from .account_halt import crud_account_halt
+
+    return await db.run_sync(
+        lambda sync_db: crud_account_halt.approval_frozen(
+            sync_db, row.account_id, row.expires_at
+        )
+    )
 
 
 async def get_approval_request_for_update_async(

@@ -9666,7 +9666,8 @@ paths:
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
         \    request: Verified console operator context.\n    credential_id: Filter\
         \ cases by this agent credential.\n    count_only: Include totals without\
-        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ loading a case page.\n    parts: The parts to read, so that a slow one does\
+        \ not hold the others.\n\nReturns:\n    The facts and a page of cases. Cases\
         \ name an approver only when the\n    caller may read other people's work.\n\
         \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
@@ -9744,6 +9745,18 @@ paths:
             type: string
           - type: 'null'
           title: Case Status
+      - name: parts
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Comma list of facts, cost and cases. All three when omitted.
+            The answer names the parts it holds.
+          title: Parts
+        description: Comma list of facts, cost and cases. All three when omitted.
+          The answer names the parts it holds.
       responses:
         '200':
           description: Successful Response
@@ -26652,6 +26665,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26794,6 +26808,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26866,6 +26881,35 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/home:
+    get:
+      tags:
+      - Console
+      summary: Read Home Inbox
+      description: 'Return the first waiting rows, the notices behind them and the
+        counts.
+
+
+        The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+
+        cursor continues on ``/inbox``. Nothing is kept between requests.'
+      operationId: read_home_inbox_api_v1_console_inbox_home_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomeInbox'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/inbox/dismissed:
     get:
@@ -58377,6 +58421,8 @@ components:
           - type: string
             enum:
             - ask
+            - rules
+            - auto
             - terminal
           - type: 'null'
           title: Claude Code Prompts
@@ -59692,6 +59738,15 @@ components:
           - type: string
           - type: 'null'
           title: Next Cursor
+        parts:
+          items:
+            type: string
+            enum:
+            - facts
+            - cost
+            - cases
+          type: array
+          title: Parts
       type: object
       required:
       - totals
@@ -60838,6 +60893,13 @@ components:
           title: Extension Content Kind
           description: Kind of the definition the hook resolved and hashed. A skill
             and a command can share a name; only this kind's pins are compared.
+        accepts_prompt_answers:
+          type: boolean
+          title: Accepts Prompt Answers
+          description: The hook reads prompt_answered_by, so a setting may answer
+            Claude Code's own prompt without a person. Without it such a call is left
+            to the terminal prompt.
+          default: false
         evaluation_phase:
           type: string
           enum:
@@ -60903,6 +60965,19 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
           - type: 'null'
+        prompt_answered_by:
+          anyOf:
+          - type: string
+            enum:
+            - rule
+            - ai_review
+            - auto_approve
+          - type: 'null'
+          title: Prompt Answered By
+          description: 'Set when the claude_code_prompts setting answered Claude Code''s
+            own prompt without a person: ''rule'' (an allow rule a person wrote),
+            ''ai_review'' (the approval route''s AI approved) or ''auto_approve''.
+            The hook passes on such an allow only when this is set.'
         timed_out:
           type: boolean
           title: Timed Out
@@ -63380,6 +63455,15 @@ components:
             minimum: 0.0
           - type: 'null'
           title: Waited Seconds
+        tool_use_id:
+          anyOf:
+          - type: string
+            maxLength: 200
+            minLength: 1
+          - type: 'null'
+          title: Tool Use Id
+          description: The harness's id of the held call. For a prompt the harness
+            also asks itself, a recorded end of this call shows that it ran.
       type: object
       title: ApprovalExpireRequest
       description: Why the waiter gave up on an approval.
@@ -63509,11 +63593,14 @@ components:
           - type: string
             enum:
             - ask
+            - rules
+            - auto
             - terminal
           - type: 'null'
           title: Claude Code Prompts
-          description: 'Where prompts Claude Code raises itself are answered: by a
-            person in Preloop, or in the terminal. Independent of enforced. Null where
+          description: 'How prompts Claude Code raises itself are answered: ask (a
+            person in Preloop), rules (allow rules and AI review first, then a person),
+            auto (approved at once), or terminal. Independent of enforced. Null where
             it is not evaluated, as for one request.'
         claude_code_prompts_source:
           anyOf:
@@ -87939,6 +88026,52 @@ components:
       - zero_model_requests
       title: HollowSuccesses
       description: Successful executions without tool calls or without model requests.
+    HomeInbox:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        page:
+          anyOf:
+          - $ref: '#/components/schemas/InboxPage'
+          - type: 'null'
+        behind:
+          anyOf:
+          - additionalProperties:
+              items:
+                additionalProperties: true
+                type: object
+              type: array
+            type: object
+          - type: 'null'
+          title: Behind
+        counts:
+          anyOf:
+          - $ref: '#/components/schemas/InboxCount'
+          - type: 'null'
+        failed:
+          items:
+            type: string
+            enum:
+            - notices
+            - items
+            - counts
+          type: array
+          title: Failed
+          default: []
+      type: object
+      required:
+      - scope
+      - page
+      - behind
+      - counts
+      title: HomeInbox
+      description: 'The waiting queue as Home shows it, from one evaluation.
+
+
+        A part that could not be read is null and named in ``failed``. The caller
+
+        can then ask for that part alone.'
     HostExecProfileAdvertisement:
       properties:
         name:
@@ -113986,14 +114119,20 @@ components:
           - type: string
             enum:
             - ask
+            - rules
+            - auto
             - terminal
           - type: 'null'
           title: Claude Code Prompts
-          description: 'Where prompts Claude Code raises itself are answered, when
-            its PermissionRequest hook is installed: "ask" asks a person in Preloop,
-            "terminal" leaves them in the terminal. Independent of native_tool_approvals.
-            None inherits the account default. An update that omits the field keeps
-            the stored value.'
+          description: 'How prompts Claude Code raises itself are answered, when its
+            PermissionRequest hook is installed: "ask" asks a person in Preloop; "rules"
+            lets an allow rule a person wrote, or an AI review that approves, answer
+            them and asks a person about the rest; "auto" approves them at once, recorded
+            as auto_approved_reason=''claude_code_prompts_auto''; "terminal" leaves
+            them in the terminal. Deny rules and rules that require approval apply
+            in every mode. Flow runs treat "rules" and "auto" as "ask". Independent
+            of native_tool_approvals. None inherits the account default. An update
+            that omits the field keeps the stored value.'
         approval_route_id:
           anyOf: *id047
           title: Approval route id
@@ -118750,6 +118889,7 @@ components:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits

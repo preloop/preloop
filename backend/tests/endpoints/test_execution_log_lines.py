@@ -209,6 +209,27 @@ async def test_a_short_read_keeps_the_identity_of_its_lines(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tail", [1, 7, 12, 13, 14])
+async def test_a_short_read_that_starts_inside_a_burst(
+    client: TestClient,
+    running: models.FlowExecution,
+    live: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tail: int,
+) -> None:
+    """Twelve lines share one stamp. Where a read starts does not renumber them."""
+    stamps = ["2026-09-01T12:00:05.000000001Z"]
+    stamps += ["2026-09-01T12:00:06.123456789Z"] * 12
+    text = [f"line {n}" for n in range(len(stamps))]
+    raw = [f"{stamp} {line}" for stamp, line in zip(stamps, text, strict=False)]
+    monkeypatch.setattr(f"{__name__}.RAW", raw)
+    ids = [frame["log_id"] for frame in await live()]
+    logs = read(client, running, tail=tail)["logs"]
+    assert [log["payload"]["line"] for log in logs] == text[-tail:]
+    assert [log["log_id"] for log in logs] == ids[-tail:]
+
+
+@pytest.mark.asyncio
 async def test_a_finished_run_shows_the_same_lines(
     client: TestClient,
     db_session: Session,
@@ -228,6 +249,34 @@ async def test_a_finished_run_shows_the_same_lines(
     assert len(logs) == len(TEXT)
     # In the order of the container, though they were stored as one batch.
     assert [log["payload"]["message"] for log in logs] == TEXT
+
+
+@pytest.mark.asyncio
+async def test_lines_of_one_microsecond_keep_their_order(
+    client: TestClient,
+    db_session: Session,
+    running: models.FlowExecution,
+    live: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runtime counts nanoseconds and storage does not. Bursts share both."""
+    second = "2026-09-01T12:00:05"
+    # 12 lines a nanosecond apart, then 12 with one and the same stamp.
+    stamps = [f"{second}.0000010{n:02}Z" for n in range(12)]
+    stamps += [f"{second}.000001050Z"] * 12
+    # A runtime leaves out trailing zeros.
+    stamps += [f"{second}.0000011Z", f"{second}.00000111Z"]
+    text = [f"line {n}" for n in range(len(stamps))]
+    raw = [f"{stamp} {line}" for stamp, line in zip(stamps, text, strict=False)]
+    monkeypatch.setattr(f"{__name__}.RAW", raw)
+    frames = await live()
+    assert [frame["payload"]["line"] for frame in frames] == text
+    assert len({frame["log_id"] for frame in frames}) == len(text)
+    store(db_session, frames)
+    running.status = "SUCCEEDED"
+    db_session.commit()
+    logs = read(client, running)["logs"]
+    assert [log["payload"]["message"] for log in logs] == text
 
 
 @pytest.mark.asyncio

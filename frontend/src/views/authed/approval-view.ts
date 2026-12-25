@@ -5,6 +5,12 @@ import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
+import type { InboxRow } from '../../console-inbox-item';
+import {
+  isFinalRefusal,
+  refusedStatus,
+  reportRefusal,
+} from '../../components/inbox-decision';
 import '../../components/work-case';
 import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
@@ -62,7 +68,7 @@ import {
 import { agentCallTitle, commandLine } from '../../utils/call-title';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   pendingDeclineMessage,
   approvalStatusVariant,
   approvedButDidNotRun,
@@ -73,6 +79,7 @@ import {
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
   RUNS_WHEN_ASKED,
+  localPromptOutcome,
   formatNextWaitingLabel,
   isExpiringSoon,
   awaitsMyDecision,
@@ -83,6 +90,7 @@ import {
 import { isDecidableRequest } from '../../actions/approval-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
+import { claudePromptSettingLink } from '../../utils/claude-prompts';
 import { formatAnswerValue } from '../../utils/question-form';
 import {
   normalizeScopedToolRules,
@@ -206,7 +214,7 @@ export class ApprovalView extends AuthedElement {
 
   /**
    * Ticks once a second while the request is live, so the countdown moves and
-   * an expiry that passes while the page is open flips the page to timed out
+   * an expiry that passes while the page is open flips the page to not answered
    * instead of leaving dead buttons on screen.
    */
   @state()
@@ -381,6 +389,11 @@ export class ApprovalView extends AuthedElement {
         border: var(--console-card-border);
         border-radius: var(--console-card-radius);
         padding: 16px 18px;
+      }
+      [data-prompt-setting] {
+        flex-basis: 100%;
+        font-size: var(--console-text-meta);
+        color: var(--console-link-color);
       }
       .stroke {
         display: inline-block;
@@ -1090,7 +1103,7 @@ export class ApprovalView extends AuthedElement {
       } else if (message.type === 'approval_declined') {
         showToast('This request was denied.', 'neutral');
       } else if (message.type === 'approval_expired') {
-        showToast('This request timed out.', 'warning');
+        showToast('Nobody answered this request in time.', 'warning');
       }
 
       // A state transition just landed; refresh the workflow timeline.
@@ -1323,6 +1336,22 @@ export class ApprovalView extends AuthedElement {
       : this.canDecide;
   }
 
+  /** This request as its Inbox row, for the record of a refused decision. */
+  private inboxRow(): InboxRow {
+    const request = this.approvalRequest!;
+    return {
+      id: `approval:${this.requestId}`,
+      kind: this.isQuestion ? 'questions' : 'approvals',
+      title: this.isQuestion ? 'Question' : request.tool_name,
+      evidence: {
+        request_id: this.requestId,
+        tool: request.tool_name,
+        tool_source: request.tool_source,
+        arguments: request.tool_args ?? {},
+      },
+    } as unknown as InboxRow;
+  }
+
   private async submitDecision(
     action: 'approve' | 'decline',
     options: ApprovalDecisionOptions,
@@ -1343,6 +1372,7 @@ export class ApprovalView extends AuthedElement {
 
     const generation = this.requestGeneration;
     const requestId = this.requestId;
+    const asked = this.inboxRow();
     this.submitting = true;
     this.requesterCredentialError = false;
 
@@ -1472,6 +1502,17 @@ export class ApprovalView extends AuthedElement {
         const message = this.decisionErrorMessage(error, action);
         if (response.status === 400 || response.status === 409) {
           await this.reconcileDecision();
+          if (
+            isNewConsole() &&
+            isFinalRefusal({ status: response.status, message })
+          ) {
+            void reportRefusal(
+              asked,
+              action === 'approve',
+              refusedStatus(message)
+            );
+            return;
+          }
         }
         throw new Error(message);
       }
@@ -1565,7 +1606,7 @@ export class ApprovalView extends AuthedElement {
         this.nowMs = Date.now();
         this.startTicking();
         this.accessibilityStatus.announce(
-          `Request status: ${approvalStatusLabel(normalizeApprovalRequest(this.approvalRequest!, this.nowMs).status)}.`
+          `Request status: ${approvalOutcomeLabel(normalizeApprovalRequest(this.approvalRequest!, this.nowMs))}.`
         );
         await this.updateComplete;
         if (
@@ -2038,7 +2079,7 @@ export class ApprovalView extends AuthedElement {
                 request.status === 'approved' &&
                 callRunsWhenAsked(request)
               ? NOT_RUN_YET_LABEL
-              : approvalStatusLabel(request.status);
+              : approvalOutcomeLabel(request);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
     // A caller that stopped waiting has no countdown on any surface (#2818).
@@ -2323,6 +2364,12 @@ export class ApprovalView extends AuthedElement {
               ? this.renderPublicConsoleLinks(request)
               : nothing
       }
+      ${
+        // The New console's case keeps it beside the other actions.
+        isNewConsole()
+          ? nothing
+          : html`<p>${this.promptSettingLink(request)}</p>`
+      }
       ${callOpen ? nothing : this.renderPublicationDestinations(request)}
       ${isFileDiff || callOpen ? nothing : argsBlock}
       ${
@@ -2363,7 +2410,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                         ></sl-icon>
                         <div class="timeline-body">
                           <p class="timeline-detail">
-                            ${this.undeliveredNotification(event) ?? event.detail}
+                            ${this.undeliveredNotification(event) ?? event.detail?.replace(/^Expired:/, 'Not answered:')}
                           </p>
                           <p class="timeline-meta">
                             ${
@@ -2506,11 +2553,13 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           ? html`
               <sl-alert variant="warning" open class="expired-banner">
                 <sl-icon slot="icon" name="clock-history"></sl-icon>
-                <strong>Timed out:</strong>
+                <strong>${approvalOutcomeLabel(this.approvalRequest)}:</strong>
                 ${
-                  this.approvalRequest.rule_context?.asked_locally_on_expiry
-                    ? 'not answered here. The question went back to Claude Code in its terminal.'
-                    : 'no response within the window'
+                  {
+                    ran: 'nobody answered in Preloop, and Claude Code reported that the call ran.',
+                    unknown: 'Claude Code may have asked in its terminal.',
+                    none: 'no response within the window',
+                  }[localPromptOutcome(this.approvalRequest) ?? 'none']
                 }
               </sl-alert>
             `
@@ -2692,7 +2741,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       : (data?.requester ?? request.requester_name ?? null);
     const signIn = data?.sign_in ?? request.api_key?.name ?? null;
     const asked = html`${who}${person ? html` for ${person}` : nothing}${
-      signIn ? html`, signed in as ${signIn}` : nothing
+      signIn && who !== `API key ${signIn}`
+        ? html`, signed in as ${signIn}`
+        : nothing
     }.${
       request.session?.subject
         ? html` <span class="meta">Session: ${request.session.subject}</span>`
@@ -2748,11 +2799,15 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ? ` If nobody decides ${countdown.replace(/^(expires|auto-approves) /, '')}, ${timeout}.`
               : ''
           }`
-        : html`${approvalStatusLabel(request.status)}${
+        : html`${approvalOutcomeLabel(request)}${
             request.resolved_at
               ? ` ${formatRelativeTime(request.resolved_at)}`
               : ''
           }.`;
+    const unasked =
+      request.status === 'approved' && request.auto_approved_reason
+        ? ` ${approvalDecisionCause(request).description}`
+        : '';
     const voteList = votes.length
       ? html`<ul class="case-votes" data-testid="case-votes">
           ${votes.map(
@@ -2792,11 +2847,13 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                   ? approvedButDidNotRun(request)
                     ? 'The call did not run. The agent had stopped waiting.'
                     : 'The call did not run.'
-                  : receipt?.state === 'missing'
-                    ? data?.record.can_open
-                      ? 'Cannot tell yet. No result was recorded for this call.'
-                      : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
-                    : html`<span class="stroke"></span>`;
+                  : receipt?.state === 'missing' && localPromptOutcome(request)
+                    ? 'Preloop cannot tell whether the call ran. Claude Code may have asked in its terminal.'
+                    : receipt?.state === 'missing'
+                      ? data?.record.can_open
+                        ? 'Cannot tell yet. No result was recorded for this call.'
+                        : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                      : html`<span class="stroke"></span>`;
     return [
       { id: 'asked', label: 'Asked by', body: asked },
       {
@@ -2808,7 +2865,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       {
         id: 'approval',
         label: 'Approval',
-        body: html`${approval}${voteList}`,
+        body: html`${approval}${unasked}${voteList}`,
         tone: request.status === 'pending' ? 'warn' : undefined,
       },
       {
@@ -3144,8 +3201,20 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           >Show decided</sl-button
         >
         <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
+        ${this.promptSettingLink(request)}
       </div>
     </work-case>`;
+  }
+
+  /** From one of Claude Code's own prompts to the setting that answers them. */
+  private promptSettingLink(request: ApprovalRequest): unknown {
+    if (
+      this.publicOnly ||
+      !this.permissionsLoaded ||
+      !request.rule_context?.asked_locally_on_expiry
+    )
+      return nothing;
+    return claudePromptSettingLink(request.managed_agent_id, this.permissions);
   }
 
   /** The case editor resolves the tool without copying original arguments. */
@@ -3481,7 +3550,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
    * decider comes from the workflow-history timeline, which carries the actor.
    */
   private renderResolvedHeader(request: ApprovalRequest) {
-    const label = approvalStatusLabel(request.status);
+    const label = approvalOutcomeLabel(request);
     const decider = this.decider();
     const elapsed = this.decisionElapsed(request);
     const parts: string[] = [

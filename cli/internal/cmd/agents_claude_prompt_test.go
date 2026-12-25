@@ -3,13 +3,17 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +31,8 @@ type promptServer struct {
 	mu      sync.Mutex
 	posted  []map[string]interface{}
 	expired []string
+	// closed holds the tool use ids the expire calls named.
+	closed []interface{}
 }
 
 func newPromptServer(t *testing.T, respond http.HandlerFunc) *promptServer {
@@ -43,7 +49,10 @@ func newPromptServer(t *testing.T, respond http.HandlerFunc) *promptServer {
 			respond(w, r)
 		case strings.HasSuffix(r.URL.Path, "/expire"):
 			s.mu.Lock()
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			s.expired = append(s.expired, r.URL.Path)
+			s.closed = append(s.closed, body["tool_use_id"])
 			s.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "expired"})
 		default:
@@ -119,6 +128,14 @@ func TestClaudePromptDecisionSchema(t *testing.T) {
 		{"remembered approval or approvals off", `{"decision":"allow","reason":"","request_id":"r1","decided_by":"policy"}`, nil},
 		{"AI review", `{"decision":"allow","reason":"","decided_by":"AI review",` + outcomeJSON("approved", "AI review", "") + `}`, nil},
 		{"approved by timeout", `{"decision":"allow","reason":"",` + outcomeJSON("approved", "Preloop (approval timeout)", "timeout") + `}`, nil},
+		{"the setting let a rule answer", `{"decision":"allow","reason":"Allowed by your rule: Clean","prompt_answered_by":"rule"}`, allow},
+		{"the setting let the AI review answer", `{"decision":"allow","reason":"Fine","decided_by":"AI review","prompt_answered_by":"ai_review",` + outcomeJSON("approved", "AI review", "") + `}`, allow},
+		{"the setting approves automatically", `{"decision":"allow","reason":"","request_id":"r1","decided_by":"policy","prompt_answered_by":"auto_approve"}`, allow},
+		{"an answer this CLI does not know", `{"decision":"allow","reason":"","prompt_answered_by":"someone_else"}`, nil},
+		{"text that only reads like it", `{"decision":"allow","reason":"Approved automatically","reason_code":"auto_approve","decided_by":"rule"}`, nil},
+		{"named answer on a released call", `{"decision":"allow","native_hook_released":true,"prompt_answered_by":"auto_approve"}`, nil},
+		{"named answer on a refusal without an approver", `{"decision":"deny","request_id":"r1","reason":"x","prompt_answered_by":"auto_approve"}`, nil},
+		{"left to the terminal for an older CLI", `{"decision":"allow","native_hook_released":true,"reason":"Run preloop update","reason_code":"claude_code_prompts_old_cli"}`, nil},
 		{"unidentified approver", `{"decision":"allow","reason":"",` + outcomeJSON("approved", "Unknown approver", "") + `}`, nil},
 		{"declined by AI", `{"decision":"deny","reason":"Looks risky",` + outcomeJSON("declined", "AI review", "") + `}`, nil},
 		{"expired", `{"decision":"deny","reason":"Approval expired","timed_out":true,` + outcomeJSON("expired", "", "") + `}`, nil},
@@ -238,6 +255,9 @@ func TestClaudePromptRequestAsksAPerson(t *testing.T) {
 		t.Fatalf("POSTs=%d", len(posted))
 	}
 	body := posted[0]
+	if body["accepts_prompt_answers"] != true {
+		t.Errorf("the server must know what this CLI reads: %v", body)
+	}
 	if body["client_decision"] != "ask" || body["hook_event_name"] != "PermissionRequest" || body["session_id"] != "session-a" || body["tool_name"] != "Bash" {
 		t.Errorf("request=%v", body)
 	}
@@ -393,6 +413,66 @@ func TestClaudePromptClosesApprovalAnsweredLocally(t *testing.T) {
 		if _, expired := server.calls(); len(expired) != 1 {
 			t.Errorf("subagent=%v expire calls=%v", subagent, expired)
 		}
+		if !reflect.DeepEqual(server.closed, []interface{}{"t1"}) {
+			t.Errorf("subagent=%v named calls %v, want t1", subagent, server.closed)
+		}
+	}
+}
+
+// Claude Code ends the hook when the person answers No in the terminal.
+func TestClaudePromptClosesApprovalWhenTheHookIsStopped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGTERM to a process on Windows")
+	}
+	// Keep a signal that arrives outside the hook from ending the test run.
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGTERM)
+	defer signal.Stop(guard)
+	server := newPromptServer(t, func(_ http.ResponseWriter, r *http.Request) {
+		self, _ := os.FindProcess(os.Getpid())
+		_ = self.Signal(syscall.SIGTERM)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(4 * time.Second):
+		}
+	})
+	claudePromptHome(t, server.URL)
+	start := time.Now()
+	out := invokeClaudeHook(t, "PermissionRequest", claudePromptEvent, false)
+	if len(out) != 0 || time.Since(start) > 3*time.Second {
+		t.Errorf("out=%v after %s", out, time.Since(start))
+	}
+	if _, expired := server.calls(); len(expired) != 1 {
+		t.Errorf("expire calls=%v", expired)
+	}
+}
+
+// The route's window ended first: Claude Code asks next, so the hook names the
+// call and the server can match the report that it ran.
+func TestClaudePromptNamesTheCallWhenTheRouteTimedOut(t *testing.T) {
+	previous := claudePromptPollInterval
+	claudePromptPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { claudePromptPollInterval = previous })
+	for _, known := range []bool{true, false} {
+		transcript := filepath.Join(t.TempDir(), "session-a.jsonl")
+		if known {
+			use := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd logs; rm old/*","description":"Clear old logs"}}]}}` + "\n"
+			_ = os.WriteFile(transcript, []byte(use), 0o600)
+		}
+		server := newPromptServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(200 * time.Millisecond)
+			_, _ = w.Write([]byte(`{"decision":"deny","reason":"Approval expired","timed_out":true,"request_id":"r1"}`))
+		})
+		claudePromptHome(t, server.URL)
+		path, _ := json.Marshal(transcript)
+		raw := strings.Replace(claudePromptEvent, `"session_id"`, `"transcript_path":`+string(path)+`,"session_id"`, 1)
+		out := invokeClaudeHook(t, "PermissionRequest", raw, false)
+		if out["hookSpecificOutput"] != nil || !strings.Contains(fmt.Sprint(out["systemMessage"]), "Answer it here") {
+			t.Errorf("known=%v out=%v", known, out)
+		}
+		if known && !reflect.DeepEqual(server.closed, []interface{}{"t1"}) || !known && len(server.closed) != 0 {
+			t.Errorf("known=%v named calls %v", known, server.closed)
+		}
 	}
 }
 
@@ -472,18 +552,21 @@ func TestClaudePromptStatusSaysWhetherItWorks(t *testing.T) {
 	if err := installApprovalHooks(agent, "https://example.com", "agt_x", nil); err != nil {
 		t.Fatal(err)
 	}
+	noRoute := []string{"Not asked in Preloop", "no approval route", "/console/inbox/approval-routes?edit_workflow=new"}
 	for name, tc := range map[string]struct {
 		body string
 		want []string
 	}{
 		"on":             {`{"enforced":true,"route_name":"Team","route_id":"r1","timeout_seconds":300}`, []string{"Asked in Preloop", "Team, timeout 5 min", "only in Preloop", "edit_workflow=r1", "43200"}},
 		"long":           {`{"enforced":true,"workflow_name":"Team","workflow_id":"r1","timeout_seconds":43200}`, []string{"Team, timeout 12 h"}},
-		"old server off": {`{"enforced":false,"route_name":"Team"}`, []string{"Not asked in Preloop", "Update the server", "/console/agents/agent-1?tab=tools"}},
-		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team"}`, []string{"Asked in Preloop", "Team, timeout 5 min", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
-		"agent asks":     {`{"enforced":true,"claude_code_prompts":"ask","claude_code_prompts_source":"agent","route_name":"Team"}`, []string{"Asked in Preloop", "setting on this agent decides"}},
-		"agent terminal": {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"agent","route_name":"Team"}`, []string{"Not asked in Preloop", "setting on this agent decides", "/console/agents/agent-1?tab=tools"}},
-		"account":        {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"account","route_name":"Team"}`, []string{"Not asked in Preloop", "account default decides", "Claude Code's own prompts"}},
+		"old server off": {`{"enforced":false,"route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "Update the server", "/console/agents/agent-1?tab=tools"}},
+		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "Team, timeout 5 min", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
+		"agent asks":     {`{"enforced":true,"claude_code_prompts":"ask","claude_code_prompts_source":"agent","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "setting on this agent decides"}},
+		"agent terminal": {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"agent","route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "setting on this agent decides", "/console/agents/agent-1?tab=tools"}},
+		"account":        {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"account","route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "account default decides", "Claude Code's own prompts"}},
 		"no route":       {`{"enforced":true}`, []string{"no approval route"}},
+		"preview route":  {`{"enforced":true,"claude_code_prompts":"ask","workflow_name":"Agent Tool Approvals","workflow_id":null,"timeout_seconds":300}`, noRoute},
+		"route missing":  {`{"enforced":true,"claude_code_prompts":"ask","workflow_name":"Team","workflow_id":"r1","issue_codes":["approval_route_missing"]}`, noRoute},
 		"unknown answer": {`{}`, []string{"could not be checked"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -495,6 +578,12 @@ func TestClaudePromptStatusSaysWhetherItWorks(t *testing.T) {
 			}))
 			defer server.Close()
 			got := claudePromptStatus(agent, api.NewClientWithToken(server.URL, "test-token"))
+			if strings.Contains(got, "edit_workflow= ") || strings.Contains(got, "edit_workflow=\n") {
+				t.Errorf("link without a route: %q", got)
+			}
+			if tc.want[0] == "Not asked in Preloop" && strings.Contains(got, "Asked in Preloop.") {
+				t.Errorf("says both: %q", got)
+			}
 			for _, want := range append(tc.want, "hook installed") {
 				if !strings.Contains(got, want) {
 					t.Errorf("%q lacks %q", got, want)
@@ -589,5 +678,139 @@ func TestClaudePromptInstallNoticeNamesTheSideEffect(t *testing.T) {
 				t.Errorf("env=%q notice %q lacks %q", value, out.String(), text)
 			}
 		}
+	}
+}
+
+func preToolUse(agentID, command string) string {
+	agent := ""
+	if agentID != "" {
+		agent = `"agent_id":"` + agentID + `",`
+	}
+	return `{"hook_event_name":"PreToolUse","session_id":"session-a",` + agent + `"tool_name":"Bash","tool_input":{"command":"` + command + `"}}`
+}
+
+func promptFrom(agentID, command string) string {
+	return strings.Replace(preToolUse(agentID, command), "PreToolUse", "PermissionRequest", 1)
+}
+
+// Two subagents and the main agent share one session id. Each outcome reaches
+// the agent that asked and nobody else, whatever the order of the calls.
+func TestApprovalOutcomeReachesOnlyTheAgentThatAsked(t *testing.T) {
+	server := newPromptServer(t, respondJSON(`{"decision":"allow","reason":""}`))
+	claudePromptHome(t, server.URL)
+	commands := map[string]string{"": "rm main/*", "a1": "rm one/*", "a2": "rm two/*"}
+	var asked sync.WaitGroup
+	for agent, command := range commands {
+		raw := promptFrom(agent, command)
+		asked.Add(1)
+		go func() {
+			defer asked.Done()
+			decision := hookDecision{Behavior: "allow", OutcomeNote: approvalOutcomeHeading + ":\n{}"}
+			defaultNoteRoute.applyOperatorNoteDelivery(decision, permissionSourceClaudeCode, claudePromptHookEvent, []byte(raw))
+		}()
+	}
+	asked.Wait()
+	if next := string(mustJSON(t, invokeClaudeHook(t, "", preToolUse("a3", "ls"), false))); strings.Contains(next, approvalOutcomeHeading) {
+		t.Errorf("an agent that asked nothing got an outcome: %s", next)
+	}
+	for _, agent := range []string{"a2", "", "a1"} {
+		next := string(mustJSON(t, invokeClaudeHook(t, "", preToolUse(agent, "ls"), false)))
+		if !strings.Contains(next, "earlier Bash call") || strings.Count(next, approvalOutcomeHeading) != 1 {
+			t.Errorf("agent %q: outcome missing or without its call: %s", agent, next)
+		}
+		for other, command := range commands {
+			if strings.Contains(next, command) != (other == agent) {
+				t.Errorf("agent %q: wrong call in %s", agent, next)
+			}
+		}
+		if again := string(mustJSON(t, invokeClaudeHook(t, "", preToolUse(agent, "ls"), false))); strings.Contains(again, approvalOutcomeHeading) {
+			t.Errorf("agent %q got its outcome twice", agent)
+		}
+	}
+}
+
+// The whole way through the hook: a subagent's approval, then the main agent.
+func TestSubagentOutcomeWaitsForThatSubagent(t *testing.T) {
+	var n int
+	server := newPromptServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		if n++; n == 1 {
+			_, _ = w.Write([]byte(`{"decision":"allow","reason":"","decided_by":"jane","operator_note":"use the staging branch",` + outcomeJSON("approved", "jane", "") + `}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"decision":"allow","reason":""}`))
+	})
+	claudePromptHome(t, server.URL)
+	invokeClaudeHook(t, "PermissionRequest", promptFrom("a1", "rm one/*"), false)
+	next := string(mustJSON(t, invokeClaudeHook(t, "", preToolUse("", "ls"), false)))
+	if strings.Contains(next, approvalOutcomeHeading) || !strings.Contains(next, "use the staging branch") {
+		t.Errorf("the session note goes to the next call, the outcome does not: %s", next)
+	}
+	if next = string(mustJSON(t, invokeClaudeHook(t, "", preToolUse("a1", "ls"), false))); !strings.Contains(next, "rm one/*") {
+		t.Errorf("the subagent never learned the outcome: %s", next)
+	}
+}
+
+// A subagent that never calls again must not leave its outcome to another, and
+// many outcomes must not push out the session's notes.
+func TestUnreadOutcomeExpiresAndNeverCrowdsOutNotes(t *testing.T) {
+	claudePromptHome(t, "")
+	defaultNoteRoute.spoolOperatorNote(permissionSourceClaudeCode, "session-a", "note for the session")
+	for i := 0; i < operatorNoteSpoolMaxEntries+2; i++ {
+		defaultNoteRoute.spool(operatorNoteSpoolEntry{
+			Source: permissionSourceClaudeCode, SessionID: "session-a", Outcome: true, AgentID: "a1", Note: fmt.Sprintf("outcome %d", i),
+		})
+	}
+	if got := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceClaudeCode, "session-a", ""); !reflect.DeepEqual(got, []string{"note for the session"}) {
+		t.Fatalf("main agent got %v", got)
+	}
+	path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceClaudeCode, "session-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := readOperatorNoteSpool(path)
+	if len(entries) != operatorNoteSpoolMaxEntries || entries[0].Note != "outcome 2" {
+		t.Fatalf("kept %v", entries)
+	}
+	for i := range entries {
+		entries[i].SpooledAt = time.Now().Add(-operatorNoteSpoolTTL - time.Hour)
+	}
+	if err := writeOperatorNoteSpoolEntries(path, entries); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceClaudeCode, "session-a", ""); len(got) != 0 {
+		t.Errorf("expired outcomes were handed on: %v", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("expired outcomes stay on disk: %v", err)
+	}
+}
+
+func TestClaudePromptStatusNamesEachChoice(t *testing.T) {
+	route := `"enforced":true,"route_name":"Main","route_id":"w1","timeout_seconds":300,"claude_code_prompts_source":"agent"`
+	for _, tc := range []struct {
+		prompts string
+		want    []string
+	}{
+		{"ask", []string{"Asked in Preloop. Approval route: Main", "the setting on this agent decides"}},
+		{"rules", []string{"Your rules answer first", "The rest is asked in Preloop. Approval route: Main"}},
+		{"auto", []string{"Approved automatically", "Nobody is asked", "A deny rule still refuses"}},
+		{"terminal", []string{"Not asked in Preloop", "stays in the terminal"}},
+		{"later_choice", []string{`"later_choice", which this CLI does not know`, "preloop update"}},
+	} {
+		t.Run(tc.prompts, func(t *testing.T) {
+			server := httptest.NewServer(respondJSON(`{` + route + `,"claude_code_prompts":"` + tc.prompts + `"}`))
+			defer server.Close()
+			client := api.NewClientWithToken(server.URL, "test-token")
+			var out bytes.Buffer
+			writeClaudePromptRoute(&out, client, server.URL, "agent-1")
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing %q in %s", want, out.String())
+				}
+			}
+			if !strings.Contains(out.String(), "/console/agents/agent-1") {
+				t.Errorf("no link to the setting: %s", out.String())
+			}
+		})
 	}
 }

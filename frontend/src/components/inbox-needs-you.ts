@@ -15,17 +15,21 @@ import {
   restoreAttentionItem,
 } from '../api';
 import {
-  DECISION_KINDS as REQUEST_KINDS,
+  REQUEST_KINDS,
+  inboxAsides,
+  type InboxAsides,
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
   INBOX_KINDS,
   decisionSentence,
+  homeInboxReader,
   InboxCountEvent,
   routedInboxBadge,
   inboxCountKey,
   readInboxCounts,
   readInboxPage,
   refreshInboxCount,
+  type HomeInbox,
   type InboxRow,
   type InboxCounts,
 } from '../console-inbox-item';
@@ -248,7 +252,10 @@ type Page = {
   /** Failing flows and budgets that wait behind a full page of requests. */
   behind?: InboxRow[];
 };
-type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'>;
+/** The first answer of a load, or null to read the parts apart. */
+type HomeReader = ReturnType<typeof homeInboxReader>;
+type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'> &
+  Partial<Pick<InboxCounts, 'by_kind'>>;
 type Slot = InboxRow | { height: number } | { settled: DecidedLine };
 
 /** Confirmations kept on Home at once; the oldest line leaves first. */
@@ -347,6 +354,8 @@ export class InboxNeedsYou extends LitElement {
   @state() private shapes: string[] | undefined;
   @state() private total = 0;
   @state() private decisions?: number;
+  /** Handed steps and discoveries within `total`. */
+  @state() private asides?: InboxAsides;
   @state() private partial = false;
   @state() private loaded = false;
   @state() private failed = false;
@@ -403,7 +412,7 @@ export class InboxNeedsYou extends LitElement {
     this.sizes = undefined;
     this.pageShapes = false;
     this.total = 0;
-    this.decisions = undefined;
+    this.decisions = this.asides = undefined;
     this.loaded = false;
     this.place = undefined;
     this.counted = false;
@@ -438,6 +447,7 @@ export class InboxNeedsYou extends LitElement {
         : event instanceof InboxCountEvent
           ? event.decisions
           : undefined;
+      this.asides = inboxAsides(routed || undefined);
       this.partial = routed
         ? !!routed.partial
         : event instanceof InboxCountEvent && event.partial;
@@ -504,6 +514,9 @@ export class InboxNeedsYou extends LitElement {
         font-variant-numeric: tabular-nums;
         min-inline-size: 0;
         overflow-wrap: anywhere;
+      }
+      .count.held {
+        white-space: nowrap;
       }
       header a {
         margin-inline-start: auto;
@@ -1176,6 +1189,28 @@ export class InboxNeedsYou extends LitElement {
     );
   }
 
+  /** Requests that came while the rows on screen keep their places. */
+  private get held(): number {
+    const slots = this.pending;
+    if (!slots) return 0;
+    return this.rows.filter(
+      (row) => REQUEST_KINDS.has(row.kind) && !slots.includes(row)
+    ).length;
+  }
+
+  /** How many requests wait, so nobody answers one and thinks that was all. */
+  private get heldLabel(): unknown {
+    const all = Math.max(
+      (this.decisions ?? 0) + (this.asides?.steps ?? 0),
+      this.rows.filter((row) => REQUEST_KINDS.has(row.kind)).length
+    );
+    // A phone has room for the number and one word beside the two links.
+    return html`${all.toLocaleString()}<span class="where"
+        >${all === 1 ? ' request' : ' requests'}</span
+      >
+      waiting`;
+  }
+
   private onDeciding(): void {
     this.deciding = true;
   }
@@ -1290,7 +1325,7 @@ export class InboxNeedsYou extends LitElement {
     if (row.kind === 'approvals') return 'held';
     if (row.kind === 'discoveries') return 'discovery';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
-      ['mcp', 'assignments'].includes(noticeSource(row))
+      ['mcp', 'steps', 'assignments'].includes(noticeSource(row))
       ? 'decision'
       : 'agent';
   }
@@ -1321,13 +1356,23 @@ export class InboxNeedsYou extends LitElement {
     const { signal } = controller;
     const cache = this.cache;
     if (cache?.disposed) return;
+    const home = homeInboxReader();
     try {
       const result = cache?.read(
         { resource: 'console.home.inbox' },
-        (request) => this.readPool(request),
+        (request) => this.readPool(request, home),
         signal
       );
-      const count = readInboxCounts({}, signal, cache);
+      const count = readInboxCounts(
+        {},
+        signal,
+        cache,
+        async (request) => (await home(request))?.counts ?? null
+      ).catch((error: unknown) => {
+        const status = (error as { status?: number }).status;
+        if (signal.aborted || status === 401 || status === 403) throw error;
+        return undefined;
+      });
       const badge = routedInboxBadge(cache);
       if (!this.loaded && result?.hit && badge) {
         const { rows, more, behind } = result.hit.value;
@@ -1336,7 +1381,7 @@ export class InboxNeedsYou extends LitElement {
       }
       let painted = false;
       const [page, counts] = await Promise.all([
-        (result?.refresh ?? this.readPool(signal)).then((page) => {
+        (result?.refresh ?? this.readPool(signal, home)).then((page) => {
           if (signal.aborted || cache?.disposed) return page;
           this.behind = page.behind ?? [];
           const current = routedInboxBadge(cache);
@@ -1354,7 +1399,7 @@ export class InboxNeedsYou extends LitElement {
           return page;
         }),
         count.then((counts) => {
-          if (signal.aborted || cache?.disposed) return counts;
+          if (!counts || signal.aborted || cache?.disposed) return counts;
           this.counted = true;
           if (this.shapes !== undefined || counts.waiting === 0)
             this.reserve(counts);
@@ -1362,7 +1407,13 @@ export class InboxNeedsYou extends LitElement {
         }),
       ]);
       if (signal.aborted || cache?.disposed) return;
-      const latest = routedInboxBadge(cache) ?? counts;
+      const latest: Badge | undefined =
+        counts || page.rows.length
+          ? (routedInboxBadge(cache) ??
+            counts ?? { waiting: page.rows.length, partial: true })
+          : undefined;
+      // No rows and no count is not the same as nothing waiting.
+      if (!latest) throw new Error('Could not load the Inbox.');
       if (!painted || !latest.waiting)
         this.show(page.rows, latest, page.more, background);
     } catch (error) {
@@ -1388,16 +1439,33 @@ export class InboxNeedsYou extends LitElement {
    * The eligible waiting rows in Inbox order. When hidden items leave fewer
    * than three to show, read on (a few pages at most) to backfill them.
    */
-  private async readPool(signal: AbortSignal): Promise<Page> {
+  private async readPool(signal: AbortSignal, home: HomeReader): Promise<Page> {
+    const whole = await home(signal);
+    signal.throwIfAborted();
     const rows: InboxRow[] = [];
     let cursor: string | null = null;
     for (let pages = 0; pages < 3; pages++) {
-      const page = await readInboxPage(
-        { state: 'waiting' },
-        cursor,
-        PAGE,
-        signal
-      );
+      const page: NonNullable<HomeInbox['page']> =
+        !pages && whole?.page && !whole.failed.includes('notices')
+          ? whole.page
+          : await readInboxPage(
+              { state: 'waiting' },
+              cursor,
+              PAGE,
+              signal
+            ).catch((error: unknown) => {
+              const status = (error as { status?: number }).status;
+              if (
+                pages ||
+                signal.aborted ||
+                status === 401 ||
+                status === 403 ||
+                !whole?.page?.items.length
+              )
+                throw error;
+              // The notices cannot be read. The requests still can.
+              return whole.page;
+            });
       rows.push(...page.items.filter((row) => row.eligible));
       cursor = page.next_cursor;
       if (!cursor || this.visible(rows).length >= NEEDS_YOU_LIMIT) break;
@@ -1415,8 +1483,15 @@ export class InboxNeedsYou extends LitElement {
     if (unread.length)
       behind = (
         await Promise.all(
-          unread.map((kind) =>
-            readInboxPage({ state: 'waiting', kind }, null, BEHIND_PAGE, signal)
+          unread.map((kind) => {
+            const known = whole?.behind?.[kind];
+            if (known) return known.filter((row) => row.eligible);
+            return readInboxPage(
+              { state: 'waiting', kind },
+              null,
+              BEHIND_PAGE,
+              signal
+            )
               .then((page) => page.items.filter((row) => row.eligible))
               .catch((error: unknown) => {
                 const status = (error as { status?: number }).status;
@@ -1424,8 +1499,8 @@ export class InboxNeedsYou extends LitElement {
                 if (signal.aborted || status === 401 || status === 403)
                   throw error;
                 return [];
-              })
-          )
+              });
+          })
         )
       ).flat();
     return { rows, more: !!cursor, behind };
@@ -1510,6 +1585,7 @@ export class InboxNeedsYou extends LitElement {
     rows = this.rows;
     this.total = badge.waiting;
     this.decisions = badge.decisions;
+    this.asides = inboxAsides(badge);
     this.partial = !!badge.partial;
     this.failed = false;
     this.loaded = true;
@@ -2254,7 +2330,14 @@ export class InboxNeedsYou extends LitElement {
             this.decisions <= this.total
           ? decisionSentence(
               this.decisions + (reviews?.count ?? 0),
-              this.total - this.decisions
+              Math.max(
+                0,
+                this.total -
+                  this.decisions -
+                  (this.asides?.steps ?? 0) -
+                  (this.asides?.discoveries ?? 0)
+              ),
+              this.asides
             )
           : needsYouLabel(shown || waiting, waiting);
     const newPolicy =
@@ -2358,7 +2441,9 @@ export class InboxNeedsYou extends LitElement {
     // header keeps its height and the kept place its own.
     const header = html`${
       latest
-        ? html`<span class="count" role="status">Updated</span>
+        ? html`<span class="count held" role="status"
+              >${this.held ? this.heldLabel : 'Updated'}</span
+            >
             <button class="link latest" type="button" @click=${this.reveal}>
               Show latest
             </button>`

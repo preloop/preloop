@@ -21,6 +21,12 @@ import {
   truncateMiddle,
 } from '../utils/records-format';
 
+/** A read of the evidence status that the page started. */
+export interface EarlyEvidence {
+  id: string;
+  read: Promise<EvidenceStatus>;
+}
+
 @customElement('execution-records-card')
 export class ExecutionRecordsCard extends LitElement {
   @property({ attribute: 'execution-id' })
@@ -71,6 +77,12 @@ export class ExecutionRecordsCard extends LitElement {
     `,
   ];
 
+  /** The page's own read of this run's status, so the card needs none. */
+  @property({ attribute: false }) early?: EarlyEvidence;
+
+  /** Used once: after a change of the run the card asks for itself. */
+  private used?: EarlyEvidence;
+
   private generation = 0;
   private request?: AbortController;
   private unbindScope?: () => void;
@@ -112,7 +124,14 @@ export class ExecutionRecordsCard extends LitElement {
     const generation = ++this.generation;
     try {
       this.request = new AbortController();
-      const status = await getEvidenceStatus(id, this.request.signal);
+      const { signal } = this.request;
+      const early = this.early;
+      const shared =
+        early && early !== this.used && early.id === id ? early : undefined;
+      if (shared) this.used = shared;
+      const status = shared
+        ? await shared.read.catch(() => getEvidenceStatus(id, signal))
+        : await getEvidenceStatus(id, signal);
       if (generation !== this.generation || id !== this.executionId) return;
       this.evidence = status;
       this.error = null;

@@ -12,6 +12,7 @@ import {
 import { type ConsoleSession, isHistoryTraversal } from '../../console-session';
 import { type ConsoleReadCache } from '../../console-read-cache';
 import {
+  type ConsoleColumn,
   type ConsoleRow,
   type ConsoleWindowedList,
   type ListAnchor,
@@ -197,7 +198,7 @@ export class RecordList<T extends { id: string }> {
 
   render(
     title: string,
-    columns: string[],
+    columns: (string | ConsoleColumn)[],
     present: (item: T) => ConsoleRow,
     empty: unknown,
     shown?: (rows: readonly T[]) => T[]
@@ -219,7 +220,7 @@ export class RecordList<T extends { id: string }> {
               <console-windowed-list
                 records
                 .label=${title}
-                .columns=${columns.map((label) => ({ label }))}
+                .columns=${columns.map((c) => (typeof c === 'string' ? { label: c } : c))}
                 .rows=${pager ? (shown?.(pager.rows) ?? pager.rows) : []}
                 .count=${pager?.count}
                 .present=${present}

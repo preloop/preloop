@@ -2622,7 +2622,9 @@ def test_account_agent_governance_native_tool_approvals(client, db_session, test
     url = f"/api/v1/agents/{agent_id}/governance"
     assert clear_response.json()["config"]["claude_code_prompts"] is None
     assert client.put(url, json={"claude_code_prompts": "off"}).status_code == 422
-    client.put(url, json={"claude_code_prompts": "terminal"})
+    for choice in ("ask", "rules", "auto", "terminal"):
+        stored = client.put(url, json={"claude_code_prompts": choice})
+        assert stored.json()["config"]["claude_code_prompts"] == choice
     # A client that does not know the choice must not reset it.
     config = client.put(url, json={"native_tool_approvals": "off"}).json()["config"]
     assert config["claude_code_prompts"] == "terminal"

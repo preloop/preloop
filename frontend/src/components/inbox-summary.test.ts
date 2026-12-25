@@ -85,7 +85,7 @@ describe('inbox-summary', () => {
     const words = text(element);
     expect(words).to.contain('30 approved');
     expect(words).to.contain('8 denied');
-    expect(words).to.contain('5 timed out');
+    expect(words).to.contain('5 not answered');
     expect(words).to.contain('1 waiting on others');
     // 46 rows: the two that are no approval are named, so the parts add up.
     expect(words).to.contain('2 access and extension decisions');

@@ -58,7 +58,12 @@ import {
 } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { POLICY_NOTICE_HREF } from '../utils/attention-policy';
-import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import {
+  formatFutureRelativeTime,
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUTCDate,
+} from '../utils/date';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import {
   announcePlanChange,
@@ -125,8 +130,10 @@ const TARGETS: Record<string, string> = {
 
 function when(at: unknown): unknown {
   if (typeof at !== 'string' || !at) return 'Unknown';
+  // A minute of slack, so a clock that runs ahead never puts news in the future.
+  const coming = parseUTCDate(at).getTime() > Date.now() + 60_000;
   return html`<time datetime=${at} title=${formatLocalDateTime(at)}
-    >${formatRelativeTime(at)}</time
+    >${coming ? formatFutureRelativeTime(at) : formatRelativeTime(at)}</time
   >`;
 }
 
@@ -995,7 +1002,7 @@ export class InboxNotice extends LitElement {
         ['Scope', String(e.scope ?? '')],
         ['Spent this period (est.)', usd(e.spent_usd)],
         ['Projected spend', usd(e.projected)],
-        ['Reset', when(e.reset)],
+        ['Resets', when(e.reset)],
         ['Warning at', usd(e.soft_limit_usd)],
         ['Stop at', usd(e.hard_limit_usd)],
         ['Period', String(e.period ?? '')],
@@ -1875,6 +1882,7 @@ export class InboxNotice extends LitElement {
             : nothing,
         });
       }
+      case 'steps':
       case 'assignments': {
         const report = this.row.evidence.report_id;
         if (typeof report === 'string' && report)

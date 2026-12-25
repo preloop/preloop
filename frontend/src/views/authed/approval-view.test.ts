@@ -159,7 +159,7 @@ describe('ApprovalView', () => {
     );
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes(
-        'Your decline is recorded. Reviewer B can still approve.'
+        'Your denial is recorded. Reviewer B can still approve.'
       )
     );
     expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;
@@ -967,7 +967,7 @@ describe('ApprovalView', () => {
   });
 
   describe('an expired pending request', () => {
-    it('renders as timed out with no decision bar', async () => {
+    it('renders as not answered with no decision bar', async () => {
       const element = await renderRequest(
         pendingRequest({
           requested_at: '2026-07-13T14:59:10Z',
@@ -975,7 +975,7 @@ describe('ApprovalView', () => {
         })
       );
 
-      expect(element.shadowRoot?.textContent).to.contain('Timed out');
+      expect(element.shadowRoot?.textContent).to.contain('Not answered');
       expect(element.shadowRoot?.textContent).to.not.contain('Pending');
       expect(element.shadowRoot?.querySelector('.decision-bar')).to.not.exist;
     });
@@ -1934,6 +1934,43 @@ describe('ApprovalView', () => {
       expect(context.textContent).not.to.contain('escalated this call');
     });
 
+    it("links one of Claude Code's own prompts to its setting", async () => {
+      const open = async (rule_context: object | null, extra = {}) => {
+        fetchStub?.restore?.();
+        fetchStub = createFetchStub({
+          request: pendingRequest({
+            managed_agent_id: 'agent-1',
+            rule_context: rule_context as any,
+            ...extra,
+          }),
+          history: [],
+        });
+        const element = await fixture<ApprovalView>(
+          html`<approval-view .requestId=${'req-1'}></approval-view>`
+        );
+        await waitUntil(() => !(element as any).loading);
+        (element as any).permissions = null;
+        (element as any).permissionsLoaded = true;
+        await element.updateComplete;
+        return element.shadowRoot!.querySelector('[data-prompt-setting]');
+      };
+      const prompt = {
+        source: 'agent_permission_hook',
+        asked_locally_on_expiry: true,
+      };
+      expect((await open(prompt))!.getAttribute('href')).to.contain(
+        '/console/agents/agent-1?tab=tools#claude-code-prompts'
+      );
+      expect(
+        await open(prompt, {
+          status: 'approved',
+          auto_approved_reason: 'claude_code_prompts_auto',
+        }),
+        'an automatic answer is where people look for the setting'
+      ).to.exist;
+      expect(await open({ source: 'agent_permission_hook' })).to.not.exist;
+    });
+
     it('names the standing native setting without a bypass id', async () => {
       fetchStub = createFetchStub({
         request: pendingRequest({
@@ -2230,14 +2267,14 @@ describe('ApprovalView', () => {
     await waitUntil(() => !(element as any).loading, 'still loading');
     await element.updateComplete;
 
-    expect(element.shadowRoot?.textContent).to.contain('Timed out');
+    expect(element.shadowRoot?.textContent).to.contain('Not answered');
     expect(element.shadowRoot?.textContent).to.contain(
       'no response within the window'
     );
     const banner = element.shadowRoot?.querySelector('.expired-banner');
     expect(banner).to.exist;
     // Same word as the status badge above it, not "Expired".
-    expect(banner?.textContent).to.contain('Timed out');
+    expect(banner?.textContent).to.contain('Not answered');
     expect(banner?.textContent).to.not.contain('Expired');
     expect(element.shadowRoot?.querySelector('.actions')).to.not.exist;
   });
@@ -2262,7 +2299,11 @@ describe('ApprovalView', () => {
 
     const banner = element.shadowRoot?.querySelector('.expired-banner');
     expect(banner?.textContent).to.contain(
-      'The question went back to Claude Code in its terminal.'
+      'Claude Code may have asked in its terminal.'
+    );
+    expect(banner?.textContent).to.contain('Not answered in Preloop');
+    expect(element.shadowRoot?.textContent).to.not.match(
+      /Not answered(?! in Preloop)/
     );
     expect(banner?.textContent).to.not.contain('no response');
   });
@@ -2432,10 +2473,10 @@ describe('ApprovalView', () => {
     expect(
       element.shadowRoot!.querySelector('a[href="/console/approval/req-1"]')
     ).to.exist;
-    expect(element.shadowRoot?.textContent).to.contain('Timed out');
+    expect(element.shadowRoot?.textContent).to.contain('Not answered');
     expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
-      'Expired: no response within the approval window'
+      'Not answered: no response within the approval window'
     );
     window.history.replaceState({}, '', '/');
   });
@@ -2588,6 +2629,39 @@ describe('ApprovalView', () => {
       expect(root.textContent).to.include('Owner consent can’t be used');
       expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
     });
+
+    for (const [ran, words] of [
+      [false, 'Not answered in Preloop'],
+      [true, 'Allowed in the terminal'],
+    ] as const) {
+      it(`says "${words}" on the public token page`, async () => {
+        const element = await mountWithToken({
+          getStatus: 401,
+          publicData: {
+            id: 'req-1',
+            tool_name: 'Write',
+            tool_args: {},
+            agent_reasoning: null,
+            rule_context: {
+              asked_locally_on_expiry: true,
+              ...(ran && {
+                local_run: { at: '2026-06-01T11:01:00Z', status: 'executed' },
+              }),
+            },
+            status: 'expired',
+            requested_at: '2026-06-01T10:00:00Z',
+            expires_at: '2026-06-01T11:00:00Z',
+            resolved_at: '2026-06-01T11:00:00Z',
+            history: [],
+          },
+        });
+        expect((element as any).publicOnly).to.equal(true);
+        const text = element.shadowRoot!.textContent;
+        expect(text).to.contain(words);
+        expect(text).to.not.match(/Not answered(?! in Preloop)/);
+        expect(text).to.not.contain('no response within the window');
+      });
+    }
 
     // Issue #335: an escalation recipient holding a valid link sees the
     // request whatever went wrong with the signed-in read.

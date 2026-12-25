@@ -13,6 +13,7 @@ from preloop.api.endpoints.console_navigation import operator_id, permitted_chil
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import console_map, console_preference
+from preloop.models.crud.console_inbox import InboxAccess, request_askers
 from preloop.models.db.session import get_db_session
 from preloop.services.agent_guard import redact
 from preloop.services.member_scope import own_work_user_id
@@ -312,12 +313,12 @@ def read_map_edges(
     return [_edge(e) for e in console_map.edges_for(db, ms, ids, set(evidence))]
 
 
-def _held(row: models.ApprovalRequest) -> HeldRequestOut:
+def _held(row: models.ApprovalRequest, asker: str | None) -> HeldRequestOut:
     arguments, _ = strip_sealed_original(row.tool_args or {})
     ctx = row.rule_context or {}
     return HeldRequestOut(
         id=str(row.id),
-        asked_by=row.managed_agent_name or "An agent",
+        asked_by=row.managed_agent_name or asker or "An agent",
         tool=row.tool_name,
         server=row.server_name,
         arguments=redact(arguments),
@@ -360,15 +361,24 @@ def read_map_node(
     shown = {n.id for n in page}
     relations = [e for e in edges if e.source in shown or e.target in shown]
     held = console_map.held_requests(db, ms, kind, row.id)
+    recent = console_map.recent_cases(db, ms, kind, row.id)
+    # The same names as in the Inbox.
+    askers = request_askers(
+        db,
+        user,
+        InboxAccess(view_agents="agent" in ms.kinds, view_flows="flow" in ms.kinds),
+        [*held, *recent],
+    )
     cases = [
         CaseOut(
             id=str(c.id),
             title=c.summary
-            or f"{c.managed_agent_name or 'An agent'} asks to run {c.tool_name}",
+            or f"{c.managed_agent_name or askers.get(c.id) or 'An agent'}"
+            f" asks to run {c.tool_name}",
             status=c.status,
             href=f"/console/approval/{c.id}",
         )
-        for c in console_map.recent_cases(db, ms, kind, row.id)
+        for c in recent
     ]
     nxt = cursor + console_map.PAGE
     return NodeOut(
@@ -378,6 +388,6 @@ def read_map_node(
         neighbours=[_node(n) for n in page],
         relations=[_edge(e) for e in relations],
         next_cursor=str(nxt) if nxt < len(neighbours) else None,
-        held=[_held(h) for h in held],
+        held=[_held(h, askers.get(h.id)) for h in held],
         cases=cases,
     )

@@ -5,11 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, get_args
 
 from preloop.schemas.subject_governance import (
-    CLAUDE_CODE_PROMPTS_ASK,
-    CLAUDE_CODE_PROMPTS_TERMINAL,
+    ClaudeCodePrompts,
     NATIVE_TOOL_APPROVALS_ENFORCE,
     NATIVE_TOOL_APPROVALS_OFF,
 )
@@ -146,12 +145,10 @@ def claude_code_prompts_value(value: Any) -> Optional[str]:
         value: Raw value from a payload or the governance store.
 
     Returns:
-        "ask", "terminal", or None when nothing valid is set.
+        "ask", "rules", "auto", "terminal", or None when nothing valid is set.
     """
     normalized = str(value or "").strip().lower()
-    if normalized in (CLAUDE_CODE_PROMPTS_ASK, CLAUDE_CODE_PROMPTS_TERMINAL):
-        return normalized
-    return None
+    return normalized if normalized in get_args(ClaudeCodePrompts) else None
 
 
 def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, Any]:

@@ -57,10 +57,13 @@ PROTECTED_TIMEOUT_TOOLS = frozenset(
 #: user. Nobody answering here is not a refusal: the question goes back.
 ASKED_LOCALLY_ON_EXPIRY = "asked_locally_on_expiry"
 
+#: Rule context flag beside it: a confident AI review may approve the request.
+#: Any other AI result still goes to a person.
+AI_REVIEW_MAY_APPROVE = "ai_review_may_approve"
+
 #: Timeline and comment text for such a question once it expires.
 HANDED_BACK_DETAIL = (
-    "Expired: not answered in Preloop. The question went back to Claude Code "
-    "in its terminal."
+    "Nobody answered in Preloop. Claude Code may have asked in its terminal."
 )
 
 

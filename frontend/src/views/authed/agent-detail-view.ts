@@ -17,7 +17,9 @@ import {
   AgentPageReadError,
   invalidateAgentPage,
   forgetAgentCopies,
-  readAgentActivity,
+  beginAgentSessions,
+  readAgentCases,
+  readAgentFacts,
   readAgentIdentity,
   readAgentTotals,
   readNewestSession,
@@ -55,6 +57,11 @@ import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
+import {
+  CLAUDE_PROMPT_CHOICES,
+  CLAUDE_PROMPTS_ANCHOR,
+  claudePromptChoice,
+} from '../../utils/claude-prompts';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatRelativeTime } from '../../utils/date';
@@ -567,6 +574,7 @@ export class AgentDetailView extends LitElement {
   /** Account default for Claude Code's own prompts; unset means ask. */
   @state()
   private accountClaudeCodePrompts: ClaudeCodePrompts | null = null;
+  private linkedSettingShown: string | null = null;
 
   @state()
   private allowedModelsText = '';
@@ -630,6 +638,27 @@ export class AgentDetailView extends LitElement {
     css`
       :host {
         display: block;
+      }
+
+      /* Each choice explains itself on its own line below its name. */
+      .claude-prompts sl-option::part(base) {
+        flex-wrap: wrap;
+      }
+      .claude-prompts sl-option::part(label) {
+        flex: 1 1 calc(100% - 3em);
+      }
+      .claude-prompts sl-option::part(suffix) {
+        display: block;
+        flex: 0 0 100%;
+        min-width: 0;
+        padding-inline-start: 1.75rem;
+        white-space: normal;
+      }
+      .claude-prompts sl-option [slot='suffix'] {
+        display: block;
+        margin: 0;
+        /* Inherits the option's colour, so it stays readable when marked. */
+        font-size: var(--console-text-meta, 13px);
       }
 
       /* The session pane sits straight in the tab: a card here put the
@@ -1064,6 +1093,9 @@ export class AgentDetailView extends LitElement {
       .ap-head-facts span {
         white-space: nowrap;
       }
+      .ap-hold {
+        visibility: hidden;
+      }
       .ap-wait {
         width: 9rem;
         height: var(--page-control);
@@ -1364,10 +1396,15 @@ export class AgentDetailView extends LitElement {
   @state() private pageActivity: AgentActivity | null = null;
   @state() private pageActivityLoading = false;
   @state() private pageActivityError = '';
+  /** The counts of the range, read beside the cases. */
+  @state() private pageFacts: AgentActivity | null = null;
+  @state() private pageFactsError = '';
   @state() private newestSession: SessionRow | null = null;
   @state() private newestLoaded = false;
   @state() private headerRules: number | null = null;
   @state() private headerConnections: number | null = null;
+  /** The two counts are still to come. Their place in the line is held. */
+  @state() private headerPending = true;
   @state() private pageNotice = '';
   private pageGeneration = 0;
   private pageActivityController: AbortController | null = null;
@@ -1483,12 +1520,13 @@ export class AgentDetailView extends LitElement {
   private resetForAgent(): void {
     {
       ++this.pageGeneration;
-      this.pageActivity = null;
-      this.pageActivityError = '';
+      this.pageActivity = this.pageFacts = null;
+      this.pageActivityError = this.pageFactsError = '';
       this.newestSession = null;
       this.newestLoaded = false;
       this.headerRules = null;
       this.headerConnections = null;
+      this.headerPending = true;
       this.pageNotice = '';
       ++this.detailLoadGeneration;
       ++this.editorContextGeneration;
@@ -1540,7 +1578,7 @@ export class AgentDetailView extends LitElement {
       ++this.spendGeneration;
       this.pageActivityController?.abort();
       this.clearSpend();
-      this.pageActivity = null;
+      this.pageActivity = this.pageFacts = null;
       this.aggregate = null;
       this.newestSession = null;
       this.headerConnections = this.headerRules = null;
@@ -1619,6 +1657,23 @@ export class AgentDetailView extends LitElement {
     ) {
       void this.ensureEditorContext();
     }
+    this.showLinkedSetting();
+  }
+
+  /** A link from one of Claude Code's prompts lands on its setting, once. */
+  private showLinkedSetting(): void {
+    if (location.hash !== `#${CLAUDE_PROMPTS_ANCHOR}`) return;
+    if (this.linkedSettingShown === this.agentId || !this.editorContextReady)
+      return;
+    const control = this.renderRoot.querySelector<HTMLElement>(
+      '#agent-claude-code-prompts'
+    );
+    if (!control) return;
+    this.linkedSettingShown = this.agentId;
+    requestAnimationFrame(() => {
+      control.scrollIntoView({ block: 'center' });
+      control.focus({ preventScroll: true });
+    });
   }
 
   disconnectedCallback(): void {
@@ -1892,8 +1947,10 @@ export class AgentDetailView extends LitElement {
     const identity = read.refresh;
     void this.loadSpend();
     if (isNewConsole()) {
-      void this.refreshPageSessions();
-      void this.loadHeaderFacts();
+      if (isSoftRefresh) {
+        void this.refreshPageSessions();
+        void this.loadHeaderFacts();
+      } else void this.openPage(identity, generation);
     }
     try {
       await Promise.all([
@@ -1915,7 +1972,8 @@ export class AgentDetailView extends LitElement {
             this.editableDisplayName = detail.agent.display_name;
           this.loading = false;
         }),
-        (isSoftRefresh
+        // Only the Change owner dialog of the new page needs the people.
+        (isSoftRefresh || isNewConsole()
           ? Promise.resolve(this.availableUsers)
           : this.fetchUsers()
         )
@@ -3573,7 +3631,21 @@ export class AgentDetailView extends LitElement {
     }
   }
 
-  private promptChangeOwner(): void {
+  /** The people to choose from: not read yet, read, or not available. */
+  @state() private ownerChoices: 'loading' | 'ready' | 'failed' = 'ready';
+
+  private async promptChangeOwner(): Promise<void> {
+    if (isNewConsole() && !this.availableUsers.length) {
+      const agentId = this.agentId;
+      this.ownerChoices = 'loading';
+      this.selectedOwnerUserId = '';
+      this.changeOwnerDialogOpen = true;
+      const users = await this.fetchUsers().catch(() => []);
+      if (agentId !== this.agentId || !this.isConnected) return;
+      this.availableUsers = users;
+      this.ownerChoices = users.length ? 'ready' : 'failed';
+      if (!users.length || !this.changeOwnerDialogOpen) return;
+    }
     const defaultVal =
       this.agent?.owner_username || this.agent?.owner_email || '';
     const user = this.availableUsers.find(
@@ -4359,7 +4431,9 @@ export class AgentDetailView extends LitElement {
   }
 
   private saveClaudeCodePrompts(value: string): void {
-    const next = value === 'ask' || value === 'terminal' ? value : null;
+    const next =
+      CLAUDE_PROMPT_CHOICES.find((choice) => choice.value === value)?.value ??
+      null;
     if ((this.governance.claude_code_prompts ?? null) === next) return;
     this.governance = { ...this.governance, claude_code_prompts: next };
     void this.saveGovernance();
@@ -4373,20 +4447,28 @@ export class AgentDetailView extends LitElement {
     );
   }
 
+  /** How this agent's own prompts are answered, after inheritance. */
+  private effectiveClaudeCodePrompts() {
+    return claudePromptChoice(
+      this.governance.claude_code_prompts ?? this.accountClaudeCodePrompts
+    );
+  }
+
   /** The route also decides Claude Code's own prompts, whatever the mode. */
   private approvalRouteApplies(): boolean {
     return (
       this.effectiveNativeToolApprovals() !== 'off' ||
       (this.isClaudeCode() &&
-        (this.governance.claude_code_prompts ??
-          this.accountClaudeCodePrompts) !== 'terminal')
+        this.effectiveClaudeCodePrompts().value !== 'terminal')
     );
   }
 
   private renderClaudeCodePrompts() {
     if (!this.isClaudeCode()) return nothing;
+    const current = this.effectiveClaudeCodePrompts();
     return html`
       <div
+        class="claude-prompts"
         style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sl-spacing-small) var(--sl-spacing-medium);"
       >
         <div style="flex: 1 1 260px; min-width: 0;">
@@ -4395,6 +4477,11 @@ export class AgentDetailView extends LitElement {
             Questions Claude Code still asks itself, for example before it
             removes files with a wildcard. The setting above does not affect
             them. They reach Preloop once the hook is installed on the machine.
+            Whatever you choose, a deny rule refuses, and a rule that requires
+            approval asks a person.
+          </div>
+          <div class="meta-line" data-prompts-now>
+            <strong>Now: ${current.label}.</strong> ${current.says}
           </div>
         </div>
         <sl-select
@@ -4402,20 +4489,23 @@ export class AgentDetailView extends LitElement {
           id="agent-claude-code-prompts"
           size="small"
           hoist
-          style="width: 250px; max-width: 100%;"
+          style="width: 320px; max-width: 100%;"
           .value=${this.governance.claude_code_prompts ?? ''}
           @sl-change=${(e: Event) =>
             this.saveClaudeCodePrompts((e.target as HTMLSelectElement).value)}
         >
           <sl-option value=""
-            >${
-              this.accountClaudeCodePrompts === 'terminal'
-                ? 'Default: terminal'
-                : 'Default: ask in Preloop'
-            }</sl-option
+            >Account default:
+            ${claudePromptChoice(this.accountClaudeCodePrompts).label}</sl-option
           >
-          <sl-option value="ask">Ask in Preloop</sl-option>
-          <sl-option value="terminal">Leave in the terminal</sl-option>
+          ${CLAUDE_PROMPT_CHOICES.map(
+            (choice) => html`
+              <sl-option value=${choice.value}
+                >${choice.label}
+                <span slot="suffix">${choice.says}</span></sl-option
+              >
+            `
+          )}
         </sl-select>
       </div>
     `;
@@ -4714,7 +4804,7 @@ export class AgentDetailView extends LitElement {
       `,
       onRename: () => this.promptRename(),
       onEditTags: () => this.promptEditTags(),
-      onChangeOwner: () => this.promptChangeOwner(),
+      onChangeOwner: () => void this.promptChangeOwner(),
       onLifecycle: (_agent, move) => {
         void this.updateAgentLifecycle(move);
       },
@@ -5738,6 +5828,34 @@ export class AgentDetailView extends LitElement {
     return panels;
   }
 
+  /**
+   * The first load of the page. Its own parts are read side by side. The
+   * counts in the header follow, so they do not hold back the page.
+   */
+  private async openPage(
+    identity: Promise<unknown>,
+    generation: number
+  ): Promise<void> {
+    const parts: Promise<unknown>[] = [identity, this.loadPageActivity()];
+    const range = agentRangeWindow(this.pageRange);
+    const rows =
+      !this.pageIdentity &&
+      this.pageTab === 'activity' &&
+      !this.sessionsWithheld &&
+      this.pagePermission('view_runtime_sessions')
+        ? beginAgentSessions(this.agentId, range, this.pageStatus || null)
+        : {};
+    if (rows.answer) parts.push(rows.answer);
+    // The first row of an open range without a filter is the newest session.
+    void this.loadNewestSession(
+      false,
+      this.pageStatus || range.end ? undefined : rows
+    );
+    await Promise.allSettled(parts);
+    if (generation === this.detailLoadGeneration && this.isConnected)
+      void this.loadHeaderFacts();
+  }
+
   private async refreshPageSessions(): Promise<void> {
     await Promise.all([
       this.loadPageActivity(),
@@ -5746,7 +5864,10 @@ export class AgentDetailView extends LitElement {
     ]);
   }
 
-  /** Range facts and the first five cases; a saved answer paints at once. */
+  /**
+   * The counts and the first five cases; a saved answer paints at once. They
+   * are two reads, so that a long count does not keep the cases away.
+   */
   private async loadPageActivity(): Promise<void> {
     const agentId = this.agentId;
     if (!agentId) return;
@@ -5754,51 +5875,65 @@ export class AgentDetailView extends LitElement {
     this.pageActivityController?.abort();
     const controller = new AbortController();
     this.pageActivityController = controller;
-    this.pageActivityError = '';
-    let read: ReturnType<typeof readAgentActivity>;
-    try {
-      read = readAgentActivity(
-        agentId,
-        agentRangeWindow(this.pageRange),
-        { limit: 5 },
-        controller.signal
-      );
-    } catch {
-      return;
-    }
-    if (read.hit) this.pageActivity = read.hit.value;
-    this.pageActivityLoading = true;
-    try {
-      const value = await read.refresh;
-      if (generation !== this.pageGeneration || agentId !== this.agentId)
+    const current = () =>
+      generation === this.pageGeneration && agentId === this.agentId;
+    const range = agentRangeWindow(this.pageRange);
+    const follow = async (
+      start: typeof readAgentCases,
+      show: (value: AgentActivity) => void,
+      fail: (message: string) => void
+    ): Promise<void> => {
+      fail('');
+      let read: ReturnType<typeof readAgentCases>;
+      try {
+        read = start(agentId, range, controller.signal);
+      } catch {
         return;
-      this.pageActivity = value;
-    } catch (error) {
-      if (
-        generation !== this.pageGeneration ||
-        agentId !== this.agentId ||
-        controller.signal.aborted
-      )
-        return;
-      if (
-        error instanceof AgentPageReadError &&
-        [401, 403, 404].includes(error.status)
-      ) {
-        this.pageActivity = null;
-        this.newestSession = null;
-        this.newestLoaded = false;
-        this.aggregate = null;
-        forgetAgentCopies('agent-identity', 'agent-totals');
-        invalidateAgentPage();
       }
-      this.pageActivityError = 'Could not load this agent’s activity.';
-    } finally {
-      if (generation === this.pageGeneration) this.pageActivityLoading = false;
-    }
+      if (read.hit) show(read.hit.value);
+      try {
+        const value = await read.refresh;
+        if (current()) show(value);
+      } catch (error) {
+        if (!current() || controller.signal.aborted) return;
+        if (
+          error instanceof AgentPageReadError &&
+          [401, 403, 404].includes(error.status)
+        ) {
+          this.pageActivity = this.pageFacts = null;
+          this.newestSession = null;
+          this.newestLoaded = false;
+          this.aggregate = null;
+          forgetAgentCopies('agent-identity', 'agent-totals');
+          invalidateAgentPage();
+        }
+        fail('Could not load this agent’s activity.');
+      }
+    };
+    const cases = follow(
+      readAgentCases,
+      (value) => (this.pageActivity = value),
+      (message) => (this.pageActivityError = message)
+    );
+    this.pageActivityLoading = true;
+    void cases.then(() => {
+      if (current()) this.pageActivityLoading = false;
+    });
+    await Promise.all([
+      cases,
+      follow(
+        readAgentFacts,
+        (value) => (this.pageFacts = value),
+        (message) => (this.pageFactsError = message)
+      ),
+    ]);
   }
 
   /** The newest visible session, whatever the Activity filter: Talk's target. */
-  private async loadNewestSession(refresh = false): Promise<SessionRow | null> {
+  private async loadNewestSession(
+    refresh = false,
+    rows: ReturnType<typeof beginAgentSessions> = {}
+  ): Promise<SessionRow | null> {
     const agentId = this.agentId;
     const generation = ++this.newestGeneration;
     if (
@@ -5809,6 +5944,19 @@ export class AgentDetailView extends LitElement {
       return null;
     if (refresh) invalidateAgentPage();
     try {
+      const kept = rows.hit?.value.items[0];
+      if (kept) {
+        this.newestSession = kept;
+        this.newestLoaded = true;
+      }
+      const first = (await rows.answer)?.items[0];
+      if (agentId !== this.agentId || generation !== this.newestGeneration)
+        return null;
+      if (first) {
+        this.newestSession = first;
+        this.newestLoaded = true;
+        return first;
+      }
       const read = readNewestSession(agentId);
       if (read.hit && !refresh) {
         this.newestSession = read.hit.value.items[0] ?? null;
@@ -5842,6 +5990,7 @@ export class AgentDetailView extends LitElement {
       currentConsoleSession()?.cache.disposed
     )
       return;
+    this.headerPending = false;
     if (governance.status === 'fulfilled') {
       const rules = normalizeScopedToolRules(
         governance.value.config.tool_rules
@@ -5918,7 +6067,7 @@ export class AgentDetailView extends LitElement {
 
   private setPageRange(choice: AgentRangeChoice): void {
     this.pageRange = choice;
-    this.pageActivity = null;
+    this.pageActivity = this.pageFacts = null;
     this.aggregate = null;
     this.pageCustomDraft = null;
     this.rememberPageQuery();
@@ -6018,7 +6167,8 @@ export class AgentDetailView extends LitElement {
     const owner = agent.owner_user_id
       ? agent.owner_username || agent.owner_email || 'Unknown person'
       : null;
-    const links: TemplateResult[] = [];
+    /** A text holds the place of a fact that is not read yet. */
+    const links: (TemplateResult | string)[] = [];
     if (owner && agent.owner_user_id)
       links.push(
         html`<a data-testid="agent-owner" href=${userHref(agent.owner_user_id)}
@@ -6031,6 +6181,7 @@ export class AgentDetailView extends LitElement {
       );
     if (this.devices.length > 2)
       links.push(html`<span>+${this.devices.length - 2} devices</span>`);
+    if (this.headerPending) links.push('– connections', '– rules');
     if (this.headerConnections !== null)
       links.push(
         html`<a
@@ -6072,7 +6223,14 @@ export class AgentDetailView extends LitElement {
             >
               <span class=${state.problem ? 'ap-problem' : ''}
                 >${state.label}</span
-              >${links.map((link) => html`<span class="ap-dot" aria-hidden="true"> · </span>${link}`)}
+              >${links.map((link) =>
+                typeof link === 'string'
+                  ? html`<span class="ap-hold" aria-hidden="true">
+                      · ${link}</span
+                    >`
+                  : html`<span class="ap-dot" aria-hidden="true"> · </span
+                      >${link}`
+              )}
               ${
                 state.problem && canResumeSetup(this.setupSummary(agent))
                   ? html`<span class="ap-dot" aria-hidden="true"> · </span
@@ -6371,25 +6529,28 @@ export class AgentDetailView extends LitElement {
     action?.onClick?.();
   }
 
-  /** Six facts for the range; all six change together. */
+  /**
+   * Six facts for the range. The counts and the cost are two reads, and each
+   * shows when it is known. A new range drops both, so ranges never mix.
+   */
   private renderPageFacts(): TemplateResult {
     const canSpend = !this.hideCost && this.pagePermission('view_cost');
     const canSeeSessions =
       !this.sessionsWithheld && this.pagePermission('view_runtime_sessions');
     const canSeeCases =
-      this.pagePermission('view_approvals') &&
-      !!this.pageActivity?.cases_visible;
+      this.pagePermission('view_approvals') && !!this.pageFacts?.cases_visible;
     const aggregate = canSpend ? this.aggregate : null;
-    const activity = this.pageActivity;
-    const ready =
-      !!activity && (!canSpend || !!aggregate || !this.spendLoading);
+    const activity = this.pageFacts;
+    const spent = !canSpend || !!aggregate || !this.spendLoading;
+    const ready = !!activity && spent;
     const count = (
       value: number | null | undefined,
       permitted: boolean
     ): string => (permitted && value != null ? formatCount(value) : '—');
     // Kept facts are readable while the live ones load behind them.
-    const busy = !ready && (this.spendLoading || this.pageActivityLoading);
-    const unknown = !!this.spendError || !!this.pageActivityError;
+    const failed = !!this.pageFactsError;
+    const unknown = !!this.spendError || failed;
+    const busy = !ready && !((failed || !!activity) && spent);
     const seen = [
       canSeeSessions || (canSeeCases && activity?.totals.sessions == null)
         ? activity?.totals.last_seen
@@ -6404,12 +6565,12 @@ export class AgentDetailView extends LitElement {
       aggregate.total_requests === 0 &&
       aggregate.session_count > 0;
     const factSpend = aggregate ? this.spendLabel(aggregate) : null;
-    const fact = (label: string, value: unknown, title = '') =>
+    const fact = (label: string, known: boolean, value: unknown, title = '') =>
       html`<div class="ap-fact">
         <dt>${label}</dt>
         <dd title=${title}>
           ${
-            ready
+            known
               ? value
               : unknown
                 ? html`<span title="Could not load">—</span>`
@@ -6424,12 +6585,13 @@ export class AgentDetailView extends LitElement {
       data-testid="agent-facts"
     >
       <dl>
-        ${fact('Sessions', count(activity?.totals.sessions, canSeeSessions))}
-        ${fact('Tool calls', count(activity?.totals.tool_calls, canSeeSessions))}
-        ${fact('Held', count(activity?.totals.held, canSeeCases))}
-        ${fact('Denied', count(activity?.totals.denied, canSeeSessions && canSeeCases))}
+        ${fact('Sessions', !!activity, count(activity?.totals.sessions, canSeeSessions))}
+        ${fact('Tool calls', !!activity, count(activity?.totals.tool_calls, canSeeSessions))}
+        ${fact('Held', !!activity, count(activity?.totals.held, canSeeCases))}
+        ${fact('Denied', !!activity, count(activity?.totals.denied, canSeeSessions && canSeeCases))}
         ${fact(
           'Cost',
+          spent,
           !aggregate
             ? '—'
             : notMetered
@@ -6439,6 +6601,7 @@ export class AgentDetailView extends LitElement {
         )}
         ${fact(
           'Last seen',
+          ready,
           seen
             ? formatRelativeTime(seen)
             : activity?.totals.sessions == null && !canSeeCases
@@ -6597,6 +6760,7 @@ export class AgentDetailView extends LitElement {
                 ? html`<approval-readiness
                     compact
                     .agentId=${this.agentId}
+                    .claudePrompts=${this.isClaudeCode()}
                   ></approval-readiness>`
                 : nothing
             }
@@ -6871,6 +7035,7 @@ export class AgentDetailView extends LitElement {
                 <approval-readiness
                   compact
                   .agentId=${this.agentId}
+                  .claudePrompts=${this.isClaudeCode()}
                 ></approval-readiness>
               `
             : nothing
@@ -7221,7 +7386,8 @@ export class AgentDetailView extends LitElement {
                         ? html`<approval-readiness
                             .agentId=${this.agentId}
                             .workflowId=${this.governance.approval_workflow_id || ''}
-                            .enforced=${this.effectiveNativeToolApprovals() !== 'off'}
+                            .enforced=${this.approvalRouteApplies()}
+                            .claudePrompts=${this.isClaudeCode()}
                           ></approval-readiness>`
                         : nothing
                     }
@@ -7709,6 +7875,9 @@ export class AgentDetailView extends LitElement {
         <sl-select
           label="Select New Owner"
           value=${this.selectedOwnerUserId || ''}
+          ?disabled=${this.ownerChoices !== 'ready'}
+          placeholder=${this.ownerChoices === 'loading' ? 'Loading people…' : ''}
+          help-text=${this.ownerChoices === 'failed' ? 'Could not load the people. Close this and try again.' : ''}
           @sl-change=${(e: any) => {
             this.selectedOwnerUserId = e.target.value;
             void this.reviewOwner();
