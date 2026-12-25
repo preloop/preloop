@@ -186,6 +186,94 @@ describe('Needs you and the Inbox badge', () => {
     expect(line()).not.to.contain('has not run');
   });
 
+  it('says on an open card at once that its agent stopped waiting', async () => {
+    let live: (message: unknown) => void = () => undefined;
+    sinon
+      .stub(unifiedWebSocketManager, 'subscribe')
+      .callsFake((topic, callback) => {
+        if (topic === 'approvals') live = callback;
+        return () => undefined;
+      });
+    const held = (i: number) =>
+      ({
+        ...row(i),
+        kind: 'approvals',
+        id: `approval:req-${i}`,
+        title: `Example agent asks to run example_tool ${i}`,
+        deadline: new Date(Date.now() + 5 * 60_000).toISOString(),
+        evidence: {
+          request_id: `req-${i}`,
+          agent: 'Example agent',
+          tool: 'example_tool',
+          arguments: {},
+          arguments_complete: true,
+          status: 'pending',
+          can_approve: true,
+          caller_stopped: false,
+          high_risk: false,
+        },
+      }) as unknown as InboxRow;
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('/inbox/count')
+        ? json({ waiting: 2, decided: 0, mine: 0, by_kind: { approvals: 2 } })
+        : json({ items: [held(1), held(2)], next_cursor: null })
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const cards = () => [
+      ...el.shadowRoot!.querySelectorAll<HTMLElement>('inbox-decision'),
+    ];
+    await waitUntil(() => cards().length === 2);
+    const [first, second] = cards();
+    const said = (card: Element) => card.shadowRoot!.textContent!;
+    await waitUntil(() => said(first).includes('left'));
+    const reads = (window.fetch as sinon.SinonStub).callCount;
+    const stopped = {
+      type: 'approval_updated',
+      approval_request_id: 'req-1',
+      tool_name: 'example_tool',
+      status: 'pending',
+      awaiting_poll: false,
+      rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' },
+    };
+    live(stopped);
+    await waitUntil(() =>
+      said(first).includes(
+        'The agent stopped waiting, so this call will not run'
+      )
+    );
+    expect(said(first)).not.to.contain('left');
+    expect(said(first)).not.to.contain('lets this call run once');
+    expect(said(second)).to.contain('left');
+    // The same cards in the same places, without a new list.
+    expect(cards()).to.deep.equal([first, second]);
+    expect((window.fetch as sinon.SinonStub).callCount).to.equal(reads);
+
+    // It can also stop just after the approval: the kept line says so.
+    first.dispatchEvent(
+      new CustomEvent('inbox-decided', {
+        detail: {
+          id: 'approval:req-1',
+          approved: true,
+          text: 'Approved example_tool.',
+          href: '/console/approvals/req-1',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const line = () =>
+      el.shadowRoot!.querySelector('.settled')?.textContent ?? '';
+    await waitUntil(() => line().includes('Approved example_tool.'));
+    live({ ...stopped, status: 'approved' });
+    await waitUntil(() =>
+      line().includes(
+        'Approved example_tool, did not run. The agent had stopped waiting.'
+      )
+    );
+  });
+
   it('names failing flows and budgets that wait behind requests', async () => {
     const request = (i: number) =>
       ({
